@@ -107,6 +107,7 @@ import {
   remainingMs,
   answerLanded,
   ownReviewIds,
+  ownReviewIdsOf,
   unaddressedReviewComments,
   answerDiff,
   bodyChanges,
@@ -149,7 +150,7 @@ import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPart
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
-import { openBaseProofs, openBaseTestCheck, reviewProofs } from "./lib/base-proofs.mjs";
+import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -2664,8 +2665,9 @@ async function main() {
     // The reviewer's effort is passed on its call: no harness applies its reviewer agent file's effort to this run.
     log(`reviewer on ${inputs.reviewerHarness}: ${inputs.reviewerModel || `${inputs.reviewerHarness}'s default model`} at ${inputs.reviewerEffort || `${inputs.reviewerHarness}'s default effort`}`);
     await progress(`reviewer ${inputs.reviewerModel || inputs.reviewerHarness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness, beside: !!overlap?.besideText() });
-    // Each acceptance entry's own test on the commit the PR started from (#1556), beside the reviewer: once per review
-    // of a head, for the tests this review's diff changes. What it has when the review is ready goes up with it.
+    // Each acceptance entry's own test on the commit the PR started from (#1556), beside the reviewer where each run is
+    // apart (not on a runner: base-proofs.mjs): once per review of a head, for the tests this
+    // review's diff changes. What it has when the review is ready goes up with it.
     await baseProofs?.end();
     baseProofs = !ledgerNow || ledgerNow.unread ? null : openBaseProofs({
       checkout,
@@ -2678,6 +2680,11 @@ async function main() {
       changed: diffPaths(reviewDiff),
       scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: remainingMs(deadlineAt) },
       judge: openBaseTestCheck({ inputs, stage: decisionStage }),
+      raised: async () => {
+        const ids = ownReviewIdsOf(reviews, issue);
+        return ids.size ? raisedTests(reviews.filter((r) => ids.has(r.id)), await listReviewComments(repo, pr.number, token)) : new Set();
+      },
+      apart: !!backend().sandbox.apart,
     });
   }
   // A foundation Objective's second pass (foundationReview). Where the backend keeps each harness run apart (local mode,

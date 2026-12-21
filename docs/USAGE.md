@@ -1,13 +1,13 @@
 # Using Pendulum
 
-How to write an Objective, follow it, and act on a Block or Question. [INSTALL.md](INSTALL.md) covers setup.
+How to write an Objective, follow it, and act on its Blocks and Questions. [INSTALL.md](INSTALL.md) covers setup.
 
 ## Glossary
 
-- **Objective:** a GitHub issue labelled `pendulum:objective`. Its text is the whole specification of the work.
+- **Objective:** a GitHub issue labelled `pendulum:objective`. Its text is the whole specification.
 - **Draft:** an Objective held by `pendulum:draft`. Add Draft to hold or stop it; remove it to start.
 - **Harness:** the coding agent that runs the model: Claude Code, Codex or GitHub Copilot CLI.
-- **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; a run that never reported its cost is a run of unknown cost, outside the cap.
+- **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; one that reported none is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
 - **Dispatcher:** starts ready Objectives in priority order up to `max_concurrent`, follows running ones and tends merges. On Actions it is the `dispatch` job; locally, `pendulum serve`.
 - **Tick:** one dispatcher pass. Actions ticks on events, with a ten-minute backstop. `pendulum serve` ticks every 30 seconds, two minutes idle, and at once after a tick that frees work.
@@ -21,9 +21,9 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 
 ## Write an Objective
 
-An Objective is a feature or an epic, delivered as one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue yourself:
+An Objective is a feature or epic, delivered in one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue yourself:
 
-- **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
+- **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
 - **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when ready to queue.
 - **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. Added after the start, it stops it as Draft does until every blocker closes, then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
@@ -185,7 +185,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
-- **Test proof:** beside the reviewer (not for `--here`), changed acceptance tests run on the starting commit. A new behaviour's passing there is a finding.
+- **Test proof (local route, not `--here`):** beside the reviewer, changed acceptance tests run on the starting commit. A new behaviour's passing is a finding. A runner's test code could read the reviewer's credential.
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.

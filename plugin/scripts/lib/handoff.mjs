@@ -173,7 +173,8 @@ export function noReviewReason(recs, reviewOf) {
  * A comment whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
  * `decision` (logic.mjs findingDecision, #780); a first-pass comment naming an entry records it as its `entry`.
  * `proofs` (base-proofs.mjs reviewProofs, #1556): Pendulum's own findings on the entries' tests, `findings` ([{path,
- * body}], each put on its file's first line in the diff, with no `entry` record: it judges the test, not the entry), and
+ * test, body}], each put on its file's first line in the diff, its record `test` and no `entry`: it judges the test, not
+ * the entry), and
  * `line`, its one line in the body on how every one ended.
  */
 export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null }) {
@@ -185,7 +186,8 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const own = (list) => (list || []).filter((c) => c && typeof c === "object");
   const extra = own(foundation?.comments);
   const files = diffLines(diff);
-  const raw = [...own(review?.comments), ...extra, ...(proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }))];
+  const tests = (proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }));
+  const raw = [...own(review?.comments), ...extra, ...tests];
   // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
   const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
@@ -212,7 +214,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // to record has no record line.
   const posted = (c) => {
     const entry = firstPass.has(c) ? entryKey(c.entry) : "";
-    const record = { ...(entry ? { entry } : {}), ...decidedBy(c) };
+    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...decidedBy(c) };
     return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(c.body)}`;
   };
   const comments = snapComments(

@@ -1,7 +1,6 @@
 // The worker's checkout: the branch, the plugin's skills and agent definitions
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
-import { AsyncResource } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -445,7 +444,7 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   const childEnv = scrubbedEnv(env, extraEnv);
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
   const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group && !agentUser() ? { group } : {}) });
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group ? { group } : {}) });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
 }
@@ -804,7 +803,7 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * - the acceptance entries' tests on the commit the PR started from (#1556, `lay`: {from, files}, base-proofs.mjs): the
  *   files as commit `from` has them, whole tree entries copied into the commit the same way (layFrom); nothing else of
  *   `from` is there. `onCommand` is runValidation's, and `signal` (an AbortSignal) stops whatever runs, its
- *   children with it (its process group, or on a runner its lane's reap), but not the removal.
+ *   process group with it, but not the removal.
  * The commit is checked out into the clone's empty work tree with its Git LFS files as pointers; when `sha` routes files
  * through Git LFS, each object they need is copied in from the checkout's own store (scratchMedia: verified, never
  * linked, the store only read), or, with `media` (openScratchMedia), taken from the stage's one verified copy, which
@@ -845,11 +844,6 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
   sha = commit;
   const at = sha.slice(0, 7);
   const tree = join(env.TMPDIR || tmpdir(), `pendulum-scratch-${at}-${randomBytes(6).toString("hex")}`);
-  // On a runner a stopped command's children live in its unit until its lane is reaped (proc.mjs); an abort's listener
-  // runs in the aborting caller's context, so the reap is bound to this run's lane.
-  let reaped = null;
-  const reap = AsyncResource.bind(() => (reaped = sandbox.reap().catch(() => {})));
-  signal?.addEventListener("abort", reap, { once: true });
   const inTree = (args, { vars = [], input } = {}) => run(sandbox.command, ["env", ...vars, "git", ...SCRATCH_GIT, "-C", tree, ...args], { input });
   try {
     const made = await onCheckout(["clone", "-q", "--shared", "--no-checkout", "--", resolve(checkout), tree]);
@@ -910,8 +904,6 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
     return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head, ran, taken, unrun };
   } finally {
-    signal?.removeEventListener("abort", reap);
-    await reaped;
     // A directory a command left read-only is made writable first (chmod -R follows no link), so it goes too.
     const gone = await exec(...sandbox.command(["sh", "-c", 'rm -rf -- "$1" 2>/dev/null || { chmod -R u+w -- "$1"; rm -rf -- "$1"; }', "sh", tree], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
     if (gone.code !== 0) log(`the scratch clone ${tree} was not removed: ${said(gone)}`);
@@ -1488,9 +1480,10 @@ export const absentTools = (entries) =>
  * printed and nothing its checkout configures is ever probed. A second failure while the network is down ends the stage
  * on the outage. The result carries `met` ({code}) when a run met an outage, and `up` when the failure that stands came
  * with the network up, `proxied` when the step's connections went through the local sandbox's proxy. In a process that
- * does not wait outages out (no stage) the step runs once, as it is.
+ * does not wait outages out (no stage) the step runs once, as it is. `signal` (an AbortSignal): the caller's own stop,
+ * which ends the wait with the failure as it stands.
  */
-export async function throughOutages(what, run, { deadlineAt = Infinity, env = process.env } = {}) {
+export async function throughOutages(what, run, { deadlineAt = Infinity, env = process.env, signal = null } = {}) {
   // `env`: the stage's own (its route, GitHub's origin, its sandbox's hosts), never the step's scrubbed one.
   const general = githubOrigin(env);
   const hosts = stageHosts(env);
@@ -1500,7 +1493,7 @@ export async function throughOutages(what, run, { deadlineAt = Infinity, env = p
   for (;;) {
     const startedMs = OUTAGE.now();
     const r = await run();
-    if (r.ok || r.timedOut || !(waitingOutages() || stoppedWaiting())) return { ...r, met };
+    if (r.ok || r.timedOut || signal?.aborted || !(waitingOutages() || stoppedWaiting())) return { ...r, met };
     const cut = await stepCutOff(hosts, { startedMs, seen, general });
     if (!cut) return { ...r, met, up: true, proxied: backend(env).name === "local" };
     // Stopped waiting (the stage is ending on an outage), or a second failure while the network is down: the step's
@@ -1508,7 +1501,12 @@ export async function throughOutages(what, run, { deadlineAt = Infinity, env = p
     if (stoppedWaiting() || met) throw downFor(cut.origin) ?? new NetworkDown(cut);
     log(`${what}: failed while this machine's network was down (${cut.code}); ${cut.ongoing ? "waiting for the network, then running it once more" : "the network is back, running it once more"}`);
     // The machine's network, read the same way whichever host the outage was met on: the general check first.
-    if (cut.ongoing) await networkBack(general, cut.code, { deadlineAt, key: machineKey(general), check: () => machineDown(general, hosts) });
+    if (cut.ongoing) {
+      await networkBack(general, cut.code, { deadlineAt, key: machineKey(general), check: () => machineDown(general, hosts), signal }).catch((e) => {
+        if (!signal?.aborted) throw e;
+      });
+    }
+    if (signal?.aborted) return { ...r, met };
     met = { code: cut.code };
     for (const key of pastKeys()) seen.add(key);
   }
@@ -1577,7 +1575,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
   const attempt = async () => {
     // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
-    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group }), { deadlineAt });
+    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group }), { deadlineAt, signal });
     if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied, output: r.output };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing, output: r.output };

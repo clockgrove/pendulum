@@ -5,12 +5,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { openBaseProofs, openBaseTestCheck, reviewProofs } from "../scripts/lib/base-proofs.mjs";
+import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "../scripts/lib/base-proofs.mjs";
+import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 
 // #1556: each acceptance entry's test, run on the starting commit with only its own files from the PR, beside the review.
-test("#1556: an exit 0 on the starting commit is a finding only where the test ran and passed there, for new behaviour; one that ran nothing, one still running when the review is ready and one this PR does not change are none", async () => {
+test("#1556: an exit 0 on the starting commit is a finding only where the test ran and passed there, for new behaviour; one that ran nothing, one still running when the review is ready, one this PR does not change and one an earlier review raised for the same content are none; where runs are not apart nothing runs", async () => {
   const dir = mkdtempSync(join(tmpdir(), "base-proofs-"));
   const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
   const put = (path, text) => {
@@ -50,11 +51,22 @@ test("#1556: an exit 0 on the starting commit is a finding only where the test r
   };
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tmpdir() };
   const changed = git("diff", "--name-only", before, head).split("\n");
-  const proofs = openBaseProofs({ checkout: dir, git: (args) => exec("git", ["-C", dir, ...args], { env }), base: before, head, plan, entries, claim: ["i1"], changed, scratch: { env, timeoutMs: 600_000 }, judge: openBaseTestCheck({ decider }) });
+  const open = (o = {}) => openBaseProofs({ checkout: dir, git: (args) => exec("git", ["-C", dir, ...args], { env }), base: before, head, plan, entries, claim: ["i1"], changed, scratch: { env, timeoutMs: 600_000 }, judge: openBaseTestCheck({ decider }), apart: true, ...o });
+  const proofs = open();
   await three;
   const taken = proofs.take();
   await proofs.end();
   assert.deepEqual([taken.before, taken.results.map((r) => [r.entry, r.outcome])], [before, [["1", "fails"], ["2", "passes"], ["3", "passes"], ["4", "unrun"], ["5", "unsettled"]]]);
   assert.deepEqual(reviewProofs(taken).findings.map((f) => f.path), ["checks/[same]"]);
+  // The finding as the review posts it, read back by a later review: the same test is not raised again.
+  const posted = reviewPost({ issue: 7, review: null, foundation: { comments: [] }, diff: git("diff", before, head), proofs: reviewProofs(taken) });
+  const earlier = raisedTests([{ id: 1, body: posted.body }], posted.comments.map((c) => ({ ...c, pull_request_review_id: 1 })));
+  let ran;
+  const running = new Promise((r) => (ran = r));
+  const again = open({ raised: async () => earlier, run: async () => (ran(), { skipped: "not run here" }) });
+  await running;
+  await again.end();
+  assert.deepEqual(again.take().results.filter((r) => r.outcome === "raised").map((r) => r.entry), ["2"]);
+  assert.deepEqual(open({ apart: false, run: () => assert.fail("nothing runs") }).take(), { apart: false });
   assert.deepEqual([git("rev-parse", "HEAD"), git("status", "--porcelain")], [head, ""]);
 });

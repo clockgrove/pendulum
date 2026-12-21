@@ -3,20 +3,22 @@
 // each test plan.json names (a proof's `test`, proofs.mjs TESTED_BY: its focused command, its files, and whether the entry
 // is `new` behaviour or behaviour `kept` as it was) on the starting commit, the one the branch left the default branch at,
 // with only those tests' files from the PR. It runs in a scratch clone of its own (checkout.mjs scratchRun `lay`), never
-// in the reviewer's checkout, and in an agent lane of its own (proc.mjs), so neither ends the other. A test whose files
-// the reviewed diff does not change is not run: an earlier part or an earlier review had it.
+// in the reviewer's checkout, and only where the backend keeps each run of a stage apart (backend.mjs sandbox `apart`: the
+// local route). On a runner every command and the reviewer run as the one agent uid, so the PR's test code beside the
+// reviewer could read its model credential, end it or edit its checkout; there nothing runs and the review says so. A
+// test whose files the reviewed diff does not change is not run: an earlier part or an earlier review had it. Nor is one
+// an earlier review of the PR raised a finding on, for the same entry, command and files' content (raisedKey).
 // An exit code says too little alone: many test tools exit 0 when no test matched, and a red may be a failed check or a
 // test that never compiled. So the decision model reads each run's output, and without its verdict at the floor the entry
 // is not settled. A `new` test that ran and passed there is a finding of Pendulum's in the review (handoff.mjs reviewPost
 // `proofs`), answered and settled as any finding; how every test ended is one line of the review's body.
 // The stage never waits for it: what is still running when the review is ready to post is stopped, and not settled.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { scratchRun } from "./checkout.mjs";
 import { openDecider } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { commandText } from "./logic.mjs";
-import { inLane } from "./proc.mjs";
-import { TESTED_BY, provedBy } from "./proofs.mjs";
+import { bodyFindings, commandText, findingMark } from "./logic.mjs";
+import { TESTED_BY, askKey, provedBy } from "./proofs.mjs";
 import { commandWindow } from "./reds.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -106,32 +108,61 @@ export async function runBaseTests(checkout, { before, head, tests, scratch, jud
   for (const c of commands) settled(c, "unrun");
 }
 
+/** What a finding on `test` ({command, content}) of `entry` was raised for, as its record (logic.mjs findingLine `test`) holds it: the entry by its words (askKey), the command, and the files' content as a digest of git's entries for them. */
+const raisedFor = (entry, { command, content }) => ({ entry: askKey(entry), command, content });
+/** A finding's `test` record as one comparable value, or null for a finding with none. */
+const raisedKey = (t) => (t && typeof t === "object" ? JSON.stringify([t.entry, t.command, t.content]) : null);
+
+/**
+ * What Pendulum's findings on the entries' tests of this PR were raised for (raisedKey), open or settled: from its own
+ * `reviews` there (their bodies hold the findings GitHub took on no line) and the line `comments` of those reviews.
+ */
+export function raisedTests(reviews, comments) {
+  const ids = new Set(reviews.map((r) => r.id));
+  const found = [...reviews.flatMap((r) => bodyFindings(r.body)), ...comments.filter((c) => !c.in_reply_to_id && ids.has(c.pull_request_review_id))];
+  return new Set(found.map((f) => raisedKey(findingMark(f)?.test)).filter(Boolean));
+}
+
 /**
  * The check beside a review (review.mjs), started now, or null when no entry's test needs it: `ledger`'s plan
  * (planProofsIn), the issue's `entries`, the items the PR delivers (`claim`), the reviewed diff's paths (`changed`).
- * `git` is Pendulum's mirror (outbox.mjs box.git), `base` the default branch's commit there, `head` the head reviewed.
- * `take()`: stop what still runs and give the results as they stand, `{before, results: [{entry, behaviour, command,
- * path, outcome}]}`, with no wait. `end()`: stop, and wait until nothing of it runs. It never throws: a failure is logged.
+ * `git` is Pendulum's mirror (outbox.mjs box.git), `base` the default branch's commit there, `head` the head reviewed;
+ * `raised()` resolves raisedTests, and one that throws leaves every entry unsettled. `take()`: stop what still runs and
+ * give the results as they stand, `{before, results: [{entry, behaviour, command, path, outcome, test}]}`, with no wait
+ * (`test`: raisedFor). `end()`: stop, and wait until nothing of it runs. It never throws: a failure is logged. Where runs
+ * are not `apart`, nothing runs, and `take()` says so (`{apart: false}`).
  */
-export function openBaseProofs({ checkout, git, base, head, plan, entries, claim, changed, scratch, judge, run }) {
-  const tested = testedEntries(provedBy(plan, entries, claim), changed);
+export function openBaseProofs({ checkout, git, base, head, plan, entries, claim, changed, scratch, judge, raised = async () => new Set(), apart, run }) {
+  const paths = new Set(changed);
+  const tested = testedEntries(provedBy(plan, entries, claim), changed).map(({ entry, proof: { test } }) => ({ entry, command: commandText(test.command), files: test.files, behaviour: test.behaviour, path: test.files.find((f) => paths.has(f)), content: null, outcome: "unsettled" }));
   if (!tested.length) return null;
+  if (!apart) return { take: () => ({ apart: false }), end: async () => {} };
   const stop = new AbortController();
   const { signal } = stop;
-  const outcomes = new Map();
-  const testOf = ({ proof }) => ({ ...proof.test, command: commandText(proof.test.command) });
   let before = null;
-  const running = inLane("proofs", async () => {
+  const start = async () => {
     const from = await git(["merge-base", base, head]);
     before = from.code === 0 ? from.stdout.trim() : null;
-    if (!before || signal.aborted) return;
-    await runBaseTests(checkout, { before, head, tests: tested.map(testOf), scratch, judge: (input) => judge(input, { signal }), settled: (c, o) => outcomes.set(c, o), signal, ...(run ? { run } : {}) });
-  }).catch((e) => log(`acceptance tests on the starting commit: ${String(e?.message || e).slice(0, 160)}`));
-  const paths = new Set(changed);
+    if (!before) return;
+    const earlier = await raised();
+    for (const t of tested) {
+      const at = await git(["--literal-pathspecs", "ls-tree", "-z", head, "--", ...t.files]);
+      if (at.code !== 0) return;
+      t.content = createHash("sha256").update(at.stdout).digest("hex");
+      if (earlier.has(raisedKey(raisedFor(t.entry, t)))) t.outcome = "raised";
+    }
+    const tests = tested.filter((t) => t.outcome !== "raised");
+    if (signal.aborted || !tests.length) return;
+    const settled = (command, outcome) => {
+      for (const t of tests) if (t.command === command) t.outcome = outcome;
+    };
+    await runBaseTests(checkout, { before, head, tests, scratch, judge: (input) => judge(input, { signal }), settled, signal, ...(run ? { run } : {}) });
+  };
+  const running = start().catch((e) => log(`acceptance tests on the starting commit: ${String(e?.message || e).slice(0, 160)}`));
   return {
     take: () => {
       stop.abort();
-      return { before, results: tested.map((t) => ({ entry: t.entry.id, ...testOf(t), path: t.proof.test.files.find((f) => paths.has(f)), outcome: outcomes.get(testOf(t).command) ?? "unsettled" })) };
+      return { before, results: tested.map((t) => ({ entry: t.entry.id, behaviour: t.behaviour, command: t.command, path: t.path, outcome: t.outcome, test: raisedFor(t.entry, t) })) };
     },
     end: async () => {
       stop.abort();
@@ -142,20 +173,22 @@ export function openBaseProofs({ checkout, git, base, head, plan, entries, claim
 
 const code = (s) => `\`${String(s).replace(/`/g, "'")}\``;
 /** What the review's line says of each outcome. */
-const SAID = { passes: "passes", fails: "fails", unrun: "did not run", unsettled: "not settled" };
+const SAID = { passes: "passes", fails: "fails", unrun: "did not run", unsettled: "not settled", raised: "was raised in an earlier review" };
 
 /**
  * What the review says of the results (openBaseProofs `take`): `findings`, one per `new` entry whose test passes on the
- * starting commit ({path, body}), none where the review policy raises only safety findings (`safetyOnly`); `line`, one
- * short line on how every test ended there. Null for no results.
+ * starting commit ({path, test, body}), none where the review policy raises only safety findings (`safetyOnly`); `line`, one
+ * short line on how every test ended there, or that none ran on this route. Null for no results.
  */
 export function reviewProofs(taken, { safetyOnly = false } = {}) {
+  if (taken?.apart === false) return { findings: [], line: "The acceptance entries' own tests were not run on the commit this pull request started from: on this route they would run as the reviewer's user, beside its credential." };
   if (!taken?.results.length) return null;
   const on = `the commit this pull request started from${taken.before ? ` (${taken.before.slice(0, 7)})` : ""}`;
   const flagged = taken.results.filter((r) => r.behaviour === "new" && r.outcome === "passes");
   return {
     findings: safetyOnly ? [] : flagged.map((r) => ({
       path: r.path,
+      test: r.test,
       body: `acceptance ${r.entry}: Pendulum ran this entry's test (${code(r.command)}) on ${on}, with only the test's own files from this pull request, and it passes there. So it does not show the new behaviour the plan says it proves. Make it check that behaviour, so it fails without the change, or say why it proves the entry as it stands: the behaviour is one that must stay the same, or one of the test's files holds the change itself.`,
     })),
     line: `Each acceptance entry's own test, on ${on}: ${taken.results.map((r) => `entry ${r.entry} ${SAID[r.outcome]}${r.behaviour === "kept" ? " (behaviour that stays the same)" : ""}`).join("; ")}.`,
