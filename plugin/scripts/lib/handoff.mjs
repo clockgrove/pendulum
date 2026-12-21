@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { acceptanceEntries, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -172,8 +172,12 @@ export function noReviewReason(recs, reviewOf) {
  * Each line comment Pendulum decides on later starts with its record (logic.mjs findingLine).
  * A comment whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
  * `decision` (logic.mjs findingDecision, #780); a first-pass comment naming an entry records it as its `entry`.
+ * `proofs` (base-proofs.mjs reviewProofs, #1556): Pendulum's own findings on the entries' tests, `findings` ([{path,
+ * test, body}], each put on its file's first line in the diff, its record `test` and no `entry`: it judges the test, not
+ * the entry), and
+ * `line`, its one line in the body on how every one ended.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [] }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   if (!review && !foundation) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
@@ -181,7 +185,9 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const judged = review?.acceptance || [];
   const own = (list) => (list || []).filter((c) => c && typeof c === "object");
   const extra = own(foundation?.comments);
-  const raw = [...own(review?.comments), ...extra];
+  const files = diffLines(diff);
+  const tests = (proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }));
+  const raw = [...own(review?.comments), ...extra, ...tests];
   // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
   const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
@@ -208,7 +214,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // to record has no record line.
   const posted = (c) => {
     const entry = firstPass.has(c) ? entryKey(c.entry) : "";
-    const record = { ...(entry ? { entry } : {}), ...decidedBy(c) };
+    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...decidedBy(c) };
     return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(c.body)}`;
   };
   const comments = snapComments(
@@ -243,6 +249,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
     lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
+  if (proofs?.line) lines.push("", sanitize(proofs.line));
   return { body: lines.join("\n"), comments, placeholder, unjudged };
 }
 

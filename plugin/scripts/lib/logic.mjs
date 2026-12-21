@@ -2494,7 +2494,8 @@ const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInte
  * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
  * decides on later:
  * `entry`, the acceptance entry a first-pass finding is about (the next review's open findings), `decision`, the
- * trusted writer decision it carries out (findingDecision), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
+ * trusted writer decision it carries out (findingDecision), `test`, what one of Pendulum's own findings on an entry's
+ * test was raised for (base-proofs.mjs raisedKey), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
  * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
  */
 export const findingLine = (v) => recordLine("review-finding", v);
@@ -2813,11 +2814,13 @@ export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m)
 export const RULE_FILE_NAMES = Object.freeze(["AGENTS.md", "CLAUDE.md"]);
 /** Copilot's repository instruction file, which it reads at this one path. */
 export const COPILOT_RULE_FILE = ".github/copilot-instructions.md";
+/** The repository's review instructions, what matters in a review of it, read at the root. */
+export const REVIEW_RULE_FILE = "REVIEW.md";
 
 /**
  * Where the repository's instruction files would be for a change to `paths` (repository paths, `/`-separated; #1378):
  * RULE_FILE_NAMES at the root and in each directory above a changed file, since an instruction file speaks for its
- * directory's subtree, then COPILOT_RULE_FILE; the root's first, then by path. The reviewer is told which of them exist
+ * directory's subtree, then COPILOT_RULE_FILE and REVIEW_RULE_FILE; the root's first, then by path. The reviewer is told which of them exist
  * (review.mjs ruleFilesAt), so the files it reads as rules grow with the directories a change touches, never with the
  * repository's size.
  */
@@ -2827,7 +2830,7 @@ export function ruleFileCandidates(paths = []) {
     const parts = String(p).split("/").slice(0, -1);
     for (let i = 1; i <= parts.length; i++) dirs.add(`${parts.slice(0, i).join("/")}/`);
   }
-  return [...[...dirs].sort().flatMap((d) => RULE_FILE_NAMES.map((n) => `${d}${n}`)), COPILOT_RULE_FILE];
+  return [...[...dirs].sort().flatMap((d) => RULE_FILE_NAMES.map((n) => `${d}${n}`)), COPILOT_RULE_FILE, REVIEW_RULE_FILE];
 }
 
 /**

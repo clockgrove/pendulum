@@ -12,7 +12,7 @@ Show that each acceptance entry is true, in a way a reviewer can run. The person
 
 - **It goes through the real path:** the component that owns the behaviour, the real database, HTTP or CLI surface, or browser, as the repository's testing guide says. A fake, a mock or an in-memory stand-in does not prove an entry.
 - **It fails without the change.** Assert exact values, and one lasting test per claim, where the guide puts that kind of test.
-- **You ran it.** When a repository has its own skill or guide for running the project, follow it, and look at the result as a user would.
+- **You ran it.** When a repository has its own skill or guide for running the project, follow it, look at the result as a user would, and name it in pr.md.
 
 Playwright's installed headless shell is the browser that starts in this sandbox; full Chrome is refused.
 
