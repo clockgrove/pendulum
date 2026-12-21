@@ -119,7 +119,7 @@ While a stage runs, its progress comment is edited in place.
 
 <img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
 
-- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's relayed calls spent on your worker key.
+- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how the dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never shown as $0. A finish card also names your worker key's relayed spend.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
 - **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress.
 - **At the end:** Other time and Total rows, and a collapsed timeline chart.
@@ -131,7 +131,7 @@ Every 30 minutes Pendulum checks each running harness; one silent for that windo
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` label toward `max_concurrent`.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. Waiting also adds `pendulum:after:<N>` per open blocker and a comment naming each blocker's state. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
 ## An Objective's lifecycle
 

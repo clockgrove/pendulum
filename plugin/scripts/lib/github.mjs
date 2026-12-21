@@ -1301,14 +1301,15 @@ export async function listIssuesByLabel(repo, label, opts) {
 }
 
 /**
- * The REST "blocked by" relations of an issue: each {number, state, repo}, `repo` the blocker's `owner/name`, which can
- * be another repository's (logic.mjs issueRepo). Any refusal throws, a rate limit (`e.rateLimited`) included: the caller
+ * The REST "blocked by" relations of an issue: each {number, state, repo, title, labels, closedAt, stateReason}, `repo`
+ * the blocker's `owner/name`, which can be another repository's (logic.mjs issueRepo); the rest name it on a waiting
+ * Objective (waiting-note.mjs). Any refusal throws, a rate limit (`e.rateLimited`) included: the caller
  * decides what it means (logic.mjs relationFacts, dependenciesRefused). Never "none" for a read that did not answer.
  */
 export async function blockedByRelations(repo, number, opts) {
   const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, opts);
   if (!Array.isArray(items)) throw Object.assign(new Error("blocked_by answered no list"), { status: 0 });
-  return items.map((i) => ({ number: i.number, state: i.state, repo: issueRepo(i) }));
+  return items.map((i) => ({ number: i.number, state: i.state, repo: issueRepo(i), title: i.title ?? null, labels: (i.labels || []).map((l) => (typeof l === "string" ? l : l?.name)), closedAt: i.closed_at ?? null, stateReason: i.state_reason ?? null }));
 }
 
 export async function addLabels(repo, number, labels, opts) {
