@@ -2572,7 +2572,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       }
       for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends, ran })) {
         // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
-        const closed = recent.find((i) => i.number === number) ?? null;
+        const issue = recent.find((i) => i.number === number) ?? null;
         const usageToken = inputs.githubToken || token;
         const step = (s) => {
           switch (s.read ?? s.write) {
@@ -2583,7 +2583,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             case "book":
               return bookClosingMerge(repo, number, opts);
             case "card":
-              return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+              return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
               return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
             case "label":
@@ -2597,13 +2597,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               throw new Error(`no such step: ${JSON.stringify(s)}`);
           }
         };
-        const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
+        const r = await drive(doneSteps({ number, labels, due, closed: issue, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
         if (r.finished) finished.push(number);
         // A closed issue's PRs: a line on Pendulum's updates of one still open says it merged (the merge queue's, with no pass of
         // Pendulum's on it) or was closed unmerged (updates.mjs).
         if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
-        if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
+        if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => issue && finishedSeen.add(closeKey(repo, issue))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
         if (r.done) done.push(number);
         if (r.done && (due || labels.length)) closed.push(number);
       }
