@@ -1455,13 +1455,13 @@ const CODEX_LOGIN_GLOB = "auth.json*";
 /** And a login on its way there: Codex writes a new one to `.auth-<random>` and renames it over `auth.json` (0.177.3). */
 const CODEX_LOGIN_TEMP_GLOB = ".auth-*";
 /**
- * What Codex's executor has of a Codex home (codexExecutorMasks), an allow-list: the skills Codex discovers there, and
- * its plugins' for a stage that loads them. Everything else is absent from the executor and so from every command: the
- * login under any name, `.credentials.json` (MCP logins), config.toml, the sessions, their indexes, histories and
- * databases, and the memories. Measured on 0.177.3: with these two a stage loads the same skill roots and the
+ * What Codex's executor has of a Codex home (codexExecutorMasks), an allow-list: the skills Codex discovers there (a
+ * stage loads no plugin's, `features.plugins`). Everything else is absent from the executor and so from every command:
+ * the login under any name, `.credentials.json` (MCP logins), config.toml, the plugins, the sessions, their indexes,
+ * histories and databases, and the memories. Measured on 0.177.3: with it a stage loads the same skill roots and the
  * developer's AGENTS.md (the harness process reads that one), and its commands run.
  */
-export const CODEX_EXECUTOR_HOME = Object.freeze(["skills", "plugins"]);
+export const CODEX_EXECUTOR_HOME = Object.freeze(["skills"]);
 
 /**
  * Codex's own sandbox, for each path in `paths`: the stage's own Codex home (`dir`) by what bears its login (`auth.json*`,

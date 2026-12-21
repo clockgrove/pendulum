@@ -75,12 +75,12 @@ test("in its executor Codex's profile denies no read, and the launch hides each 
   const masks = codexExecutorMasks({ ...opts, drives: [] });
   // An allow-list: whatever else a Codex home holds or gains is absent, a login Codex is renaming into place (`.auth-*`) too.
   assert.deepEqual(masks.homes, ["/h/.codex"]);
-  assert.deepEqual(masks.shown, ["/h/.codex/skills", "/h/.codex/plugins"], "of the stage's Codex home, the skills alone");
+  assert.deepEqual(masks.shown, ["/h/.codex/skills"], "of the stage's Codex home, the skills alone");
   assert.ok(denied.some((p) => p === "/h/.codex/.auth-*"), "without an executor the profile denies that login too");
   assert.deepEqual([...masks.paths, "/proc"].sort(), denied.filter((p) => !p.startsWith("/h/.codex/")).sort(), "nothing else the profile denied is left readable: /proc is the executor's own");
   const [cmd, args] = codexExecutorLaunch({ bwrap: "/usr/bin/bwrap", codex: "codex", home: "/u/x", hosts: "/u/hosts", empty: "/u/empty", drives: ["/mnt/c"], keep: ["/mnt/c/w/repo", "/d"] }, masks, ["CODEX_API_KEY"], "codex", ["exec", "-"]);
   assert.equal(cmd, "/bin/bash");
-  assert.deepEqual(args.slice(3), ["bash", "/usr/bin/bwrap", "codex", "/u/x", "/u/hosts", "/u/empty", "1", "/mnt/c", "1", "/mnt/c/w/repo", "1", "/h/.codex", "2", ...masks.shown, String(masks.paths.length), ...masks.paths, "1", "CODEX_API_KEY", "codex", "exec", "-"]);
+  assert.deepEqual(args.slice(3), ["bash", "/usr/bin/bwrap", "codex", "/u/x", "/u/hosts", "/u/empty", "1", "/mnt/c", "1", "/mnt/c/w/repo", "1", "/h/.codex", "1", ...masks.shown, String(masks.paths.length), ...masks.paths, "1", "CODEX_API_KEY", "codex", "exec", "-"]);
   const odd = mkdtempSync(join(tmpdir(), "odd-"));
   writeFileSync(join(odd, "a\nb"), "");
   assert.equal(codexExecutorMasks({ ...opts, home: odd, homeRead: [], drives: [] }), null, "a path the profile matches with a wildcard has no literal name: the stage keeps the profile's denies");
