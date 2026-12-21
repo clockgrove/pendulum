@@ -2043,6 +2043,9 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
     `approval_policy="never"`,
     // The developer's ChatGPT connectors (GitHub, Stripe, ...) would reach the model as tools that run outside the sandbox.
     `features.apps=false`,
+    // The developer's installed Codex plugins (CODEX_HOME's plugins/cache) bring skills of their own, which a stage on
+    // another machine or harness would not have: a stage loads the repository's skills, Pendulum's and Codex's built-in ones.
+    `features.plugins=false`,
     // A trusted project's .codex/config.toml merges into this profile, and the model writes the clone: never trust it.
     ...(clone ? [`projects={${tq(clone)}={trust_level="untrusted"}}`] : []),
     `approvals_reviewer="user"`,

@@ -36,6 +36,7 @@ test("Codex on a runner: its own sandbox with local mode's profile fitted to the
   assert.equal(c.default_permissions, '"pendulum"');
   assert.equal(c.approval_policy, '"never"');
   assert.equal(c["features.network_proxy"], "true", "the domain list holds only with Codex's proxy");
+  assert.equal(c["features.plugins"], "false", "no skill from a plugin installed in the Codex home: a stage loads the repository's");
   const profile = c["permissions.pendulum"];
   for (const root of [CLONE, AGENT.tmp, ...["/.npm", "/.cache", "/.local/share/pnpm", "/.bun", "/.yarn"].map((p) => AGENT.home + p)]) assert.ok(profile.includes(`"${root}"=true`), `${root}: a writable root`);
   assert.ok(!profile.includes(`"${AGENT.home}"=true`), "never the agent's home: its start-up files and Codex's own state stay unwritable");
