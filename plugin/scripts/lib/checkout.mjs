@@ -143,7 +143,15 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
     if (w.code !== 0) throw new Error(`info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
   }
   const local = backend(env).sandbox.harness(env);
-  if (harness === "claude" && local?.claudeDir) await claudePlugin(checkout, local.claudeDir, env);
+  if (harness === "claude" && local?.claudeDir) {
+    await claudePlugin(checkout, local.claudeDir, env);
+    // The nested CLAUDE.md files the repository tracks, named in a rule of the stage's usage directory (nestedInstructions).
+    if (local.readDirs?.[0]) {
+      const nested = await inSandbox('cd "$1" && git ls-files -s -z -- ":(glob)**/CLAUDE.md"', [checkout]);
+      if (nested.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(nested.stderr).trim().slice(0, 200)}`);
+      nestedInstructions(local.readDirs[0], nested.stdout);
+    }
+  }
   // Codex's roles for this stage, in the usage directory as well (codexRoles).
   else if (harness === "codex" && local?.codexDir) await codexRoles(checkout, local.codexDir, env);
   // On a runner and in a cloud sandbox VM the same copy, in Pendulum's own HOME for Claude Code, made afresh first
@@ -162,6 +170,42 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   // Copilot's: Pendulum's own, with its bwrap and the release its binary runs, unpacked by Pendulum (lib/copilot-runner.mjs).
   else if (harness === "copilot" && agentUser() && backend(env).name !== "local") await prepareCopilotHome(copilotRunnerLayout(agentUser()), { env });
   return written;
+}
+
+/** Where nestedInstructions writes its rule, under the stage's usage directory. */
+export const NESTED_RULE = join(".claude", "rules", "pendulum-nested-instructions.md");
+
+/**
+ * The rule that names a repository's nested CLAUDE.md files (#1536), from `listing` (`git ls-files -s -z`), or null when
+ * it tracks none. A sandboxed Claude Code run starts with project memory off (harness.mjs: `--setting-sources ""`), so of
+ * the repository's instructions only the root CLAUDE.md loads (the clone as an added directory), and never one in a
+ * subfolder as it reads a file there. The rule lists each one for its folder, and Claude Code reads it with its own Read
+ * tool, which refuses a link that leads out of the working directories: Pendulum copies no file's text. Listed: a
+ * regular file the index tracks (never a link, mode 120000, nor an untracked file such as CLAUDE.local.md), named
+ * CLAUDE.md below the root, a folder's `.claude/CLAUDE.md` counting for that folder; a path with a backquote or a control
+ * character is left out, since the rule quotes each path.
+ */
+export function nestedInstructionsRule(listing) {
+  const rows = String(listing || "")
+    .split("\0")
+    .map((l) => l.split("\t"))
+    .filter(([meta, path]) => path && ["100644", "100755"].includes(meta.split(" ")[0]) && meta.split(" ")[2] === "0" && basename(path) === "CLAUDE.md")
+    .map(([, path]) => ({ path, folder: basename(dirname(path)) === ".claude" ? dirname(dirname(path)) : dirname(path) }))
+    .filter(({ path, folder }) => folder !== "." && ![...path].some((c) => c === "`" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  if (!rows.length) return null;
+  return ["# Instruction files for parts of this repository", "", "These folders have an instruction file of their own. Before you read or change a file under one of them, read that folder's file and follow it there. A deeper folder's file adds to those above it.", "", ...rows.map(({ path, folder }) => `- \`${folder}/\`: \`${path}\``), ""].join("\n");
+}
+
+/** Write nestedInstructionsRule's rule into `dir` (the stage's usage directory, an added directory no sandbox may write), or remove an earlier one. */
+export function nestedInstructions(dir, listing) {
+  const file = join(dir, NESTED_RULE);
+  const text = nestedInstructionsRule(listing);
+  rmSync(file, { force: true });
+  if (!text) return null;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  return file;
 }
 
 /**
