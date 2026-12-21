@@ -3,7 +3,7 @@
 `pendulum report` reads Pendulum's own records for a period or a set of Objectives and prints every figure precomputed: JSON with `--json` (the schema below), else Markdown. The [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) skill presents the JSON as you ask, never deriving a dollar figure.
 
 ```sh
-pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME | --parent N | --compare A,B | --compare-label A --compare-label B] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--app ID] [--self LOGIN]... [--repo OWNER/NAME]
+pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME | --parent N | --compare A,B | --compare-label A --compare-label B] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--findings] [--app ID] [--self LOGIN]... [--repo OWNER/NAME]
 ```
 
 - **Scope.** `--since` and `--until` give a period (a date, or a time with its zone; `--until` exclusive): every Objective with a stage that started in it. `--issue`, `--label` and `--parent` (its sub-issues) give a set, read whole unless a period is also given. With neither, the period is the 30 days before `--until` (or now), from that day's UTC midnight (`scope.defaultPeriod`). A decision-spend line counts when its UTC day starts in the period.
@@ -67,7 +67,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `totals` | `objectives`, `stages`, `passes`, `decisionRecords`, `cost`, `tokens`; `asked` and `churn` (the Objectives' rows summed); `perMerged` ([Per merged Objective](#per-merged-objective)) |
 | `unknown` | `runs`, `decisionCalls`, `unsplitRuns`; `stages` (stages with unknown cost); `reasons` (`{code, stages, runs, text}`; `runs` null when a stage gives the code beside another); `items` (`{issue, stage, runs, decisionCalls, unsplitRuns, why}` per stage; `stage` null for an Objective's unread comments) |
 | `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` for `stages`, `spendLineStages` (stages with no ledger, booked by their spend line's `usdByPass`), a `worker-key` row (no passes): the worker's own commands' spend on the relayed worker key, out of its pass's row, and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null); `day` (each stage's UTC start date, oldest first); `account` only with `--by account` |
-| `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage` ([Review findings](#review-findings)) |
+| `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage`, `list` ([Review findings](#review-findings)) |
 | `objectives` | One row per Objective, below |
 | `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives ended Blocked or closed unmerged: `stages`, `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
 | `faults` | Each `{rankBy, items}`: [Faults](#faults) |
@@ -231,6 +231,7 @@ The report reads findings lines only from Pendulum's own review progress comment
 - `totals` and each Objective's `findings`: `findings`, `outcomes` (a count per code), `reviewStages` (review stages with a findings record), `cost` (those stages' dollars) and `unnamed` (findings counted but not named).
 - `byReviewer`: `{key, outside, findings, outcomes, reviewStages, cost}`. `key` is the reviewer model, or an outside reviewer's login (`outside` true; its `reviewStages` and `cost` null).
 - `byStage`: `{issue, stage, model, findings, outcomes, cost}` per review stage in the period.
+- `list`: null without `--findings`, which reads each such PR's review comments. Else every finding of the Objectives merged in scope, whenever raised: `objectives`, `noRecord` (issues with no findings record), `unnamed`, and `items`: `{issue, pr, id, from, outcome, url, path, line, entry, text, textWhy, answer}`. `from`: an outside reviewer's login; `entry`: the acceptance entry named (null: `text` says what it concerns); `textWhy`: `stopped` or `missing`; `answer`: Pendulum's latest, `{url, text}`. Texts are untrusted. On request the skill [proposes a check for each repeated cause](../plugin/skills/pendulum-report/repeats.md).
 
 ## Faults
 
