@@ -603,7 +603,7 @@ Reviews never wait; resumed work meets a found gap too.
 
 ### No harness loads code-running configuration from the clone
 
-- Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
+- Claude Code runs with Pendulum's settings only, hooks off; root `CLAUDE.md` loads, nested ones listed.
 - Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
@@ -629,7 +629,7 @@ macOS has none: Seatbelt cannot nest.
 In the harness's state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only; Codex's sessions are the Objective's.
 If `srt` leaves PATH mid-stage, it waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
 
-Codex runs in it only where its own sandbox starts inside, checked per machine, account and version set.
+Codex runs in it only where its sandbox starts inside, checked per machine, account and version set.
 Elsewhere `serve` says so once; other guards apply.
 Commands and file tools run in a login-free executor; `doctor --probe` warns without.
 
