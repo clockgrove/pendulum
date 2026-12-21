@@ -71,6 +71,8 @@ export const JUDGE_VIEW_LINES = 60;
 export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
 /** The options of every `-U0` diff the conflict check reads ranges from: no hunks joined, one fixed algorithm. */
 const U0 = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers"];
+/** #1520: whether two hunks' spans of base lines ({from, count}, as a hunk header gives them) share a line or meet. */
+const overlaps = (a, b) => a.from <= b.from + b.count && b.from <= a.from + a.count;
 /** The gitattributes attribute that declares a path generated: written whole by the repository's `regenerate` command. */
 export const GENERATED_ATTR = "pendulum-generated";
 /** What a hunk over JUDGE_PATH_MAX_BYTES, or a path whose hunks need more questions than its check has calls left (JUDGE_MAX_CALLS), is told beside "not judged": the declaring step, for a file that is generated. */
@@ -831,7 +833,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * supersededClaims): the corrective pass's answers that it left a hunk of the branch's change out because the default
    * branch requires otherwise, each {path, at, cite: {path, line}, settled}; one the check accepts (keptOn) keeps its hunk,
    * which is neither named nor restored, and is in `box.rebaseSuperseded` ({path, side, at, of, header, cite, said}) and
-   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
+   * `box.rebaseNote`. `box.rebaseKeep` (#1520): with `box.rebaseLost`, the other side's hunks whose base lines meet one of
+   * its hunks', {path, side, at, of, header, text, base}, which the corrective pass keeps while it restores them.
+   * `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
    * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`).
    */
   box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [] }) => {
@@ -840,6 +844,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.rebaseDoubted = [];
     box.rebaseRestore = [];
     box.rebaseSuperseded = [];
+    box.rebaseKeep = [];
     if (!judge || !draft.conflicts.length) return "";
     const calls = judgeCalls(maxCalls);
     const base = await git(["merge-base", draft.from, draft.onto]);
@@ -851,8 +856,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // Both sides judged first; then each side's sweep of the paths it named (keptOn), with the calls judging left, so a
     // sweep never takes the call a path of either side needs; then each side's result.
     const results = [];
+    const judged = [];
     try {
-      const judged = [];
       for (const { side, from, onto, order } of sides) {
         const stages = new Map(draft.conflicts.map((p) => {
           const st = draft.stages.get(p) ?? {};
@@ -862,6 +867,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
+      // #1520: the other side's hunks over the base lines of a hunk the corrective pass is told of, which it must keep: a
+      // pass told only the lost hunk rewrote its region and dropped the other side's hunk there, which the check after it
+      // named with no pass left (pendulum-beach-tune #11, #13).
+      const failing = results.filter((r) => r.why);
+      const told = failing.every((r) => r.lost.length) ? failing.flatMap((r) => r.lost) : [];
+      const seen = new Set(told.map((h) => `${h.path}\0${h.side}\0${h.at}`));
+      for (const h of told.filter((x) => !x.gone)) {
+        for (const k of await judged[sides.findIndex((x) => x.side !== h.side)].hunksAt(h.path)) {
+          const key = `${k.path}\0${k.side}\0${k.at}`;
+          if (seen.has(key) || !overlaps(h.base, k.base)) continue;
+          seen.add(key);
+          box.rebaseKeep.push(k);
+        }
+      }
     } catch (e) {
       log(`conflict check: ${String(e?.message || e).slice(0, 200)}`);
       return "Pendulum could not compare the merge with the two sides of the conflict";
@@ -1590,7 +1609,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             const { now, change } = prepare.get(p);
             const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
             const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
-            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view, ...(h.gone ? { gone: true } : {}) });
+            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view, base: { from: h.raw.from, count: h.raw.count }, ...(h.gone ? { gone: true } : {}) });
           }
         }
         return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted, restore, superseded: settled };
@@ -1602,7 +1621,15 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       ];
       return { why: "", lost: [], doubted: [], restore: [], superseded: settled, note: notes.filter(Boolean).join("; ") };
     };
-    return { sweep, finish };
+    // #1520: this side's hunks of path `p` from the base, numbered as the check numbers them (ready: the same diff), each
+    // with the base lines it spans; [] for a path whose diff is over readMaxBytes.
+    const hunksAt = async (p) => {
+      const st = stages.get(p);
+      const d = await diff(st[1] || "", st[3] || "", p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes });
+      const list = hunksOf(d ?? "");
+      return list.map((h, i) => ({ path: p, side, at: i + 1, of: list.length, header: h.header, text: h.text, base: { from: h.from, count: h.count } }));
+    };
+    return { sweep, finish, hunksAt };
   };
 
   // The Objective whose kept merge this outbox set aside (asides), or null.

@@ -490,6 +490,23 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.equal(await unrun.t.box.push(), false);
 });
 
+test("#1520: the corrective pass is told the other side's hunk over the lost hunk's lines, to keep it, and no hunk of it elsewhere", async () => {
+  // The branch retunes the tint, main the glow on the next line (one conflict); main also renames the far helper.
+  const file = "src/scene.js";
+  const scene = (tint, glow, helper) => [`const tint = ${tint};`, `const glow = ${glow};`, ...Array.from({ length: 12 }, (_, i) => `const fill${i} = ${i};`), `export function ${helper}() {}`, ""].join("\n");
+  const t = await drafted({ base: { [file]: scene("0.1", "0.2", "shade") }, commits: [{ [file]: scene("0.3", "0.2", "shade") }], main: { [file]: scene("0.1", "0.4", "shadeSea") } });
+  // The conflict pass takes main's lines, dropping the branch's tint.
+  t.write({ [file]: scene("0.1", "0.4", "shadeSea") });
+  const told = [];
+  const again = async () => {
+    told.push(t.box.rebaseKeep.map((h) => [h.path, h.side, h.at, h.of]));
+    t.write({ [file]: scene("0.3", "0.4", "shadeSea") });
+    return true;
+  };
+  assert.equal(await t.guard(hunkReader().judge, again), "");
+  assert.deepEqual(told, [[[file, "main", 1, 2]]]);
+});
+
 test("#830: prose both sides edited merges at sentence grain; a conflict pass's paragraph git finds kept is not asked, and an unsure verdict gets the corrective pass before any Block", async () => {
   // Pendulum's own merge: the branch and main edit different sentences of one paragraph, one line to git.
   const own = await sentBack({ base: { "docs/a.md": "Alpha one. Beta two. Gamma three.\n" }, commits: [{ "docs/a.md": "Alpha one. Beta 2. Gamma three.\n" }], main: { "docs/a.md": "Alpha one. Beta two. Gamma 3.\n" } });
