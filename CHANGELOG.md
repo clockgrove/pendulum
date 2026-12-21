@@ -1,0 +1,103 @@
+# Changelog
+
+Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
+
+## 1.2
+
+### [1.2.0](https://github.com/clockgrove/pendulum/releases/tag/v1.2.0) · 2026-12-21
+
+Codex stages start in about the time raw Codex does, and every stage sandbox hides more of the developer's machine.
+
+- **A Codex stage starts in seconds, not minutes** ([#1524](https://github.com/clockgrove/pendulum/issues/1524)). Codex now runs its commands and file tools in a separate executor process, sandboxed so that Codex's login and the developer's Codex history don't exist there. Codex's own profile then denies no reads, so it stops starting a helper process for every file it reads. A 20-skill repository's first turn went from 81–94 s to about 2 s. Where the executor can't start, the stage keeps the old profile, logs why, and `pendulum doctor --probe` warns `codex start`.
+- **Stage sandboxes hide Windows drives and the harness's own config** ([#1534](https://github.com/clockgrove/pendulum/issues/1534)). On WSL, no stage sandbox reads a Windows drive mount except the paths a stage is given. A Claude Code stage can't read the developer's plugin, skill, agent, command or rules folders.
+- **Nested `CLAUDE.md` files reach Claude Code stages** ([#1536](https://github.com/clockgrove/pendulum/issues/1536)). A rule lists each nested `CLAUDE.md` the repository tracks, so the worker reads it before working in that folder, on a local stage or a runner.
+- **Codex stages load only the repository's skills** ([#1539](https://github.com/clockgrove/pendulum/pull/1539)). A local Codex stage loads the repository's skills and Codex's built-in ones, never the developer's installed plugins or personal skills, as Claude Code stages already did. A skill a stage needs belongs in the repository.
+- **Each Objective keeps its own Codex sessions** ([#1540](https://github.com/clockgrove/pendulum/issues/1540)). A stage's Codex sessions go to the Objective's own folder, not the developer's `~/.codex/sessions`, so they no longer show in the developer's Codex history. The outer sandbox starts in about 0.5 s instead of 5 s, and a later stage resumes an earlier stage's session.
+- **The repository's `AGENTS.md` reaches Codex stages** ([#1542](https://github.com/clockgrove/pendulum/issues/1542)). Codex skips project instructions in a clone it doesn't trust, and Pendulum never trusts one, since trust would also load project config and hooks. Pendulum now gives a Codex stage the root `AGENTS.md` text, up to Codex's own 32 KiB bound, and names each nested one, on a local stage or a runner.
+
+Also in this release, from the Beach run's post-mortem and its time budget (tagged as v1.1.3, which adopters skipped):
+
+- **A conflict pass keeps the other side's overlapping changes while it restores a lost one** ([#1520](https://github.com/clockgrove/pendulum/issues/1520)). The one corrective pass is now told which of the other side's hunks meet the hunk it restores, and keeps their effect. Before, restoring one hunk could overwrite a neighbouring change the check had already judged kept, and the Objective Blocked on a few lines. Hunks the check settled as moot or superseded are never brought back.
+- **Every dollar keeps its billing kind** ([#1521](https://github.com/clockgrove/pendulum/issues/1521)). Folded decision calls of mixed billing keep each call's dollars under its own kind, in the spend line, the ledger and `pendulum report`. Before, one call of unknown billing turned a whole stage's spend into "billing not recorded".
+- **A waiting progress card says what it waits for** ([#1518](https://github.com/clockgrove/pendulum/issues/1518)). A stage waiting on its required checks says Pendulum goes on by itself, and why. A wait on two account labels says to remove one. Neither says "an outside review" any more.
+
+Speed, from the Beach run's time budget:
+
+- **A stage starts one tick after what it waited for** ([#1526](https://github.com/clockgrove/pendulum/issues/1526)). When a tick merges a PR, first tidies a closed Objective, or puts a review label back, serve runs the next tick at once instead of after its pause. A tick cut short by GitHub's rate limit or a failed read still waits.
+- **The re-check of answers runs beside the CI wait** ([#1525](https://github.com/clockgrove/pendulum/issues/1525)). With `review_validation: checks`, the review stage judges the worker's answers while the required checks run on the answered head, and posts verdicts only once they end. The answers are judged again if the head changed or the checks went red.
+- **A second review runs in the same stage** ([#1527](https://github.com/clockgrove/pendulum/issues/1527)). When the answer gate asks for a second review and the stage has the time and dollars a review pass took, the stage runs it itself instead of handing it to a new stage. `pendulum report` still counts each pass as a review round.
+- **Doctor warns when PR CI runs the full suite** ([#1528](https://github.com/clockgrove/pendulum/issues/1528)). With a merge queue, a CI workflow that runs alike on pull requests and in the queue, with no `if:`, gets a `ci split` warning. INSTALL.md says how to keep the fast checks on pull requests and the full suite in the queue.
+
+
+## 1.1
+
+### [1.1.3](https://github.com/clockgrove/pendulum/releases/tag/v1.1.3) · 2026-12-21
+
+Fixes from the Beach run post-mortem and a misleading progress card.
+
+- **A conflict pass keeps the other side's overlapping changes while it restores a lost one** ([#1520](https://github.com/clockgrove/pendulum/issues/1520)). The one corrective pass is now told which of the other side's hunks meet the hunk it restores, and keeps their effect. Before, restoring one hunk could overwrite a neighbouring change the check had already judged kept, and the Objective Blocked on a few lines. Hunks the check settled as moot or superseded are never brought back.
+- **Every dollar keeps its billing kind** ([#1521](https://github.com/clockgrove/pendulum/issues/1521)). Folded decision calls of mixed billing keep each call's dollars under its own kind, in the spend line, the ledger and `pendulum report`. Before, one call of unknown billing turned a whole stage's spend into "billing not recorded".
+- **A waiting progress card says what it waits for** ([#1518](https://github.com/clockgrove/pendulum/issues/1518)). A stage waiting on its required checks says Pendulum goes on by itself, and why. A wait on two account labels says to remove one. Neither says "an outside review" any more.
+
+Speed, from the Beach run's time budget:
+
+- **A stage starts one tick after what it waited for** ([#1526](https://github.com/clockgrove/pendulum/issues/1526)). When a tick merges a PR, first tidies a closed Objective, or puts a review label back, serve runs the next tick at once instead of after its pause. A tick cut short by GitHub's rate limit or a failed read still waits.
+- **The re-check of answers runs beside the CI wait** ([#1525](https://github.com/clockgrove/pendulum/issues/1525)). With `review_validation: checks`, the review stage judges the worker's answers while the required checks run on the answered head, and posts verdicts only once they end. The answers are judged again if the head changed or the checks went red.
+- **A second review runs in the same stage** ([#1527](https://github.com/clockgrove/pendulum/issues/1527)). When the answer gate asks for a second review and the stage has the time and dollars a review pass took, the stage runs it itself instead of handing it to a new stage. `pendulum report` still counts each pass as a review round.
+- **Doctor warns when PR CI runs the full suite** ([#1528](https://github.com/clockgrove/pendulum/issues/1528)). With a merge queue, a CI workflow that runs alike on pull requests and in the queue, with no `if:`, gets a `ci split` warning. INSTALL.md says how to keep the fast checks on pull requests and the full suite in the queue.
+
+
+### [1.1.2](https://github.com/clockgrove/pendulum/releases/tag/v1.1.2) · 2026-12-20
+
+#### Fixed
+
+- **The base probe no longer reruns a run started by hand or on a schedule (#1515).** To tell whether a red job also fails on the default branch, Pendulum reruns that job on the branch's head. It now picks, waits for and reads only the head's runs from a push or the merge queue. Before, it could rerun a dispatched run that something else depended on: here a Quality run whose evidence a deploy reads, which the rerun's second artifact made ambiguous.
+
+
+### [1.1.1](https://github.com/clockgrove/pendulum/releases/tag/v1.1.1) · 2026-12-20
+
+#### Fixed
+
+- **The conflict check no longer restores the same hunk until the dollar cap (#1510).** After a conflict pass, Pendulum puts back lines the merge dropped and checks again. Each hunk is now restored at most once: one the check flags again after its restore goes to the corrective pass or a Block. Before, a restore that kept adding a copy of a block, with a check that kept judging it lost, ran until the dollar cap.
+
+
+### [1.1.0](https://github.com/clockgrove/pendulum/releases/tag/v1.1.0) · 2026-12-20
+
+Pendulum 1.1.0. These are fixes and additions from the first night of running new repositories on 1.0. Upgrade by pinning this tag, then re-render your workflow: `pendulum doctor` names the step. The new `cross-wake` job and `pendulum-wake` trigger arrive only with the re-render.
+
+#### Added
+
+- **An Objective waiting on an issue in another repository wakes when that issue closes (#1502).**
+  - Before, it waited for its own repository's scheduled tick, which GitHub can delay by hours.
+  - How it works: every route's workflow gains a `cross-wake` job on `issues: closed`. It runs only when the closed issue blocks something, uses no model, and sends a `pendulum-wake` dispatch to each repository with a blocked Objective. GitHub's dependency graph decides which repositories; Pendulum names none.
+  - It needs the repository's App secrets (`PENDULUM_APP_ID`, `PENDULUM_APP_PRIVATE_KEY`) and the same App installed on the target. On the local route, doctor's new `wake secrets` row checks the secrets.
+- **The plan names the outside hosts the work needs, on a `Needs-Host:` line (#1500).** A host the stage's sandbox doesn't allow ends the plan as a Question before any build. The Question names the host and the exact `pendulum:host:` label or setting that would allow it.
+
+#### Fixed
+
+- **`pendulum wait` missed Blocks and Questions from a conflict pass (#1497).** A conflict pass runs the worker under the review or start lease, so its Block read as In review or Running and was never told. A Block or Question record now counts whichever stage wrote it.
+- **The conflict pass no longer Blocks on lockfiles or on a value clash in a map (#1498).**
+  - A conflicted lockfile that `install: auto` resolves (pnpm, npm, Cargo, uv) is regenerated by a lockfile-only install on the merged manifests. No model pass runs when the lockfile is the only conflict.
+  - When both sides only add entries, the pass keeps both. When the same key gets two values, the stage ends as a Question naming both values, and the answer carries into the next pass and its checks.
+- **A resume after an install Block picks up an install fix from the default branch (#1499).** When Pendulum's merge of the default branch conflicts, a failed install on the branch's own tree now waits for the merge and runs again on it, instead of Blocking first.
+
+
+## 1.0
+
+### [1.0.0](https://github.com/clockgrove/pendulum/releases/tag/v1.0.0) · 2026-12-20
+
+Pendulum 1.0.0, the first stable release. Install from npm (`npm i -g @clockgrove/pendulum`) or your agent's plugin marketplace, and pin this tag in `.github/workflows/pendulum.yml`.
+
+#### What 1.0 means
+
+- **Semantic versioning.** Within 1.x, any name [docs/SURFACE.md](https://github.com/clockgrove/pendulum/blob/v1.0.0/docs/SURFACE.md) lists (labels, workflow inputs and settings, variables, secrets, CLI commands, markers, JSON schema fields, App permissions) is only added, never renamed or removed; a change that would break one waits for 2.0. Fixes ship as patch releases (1.x.y), additions as minor releases (1.x.0).
+- **Exact pins.** Your workflow pins one release tag; tags never move, and Pendulum changes only when you upgrade. The agent CLI follows `harness_version` (by default its newest release at least `harness_min_age_days` old); pin it to hold it too.
+- **Security fixes** go to the latest 1.x release ([SECURITY.md](https://github.com/clockgrove/pendulum/blob/v1.0.0/SECURITY.md)).
+- **On npm,** a stable release is `latest`.
+
+#### Changed since 1.0.0-rc.7
+
+- **A merged pull request from a fork no longer starts the dispatch job** (which gets no secrets there and failed red); the 10-minute backstop picks that merge up. Re-render your workflow on upgrade to take it (`pendulum doctor` names the step).
+- **README for 1.0 (#1494):** every claim checked against the code, and a Versions and support section; the release badge shows the latest stable release.
+- **Skill references link the v1.0.0 docs.**
+
