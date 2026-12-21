@@ -72,11 +72,13 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after those before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands; doctor names which. Mark a command `serial:` to run it alone, after those before it (`'pnpm build, serial: pnpm test'`, YAML-quoted). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+
+Keep PR CI light: `pull_request` runs the fast checks a change touches, `merge_group` the full suite, and `validation` what a worker runs before pushing. Doctor warns (`ci split`) on a job alike on both.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`): the test-budget command, run after the validation commands; a red goes to the fix pass.
 
-Include a test runner that takes a file or filter. A reviewer finding is settled by test only when the reply names a listed command and one test's arguments. Pendulum runs that line on the PR's head and on the code the finding was raised on; failing there and passing on the head resolves it. With `PENDULUM_VALIDATION: "npm run lint, npx vitest run"`, a reply can name `npx vitest run src/parse.test.ts`.
+List a test runner taking a file or filter: a reply settles a reviewer finding by test only by naming a listed command and one test's arguments (`npx vitest run src/parse.test.ts`); failing on the finding's code and passing on the head resolves it.
 
 ## Generated files
 

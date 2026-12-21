@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -329,4 +329,20 @@ test("#1384 doctor reads the log of a job that ran steps, not a skipped one", ()
 test("#1372 doctor: a name server on the loopback addresses the install and validation keep is named", async () => {
   const { loopbackResolvers } = await import("../scripts/doctor.mjs");
   assert.deepEqual(loopbackResolvers("# local\nnameserver 127.0.0.53\nnameserver 127.0.0.1\noptions edns0\nnameserver ::1\nnameserver 10.0.0.2\n"), ["127.0.0.1", "::1"]);
+});
+
+test("ci split warns on a job that runs the same on pull_request and merge_group, not one split by an if: (#1528)", () => {
+  const doc = parseYaml(`on: [pull_request, merge_group]
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps: [{ run: npm test }]
+  full:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    steps: [{ run: npm run test:all }]
+`);
+  assert.deepEqual(sameOnPrAndQueue(doc), ["suite"]);
+  assert.equal(ciSplitCheck({ same: [{ path: ".github/workflows/ci.yml", jobs: ["suite"] }] }).status, "WARN");
+  assert.equal(ciSplitCheck({ same: [] }), null);
 });
