@@ -626,14 +626,14 @@ On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 - reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
 
 macOS has none: Seatbelt cannot nest.
-In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
+In the harness's state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only; Codex's sessions are the Objective's.
 If `srt` leaves PATH mid-stage, it waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
 
-Codex runs in it only where its sandbox starts inside, checked once per machine, account and version set.
-Elsewhere `serve` says so once and the other guards apply.
+Codex runs in it only where its sandbox starts inside, checked per machine, account and version set.
+Elsewhere `serve` says so once; other guards apply.
 Commands and file tools run in a login-free executor; `doctor --probe` warns without.
 
-Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside it, checked once per machine.
+Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside it, checked per machine.
 Failing that, `serve` refuses `PENDULUM_HARNESS=copilot`.
 On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs: it would open both to every command.
 

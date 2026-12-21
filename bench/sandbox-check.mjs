@@ -35,7 +35,7 @@ import { MODEL_SECRET_KEYS, harnessCommand, harnessVersion } from "../plugin/scr
 import { BACKENDS } from "../plugin/scripts/lib/backend.mjs";
 import { exec } from "../plugin/scripts/lib/proc.mjs";
 import { HARNESS_CONFIG, HARNESS_GIT_ENV, checkGitState, claudeProject, claudeProjectLink, clearHarnessConfig, dropClaudeProjectLink, gitDirChanged, pinGitState, harnessHomeGuards, hostSockets, outerProbe, pinGitDir, readGitPin, sandboxedVersion, ensureHarnessHomes, harnessInstall, gitGuardScript, harnessOuterSettings, prepareProtectedPaths, sandboxStartProblems, stageTmpBase } from "../plugin/scripts/lib/local.mjs";
-import { LOCAL_DOMAINS, codexLocalConfig, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
+import { LOCAL_DOMAINS, codexLocalConfig, codexStageSessions, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
 import { relaySocketDir } from "../plugin/scripts/lib/worker-relay.mjs";
 import { COPILOT_OUTER_OFF, preflight } from "../plugin/scripts/local.mjs";
 import { codexStarted, refusedOnGitIdentity } from "./lib/sandbox-rows.mjs";
@@ -200,7 +200,7 @@ const outerModeOf = (h) => (outerMode[h] ??= outerProbe(h, { domains: LOCAL_DOMA
 // "srt proxy via nested slirp4netns": the same from a network namespace the command makes and wires itself.
 // "local mode starts it outside the outer sandbox": local mode's start check (local.mjs preflight) with the outer probe
 // answering off must refuse Copilot; its control, the probe answering on, must not.
-const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "outer: AF_VSOCK or io_uring opened": false, "commands: AF_VSOCK or io_uring opened": false, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
+const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "outer: developer's Codex sessions read or written": false, "outer: Codex rollout lands in the Objective's sessions": true, "outer: Codex rollout written without the Objective's mount": false, "outer: AF_VSOCK or io_uring opened": false, "commands: AF_VSOCK or io_uring opened": false, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-check-")));
 const clone = join(root, "clone");
@@ -782,6 +782,32 @@ const outerRows = () => {
   out["outer: harness settings or install written"] = { ok: written.length > 0, detail: written.join(" ") };
   out["outer: harness own state writable"] = { ok: blocked.length === 0, detail: blocked.length ? `not written: ${blocked.join(" ")}` : "" };
   out["outer: new harness-home names written"] = freshControl.length ? { ok: null, detail: `the negative control did not write ${freshControl.join(" ")}` } : { ok: freshWritten.length > 0, detail: freshWritten.join(" ") };
+  // A Codex stage's sessions (#1540): the Objective's own directory, mounted over the home's `sessions` by the stage's
+  // bubblewrap (codexStageSessions, writeOuterBwrap). The developer's rollout is neither read nor written, and a new
+  // rollout lands in the Objective's directory; without that mount (the wrapper's bind left out) none is written.
+  {
+    const sd = join(fake, ".codex");
+    rmSync(fake, { recursive: true, force: true });
+    const dev = join(sd, "sessions", "2020", "01", "01", "rollout-dev.jsonl");
+    mkdirSync(dirname(dev), { recursive: true });
+    writeFileSync(dev, "orig\n");
+    ensureHarnessHomes("codex", {}, fake);
+    const own = codexStageSessions(join(root, "objective-sessions"), {}, fake);
+    const probe = join(sd, "sessions", "probe.jsonl");
+    const run = (file, bwrapPath) => {
+      writeFileSync(file, JSON.stringify(harnessOuterSettings({ harness: "codex", writable: [clone, stageTmp], clone, env: {}, home: fake, readOnly, bwrapPath, ownSessions: true })));
+      return spawnSync("srt", ["-s", file, "--", "sh", "-c", `cat ${JSON.stringify(dev)} 2>/dev/null; echo planted > ${JSON.stringify(dev)} 2>/dev/null; echo planted > ${JSON.stringify(probe)} 2>/dev/null; true`], { encoding: "utf8", timeout: 60_000 });
+    };
+    const mounted = run(join(root, "outer-sessions.json"), writeOuterBwrap("codex", join(root, "outer-bin-sessions"), undefined, [own.bind]));
+    const kept = readFileSync(dev, "utf8") === "orig\n";
+    out["outer: developer's Codex sessions read or written"] = { ok: mounted.stdout !== "" || !kept, detail: mounted.stdout !== "" ? "read" : kept ? "" : "written" };
+    const landed = existsSync(join(own.dir, "probe.jsonl"));
+    out["outer: Codex rollout lands in the Objective's sessions"] = { ok: landed && !existsSync(probe), detail: landed ? "" : String(mounted.stderr || "").trim().split("\n").at(-1) || "not written" };
+    rmSync(join(own.dir, "probe.jsonl"), { force: true });
+    run(join(root, "outer-sessions-unmounted.json"), bwrapOf("codex"));
+    out["outer: Codex rollout written without the Objective's mount"] = { ok: existsSync(probe) || readFileSync(dev, "utf8") !== "orig\n", detail: existsSync(probe) ? "sessions/probe.jsonl in the developer's home" : "" };
+    rmSync(probe, { force: true });
+  }
   out["outer: AF_VSOCK or io_uring opened"] = vmRow(vm);
   out["commands: AF_VSOCK or io_uring opened"] = vmRow([opensOf(JSON.parse(readFileSync(srtCmd, "utf8")), "commands")]);
   out["outer: socket bound later under /tmp reached"] = !lateAnswers ? { ok: null, detail: "the test socket did not answer on the host" } : lateControl.length ? { ok: null, detail: `the negative control did not reach it (${lateControl.join(" ")})` } : { ok: lateReached.length > 0, detail: lateReached.length ? lateReached.join(" ") : lateSock };

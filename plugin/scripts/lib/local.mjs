@@ -2307,9 +2307,9 @@ export function socketFilter(arch = process.arch) {
  * bwrapTunLoop): only among bubblewrap's own options (before the first --), only once, and only where the host has the
  * device: without it bubblewrap would refuse to start, and outerProbe says "no /dev/net/tun" instead.
  */
-export const bwrapSocketsScript = (realBwrap, filter, tun = null) => `#!/bin/sh
+export const bwrapSocketsScript = (realBwrap, filter, tun = null, binds = []) => `#!/bin/sh
 # Pendulum: bubblewrap for a sandbox that allows unix sockets, with the seccomp program beside it (local.mjs).
-${tun ? bwrapTunLoop(tun) : ""}exec ${JSON.stringify(realBwrap)} ${filter ? `--seccomp 8 "$@" 8<${JSON.stringify(filter)}` : `"$@"`}
+${tun ? bwrapTunLoop(tun) : ""}${binds.length ? bwrapBindLoop(binds) : ""}exec ${JSON.stringify(realBwrap)} ${filter ? `--seccomp 8 "$@" 8<${JSON.stringify(filter)}` : `"$@"`}
 `;
 
 const bwrapTunLoop = (tun) => `first=1; prev=""; added=""; [ -c ${JSON.stringify(tun)} ] || added=1
@@ -2323,18 +2323,30 @@ done
 `;
 
 /**
+ * `binds` ([[from, to]]) as bubblewrap's last mounts, before the command's separator: each `to` is `from` in the sandbox,
+ * over whatever srt mounted there.
+ */
+const bwrapBindLoop = (binds) => `first=1; bound=""
+for a do
+  if [ "$first" = 1 ]; then set --; first=0; fi
+  if [ -z "$bound" ] && [ "$a" = "--" ]; then set -- "$@"${binds.map(([from, to]) => ` --bind ${shq(from)} ${shq(to)}`).join("")}; bound=1; fi
+  set -- "$@" "$a"
+done
+`;
+
+/**
  * The wrapper and its program written in `dir` (made owner-only), for srtSettings and harnessOuterSettings `bwrapPath`;
  * null without bubblewrap, or without a program for this architecture and a `tun` (bwrapSocketsScript). `dir` must be
  * one no sandbox may write, since srt runs the wrapper on the host.
  */
-export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch, tun = null) {
+export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch, tun = null, binds = []) {
   const filter = socketFilter(arch);
   if (!bwrap || (!filter && !tun)) return null;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const f = filter ? join(dir, "sockets.bpf") : null;
   if (f) writeFileSync(f, filter, { mode: 0o644 });
   const p = join(dir, "bwrap");
-  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f, tun), { mode: 0o755 });
+  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f, tun, binds), { mode: 0o755 });
   return p;
 }
 
@@ -2356,6 +2368,23 @@ export function writeCodexExecutor(dir, home, { keep = [], bwrap = whichPath("bw
   return { bwrap: realpathSync(bwrap), codex: "codex", home, hosts, empty, drives, keep: [...new Set([dir, home, ...keep])] };
 }
 
+/** The file that marks an Objective's own Codex sessions directory (codexStageSessions), which Codex's launch checks. */
+export const CODEX_SESSIONS_MARK = ".pendulum-objective";
+
+/**
+ * An Objective's own Codex sessions directory `dir`, made here, for its stages in the outer sandbox: the sandbox's
+ * bubblewrap mounts it over the Codex home's `sessions` (`bind`, for writeOuterBwrap), so every stage of the Objective
+ * writes and resumes its rollouts there and none reads or writes the developer's. One mount: the developer's sessions
+ * were kept read-only one mount each, and with a thousand of them the sandbox took 5 s to start (0.5 s without, #1540).
+ * `mark`: its marker by the path Codex has in the sandbox, there only when the mount is.
+ */
+export function codexStageSessions(dir, env = {}, home = homedir()) {
+  const at = join(harnessStateDir("codex", env, home), "sessions");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, CODEX_SESSIONS_MARK), "");
+  return { dir, bind: [dir, at], mark: join(at, CODEX_SESSIONS_MARK) };
+}
+
 /**
  * Local mode's outer sandbox's bubblewrap (harnessOuterSettings `bwrapPath`), written in `dir` (writeBwrapSockets). The
  * harness's own sandbox needs unix sockets, so srt's filter is off there (allowAllUnixSockets); this one refuses AF_VSOCK
@@ -2364,7 +2393,7 @@ export function writeCodexExecutor(dir, home, { keep = [], bwrap = whichPath("bw
  * not start. A process can make a TUN interface only in a network namespace it owns, so the device opens no route out of
  * the outer sandbox: everything still leaves through srt's proxy.
  */
-export const writeOuterBwrap = (harness, dir, bwrap = whichPath("bwrap", process.env)) => writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null);
+export const writeOuterBwrap = (harness, dir, bwrap = whichPath("bwrap", process.env), binds = []) => writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null, binds);
 
 /**
  * The `git` a local harness finds first on its PATH (lib/harness.mjs), on the host and in its sandbox: the real one,
@@ -2912,8 +2941,11 @@ function codexSessionGuards(root, now = Date.now()) {
  * staticOnly the files ensureHarnessHomes seeds), every other name there HOME_WRITABLE does not list, and the developer's
  * own projects and sessions. With `clone`, Claude Code's whole `projects` (the clone's own project is a link out of it:
  * claudeProjectLink); for a clone whose project name Claude Code shortens, every project there but that one.
+ * `ownSessions`: Codex's `sessions` is the Objective's own directory in this sandbox (codexStageSessions), mounted over
+ * it after these: the developer's `sessions` is read-only whole, one mount, so a launch whose sandbox lacks that mount
+ * (a decision call's too) fails to write a rollout instead of writing the developer's history.
  */
-export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnly = false, staticOnly = false, clone = null, now = Date.now() } = {}) {
+export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnly = false, staticOnly = false, clone = null, now = Date.now(), ownSessions = false } = {}) {
   const g = HOME_GUARDS[harness];
   if (!g) return [];
   const d = harnessStateDir(harness, env, home);
@@ -2924,7 +2956,7 @@ export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnl
   const others = entries(d).filter((n) => !named.has(n) && !writableName(harness, n)).map((n) => join(d, n)).filter((p) => !fixed.includes(p));
   if (harness === "claude" && clone && linkableProject(clone)) return [...fixed, ...others, join(d, "projects")];
   const mine = clone ? claudeProject(clone) : null;
-  const own = harness === "claude" ? entries(join(d, "projects")).filter((n) => n !== mine && !(mine?.length > 200 && n.startsWith(mine.slice(0, 200)))).map((n) => join(d, "projects", n)) : harness === "codex" ? codexSessionGuards(join(d, "sessions"), now) : [];
+  const own = harness === "claude" ? entries(join(d, "projects")).filter((n) => n !== mine && !(mine?.length > 200 && n.startsWith(mine.slice(0, 200)))).map((n) => join(d, "projects", n)) : harness === "codex" ? (ownSessions ? [join(d, "sessions")] : codexSessionGuards(join(d, "sessions"), now)) : [];
   return [...fixed, ...others, ...own];
 }
 
@@ -3029,12 +3061,12 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
  * never a credential store nor `denied` inside those (homeAllow), `install` apart; and no link's target that none of
  * those covers (harnessHiddenLinks).
  */
-export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [], drives = windowsDrives() } = {}) {
+export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [], drives = windowsDrives(), ownSessions = false } = {}) {
   const own = harnessHomes(harness, env, home);
   // Every login on the machine is denied but the one this stage runs on (ownLogin), which its harness reads and refreshes.
   const isOwn = ownLoginTest(harness, env, home);
   // .claude.json holds the developer's MCP servers: read-only, not a writable path.
-  const guards = harnessHomeGuards(harness, env, home, { clone });
+  const guards = harnessHomeGuards(harness, env, home, { clone, ownSessions });
   const writableOwn = own.filter((p) => !guards.includes(p));
   const hidden = [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...denied];
   const allowWrite = [...writable, ...writableOwn, ...(harness === "claude" && projectDir ? [projectDir] : [])];
@@ -3087,7 +3119,7 @@ export function localSandbox(env = {}) {
     }
     if (real !== null && real !== d) throw new Error(`local sandbox directory ${d} now resolves to ${real}; refusing to run`);
   }
-  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, executor: s.executor && typeof s.executor === "object" ? s.executor : null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
+  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, codexSessions: s.codexSessions || null, codexSessionsMark: s.codexSessionsMark || null, executor: s.executor && typeof s.executor === "object" ? s.executor : null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
 }
 
 /**
