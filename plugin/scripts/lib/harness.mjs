@@ -3,7 +3,7 @@
 // documented headless flags; the tests in plugin/test/usage.test.mjs pin them.
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
 import { readAgentFiles } from "./handoff.mjs";
 import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./claude-local-probe.mjs";
-import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
+import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
 import { wholeJson } from "./adapters/decider-harness.mjs";
@@ -477,14 +477,16 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // skills and agent definitions, and the repository's own, come from a copy in the stage's usage directory, which no
       // sandbox may write (checkout.mjs claudePlugin).
       // On a runner the same flags, Pendulum's skills from the agent's home and its own settings (claudeRunnerSettings):
-      // the checkout and the temp directory ($PENDULUM_IN, $PENDULUM_OUT) are its working directories.
+      // the checkout and the temp directory ($PENDULUM_IN, $PENDULUM_OUT) are its working directories. The rule that names
+      // the repository's nested CLAUDE.md files (checkout.mjs nestedInstructions) loads from an added directory of
+      // Pendulum's HOME there, and from the usage directory locally.
       const own = local || runner;
       const pluginDir = local?.claudeDir || runner?.pluginDir;
       const plugin = pluginDir ? ["--plugin-dir", join(pluginDir, "plugin"), "--agents", join(pluginDir, "agents.json")] : [];
       // The package caches are writable to shell commands only, never added directories, whose CLAUDE.md would load.
       const caches = local?.cacheDirs || [];
       const settings = local ? claudeLocalSettings({ domains: local.domains, clone: local.clone, credentials: local.credentials, readOnly: local.readOnly, writable: caches, readable: local.readable || [], secretEnv: hidden, ripgrep: local.ripgrep || null, proxyPort }) : runner ? claudeRunnerSettings({ domains: runner.domains, clone: runner.clone, writable: [runner.clone, runner.agentTmp, runner.cmdTmp, ...runner.caches], readOnly: runner.editDiffs ? [runner.editDiffs] : [], secretEnv: hidden, proxyPort }) : null;
-      const dirs = local ? [...(local.clone ? [local.clone] : []), ...local.addDirs.filter((d) => !caches.includes(d)), ...(local.readDirs || [])] : runner ? [runner.clone, runner.agentTmp] : [];
+      const dirs = local ? [...(local.clone ? [local.clone] : []), ...local.addDirs.filter((d) => !caches.includes(d)), ...(local.readDirs || [])] : runner ? [runner.clone, runner.agentTmp, ...(runner.rulesDir && existsSync(join(runner.rulesDir, NESTED_RULE)) ? [runner.rulesDir] : [])] : [];
       const perms = settings ? ["--permission-mode", "acceptEdits", "--setting-sources", "", "--strict-mcp-config", "--settings", JSON.stringify(settings), ...plugin, ...dirs.flatMap((d) => ["--add-dir", d])] : ["--dangerously-skip-permissions"];
       // --include-partial-messages: the model's answer shows on stdout as it arrives (`stream_event` lines), so a silent
       // pass with no command open is one whose model stream stalled (proc.mjs hangVerdict). Those lines are kept out
