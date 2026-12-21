@@ -28,6 +28,7 @@ import { costOf, coversLine, decisionSpendRecords, loadPrices, stageHarnessOf, s
 import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, graphql, ownRunArtifact, rest } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
+import { codeSpan } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
 import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
@@ -929,8 +930,8 @@ function mergedFindings({ issues, pulls, comments, scope, mine, source }) {
 /**
  * The reads of `--findings`: per PR with a named finding, its line comments (the findings and the answers in their
  * threads), and, for a finding set out in a review's body, its reviews and its own comments (the answers to those).
- * `into`, by PR: `{lines, reviews, comments, whole}`, `whole` once all it needs is read, so a BudgetStop keeps the
- * pages read before it.
+ * `into`, by PR: `{lines, reviews, comments, read}`, `read` naming each list read to its end, so a BudgetStop keeps the
+ * pages read before it and says which are partial.
  */
 function* findingReads(base, objectives, { budget, into }) {
   const wanted = new Map();
@@ -938,14 +939,16 @@ function* findingReads(base, objectives, { budget, into }) {
   if (!wanted.size) return;
   budget.plan([...wanted.values()].reduce((sum, inBody) => sum + (inBody ? 3 : 1), 0), `the review findings of ${wanted.size} PR(s) (a paged read's first page each, each further page planned as it is reached)`, { atLeast: true });
   for (const [pr, inBody] of wanted) {
-    const got = { lines: [], reviews: [], comments: [], whole: false };
+    const got = { lines: [], reviews: [], comments: [], read: new Set() };
     into.set(pr, got);
     yield* pagedReads(`${base}/pulls/${pr}/comments`, budget, "review comments", { into: got.lines, read: { read: "review-comments", pr } });
+    got.read.add("lines");
     if (inBody) {
       yield* pagedReads(`${base}/pulls/${pr}/reviews`, budget, "reviews", { into: got.reviews, read: { read: "reviews", pr } });
+      got.read.add("reviews");
       yield* pagedReads(`${base}/issues/${pr}/comments`, budget, "comments", { into: got.comments, read: { read: "comments", issue: pr } });
+      got.read.add("comments");
     }
-    got.whole = true;
   }
 }
 
@@ -2330,7 +2333,8 @@ function settledFindings(recorded, scope) {
  * where it is, the acceptance entry its record names, how it ended, its text and Pendulum's latest answer to it, each
  * with its link. The text is a reviewer's own words, untrusted, given as it is and never read here. `textWhy` where it
  * has none: `stopped` (the call budget stopped before it was read) or `missing` (GitHub no longer holds it, or its
- * record names no PR). `noRecord`: the merged Objectives with no findings record; `unnamed`: findings counted, not named.
+ * record names no PR). `answerWhy` is `stopped` where the call budget stopped before its answers were all read: `answer`
+ * is then null or an earlier one, never proof of none. `noRecord`: the merged Objectives with no findings record; `unnamed`: findings counted, not named.
  */
 function findingList({ repo, issues, pulls, comments, scope, source, findingPrs }, mine) {
   const objectives = mergedFindings({ issues, pulls, comments, scope, mine, source });
@@ -2340,6 +2344,7 @@ function findingList({ repo, issues, pulls, comments, scope, source, findingPrs 
     found.map(({ id, outcome, from, pr }) => {
       const got = findingPrs.get(pr);
       const at = got ? findingAt(id, got) : null;
+      const stopped = (list) => pr !== null && !got?.read.has(list);
       const reply = new RegExp(`^<!-- pendulum:${issue}:reply:${id}(?::\\S+)? -->\\n?`);
       const answer = sorted([...(got?.lines ?? []), ...(got?.comments ?? [])].filter((c) => logins.has(c.user?.login) && reply.test(c.body || ""))).at(-1);
       return {
@@ -2353,8 +2358,9 @@ function findingList({ repo, issues, pulls, comments, scope, source, findingPrs 
         line: at?.line ?? null,
         entry: at?.entry ?? null,
         text: at?.text ?? null,
-        textWhy: at ? null : pr !== null && !got?.whole ? "stopped" : "missing",
+        textWhy: at ? null : stopped(isBodyFindingId(id) ? "reviews" : "lines") ? "stopped" : "missing",
         answer: answer ? { url: answer.html_url ?? null, text: answer.body.replace(reply, "").trim() } : null,
+        answerWhy: stopped(isBodyFindingId(id) ? "comments" : "lines") ? "stopped" : null,
       };
     }),
   );
@@ -2826,13 +2832,14 @@ export function renderReport(r) {
   return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
 }
 
-/** `--findings`' lines: a row per finding with its links; the reviewer's text and Pendulum's answer on one line each, as given but for control characters. */
+/** `--findings`' lines: a row per finding with its links; each text, answer, path and entry in a code span on one line, without control or format characters (bidi overrides), so nothing in it is live Markdown. */
 function renderFindings(list) {
   if (!list) return [];
   const link = (text, url) => (url ? `[${text}](${url})` : text);
-  const line = (t) => stripVTControlCharacters(t).replace(/\s+/g, " ");
+  const inert = (t) => codeSpan(stripVTControlCharacters(String(t)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() || "(empty)");
+  const answer = (x) => (x.answer ? `${inert(x.answer.text)} ${link("answer", x.answer.url)}${x.answerWhy ? `; any later one not read (${x.answerWhy})` : ""}` : x.answerWhy ? `not read (${x.answerWhy})` : "—");
   const out = ["", "## Findings of merged Objectives", "", `${list.items.length} finding(s) over ${list.objectives} merged Objective(s)${list.unnamed ? `, and ${list.unnamed} more no record names one by one` : ""}${list.noRecord.length ? `; no findings record: ${list.noRecord.map((n) => `#${n}`).join(", ")}` : ""}. The text is each reviewer's own, untrusted.`];
-  if (list.items.length) out.push("", table(["PR", "Finding", "Entry", "Outcome", "Text", "Answer"], list.items.map((x) => [x.pr ? link(`#${x.pr.number}`, x.pr.url) : "not recorded", link(x.path ? `${x.path}${x.line === null ? "" : `:${x.line}`}` : String(x.id), x.url), x.entry ?? "—", x.outcome, x.text === null ? `not read (${x.textWhy})` : line(x.text), x.answer ? `${line(x.answer.text)} ${link("answer", x.answer.url)}` : "—"])));
+  if (list.items.length) out.push("", table(["PR", "Finding", "Entry", "Outcome", "Text", "Answer"], list.items.map((x) => [x.pr ? link(`#${x.pr.number}`, x.pr.url) : "not recorded", link(inert(x.path ? `${x.path}${x.line === null ? "" : `:${x.line}`}` : x.id), x.url), x.entry === null ? "—" : inert(x.entry), x.outcome, x.text === null ? `not read (${x.textWhy})` : inert(x.text), answer(x)])));
   return out;
 }
 

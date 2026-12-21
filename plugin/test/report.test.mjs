@@ -770,7 +770,8 @@ test("report (#1557): --findings lists a merged Objective's findings, each with 
     reviewComments: { 110: [line(1, BOT, `${findingLine({ entry: "2" })}\nThe total is wrong.`), line(5, ME, "<!-- pendulum:11:reply:1 -->\nFixed.", { in_reply_to_id: 1 }), line(6, { login: "stranger", type: "User" }, "<!-- pendulum:11:reply:1 -->\nForged.", { in_reply_to_id: 1, created_at: "2026-11-17T07:30:00Z" })] },
     reviews: { 110: [{ id: 1101, html_url: "https://x/r1101", body: reviewBody("", [{ path: "src/b", line: 3, body: "Not needed." }]) }] },
   };
-  const { json: r } = await report(w, { issue: 11, findings: true });
+  const full = await report(w, { issue: 11, findings: true });
+  const r = full.json;
   const { items, ...rest } = r.findings.list;
   assert.deepEqual(rest, { objectives: 1, noRecord: [], unnamed: 0 });
   const facts = items.map((x) => [x.id, x.pr.number, x.outcome, x.url, x.path, x.line, x.entry, x.textWhy, x.answer?.url ?? null]);
@@ -781,6 +782,18 @@ test("report (#1557): --findings lists a merged Objective's findings, each with 
   ]);
   assert.equal(items[0].text, "The total is wrong.");
   assert.deepEqual(items.map((x) => x.answer?.text ?? null), ["Fixed.", "Declined: the entry allows it.", null]);
+  assert.deepEqual(items.map((x) => x.answerWhy), [null, null, null]);
+  // The call budget stops before the PR's own comments: the body finding's answer is unread, not absent.
+  const before = full.steps.findIndex((s) => s.read === "comments" && s.issue === 110);
+  const cut = await report(w, { issue: 11, findings: true, "max-calls": before });
+  assert.deepEqual(cut.json.findings.list.items.map((x) => [x.textWhy, x.answer?.text ?? null, x.answerWhy]), [[null, "Fixed.", null], [null, null, "stopped"], ["missing", null, null]]);
+  // In the Markdown, a reviewer's text and path are code spans, so neither is live; the JSON keeps them as given.
+  const hostile = "@x `#1` ![i](u)\u202e\u0007 <b>";
+  w.reviewComments[110][0] = line(1, BOT, hostile, { path: "a](u) [`b" });
+  const shown = (await report(w, { issue: 11, findings: true })).json;
+  assert.equal(shown.findings.list.items[0].text, hostile);
+  const row = renderReport(shown).split("\n").find((l) => l.includes("https://x/c1"));
+  assert.ok(row.includes("| [`` a](u) [`b:7 ``](https://x/c1) |") && row.includes("| `` @x `#1` ![i](u) <b> `` |"), row);
   // A plain report reads none of them.
   const plain = await report(w, { issue: 11 });
   assert.equal(plain.json.findings.list, null);
