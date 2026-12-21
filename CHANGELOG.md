@@ -4,6 +4,16 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.2
 
+### [1.2.2](https://github.com/clockgrove/pendulum/releases/tag/v1.2.2) · 2026-12-21
+
+Pendulum now checks that a new acceptance test fails without the change, uses the review and run guidance a repository already has, and can turn repeated review findings into checks.
+
+##### Added
+- **Acceptance tests are run without the change** ([#1556](https://github.com/clockgrove/pendulum/issues/1556)). A plan can name the test that proves an acceptance entry. Beside the reviewer, Pendulum runs that test on the starting commit with only the PR's test files added. A new test that already passes there becomes a review finding, which the worker fixes or answers in the usual round. One line in the review says how each test ended, including any that could not run or settle. The review never waits for it. It runs in local mode only: on GitHub's runners and in cloud sandboxes, a test would share the reviewer's user account, so the review says it was not run.
+- **`REVIEW.md`** ([#1558](https://github.com/clockgrove/pendulum/issues/1558)). The reviewer reads a repository's root `REVIEW.md` with its other rule files, from the default branch. It can add rules and priorities. It cannot loosen an acceptance entry or a Pendulum review rule.
+- **A repository's own skill for running the project** ([#1558](https://github.com/clockgrove/pendulum/issues/1558)). The worker follows it when proving the acceptance entries it covers, and names the result in the PR.
+- **`pendulum report --findings`** ([#1557](https://github.com/clockgrove/pendulum/issues/1557)). It lists every review finding of the merged Objectives in scope, with its link, outcome and answer. The report skill can then have a model group them by cause and propose one lint rule, test or review instruction for each cause found in at least two PRs. It only proposes.
+
 ### [1.2.1](https://github.com/clockgrove/pendulum/releases/tag/v1.2.1) · 2026-12-21
 
 From a phone you can now see what a waiting Objective waits on, and every time Pendulum writes is to the second.
