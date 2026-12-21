@@ -18,7 +18,7 @@ import { childBilling, codexKeyBilling, credentialEnv, foldDecision, keepDecisio
 import { redactSecrets } from "../scripts/lib/inputs.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
 import { activityLine, capReached, copilotCount, harnessActivity, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, selectReady, spendMarker, spendOf, spendParts, spendText, stageSpendLine, usdText, vendorBody } from "../scripts/lib/logic.mjs";
-import { BILLING, codexPlanLimits, passBilling } from "../scripts/lib/usage.mjs";
+import { BILLING, codexPlanLimits, passBilling, usdByBilling } from "../scripts/lib/usage.mjs";
 import { addKeySpend } from "../scripts/lib/gateway-relay.mjs";
 import { localSpendOf } from "../scripts/lib/github.mjs";
 import { daySpend, dispatchStepSummary, reportDispatch } from "../scripts/dispatch.mjs";
@@ -321,6 +321,18 @@ test("decision records keep the pass's key source and billing through keepDecisi
   });
   assert.equal(records[0].decision, true);
   assert.deepEqual([stored.billing, stored.usdByBilling], ["subscription", { subscription: 0.04 }]);
+});
+
+test("a stage's decision calls of different billings folded keep each call's dollars at its own kind (#1521)", () => {
+  const call = (usd, billing, more = {}) => keepDecision({ harness: "codex", model: "m-1", usd, tokens: { input: 1, output: 1, cached: 0, written: 0 }, billing, ...more });
+  const kept = call(2.5, "subscription");
+  foldDecision(kept, call(0, "unknown", { usdUnknown: 1, usdUnknownWhy: ["failed-request"] }));
+  foldDecision(kept, call(1.5, "subscription"));
+  assert.deepEqual([kept.billing, usdByBilling([kept], "unknown")], ["unknown", { subscription: 4, unknown: 0 }]);
+  // The stage's usage artifact the bench re-prices keeps that split, not the `unknown` its passes share.
+  const rec = { harness: "codex", model: "gpt-6.1-sol", artifact: "pendulum-usage-7", tokens: { input: 200000, output: 5000, cached: 100000, written: 0 }, usd: 4, usdByBilling: usdByBilling([kept], "unknown"), billing: "unknown", runs: 1 };
+  const cost = costOf([rec], prices, { harness: "codex" });
+  assert.deepEqual(cost.parts[0].usdByBilling, { subscription: cost.usd });
 });
 
 test("the rebase line, the rebase tally, the vendor comment and an account's share carry the billing, with no stray $0.00 part", async () => {
