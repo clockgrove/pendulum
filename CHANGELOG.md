@@ -4,6 +4,17 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.2
 
+### [1.2.1](https://github.com/clockgrove/pendulum/releases/tag/v1.2.1) · 2026-12-21
+
+From a phone you can now see what a waiting Objective waits on, and every time Pendulum writes is to the second.
+
+##### Added
+- **A waiting Objective names its blockers** ([#1550](https://github.com/clockgrove/pendulum/issues/1550)). It carries one `pendulum:after:<N>` label per open blocker, so the issue list (which the GitHub mobile app shows with labels only) says what it waits on. One comment on the issue lists each blocker's title and state, and is updated in place as they clear. A label comes off when its blocker closes, an Objective that is stopped or closed loses its labels, and a label nothing carries is deleted.
+- **A changelog** ([#1551](https://github.com/clockgrove/pendulum/issues/1551)). `CHANGELOG.md` lists every release since 1.0.0, one section per minor version.
+
+##### Changed
+- **Times to the second** ([#1548](https://github.com/clockgrove/pendulum/issues/1548)). Progress logs, finish cards and hold, outage and queue notes write times as "8:11:05 PM PST".
+
 ### [1.2.0](https://github.com/clockgrove/pendulum/releases/tag/v1.2.0) · 2026-12-21
 
 Codex stages start in about the time raw Codex does, and every stage sandbox hides more of the developer's machine.
