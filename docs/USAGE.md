@@ -10,7 +10,7 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 - **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; a run that never reported its cost is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
 - **Dispatcher:** starts ready Objectives in priority order up to `max_concurrent`, follows running ones and tends merges. On Actions it is the `dispatch` job; locally, `pendulum serve`.
-- **Tick:** one dispatcher pass. On Actions, ticks run on events, with a ten-minute schedule as backstop. `pendulum serve` ticks every 30 seconds, every two minutes when idle, and at once when a stage of its own ends or a tick closes or merges an Objective or puts a review label back.
+- **Tick:** one dispatcher pass. Actions ticks on events, with a ten-minute backstop. `pendulum serve` ticks every 30 seconds, two minutes idle, and at once after a tick that frees work.
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway or OpenRouter, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
