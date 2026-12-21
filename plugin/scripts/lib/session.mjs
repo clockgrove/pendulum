@@ -1952,8 +1952,9 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  *   is pushed and not waited for: the result is `{handedOff: sha}` (worker.mjs hands it to the review stage, which waits
  *   for its checks beside the reviewer).
  * - `holdRed()`: asked at a red that would get a fix pass (after triage's rerun and the base-failure check); an answer
- *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command}) instead, for the caller's
- *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments).
+ *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command, shape}) instead, for the caller's
+ *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments). It is not among the stage's seen reds
+ *   (`progressCheck.seen`) until the caller adds `shape` there, when it hands the red to a pass.
  * - `checksOnlyFirst`: the first pass reads the required checks only, the commands not run again (a head the worker
  *   handed off ran them). `onRead(state)`: each reading of the checks as awaitChecks makes it. `signal` (an AbortSignal)
  *   ends the checks' wait: the loop returns `{aborted: true}` at once, nothing more read (the stage ended without it).
@@ -2907,7 +2908,6 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const back = how === "recur" ? seen.find((r) => sameRed(r, shape, { seen: true })) : null;
     const lines = back ? `it brought back the folded failure lines of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")} after the passes that committed since` : null;
     const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head), touched: await diffFiles(handed.head, shape.head) }) : back ? await judgeProgress({ before: back, after: shape, seen: [], diff: await diffStat(back.head, shape.head), touched: await diffFiles(back.head, shape.head), lines }) : null;
-    seen.push(shape);
     // #1455: the failed checks that run from a workflow file the Objective's hand-over changes, which no pass's commit reaches.
     const awaits = await awaiting(v);
     // The stage harness's usage limit stopped the question: the stage ends on it as a pass meeting it does, never as no progress.
@@ -2940,7 +2940,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The caller takes this red to its own pass (holdRed): no fix pass here.
     const held = holdRed?.();
     if (onPhase) await onPhase(`${label} pass ${passes} red: ${failed.command}; ${held ? (typeof held === "string" ? held : "held for the stage's next pass") : "fix run"}${judged ? ` (progress: ${judged.why})` : ""}`, held ? { step: "ci", red: typeof held === "string" ? "held-answer" : "held-next", check: failed.command } : { step: "fix", check: failed.command });
-    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, fromChecks: !!v.fromChecks, failures, detail, tail, lead, command: failed.command, ...(awaits.length ? { awaits } : {}) } };
+    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, fromChecks: !!v.fromChecks, failures, detail, tail, lead, command: failed.command, shape, ...(awaits.length ? { awaits } : {}) } };
+    // Seen by the stage from here. A held red is seen once a pass is handed it (`held.shape`, review.mjs: the answer pass),
+    // never before (#1525): a validation that reads it again first reads it as a first red, its default branch's probe
+    // still put off past that red's first fix pass (probeDeferral, #862).
+    seen.push(shape);
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
     const unknownNote = progressUnknown ? { progressUnknown } : {};

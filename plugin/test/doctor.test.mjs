@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -329,4 +329,28 @@ test("#1384 doctor reads the log of a job that ran steps, not a skipped one", ()
 test("#1372 doctor: a name server on the loopback addresses the install and validation keep is named", async () => {
   const { loopbackResolvers } = await import("../scripts/doctor.mjs");
   assert.deepEqual(loopbackResolvers("# local\nnameserver 127.0.0.53\nnameserver 127.0.0.1\noptions edns0\nnameserver ::1\nnameserver 10.0.0.2\n"), ["127.0.0.1", "::1"]);
+});
+
+test("ci split warns on a workflow nothing splits by event, not on a fast job beside a gated heavy one (#1528)", () => {
+  const split = parseYaml(`on: [pull_request, merge_group]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps: [{ run: npm run lint }]
+  full:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    steps: [{ run: npm test }]
+`);
+  const unsplit = parseYaml(`on: [pull_request, merge_group]
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps: [{ run: npm test }]
+`);
+  assert.deepEqual(sameOnPrAndQueue(split), []);
+  assert.deepEqual(sameOnPrAndQueue(unsplit), ["suite"]);
+  const ci = { same: [{ path: ".github/workflows/ci.yml", jobs: ["suite"] }] };
+  assert.equal(ciSplitCheck(ci, { queue: true }).status, "WARN");
+  assert.equal(ciSplitCheck(ci, { queue: false }), null);
 });
