@@ -27,7 +27,7 @@ import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, grap
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { VERSION_SHAPE as VERSION, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
@@ -305,7 +305,7 @@ export function reportCacheDir(repoFull, env = process.env, home = homedir(), os
 }
 
 /** The fields of a usage record the report reads (the cost join's and the ledger's): all it keeps and caches. */
-const RECORD_FIELDS = ["harness", "model", "byok", "usd", "usdUnknown", "usdUnknownWhy", "usdByBilling", "billing", "tokens", "runs", "exit", "progressRun", "standIn", "account", "vendor", "subAgents", "workerKeyUsd", "gatewayDecisionUsd", "started", "ended", "premiumRequests", "aiCredits", "aiu", "ledger", "noPass"];
+const RECORD_FIELDS = ["harness", "model", "byok", "usd", "usdUnknown", "usdUnknownWhy", "usdByBilling", "billing", "tokens", "runs", "exit", "progressRun", "standIn", "account", "vendor", "subAgents", "workerKeyUsd", "gatewayDecisionUsd", "started", "ended", "premiumRequests", "aiCredits", "aiu", "ledger", "noPass", "reviewPasses"];
 /** A downloaded result.json cut to RECORD_FIELDS (and of `ran`, the Pendulum release): nothing else is kept or cached. */
 export function recordFields(rec) {
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null;
@@ -1649,6 +1649,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const newestStage = newestComment && ownAll.includes(newestComment) ? runOf(newestComment.body) : null;
     // Its stages whose spend line says they ran no pass of a kind (noPass): no review round.
     const noPassKeys = new Set(ownAll.filter((c) => progress.test(c.body || "") && spendParts(c.body)?.noPass === true).map((c) => runOf(c.body)));
+    // Its review stages that ran more than one review pass (#1527: spend line `reviewPasses`), by run key: each a round.
+    const reviewPassesByKey = new Map(ownAll.filter((c) => progress.test(c.body || "") && reviewPassesRead(spendParts(c.body)?.reviewPasses)).map((c) => [runOf(c.body), spendParts(c.body).reviewPasses]));
     if (cut) missing.commentsStopped.add(n);
 
     // Every stage once (cost-join.mjs withLines): a stage with no spend line by its usage record when one was read, else
@@ -1785,7 +1787,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
         if (stage) {
           stagesSeen += 1;
           row.stages[kind] += 1;
-          if (kind === "review" && s.noPass !== true && !(s.key && noPassKeys.has(s.key))) row.reviewRounds += 1;
+          if (kind === "review" && s.noPass !== true && !(s.key && noPassKeys.has(s.key))) row.reviewRounds += reviewPassesRead(s.reviewPasses) ?? (s.key ? reviewPassesByKey.get(s.key) : null) ?? 1;
           if (!s.version && !s.unattributed) missing.noVersion.add(n);
           if (!model && !s.unattributed) missing.noModel.add(n);
         }
@@ -1913,7 +1915,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
         row.stages[stageKind] += 1;
         // A review stage whose spend line (else the record read for its dollars) says it ran no pass is no review round.
         const noPass = rec.source === "spend" ? !!(key && noPassKeys.has(key)) : rec.noPass === true;
-        if (stageKind === "review" && !noPass) row.reviewRounds += 1;
+        if (stageKind === "review" && !noPass) row.reviewRounds += (rec.source === "spend" ? (key ? reviewPassesByKey.get(key) : null) : reviewPassesRead(rec.reviewPasses)) ?? 1;
         if (!version && !rec.unattributed) missing.noVersion.add(n);
       }
       if (c.unknownRuns) unknownItems.push({ issue: n, stage: stageKind, runs: c.unknownRuns, decisionCalls: c.unknownDecisionCalls, unsplitRuns: c.unknownUnsplitRuns, why: c.unknownWhy });

@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -180,7 +180,7 @@ test("#260: the outer sandbox denies the list serve built, so a login only serve
 });
 
 test("#260: a second Claude Code account sharing the default folder's state through links keeps it, and reads none of the default login", () => {
-  const h = mkdtempSync(join(tmpdir(), "home-"));
+  const h = realpathSync(mkdtempSync(join(tmpdir(), "home-")));
   const def = join(h, ".claude");
   const mine = join(h, ".claude-unstruk");
   for (const d of [def, join(def, "skills"), join(def, "projects"), join(def, "backups"), join(def, "sessions"), mine, join(mine, "sessions"), join(h, ".codex-2")]) mkdirSync(d, { recursive: true });
@@ -198,6 +198,9 @@ test("#260: a second Claude Code account sharing the default folder's state thro
   const credentials = credentialPaths(h, env, { own: stageLogin("claude", env, h) });
   const inner = claudeLocalSettings({ home: h, env, credentials }).sandbox.filesystem.denyRead;
   for (const p of [...denied, join(mine, ".credentials.json"), join(mine, ".claude.json")]) assert.ok(inner.includes(p), `inner denies ${p}`);
-  for (const p of shared) assert.ok(!inner.includes(p), `inner keeps ${p}`);
+  // #1534: the developer's own skills are no stage's to read, by the link's name and where it leads.
+  const skills = [join(def, "skills"), join(mine, "skills")];
+  for (const p of skills) assert.ok(inner.includes(p), `inner denies ${p}`);
+  for (const p of shared.filter((p) => !skills.includes(p))) assert.ok(!inner.includes(p), `inner keeps ${p}`);
   assert.ok(srtSettings({ home: h, env, credentials }).filesystem.denyRead.includes(join(mine, "cred")));
 });

@@ -484,7 +484,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       const plugin = pluginDir ? ["--plugin-dir", join(pluginDir, "plugin"), "--agents", join(pluginDir, "agents.json")] : [];
       // The package caches are writable to shell commands only, never added directories, whose CLAUDE.md would load.
       const caches = local?.cacheDirs || [];
-      const settings = local ? claudeLocalSettings({ domains: local.domains, clone: local.clone, credentials: local.credentials, readOnly: local.readOnly, writable: caches, readable: local.readable || [], secretEnv: hidden, ripgrep: local.ripgrep || null, proxyPort }) : runner ? claudeRunnerSettings({ domains: runner.domains, clone: runner.clone, writable: [runner.clone, runner.agentTmp, runner.cmdTmp, ...runner.caches], readOnly: runner.editDiffs ? [runner.editDiffs] : [], secretEnv: hidden, proxyPort }) : null;
+      const settings = local ? claudeLocalSettings({ domains: local.domains, clone: local.clone, credentials: local.credentials, readOnly: local.readOnly, writable: caches, readable: local.readable || [], secretEnv: hidden, ripgrep: local.ripgrep || null, proxyPort, ...(local.claudePrivate ? { ownConfig: local.claudePrivate } : {}) }) : runner ? claudeRunnerSettings({ domains: runner.domains, clone: runner.clone, writable: [runner.clone, runner.agentTmp, runner.cmdTmp, ...runner.caches], readOnly: runner.editDiffs ? [runner.editDiffs] : [], secretEnv: hidden, proxyPort }) : null;
       const dirs = local ? [...(local.clone ? [local.clone] : []), ...local.addDirs.filter((d) => !caches.includes(d)), ...(local.readDirs || [])] : runner ? [runner.clone, runner.agentTmp] : [];
       const perms = settings ? ["--permission-mode", "acceptEdits", "--setting-sources", "", "--strict-mcp-config", "--settings", JSON.stringify(settings), ...plugin, ...dirs.flatMap((d) => ["--add-dir", d])] : ["--dangerously-skip-permissions"];
       // --include-partial-messages: the model's answer shows on stdout as it arrives (`stream_event` lines), so a silent
@@ -1766,7 +1766,9 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // outer sandbox, where the executor's namespace is made.
   if (built.executor && !(outer && localSandbox?.executor)) throw new Error("refusing to start Codex: its profile was built for an executor, and the stage has none in an outer sandbox");
   if (harness === "codex" && localSandbox?.executor && !built.executor) log(`${label}: Codex starts slowly in this stage: a path its sandbox denies has no literal name (a control character), so it keeps the denies in its profile and reads every file through a sandbox process`);
-  const [xCmd, xArgs] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, built.cmd, built.args) : [built.cmd, built.args];
+  // A profile built for an executor starts behind one whatever else wraps the launch: it denies no read of its own.
+  const [inCmd, inArgs] = built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, built.cmd, built.args) : [built.cmd, built.args];
+  const [xCmd, xArgs] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", inCmd, ...inArgs]] : [inCmd, inArgs];
   // Codex's sessions in the outer sandbox are the Objective's own directory (local.mjs codexStageSessions), by its mark:
   // without that mount Codex would write the developer's sessions, which nothing there keeps read-only then.
   const [cmd, args] = harness === "codex" && outer && localSandbox?.codexSessionsMark ? ["/bin/sh", ["-c", CODEX_SESSIONS_CHECK, "pendulum-sessions", localSandbox.codexSessionsMark, xCmd, ...xArgs]] : [xCmd, xArgs];
