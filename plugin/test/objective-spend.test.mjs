@@ -106,7 +106,7 @@ test("finish card: a split Objective's spend per part and per kind, and the chur
     return finishCardBody(finishData({ repo: "acme/app", issue: o.issue, timeline: o.timeline, comments: o.comments, pulls: o.prs.map(pull), checks: o.checks }));
   });
   // The total is every stage's: $9.45 known, the re-run's pass of unknown cost beside it; what the dollars are, once.
-  assert.match(card, /^### ✅ Merged · 2 h 50 min working, 10 min waiting · \$9\.45 \+ unknown\nIssue #5 → PRs #11, #12 · merged at 1:00 PM UTC · \$9\.45: \$7\.45 billed to your API key, \$2\.00 on your subscription \(what the API would charge\) · plus 1 AI run of unknown cost\n/m);
+  assert.match(card, /^### ✅ Merged · 2 h 50 min working, 10 min waiting · \$9\.45 \+ unknown\nIssue #5 → PRs #11, #12 · merged at 1:00:00 PM UTC · \$9\.45: \$7\.45 billed to your API key, \$2\.00 on your subscription \(what the API would charge\) · plus 1 AI run of unknown cost\n/m);
   // The work the issue asked for, per part and per kind: each stage's dollars by pass kind, the rest (here the part 1
   // review's $0.10 of decision calls) under its stage's own kind; the judge-only review's fix pass is work.
   assert.match(card, /\| What the issue asked for \| Cost \|\n\| :-- \| --: \|\n\| Part 1: work \| \$2\.50 \|\n\| Part 1: review \| \$0\.70 \|\n\| Part 1: answering the review \| \$0\.30 \|\n\| Part 1: fixing CI \| \$0\.50 \|\n\| Part 2: work \| \$2\.00 \|\n\| Part 2: review \| \$0\.80 \|\n\| Part 2: answering the review \| \$0\.40 \|\n\| Part 2: fixing CI \| \$0\.10 \|\n\n/);
@@ -118,10 +118,10 @@ test("finish card: a split Objective's spend per part and per kind, and the chur
   assert.doesNotMatch(card, /pie showData|<img|<h3/, "no pie, no image, no centred heading");
   // The Blocked notice after review 4, until the next stage: time on hold, grey in the timeline and a row of the table.
   assert.match(card, /section On hold\n {4}10m 00s :done, 2026-11-16T12:20:00, 2026-11-16T12:30:00/);
-  assert.match(card, /\| 12:20 PM \| On hold · waiting for you \| 10 min \| — \|/);
+  assert.match(card, /\| 12:20:00 PM \| On hold · waiting for you \| 10 min \| — \|/);
   assert.match(card, /^Waited 10 min for you; 3 h from the label to the merge\.$/m);
   assert.doesNotMatch(card, /100\.00/, "a stranger's paste counts nothing");
-  assert.match(card, /\| 11:50 AM \| Rebase \| 8 min \| \$1\.20 \|/, "the stage table still shows each stage");
+  assert.match(card, /\| 11:50:00 AM \| Rebase \| 8 min \| \$1\.20 \|/, "the stage table still shows each stage");
   assert.match(card, /section Review 1\n[^\n]*\n {4}section Part 2\n[^\n]*\n {4}section Review 2\n/, "a repeated section name is numbered");
 });
 
@@ -163,11 +163,11 @@ test("finish card (#539): a Copilot stage with a spend line takes its model from
   const listed = [artifact(1, "pendulum-usage-9", 4401), artifact(2, "pendulum-usage-9-review", 4402), artifact(3, "pendulum-usage-9", 4402)];
   assert.deepEqual([artifactsToRead(listed, "pendulum-usage-9", stageRuns(copilot.want, "work")), artifactsToRead(listed, "pendulum-usage-9-review", stageRuns(copilot.want, "review"))].map((l) => l.map((a) => a.id)), [[1], [2]]);
   const withRecords = actionsCard("copilot", null, { records: [copilotRecord("pendulum-usage-9", "4401"), copilotRecord("pendulum-usage-9-review", "4402")] });
-  assert.match(withRecords.card, /\| 10:05 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/, "the model from the record, the dollars from the spend lines");
+  assert.match(withRecords.card, /\| 10:05:00 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25:00 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/, "the model from the record, the dollars from the spend lines");
   assert.doesNotMatch(withRecords.card, /\$7/, "the record's dollars are never counted beside the line's");
   const claude = actionsCard("claude", "claude-opus-5-5");
   assert.deepEqual(claude.want, [], "a harness line that names its model: nothing more is read");
-  assert.match(claude.card, /\| 10:05 AM \| Build · Opus 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Opus 5\.5 \| 5 min \| \$0\.20 \|/);
+  assert.match(claude.card, /\| 10:05:00 AM \| Build · Opus 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25:00 AM \| Review · Opus 5\.5 \| 5 min \| \$0\.20 \|/);
 });
 
 test("finish card (#543): a Copilot stage whose ledger line names its model reads no usage artifact; its dollars stay the spend line's", () => {
@@ -179,12 +179,12 @@ test("finish card (#543): a Copilot stage whose ledger line names its model read
   };
   const ledgered = actionsCard("copilot", null, { ledger: { work: lineOf("4401", 0.4), review: lineOf("4402", 0.2) } });
   assert.deepEqual(ledgered.want, [], "the ledger lines name the model: nothing more is read");
-  assert.match(ledgered.card, /\| 10:05 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/);
+  assert.match(ledgered.card, /\| 10:05:00 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25:00 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/);
   // A ledger line that did not fit names no model: that stage's own run's artifact is read for it, as before.
   const cutLedger = { work: lineOf("4401", 0.4), review: 'Per-pass ledger: 80 passes, over the 6000-character bound of its line; the stage\'s usage record holds it.\n<!-- pendulum:ledger {"cut":80} -->' };
   assert.deepEqual(actionsCard("copilot", null, { ledger: cutLedger }).want, [{ stage: "review", key: "4402" }]);
   const cut = actionsCard("copilot", null, { ledger: cutLedger, records: [copilotRecord("pendulum-usage-9-review", "4402")] });
-  assert.match(cut.card, /\| 10:05 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/);
+  assert.match(cut.card, /\| 10:05:00 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25:00 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/);
 });
 
 test("finish card: a stage whose kinds do not fit inside its own figure stays whole in its stage; a Blocked notice or an answer-rounds record names no churn, only a stage's own record does; a plain run shows no breakdown", () => {

@@ -71,10 +71,10 @@ test("markers, spend lines and the scorecard's reads are byte-identical in any z
   const la = await progressBody({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "America/Los_Angeles" });
   const tokyo = await progressBody({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "Europe/Berlin" }, zoneMarker("Asia/Tokyo"));
   // Each line written in the zone in force at the write (the Objective's once read), across the fall-back hour.
-  assert.match(la, /^Pendulum work run 1: started 1:30 AM PDT<!-- 08:30Z -->, 185 min at the last line\.$/m);
-  assert.match(la, /^- 1:30 AM PDT<!-- 08:30Z --> install\n- 1:30 AM PST<!-- 09:30Z --> harness claude/m);
-  assert.match(utc, /^- 8:30 AM UTC<!-- 08:30Z --> install$/m);
-  assert.match(tokyo, /^- 5:30 PM GMT\+9<!-- 08:30Z --> install$/m, "the whole comment in the Objective's zone once read");
+  assert.match(la, /^Pendulum work run 1: started 1:30:00 AM PDT<!-- 08:30Z -->, 185 min at the last line\.$/m);
+  assert.match(la, /^- 1:30:00 AM PDT<!-- 08:30Z --> install\n- 1:30:00 AM PST<!-- 09:30Z --> harness claude/m);
+  assert.match(utc, /^- 8:30:00 AM UTC<!-- 08:30Z --> install$/m);
+  assert.match(tokyo, /^- 5:30:00 PM GMT\+9<!-- 08:30Z --> install$/m, "the whole comment in the Objective's zone once read");
   const hidden = (body) => body.split("\n").filter((l) => l.startsWith("<!--")).concat([...body.matchAll(/<!-- (\d\d:\d\dZ) -->/g)].map((m) => m[1]));
   assert.ok(hidden(utc).some((l) => l.startsWith("<!-- pendulum:spend ")), "the spend line is there");
   assert.deepEqual(hidden(la), hidden(utc));
@@ -85,7 +85,7 @@ test("markers, spend lines and the scorecard's reads are byte-identical in any z
   // The vendor comment's spend line is the same; only its visible line's time moves.
   const line = (vars) => withEnv(vars, () => vendorLine({ id: "pendulum-x", state: "stopped", cost: { usd: 0.5, vcpus: 2, memoryMb: 4096, activeCpuMs: 1000, wallMs: 2000 }, rates: {}, at: "2026-11-17T17:00:00Z" }));
   const vendor = (vars) => vendorBody({ line: line(vars), vendorUsd: 0.5 });
-  assert.match(line({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "America/Los_Angeles" }), /^- 9:00 AM PST<!-- 17:00Z --> sandbox/);
+  assert.match(line({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "America/Los_Angeles" }), /^- 9:00:00 AM PST<!-- 17:00Z --> sandbox/);
   assert.equal(vendor({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "America/Los_Angeles" }).split("\n").at(-1), vendor({ GITHUB_ACTIONS: "true" }).split("\n").at(-1));
   assert.ok(vendor({ GITHUB_ACTIONS: "true" }).split("\n").at(-1).startsWith(spendMarker(0.5, { vendorUsd: 0.5 }).slice(0, -5)), "the spend line");
 });
@@ -104,12 +104,12 @@ test("the finish card writes its times in the Objective's zone; its markers and 
   const utc = card({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: undefined });
   const berlin = card({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "Europe/Berlin" });
   const la = card({ GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "Europe/Berlin" }, `${zoneMarker("America/Los_Angeles")}\n\n${real.issue.body}`);
-  assert.match(utc, /merged (through your merge queue )?at \d{1,2}:\d\d [AP]M UTC · /);
+  assert.match(utc, /merged (through your merge queue )?at \d{1,2}:\d\d:\d\d [AP]M UTC · /);
   assert.match(utc, /\*\*Timeline\*\* \(UTC\)/);
-  assert.match(berlin, /merged (through your merge queue )?at \d{1,2}:\d\d [AP]M GMT\+1 · /);
+  assert.match(berlin, /merged (through your merge queue )?at \d{1,2}:\d\d:\d\d [AP]M GMT\+1 · /);
   assert.match(la, /\*\*Timeline\*\* \(PST\)/);
   assert.match(la, /\*\*Run log\*\* \(PST\)/);
-  assert.match(la, /merged (through your merge queue )?at \d{1,2}:\d\d [AP]M PST · /);
+  assert.match(la, /merged (through your merge queue )?at \d{1,2}:\d\d:\d\d [AP]M PST · /);
   // The chart's bars sit on the zone's clock: Los Angeles is 8 hours behind UTC in November.
   const bars = (md) => [...md.matchAll(/:active, (\S+), (\S+)$/gm)].map((m) => [Date.parse(`${m[1]}Z`), Date.parse(`${m[2]}Z`)]);
   assert.ok(bars(utc).length > 0);

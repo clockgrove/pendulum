@@ -78,7 +78,7 @@ test("#303: a third-party review still to come is recorded on the PR and the sta
   assert.deepEqual(r.result.logins, [GREPTILE]);
   assert.deepEqual(r.result.wait, { missing: [GREPTILE], until: T0 + THIRD_PARTY_WAIT_MS });
   assert.deepEqual(r.names, ["reviews", "comments", "post", "progress"], "one read of the reviews, no poll; one record");
-  assert.match(said(r).at(-1), /^third-party review: waiting until 8:20 AM UTC for greptile-apps\[bot\] to review [0-9a-f]{7}; this stage ends here/);
+  assert.match(said(r).at(-1), /^third-party review: waiting until 8:20:00 AM UTC for greptile-apps\[bot\] to review [0-9a-f]{7}; this stage ends here/);
   // The record: Pendulum's own comment on the PR, by structure (head, logins), its bound from GitHub's time of it.
   const record = kept(r.steps[2], T0);
   await asPendulum(() => {

@@ -58,10 +58,10 @@ test("the exit records' comment shows a row a person reads for each record, in t
     `<!-- pendulum:1:exits -->\n<!-- pendulum:exits ${JSON.stringify(records)} -->`,
     "How each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.",
     "",
-    "| When | Stage | Ended |", "| :-- | :-- | :-- |", "| Dec 14, 9:50 PM PST | Work | delivered, PR #2 |", "| Dec 14, 9:51 PM PST | Review | waiting (checks), PR #2 |", "| Dec 14, 9:53 PM PST | Dispatch | finished |"].join("\n"));
+    "| When | Stage | Ended |", "| :-- | :-- | :-- |", "| Dec 14, 9:50:58 PM PST | Work | delivered, PR #2 |", "| Dec 14, 9:51:57 PM PST | Review | waiting (checks), PR #2 |", "| Dec 14, 9:53:24 PM PST | Dispatch | finished |"].join("\n"));
   // An Objective that names its own zone has its table in that zone, whichever process writes it (#1261 review).
   const berlin = exitsBody(1, records, { env, body: "<!-- pendulum:tz Europe/Berlin -->\nThe goal." });
-  assert.equal(berlin.split("\n").at(-1), "| Dec 15, 6:53 AM GMT+1 | Dispatch | finished |");
+  assert.equal(berlin.split("\n").at(-1), "| Dec 15, 6:53:24 AM GMT+1 | Dispatch | finished |");
 });
 
 test("every state has a projection: its label and its board column, and only reconcile's writing actions take the lease", () => {

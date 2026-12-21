@@ -122,14 +122,14 @@ test("finish card: the merged run, every figure from the run's own records (scra
 
   const md = renderFinishCard(d);
   // Text only (#589): the headline block first, no image, no badge, no centred heading.
-  assert.ok(md.startsWith("### ✅ Merged in 3 min 54 s · $0.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27 AM UTC · billing not recorded\n\n"), md.slice(0, 200));
+  assert.ok(md.startsWith("### ✅ Merged in 3 min 54 s · $0.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27:36 AM UTC · billing not recorded\n\n"), md.slice(0, 200));
   assert.doesNotMatch(md, /<img|<h\d|shields\.io|^#{1,2} /m, "no image, no badge, no h1 or h2");
   assert.doesNotMatch(md, /human/i, "no human-action figure: the scorer's count is not computed at merge time");
   assert.match(md, /^You wrote the issue and added the label\. Pendulum planned the work, opened PR #4 \(\*\*2 commits, \+20 −1 across 3 files\*\*\), got \*\*1 CI check\*\* green, had the change reviewed \(no findings\), and it merged through your merge queue\.$/m);
   assert.match(md, /\*\*Timeline\*\* \(UTC\)\n\n```mermaid\n%%\{init: \{"theme":"base"[^\n]*\}%%\ngantt\n/);
   assert.match(md, /section Build\n {4}1m 21s :active, 2026-11-17T02:24:34, 2026-11-17T02:25:55\n {4}section Review\n {4}35s :active, 2026-11-17T02:26:20, 2026-11-17T02:26:55\n {4}section Queue\n {4}44s :active, 2026-11-17T02:26:52, 2026-11-17T02:27:36\n```/);
   // Each moment in one row (the queue's 3 s beside the review are the review's), so the rows add up to the Total.
-  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26 AM \| Merge queue · your CI \| 41 s \| — \|\n\| \| No stage running, no wait recorded \| 1 min 17 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
+  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24:34 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26:20 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26:52 AM \| Merge queue · your CI \| 41 s \| — \|\n\| \| No stage running, no wait recorded \| 1 min 17 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
   // A plain run: no breakdown, so no cost chart; the notes line says what the figures leave out.
   assert.doesNotMatch(md, /xychart|pie showData/);
   assert.match(md, /^CI minutes are not included\.$/m);
@@ -181,7 +181,7 @@ test("finish card: Pendulum is its own login here or its App by id, never anothe
     assert.deepEqual(d.stages.map((s) => [s.kind, s.usd, s.unknown, s.model]), [["build", 0.35637, 0, "claude-opus-5-5"], ["review", null, 1, null]]);
     const md = renderFinishCard(d);
     assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.36 \+ unknown$/m);
-    assert.match(md, /\| 2:26 AM \| Review \| 35 s \| unknown \|/, "the stage shows, its dollars never");
+    assert.match(md, /\| 2:26:20 AM \| Review \| 35 s \| unknown \|/, "the stage shows, its dollars never");
     assert.match(md, /\*\*\$0\.36 \+ unknown\*\*/);
     assert.doesNotMatch(md, /0\.16/, "the other login's spend line is not read");
     // Another route's vendor comment: one more run of unknown cost, never its figure.
@@ -213,7 +213,7 @@ test("finish card: a Copilot stage with a spend line takes its model from its us
   const d = withSelf(() => data({ comments: copilot, records }));
   assert.deepEqual(d.stages.map((s) => [s.kind, s.model, s.usd, s.unknown]), [["build", "claude-sonnet-5.5", 0.4, 0], ["review", "claude-sonnet-5.5", 0.2, 0]]);
   const md = renderFinishCard(d);
-  assert.match(md, /\| 2:24 AM \| Plan \+ build · Sonnet 5\.5 \| 1 min 21 s \| \$0\.40 \|\n\| 2:26 AM \| Review · Sonnet 5\.5 \| 35 s \| \$0\.20 \|/);
+  assert.match(md, /\| 2:24:34 AM \| Plan \+ build · Sonnet 5\.5 \| 1 min 21 s \| \$0\.40 \|\n\| 2:26:20 AM \| Review · Sonnet 5\.5 \| 35 s \| \$0\.20 \|/);
   // A Claude stage with a spend line: its harness line's model, as before, whatever its record says.
   const claude = withSelf(() => data({ comments: withSpend({ work: { usd: 0.4 }, review: { usd: 0.2 } }), records: real.records.map((r) => ({ ...r, model: "claude-sonnet-5.5" })) }));
   assert.deepEqual(claude.stages.map((s) => [s.kind, s.model, s.usd]), [["build", "claude-opus-5-5", 0.4], ["review", "claude-fable-5-2", 0.2]]);
@@ -225,8 +225,8 @@ test("finish card: a run with unreported spend shows it as unknown, never as a n
   const part = withSelf(() => data({ comments, records: [] }));
   assert.deepEqual(part.stages.map((s) => [s.usd, s.unknown]), [[null, 1], [0.1, 0]]);
   const md = renderFinishCard(part);
-  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.10 \+ unknown\nIssue #3 → PR #4 · merged through your merge queue at 2:27 AM UTC · billing not recorded · plus 1 AI run of unknown cost$/m);
-  assert.match(md, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| unknown \|/);
+  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.10 \+ unknown\nIssue #3 → PR #4 · merged through your merge queue at 2:27:36 AM UTC · billing not recorded · plus 1 AI run of unknown cost$/m);
+  assert.match(md, /\| 2:24:34 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| unknown \|/);
   assert.match(md, /\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.10 \+ unknown\*\* \|/);
   assert.match(md, /- \*\*Unknown cost:\*\* 1 AI run ended \(or was still running\) before it reported its cost\. It is counted as unknown, never as \$0\./);
   assert.doesNotMatch(md, /xychart|pie showData/, "no chart of a total that is not known");
@@ -248,8 +248,8 @@ test("finish card: what the dollars are comes from #508's usdByBilling, on recor
   const records = real.records.map((r) => ({ ...r, usdByBilling: { subscription: r.usd } }));
   const md = renderFinishCard(withSelf(() => data({ records })));
   // What the dollars are, said once on the headline's second line; each cell is its cents alone.
-  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27 AM UTC · on your subscription; the dollars are what the API would charge$/m);
-  assert.match(md, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|/);
+  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27:36 AM UTC · on your subscription; the dollars are what the API would charge$/m);
+  assert.match(md, /\| 2:24:34 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|/);
   assert.match(md, /- \*\*Cost basis:\*\* This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices\./);
 
   // The same from local stages' spend lines; billed API spend is named as billed.
@@ -261,7 +261,7 @@ test("finish card: what the dollars are comes from #508's usdByBilling, on recor
   // A mix: the second line splits the total by kind.
   const mixed = renderFinishCard(withSelf(() => data({ records: [{ ...real.records[0], usdByBilling: { api: 0.35637 } }, { ...real.records[1], usdByBilling: { subscription: 0.163442 } }] })));
   assert.match(mixed, / · \$0\.52: \$0\.36 billed to your API key, \$0\.16 on your subscription \(what the API would charge\)$/m);
-  assert.match(mixed, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|/);
+  assert.match(mixed, /\| 2:24:34 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26:20 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|/);
   // Copilot AI credits are billed to the seat: named, never API-equivalent.
   const credits = renderFinishCard(withSelf(() => data({ records: real.records.map((r) => ({ ...r, usdByBilling: { credits: r.usd } })) })));
   assert.match(credits, / · Copilot AI credits, billed to your seat$/m);
@@ -282,7 +282,7 @@ test("finish card: the rows' and the chart's cents add up to the total's", () =>
   const records = [{ ...real.records[0], usd: 0.004 }, { ...real.records[1], usd: 0.996 }];
   const md = renderFinishCard(withSelf(() => data({ records })));
   // A row under a cent above zero reads "<$0.01", never "$0.00"; the rows still add up to the total.
-  assert.match(md, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| <\$0\.01 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$1\.00 \|/);
+  assert.match(md, /\| 2:24:34 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| <\$0\.01 \|\n\| 2:26:20 AM \| Review · Fable 5\.2 \| 35 s \| \$1\.00 \|/);
   assert.match(md, /\*\*\$1\.00\*\*/);
   assert.doesNotMatch(md, /xychart/, "a plain run: no breakdown, no chart");
 });
@@ -353,7 +353,7 @@ test("finish card: the Done pass's card for each closed Objective Pendulum ran, 
   assert.match(written(seven.steps), /\n### ✅ Merged /);
   const eight = await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) } }));
   assert.deepEqual(stepNames(eight.steps), ["branch", "comments", "timeline", "pull", "comments", "post"], "no finish block on a PR that did not merge");
-  assert.match(written(eight.steps), /\n<!-- pendulum:8:finish-end \{"end":"closed","at":"[^"]+"\} -->\n### ⏹️ Closed without merging after 7 min 39 s · unknown\nIssue #8 · PR #80 still open · closed at 2:27 AM UTC · plus 1 AI run of unknown cost\n/);
+  assert.match(written(eight.steps), /\n<!-- pendulum:8:finish-end \{"end":"closed","at":"[^"]+"\} -->\n### ⏹️ Closed without merging after 7 min 39 s · unknown\nIssue #8 · PR #80 still open · closed at 2:27:39 AM UTC · plus 1 AI run of unknown cost\n/);
   assert.match(written(eight.steps), /Pendulum opened PR #80 \(\*\*1 commit, \+2 −0 across 1 file\*\*\); the issue was closed before it merged\./);
   // A later write (the label's removal lost, so #3 is tidied again): its card is there, so none is written.
   const posted = { id: 101, user: bot, created_at: NOW.toISOString(), updated_at: NOW.toISOString(), body: written(three.steps) };
@@ -491,7 +491,7 @@ test("finish card (#544): the summary marker carries the card's own figures, fro
   // 200 stages: like stages fold into one row each, the per-stage list in Run details; the timeline is left out.
   assert.match(crowdedBody, /\| Work ×200 · Opus 5\.5 \| [^|]+ \| \$2\.00 \|/);
   assert.match(crowdedBody, /^Timeline chart left out: 202 stages; the table has every figure\.$/m);
-  assert.match(crowdedBody, /\*\*Each stage\*\*\n- 2:24 AM Plan \+ build · Opus 5\.5: 1 min 21 s, /);
+  assert.match(crowdedBody, /\*\*Each stage\*\*\n- 2:24:34 AM Plan \+ build · Opus 5\.5: 1 min 21 s, /);
   assert.equal(card.readSummary(crowdedBody, 3), null);
   // A marker anywhere but the line under the finish marker reads as none.
   const plainBody = card.finishCardBody(runs[0]);
