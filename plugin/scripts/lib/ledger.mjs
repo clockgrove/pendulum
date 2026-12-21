@@ -6,7 +6,7 @@
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
 import { entryKey, idList, isHostName, marker, markerRecord, ownRecord, pendulumAppId, recordLine, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
-import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
+import { PROOF_BY, TESTED_BY, TEST_BEHAVIOUR, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The most characters of a path an item's `files` names: past it, no path of a repository's. */
 const PATH_MAX = 300;
@@ -42,11 +42,23 @@ const RECORDS_ROOM = 65_536 - 2048;
 export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 /**
+ * A proof's optional `test` (proofs.mjs TESTED_BY, #1556) as `{test: {command, files, behaviour}}`, for the proof to
+ * carry; {} for none, or one that is not that shape (a command that is not one line the ledger holds whole, no `files`
+ * or one that is no planPath, another `behaviour`). It only adds to a proof, so it never makes the plan a fault: the
+ * entry then names no test, which the PR's line says (base-proofs.mjs).
+ */
+function testOf({ by, test }) {
+  const command = typeof test?.command === "string" ? test.command.trim() : "";
+  const files = Array.isArray(test?.files) && test.files.every(planPath) ? [...new Set(test.files)] : [];
+  if (!TESTED_BY.includes(by) || !command || command.length > TEXT_MAX || command.split(/\r?\n/).length > 1 || !files.length || !TEST_BEHAVIOUR.includes(test.behaviour)) return {};
+  return { test: { command, files, behaviour: test.behaviour } };
+}
+/**
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
  * needs (`command` for `command`, `stage` and `unrun`, `check`, `decision`, `paths`; `unrun`'s `needs`, one of
  * UNRUN_NEEDS, and with `missing` its optional `addedBy`, an issue or PR number; `stage`'s `hosts`, host names, #1189,
  * kept whole so `[]` stands as none; one with no `hosts` parses, and proofs.mjs misnamedWhy puts it back to the agent,
- * #1203, so the plan's other proofs are still read), else `{error}`.
+ * #1203, so the plan's other proofs are still read), and the `test` testOf reads, else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
@@ -63,7 +75,7 @@ function proofOf(p) {
   if (p.by === "stage" && p.hosts !== undefined && p.hosts !== null) {
     const hosts = Array.isArray(p.hosts) && p.hosts.every((h) => typeof h === "string") ? [...new Set(p.hosts.map((h) => h.trim().toLowerCase()))] : null;
     if (!hosts?.every(isHostName)) return { error: `the proof of entry ${entry} has \`hosts\` that are not host names (no scheme, port or path)` };
-    return { entry, by: p.by, command: line(p.command), hosts };
+    return { entry, by: p.by, command: line(p.command), hosts, ...testOf(p) };
   }
   if (p.by === "unrun") {
     if (!UNRUN_NEEDS.includes(p.needs)) return { error: `the proof of entry ${entry} is by unrun and names no \`needs\` of ${UNRUN_NEEDS.join(", ")}` };
@@ -71,7 +83,7 @@ function proofOf(p) {
     if (addedBy !== null && !(Number.isInteger(addedBy) && addedBy > 0)) return { error: `the proof of entry ${entry} has an \`addedBy\` that is no issue or PR number` };
     return { entry, by: p.by, command: line(p.command), needs: p.needs, ...(addedBy ? { addedBy } : {}) };
   }
-  return { entry, by: p.by, ...(need ? { [need]: line(p[need]) } : {}) };
+  return { entry, by: p.by, ...(need ? { [need]: line(p[need]) } : {}), ...testOf(p) };
 }
 
 /** Why an Objective with no ledger cannot go on, and its fix: a restart plans it again and writes one. */

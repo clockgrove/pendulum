@@ -6,7 +6,7 @@ user-invocable: false
 
 # Review the PR
 
-You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one comment-only review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
+You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one comment-only review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
 
 ## Read in this order
 
@@ -29,7 +29,7 @@ Before writing a comment, find the body's answer to it (an assumption, a checkli
 
 ## What to look for
 
-- An acceptance entry whose proving test does not exercise the real path, or asserts presence rather than exact values; a fake-only proof the body does not list; a proof its Acceptance row states that cannot show what the entry says.
+- An acceptance entry whose proving test does not exercise the real path, or asserts presence rather than exact values; a fake-only proof the body does not list; a proof its Acceptance row states that cannot show what the entry says; a test for new behaviour Pendulum's PR-body line says passes on the starting commit.
 - A test weakened, skipped, loosened or deleted without the issue asking for it.
 - Behaviour an entry or a repository decision keeps, removed or weakened: read the removed lines too.
 - A recorded decision contradicted by the code.

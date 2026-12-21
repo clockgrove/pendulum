@@ -14,7 +14,7 @@
 // (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is the reviewer's to
 // judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
-import { allowedBy, clip, commandText, entryKey, entryLabel } from "./logic.mjs";
+import { allowedBy, clip, commandText, entryKey, entryLabel, marker } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
 
 /** How many unprovable entries a Question names before "and N more", each clipped to NAMED_CLIP, so it fits a notice (applyExit's 2000 characters). */
@@ -60,6 +60,18 @@ export const PROOF_BY = Object.freeze(["command", "check", "stage", "diff", "dec
  * PR number that adds it, when one does).
  */
 export const UNRUN_NEEDS = Object.freeze(["protected-path", "unreachable", "missing"]);
+
+/**
+ * The proofs (PROOF_BY) a test of the PR's own may stand behind, each with an optional `test` (#1556): `{command, files,
+ * behaviour}`, the focused command that runs that test alone, the files that hold only it and what it needs, and
+ * whether the entry asks for behaviour the change adds (`new`: the test fails without the change) or for behaviour that
+ * must stay the same (`kept`: it passes with and without it). Pendulum runs it on the starting commit (base-proofs.mjs).
+ */
+export const TESTED_BY = Object.freeze(["command", "check", "stage"]);
+export const TEST_BEHAVIOUR = Object.freeze(["new", "kept"]);
+
+/** The marker line above Pendulum's line in Objective `issue`'s PR body on how the entries' tests ended on the starting commit (base-proofs.mjs). */
+export const proofsLineMarker = (issue) => marker(issue, "proofs-line");
 
 /**
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands
@@ -138,6 +150,15 @@ function stated(plan, entries) {
     const proof = (plan?.proofs || []).find((p) => entryKey(p.entry) === entryKey(e.id));
     return proof ? [{ entry: e, proof }] : [];
   });
+}
+
+/**
+ * The entries one PR proves (#1556), as stated gives them: those an item it delivers serves (`claim`, exit.json's
+ * `delivers`), or, with no claim yet, every one this stage proves.
+ */
+export function provedBy(plan, entries, claim = null) {
+  const ids = claim?.length ? new Set(claim) : null;
+  return stated(ids ? { ...plan, items: (plan?.items || []).filter((i) => ids.has(i.id)) } : plan, entries);
 }
 
 /**

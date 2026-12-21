@@ -58,9 +58,10 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
 | Plan-answer check | `lib/plan-answer.mjs` | per repository or acceptance entry a plan-time Question named, once: an answer is recorded | no comment answers it; the Question names both ways out (a decision model, or a split or rewrite), and a rerun on a reply stops at its plan |
+| Base-test check | `lib/base-proofs.mjs` | per acceptance test red only on the starting commit: failed or not runnable | "not settled" |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
 
-Triage and drift have their own model settings; every other call uses triage's. The finding check is no decision call: the reviewer re-checks in its own session.
+Triage and drift have their own model settings; other calls use triage's. The finding check is the reviewer's session, no decision call.
 
 | Operation | Does |
 | --- | --- |
@@ -68,15 +69,15 @@ Triage and drift have their own model settings; every other call uses triage's. 
 | `decide(input, question, {signal, issue, repo})` → `{verdict, confidence, error?}` | One `choice` question. `verdict` is a choice or null. Never throws. `signal` ends it early. `issue` and `repo` name the Objective a call outside a stage books to. |
 | `asked()`, `limited()` | Who answers now (`{name, model}`), and the harness refusal that stopped the stage's calls, or null. |
 
-To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's `stage` object, call `decide`, and act only on a verdict at the floor.
+To add a call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's `stage`, and act only on a verdict at the floor.
 
 - **The floor** is `triage_min_confidence` while a hosted triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
 - **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass, outages end the stage, others Block. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only a hosted provider answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
-- **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
-- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness, logged once.
-- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` strips every held secret, worker secrets' too, from its input on every route.
-- **On Copilot each harness call is a premium request.** Doctor warns; the fix is a hosted key or `decision_route: off`.
+- **Deciders with the same `stage`** share its concurrency cap, usage-limit stop and usage record.
+- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness.
+- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` strips every held secret from its input.
+- **On Copilot each harness call is a premium request.** Doctor warns; use a hosted key or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor
 

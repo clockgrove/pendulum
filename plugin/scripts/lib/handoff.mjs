@@ -19,6 +19,7 @@ import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, l
 import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
+import { proofsLineMarker } from "./proofs.mjs";
 import { unwrapMarkdown } from "./unwrap.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -704,7 +705,7 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
   };
   if (plan !== null) files["plan.md"] = plan;
   if (ledger) files[PLAN_FILE] = planIn(ledger);
-  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutMarkedLine(withoutHandoverLine(pr.body || "", issue), pathChecksLineMarker(issue))}\n`;
+  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutOwnLines(withoutHandoverLine(pr.body || "", issue), issue)}\n`;
   if (handover) files[HANDOVER_FILE] = handover;
   if (handover && handoverConflict) files[HANDOVER_CONFLICT_FILE] = handoverConflictText(handoverConflict);
   if (parts.length) files["parts.md"] = `Merged parts of this Objective, oldest first:\n\n${parts.map((p) => `- PR #${p.number}: ${p.title} (${p.html_url})`).join("\n")}\n`;
@@ -1081,8 +1082,8 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
     line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied: label === null });
   }
   const footer = prFooter(issue, splitPart);
-  // The path checks' line the PR carries (pathChecksOnPr), kept.
-  const checks = markedLine(existing?.body, pathChecksLineMarker(issue));
+  // Pendulum's own lines on what it ran that the PR carries (pathChecksOnPr, proofsOnPr), kept.
+  const checks = ownLines(existing?.body, issue);
   const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, checks, footer });
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
@@ -1111,43 +1112,53 @@ export const carriedHandover = (handover, posted) => (handover === undefined ? (
 export const handoverLabel = ({ handover, current, applied, posted }) => (current?.patch ? (handover === undefined && applied ? null : true) : posted ? false : undefined);
 
 /**
- * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) and path checks' line
- * (`checks`, path-checks.mjs pathChecksBodyLine, "" for none) first, then the harness's text, held to closedHarnessText
+ * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) and its lines on
+ * what it ran (`checks`, ownLines, "" for none) first, then the harness's text, held to closedHarnessText
  * (pr.md's, `parsed`; else the PR's own, `existing`; else, for a new PR, `fallbackBody` sanitised), then Pendulum's
  * closing `footer`. A new PR without pr.md takes the issue's title.
  */
 export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", checks = "", footer }) {
   const head = [line, checks].filter(Boolean).map((l) => `${l}\n\n`).join("");
   const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
-  const harnessBody = closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)));
+  const harnessBody = closedHarnessText(withoutOwnLines(withoutHandoverLine(text, issue), issue));
   const title = parsed?.title || (existing ? existing.title : sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " "));
   return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
 }
 
-/**
- * A PR body with Pendulum's path-checks line set to `line` (openPathChecks line), in the place prTextOf gives it: after
- * Pendulum's hand-over line, if any, before everything else, which stays as it was.
- */
-export function withPathChecksLine(body, issue, line) {
-  const handover = markedLine(body, handoverLineMarker(issue));
-  const others = withoutMarkedLine(withoutMarkedLine(body, handoverLineMarker(issue)), pathChecksLineMarker(issue));
-  return `${[handover, pathChecksBodyLine(issue, line)].filter(Boolean).join("\n\n")}\n\n${others}`;
-}
+/** The markers of Pendulum's lines in the PR body on what it ran, in their order there: the path checks, then the acceptance entries' tests on the starting commit. */
+const ownLineMarkers = (issue) => [pathChecksLineMarker(issue), proofsLineMarker(issue)];
+/** Those lines as `body` carries them ("" for none), with `set` ({mark: its whole text, "" to drop it}) in place of its own. */
+const ownLines = (body, issue, set = {}) => ownLineMarkers(issue).map((m) => set[m] ?? markedLine(body, m)).filter(Boolean).join("\n\n");
+/** `body` without them. */
+const withoutOwnLines = (body, issue) => ownLineMarkers(issue).reduce(withoutMarkedLine, String(body ?? ""));
 
 /**
- * The PR (`pr`) with its body naming the path checks the stage's validation ended green with (`line`, session.mjs
- * workValidation `pathChecks`): written only when it changes; every later publish keeps it (publishPr).
- * A refused write is logged and leaves the PR as it was.
+ * A PR body with one of Pendulum's own lines (`mark`, ownLineMarkers) set to `text`, its marker and line ("" drops it),
+ * in the place prTextOf gives it: after Pendulum's hand-over line, if any, before everything else, which stays as it was.
  */
-export async function pathChecksOnPr(repo, pr, { issue, line }, opts) {
-  if (!pr || !line) return pr;
-  const body = withPathChecksLine(pr.body || "", issue, line);
+function withOwnLine(body, issue, mark, text) {
+  const head = [markedLine(body, handoverLineMarker(issue)), ownLines(body, issue, { [mark]: text })].filter(Boolean);
+  return [...head, withoutOwnLines(withoutMarkedLine(body, handoverLineMarker(issue)), issue)].join("\n\n");
+}
+
+/** A PR body with Pendulum's path-checks line set to `line` (openPathChecks line). */
+export const withPathChecksLine = (body, issue, line) => withOwnLine(body, issue, pathChecksLineMarker(issue), pathChecksBodyLine(issue, line));
+/** A PR body with Pendulum's line on the entries' tests set to `line` (base-proofs.mjs proofsLine); "" takes it out. */
+export const withProofsLine = (body, issue, line) => withOwnLine(body, issue, proofsLineMarker(issue), line ? `${proofsLineMarker(issue)}\n${line}` : "");
+
+/** The PR with its body as `body`, written only when it changes; every later publish keeps Pendulum's lines (publishPr). A refused write is logged (`what`) and leaves the PR as it was. */
+async function lineOnPr(repo, pr, body, what, opts) {
   if (body === pr.body) return pr;
   return updatePr(repo, pr.number, { body }, opts).catch((e) => {
-    log(`path checks in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
+    log(`${what} in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
     return pr;
   });
 }
+
+/** The PR (`pr`) with its body naming the path checks the stage's validation ended green with (`line`, session.mjs workValidation `pathChecks`). */
+export const pathChecksOnPr = async (repo, pr, { issue, line }, opts) => (!pr || !line ? pr : lineOnPr(repo, pr, withPathChecksLine(pr.body || "", issue, line), "path checks", opts));
+/** The PR with its body saying how the entries' tests ended on the starting commit (`line`, base-proofs.mjs proofsLine; "" takes an earlier stage's out). */
+export const proofsOnPr = async (repo, pr, { issue, line }, opts) => (pr && (line || markedLine(pr.body, proofsLineMarker(issue))) ? lineOnPr(repo, pr, withProofsLine(pr.body || "", issue, line), "the entries' tests on the starting commit", opts) : pr);
 
 /**
  * Pendulum's hand-over comment on the issue (handoverMarker on its first line, Pendulum's own login only): {id,

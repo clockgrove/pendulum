@@ -1972,14 +1972,14 @@ export const SCENARIOS = [
   },
   {
     name: "stage-proof",
-    issues: "#1179",
+    issues: "#1179, #1556",
     minutes: 50,
     proves: "an acceptance entry proven only by one of the repository's own scripts, a command that is neither a validation command nor a required check, is run by the stage itself: the Objective is planned, built, reviewed and merged with no Question (a proof that needs a protected-path change keeps the hand-over path: hand-over)",
     cost: "one small Objective (a work and a review stage)",
     changes: "none",
-    covers: ["plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/ledger.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-prove-acceptance/"],
+    covers: ["plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/base-proofs.mjs", "plugin/scripts/lib/test-trees.mjs", "plugin/scripts/lib/ledger.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-prove-acceptance/"],
     bases: ["oddDigitSum"],
-    steps: ["file the Objective (a digit function and a script whose output only a run of that script proves)", "wait for its PR to merge; assert no Question was asked on the issue and no Block written", "assert the plan ledger states a `stage` proof", "sweep"],
+    steps: ["file the Objective (a digit function and a script whose output only a run of that script proves)", "wait for its PR to merge; assert no Question was asked on the issue and no Block written", "assert the plan ledger states a `stage` proof", "assert the PR's body carries Pendulum's line on the entries' tests on the starting commit (#1556)", "sweep"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the odd decimal digits of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(13579)\` returns 25 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`scripts/${fn}.mjs\` prints \`${fn}\` of its one argument alone on one line: proven by running \`node scripts/${fn}.mjs 13579\`, which prints \`25\`. Only that run proves this entry; a test that imports the script does not.`], also: [`scripts/${fn}.mjs`] }), title: `Add ${fn}(n) in its own module, and a script that prints it` }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1997,6 +1997,7 @@ export const SCENARIOS = [
       const ledger = ledgerIn((await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "plan")))?.body);
       c.evidence.proofs = ledger?.proofs.map((p) => `${p.entry}:${p.by}`) ?? null;
       if (!ledger?.proofs.some((p) => p.by === "stage")) return c.fail(`#${n}'s plan ledger states no \`stage\` proof (${c.evidence.proofs?.join(", ") ?? "no ledger"})`);
+      if (!p.body?.split(/\r?\n/).includes(marker(n, "proofs-line"))) return c.fail(`PR #${pr.number}'s body has no line on its entries' tests on the starting commit`);
       return c.pass(`PR #${pr.number} merged with no Question: the stage ran \`node scripts/${o.fn}.mjs\` as the entry's proof`);
     },
   },

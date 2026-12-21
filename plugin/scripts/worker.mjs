@@ -51,7 +51,7 @@ import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, planExit, planProofsIn } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, planExit, planIn, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -68,7 +68,8 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr } from "./lib/handoff.mjs";
+import { pathChecksOnPr, proofsOnPr } from "./lib/handoff.mjs";
+import { basePassPrompt, flaggedOf, openBaseTestCheck, proofsLine, proveOnBase } from "./lib/base-proofs.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
@@ -1605,6 +1606,47 @@ async function main() {
   if (pr?.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
 
 
+  // The acceptance entries' tests on the starting commit (#1556, lib/base-proofs.mjs), before validation, so what the
+  // worker commits for one that passes there is validated once: how each ended, or null for none (or a check that
+  // failed, which informs nobody and Blocks nothing). A send-back's rebase changes no test: the PR's line stands.
+  const judgeRed = openBaseTestCheck({ inputs, stage: decisionStage });
+  // The plan as this stage leaves it, else (it wrote no plan.json) as the ledger holds it.
+  const planNow = () => {
+    const ledger = priorComments ? (planOf(priorComments, issue)?.ledger ?? null) : null;
+    return planProofsIn(io.files()[PLAN_FILE] ?? (ledger && !ledger.unread ? planIn(ledger) : null));
+  };
+  const provedOnBase = () =>
+    proveOnBase({ checkout, env: harnessEnv, git: (args) => outbox.git(args), base: outbox.base, head: outbox.expected(), plan: planNow(), entries: proofEntries, claim: claimWith(exitFromOut(io.files())?.delivers), judge: (input) => judgeRed(input, { issue, repo: repo.full }), timeLeft: () => remainingMs(deadlineAt) }).catch((e) => {
+      log(`the entries' tests on the starting commit: ${String(e?.message || e).slice(0, 160)}`);
+      return null;
+    });
+  // One pass of the worker on those that pass there. Its caps, a refusal or a death end only itself: the stage goes on
+  // to validate what the branch holds. Whether it ran.
+  const proofPass = async (found, flagged) => {
+    if (died >= 2 || remainingMs(deadlineAt) <= 0 || (passCap() > 0 && budgetLeft() <= 0)) return false;
+    const line = `${flagged.length} acceptance entr${flagged.length === 1 ? "y's test passes" : "ies' tests pass"} on the starting commit, without the change: harness ${inputs.harness} looks at ${flagged.length === 1 ? "it" : "them"} once`;
+    log(line);
+    await progress(line, { step: "note" });
+    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const ask = basePassPrompt(found, flagged, proofEntries);
+    const whole = `${prompt}\n\n${ask}`;
+    const resume = session.canResume ? session.id : null;
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.fix, prompt: resume ? ask : whole, freshPrompt: whole, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "proof-fix" });
+    await live.finish();
+    records.push(pass);
+    if (pass.sessionId) session.id = pass.sessionId;
+    await io.collect();
+    return !ranNoTurn(pass);
+  };
+  // The head the PR's line was made on.
+  let provedHead = null;
+  const sayProved = async (found) => {
+    provedHead = found?.head ?? null;
+    const line = proofsLine(found);
+    if (line) await progress(line, { step: "commands", logOnly: true });
+    pr = await proofsOnPr(repo, pr, { issue, line }, token);
+  };
+
   // 7. Pendulum's own validation passes, failures back to the harness while its fix passes make progress (validationLoop).
   let validation = null;
   // How many people's pushes the outbox had taken when validation ended (#1348): one taken after is on no validated head.
@@ -1613,6 +1655,17 @@ async function main() {
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, unresolvedCause: unresolved && outbox.error === unresolved ? outbox.errorCause : null, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   // A Block or a conflict's clash Question (logic.mjs clashAsked) ends the stage here: nothing is validated.
   if (early.exit !== "blocked" && early.exit !== "question" && !planHeld && !firstStop) {
+    if (pr && pushed && !rebaseMode) {
+      let proved = await provedOnBase();
+      const flagged = flaggedOf(proved);
+      if (flagged.length && (await proofPass(proved, flagged))) {
+        await outbox.push();
+        ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr.number }, token));
+        if (!outbox.failed) pr = await publish(pr);
+        proved = await provedOnBase();
+      }
+      await sayProved(proved);
+    }
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
     // validates, once the repository's other validation is green or handed off (session.mjs workValidation). Not on a
     // send-back's clean rebase, which changes no line of the branch's own (the merge queue runs the repository's CI on the
@@ -1683,6 +1736,8 @@ async function main() {
     }
     // A refused push leaves GitHub without that pass's work: its pr.md does not describe the branch.
     if ((validation.usage.length || handoverNews) && (pr || delta.count > 0) && !outbox.failed) pr = await publish(pr);
+    // A fix pass moved the head: the PR's line is made again on the one it delivers.
+    if (provedHead && (validation.green || validation.handedOff) && !outbox.failed && outbox.expected() !== provedHead) await sayProved(await provedOnBase());
   }
   // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
   // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
