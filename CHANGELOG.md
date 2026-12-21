@@ -4,6 +4,16 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.2
 
+### [1.2.3](https://github.com/clockgrove/pendulum/releases/tag/v1.2.3) · 2026-12-21
+
+Objectives waiting on one that just closed start at once again.
+
+##### Fixed
+- **The tidy after an Objective closes no longer fails** ([#1566](https://github.com/clockgrove/pendulum/issues/1566)). Since v1.1.3, the tick that finished a closed Objective ended its tidies with an error and retried them later. It also never reported the close, so the next Objective waited for the usual interval instead of starting at once.
+
+##### Changed
+- **Copyright** ([#1568](https://github.com/clockgrove/pendulum/issues/1568)). The license names its holder, Kirk Marple. The license is still MIT.
+
 ### [1.2.2](https://github.com/clockgrove/pendulum/releases/tag/v1.2.2) · 2026-12-21
 
 Pendulum now checks that a new acceptance test fails without the change, uses the review and run guidance a repository already has, and can turn repeated review findings into checks.
