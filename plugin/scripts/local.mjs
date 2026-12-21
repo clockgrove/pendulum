@@ -6060,7 +6060,7 @@ export class Local {
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       // A tick that changed what the next one would start (tickAgain) runs the next at once, so a blocker's close and
       // its Waiting Objective's start, or a review label put back and its review, are one tick apart, not a pause (#1526).
-      const again = this.stopping ? [] : tickAgain(result);
+      const again = this.stopping ? [] : tickAgain(result, (this.closesSeen ??= new Set()));
       if (again.length) {
         log(`next tick at once: ${again.map((n) => `#${n}`).join(", ")} changed this tick`);
         continue;
@@ -6075,14 +6075,19 @@ export class Local {
 
 /**
  * The Objectives a dispatch tick's `result` (dispatch.mjs) changed after its starts were read, in a way the next tick
- * starts work on (#1526): closed and tidied (`done`: a Waiting Objective it blocked is ready), merged by the tick's merge
- * pass (`landed`: the same, and a sibling's send-back), or their review label put back (`checksResumed`,
- * `thirdPartyResumed`, `accountResumed`: serve reads pending reviews before the dispatch). Each is one tick's event,
- * never repeated, so no run of ticks follows. Sorted, once each.
+ * starts work on (#1526): closed and first tidied (`closed`: a Waiting Objective it blocked is ready), merged by the
+ * tick's merge pass (`landed`: the same, and a sibling's send-back), or their review label put back (`checksResumed`,
+ * `thirdPartyResumed`, `accountResumed`: serve reads pending reviews before the dispatch). A close counts once per
+ * process (`seen`, which this adds to), so a tidy that repeats never runs ticks back to back. A tick GitHub's rate limit
+ * or a failed read cut short (`deadlines` of kind rate-limit or retry) gives none: the next tick waits its interval.
+ * Sorted, once each.
  */
-export function tickAgain(result) {
-  const keys = ["done", "landed", "checksResumed", "thirdPartyResumed", "accountResumed"];
-  return [...new Set(keys.flatMap((k) => (Array.isArray(result?.[k]) ? result[k] : [])))].sort((a, b) => a - b);
+export function tickAgain(result, seen = new Set()) {
+  if ((result?.deadlines || []).some((d) => d?.kind === "rate-limit" || d?.kind === "retry")) return [];
+  const closes = (result?.closed || []).filter((n) => !seen.has(n));
+  for (const n of closes) seen.add(n);
+  const keys = ["landed", "checksResumed", "thirdPartyResumed", "accountResumed"];
+  return [...new Set([...closes, ...keys.flatMap((k) => (Array.isArray(result?.[k]) ? result[k] : []))])].sort((a, b) => a - b);
 }
 
 /**

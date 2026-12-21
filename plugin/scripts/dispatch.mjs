@@ -398,7 +398,7 @@ const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process
  */
 export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
 
-const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
+const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], closed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
  * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
@@ -2449,6 +2449,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const done = [];
   // The merged Objectives whose finish card this tick posted.
   const finished = [];
+  // The closed Objectives whose tidy this tick did their first work on (their finish, or their state labels taken
+  // off), never a card-only re-tidy, which repeats on a board that never shows Done (#1526).
+  const closed = [];
   // The comments of each closed Objective the Done pass read this tick, by number: the late threads' pass reads them again from here.
   const closedComments = new Map();
   let recent = [];
@@ -2515,6 +2518,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
         if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
         if (r.done) done.push(number);
+        if (r.done && (due || labels.length)) closed.push(number);
       }
     } catch (e) {
       retry(`the Done tidies (${String(e?.message || e).slice(0, 120)})`);
@@ -2625,7 +2629,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
+import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
@@ -967,7 +968,12 @@ test("refreshSettings: the default branch is fetched every few minutes, and neve
   assert.match(readFileSync(fileURLToPath(new URL("../scripts/lib/local.mjs", import.meta.url)), "utf8"), /git = \(args\) => exec\("git", \["-C", dir, \.\.\.args\], \{ env: \{ \.\.\.localBaseEnv\(process\.env\), PENDULUM_LOCAL_TOKEN: token, GIT_TERMINAL_PROMPT: "0" \}/);
 });
 
-test("tickAgain: a tick that closed, merged or put a review label back runs the next at once; picks and queued merges alone do not (#1526)", () => {
-  assert.deepEqual(tickAgain({ ready: [5], merged: [7], done: [13], landed: [9], checksResumed: [18], thirdPartyResumed: [], accountResumed: [13] }), [9, 13, 18]);
-  assert.deepEqual(tickAgain({ ready: [5], merged: [7], done: [], landed: [] }), []);
+test("tickAgain: a close, a merge or a review label put back runs the next tick at once; a re-tidied close, picks or a rate-limited tick do not (#1526)", () => {
+  // A closed, finished, unlabelled Objective whose card reads DONE needs no tidy.
+  assert.deepEqual(doneTidies([{ number: 13, labels: [] }], { project: true, cards: { 13: "DONE" }, ran: { 13: { ran: true, finished: true } } }), []);
+  const seen = new Set();
+  assert.deepEqual(tickAgain({ ready: [5], merged: [7], done: [13], closed: [13], landed: [9], checksResumed: [18] }, seen), [9, 13, 18]);
+  // The second tick re-tidies its card (a board with no Done column): nothing runs at once.
+  assert.deepEqual(tickAgain({ ready: [5], done: [13], closed: [13] }, seen), []);
+  assert.deepEqual(tickAgain({ landed: [9], deadlines: [{ kind: "rate-limit", at: "2026-12-20T00:00:00Z" }] }, new Set()), []);
 });
