@@ -587,10 +587,10 @@ One Objective's stages also reach the hosts its approved `pendulum:host:` labels
 Each gap is a FAIL row with its fix, and doctor exits 1:
 - a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost` belongs in CI);
 - a refused socket or process start (macOS): move the command to CI under `PENDULUM_CI_CHECKS`;
-- a worker secret whose source this shell does not export;
-- any other failed command, with its exit and output tail.
+- a worker secret whose source this shell doesn't export;
+- any other failed command, with exit and output tail.
 
-A first setup runs the probe once at its end; `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+A first setup runs the probe at its end; `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
 Work starts meanwhile; a sandbox gap Blocks it by name.
 New work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
@@ -604,7 +604,7 @@ Reviews never wait; resumed work meets a found gap too.
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; root `CLAUDE.md` loads, nested ones listed.
-- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
+- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers; `AGENTS.md` still loads.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
 ### The harness's own git reads only the clone's git directory
