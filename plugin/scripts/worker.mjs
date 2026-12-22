@@ -68,7 +68,7 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr } from "./lib/handoff.mjs";
+import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
@@ -1296,6 +1296,8 @@ async function main() {
     const capped = rec?.timedOut ? "its time cap" : rec?.budgetExceeded ? "its dollar cap" : rec?.refusal ? "a provider's refusal" : died >= 2 ? "a second death" : "";
     firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
     firstStop = !!firstStopWhy;
+    // #1571: what the merge settled is on the PR with it; one not open yet gets it when it opens (publish).
+    if (pushedFirst) await settledOnPr(repo, openPr, { issue, settled: await outbox.settledKeys() }, token);
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
     if (!firstStop && !(await installOnMerge())) return;
     // The work pass is a fresh one of its own: its record, deaths, session and Block cause are not the conflict pass's.
@@ -1591,7 +1593,7 @@ async function main() {
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
-    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
+    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, settled: await outbox.settledKeys(), handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
       if (e.code === "closing-refs") publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block

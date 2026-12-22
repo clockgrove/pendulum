@@ -2527,6 +2527,57 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "key-choice",
+    covers: ["plugin/scripts/lib/key-choice.mjs", "plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/update.mjs"],
+    issues: "#1571",
+    minutes: 120,
+    proves: "an Objective whose PR and main each create the same JSON file, with different values for a key the issue leaves open, merges with no Question and no Block: its conflict pass chooses the value, and the PR's Assumptions list the key under Pendulum's marker",
+    cost: "one small Objective and its rebase stage; the direct PR's CI and queue runs",
+    changes: "merges a direct PR creating data/<fn>.json while the Objective's PR is open",
+    bases: ["digitStepCount"],
+    steps: ["file the Objective (the function, its test, data/<fn>.json with a one-sentence `about` of its own wording)", "once its PR is open, merge a direct PR creating data/<fn>.json with another `about` and a key of its own (not exercised if the PR is already queued or merged)", "wait for the Objective to end; assert merged, no Question, no Block, main's key kept, and a settled-key marker in the PR's body", "sweep"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n) and its data file`,
+      body: objectiveBody({
+        goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: how many adjacent pairs of an integer's decimal digits differ by exactly one. \`data/${fn}.json\` describes it.`,
+        acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: \`${fn}(0)\` returns 0, \`${fn}(1234)\` returns 3, \`${fn}(1357)\` returns 0 and \`${fn}(-21)\` returns 1 (the sign is ignored).`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`data/${fn}.json\` is a JSON object with the key \`about\`: one sentence, in your own words, saying what the function counts.`, "No other file changes."],
+        sources: ["`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const path = `data/${o.fn}.json`;
+      const f = await c.file(o);
+      const pr = await c.prOrEnd(f.number, { every: 10_000 });
+      const settled = async () => {
+        const facts = await c.mergeFacts(pr.number);
+        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
+      };
+      const early = await settled();
+      if (early) return c.notExercised(`PR #${pr.number} was already ${early} before main created ${path}`);
+      const d = await c.directPr({ branch: `scenario/key-choice-${c.stamp}`, path, edit: () => `${JSON.stringify({ about: "Counts neighbouring digits one apart.", owner: "main" }, null, 2)}\n`, title: `${path} (key-choice scenario)`, body: "Creates the file the key-choice scenario's Objective also creates (bench/drill.mjs --scenario key-choice)." });
+      c.evidence.direct = d.number;
+      try {
+        await c.mergeQueued(d);
+      } catch (e) {
+        const late = e.stuck ? await settled() : null;
+        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first`);
+        throw e;
+      }
+      const end = await c.ended(f.number);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(f.number);
+      if (end !== "closed" || !p.merged) return c.fail(`#${f.number} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
+      const kept = JSON.parse(await c.raw(path));
+      c.evidence.kept = kept;
+      if (kept.owner !== "main" || typeof kept.about !== "string") return c.fail(`${path} on main lost a side's key`);
+      if (!(p.body || "").includes(marker(f.number, "settled-key", "x").split("x -->")[0])) return c.fail(`PR #${pr.number}'s body lists no settled key`);
+      return c.pass(`PR #${pr.number} merged with no Question, its Assumptions listing the key both sides set`);
+    },
+  },
+  {
     name: "red-hold",
     covers: ["plugin/scripts/lib/red-hold.mjs"],
     issues: "#1242",
