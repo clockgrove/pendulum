@@ -2169,7 +2169,12 @@ export function harnessActivity(now = () => Date.now()) {
       if (e.item.type === "agent_message" && e.item.text) s.lastText = brief(e.item.text);
     }
     // Copilot
-    else if (e.type === "tool.execution_start" && e.data?.toolCallId) open.add(e.data.toolCallId);
+    else if (e.type === "tool.execution_start" && e.data?.toolCallId) {
+      s.toolCalls += 1;
+      const command = e.data.arguments?.command;
+      s.lastTool = typeof command === "string" ? `command: ${commandWords(command)}` : e.data.toolName || "tool";
+      open.add(e.data.toolCallId);
+    }
     else if (e.type === "tool.execution_complete" && e.data) {
       open.delete(e.data.toolCallId);
       toolEnded = true;

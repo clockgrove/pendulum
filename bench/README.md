@@ -143,7 +143,7 @@ node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     #
 node bench/drill.mjs --run NAME[,NAME...] [--at REF] [--keep] [--dry-run]      # named scenarios at REF (default HEAD)
 ```
 
-Real runs prove what GitHub does (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
+Real runs prove what GitHub does (AGENTS.md). Each scenario drives GitHub as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
 - **Its own repository.** Each scenario runs on a public repository made for it (`bench/lib/fresh.mjs`).
   - **Name:** `clockgrove/pendulum-bench-<run>-<scenario>`, the run `MMDD-HHMM-xxx` (UTC, three random hex digits); a second repository adds its role (`-blocker`).
@@ -164,11 +164,12 @@ Each scenario lists the paths it covers (`covers` in `bench/lib/scenarios.mjs`; 
 
 - **`--select-for BASE..HEAD`** prints the scenarios whose covered paths the range changed, with the matching files, plus `happy-path`.
 - **`--run-selected BASE..HEAD`** runs them at HEAD, which must be pushed to `clockgrove/pendulum`. Doctor runs on this machine without this shell's `PENDULUM_*`, and needs gh (scopes `admin:org`, `delete_repo`, `repo`, `workflow`) and the harness CLI on PATH.
-- **A scenario's starting state** is in its `fresh`: `store-cache` and `install-repair` start with a dev dependency and `PENDULUM_INSTALL`; `behind-no-queue`, `merge-race` and `merge-turns` with no merge queue; `red-hold` with `PENDULUM_RED_LABELS`; `setup-resume` with a failing `PENDULUM_SETUP`; `safety-only` with `PENDULUM_REVIEW_POLICY: safety-only`; `cross-repo-blocker` with a second, bare repository.
+- **A scenario's starting state** is its `fresh` in `bench/lib/scenarios.mjs`: files, `pendulum.yml` env lines, settings, no merge queue, a second repository.
 - **`checks-wait` and `merge-turns` hold a required check of their own,** `bench-hold`, named in their `PENDULUM_CI_CHECKS` and set by the scenario through the commit-status API on each head of its PRs (the ruleset does not require it). It stays pending until the race holds: in `checks-wait` until a review stage has ended waiting on its checks; in `merge-turns` until Pendulum has reviewed both PRs. Then it goes green; `checks-wait` reruns CI, whose completion ticks the dispatcher as on an adopter's repository; `merge-turns` ticks it.
 - **`--run`** of a scenario that writes `pendulum.yml` (`setup-resume`) needs gh's `workflow` scope.
-- **`safety-only` is never selected;** run it with `--run`. No Objective can force a reviewer finding, so a run may not exercise it. Its decision is unit-tested in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
-- **`answer-rounds` is never selected either,** for the same reason; its decision is unit-tested in `plugin/test/review-new-commits.test.mjs`.
+- **`harness-start`** starts each harness once on a runner (`bench/harness-start/`) with a prompt that only reports what it was given. One without a credential is not exercised.
+- **`github-fails`** runs the commit's `dispatch()` here, as the operator's login, and fails one chosen call before or after GitHub took it.
+- **`safety-only` and `answer-rounds` are never selected;** run them with `--run`. No Objective can force a reviewer finding; unit tests cover their decisions.
 - **`cross-os-sandbox` is never selected;** it needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets, which a bench repository does not have; it fails naming what is missing.
 
 ## Sandbox check

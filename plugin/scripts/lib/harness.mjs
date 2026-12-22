@@ -1765,7 +1765,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // runner (local mode, or no checkout) Codex runs as Pendulum's own user, never as the agent, so it reads the file
   // written here.
   const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
-  const built = harnessCommand({ harness, instructions: !reviewer, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
+  const built = harnessCommand({ harness, instructions: !reviewer, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent, clone: reviewer ? null : cwd }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
   const { stdin, env: extraEnv } = built;
   if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
   // Codex behind its executor (#1524): its profile denies no read then, so it never starts without one, and only in the

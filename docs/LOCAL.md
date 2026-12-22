@@ -605,7 +605,7 @@ Reviews never wait; resumed work meets a found gap too.
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; root `CLAUDE.md` loads, nested ones listed.
-- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers; `AGENTS.md` still loads.
+- Codex and Copilot distrust the clone, skipping its config, hooks and MCP servers; root `AGENTS.md` loads, nested ones listed.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
 ### The harness's own git reads only the clone's git directory

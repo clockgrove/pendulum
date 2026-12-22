@@ -110,7 +110,7 @@ export function codexRepositoryInstructions(clone, listing, root = "", { nested:
   const text = rows.some((r) => r.path === "AGENTS.md") ? Buffer.from(root).subarray(0, CODEX_PROJECT_DOC_BYTES).toString("utf8").trim() : "";
   const parts = [];
   if (text) parts.push(`# AGENTS.md instructions for ${clone}\n\n<INSTRUCTIONS>\n${text}\n</INSTRUCTIONS>`);
-  if (nested.length) parts.push(["# AGENTS.md files for parts of this repository", "", "These folders have an AGENTS.md of their own. Before you read or change a file under one of them, read that folder's AGENTS.md and follow it there. A deeper folder's file adds to those above it.", "", ...nested.map(({ path }) => `- \`${dirname(path)}/\`: \`${path}\``)].join("\n"));
+  if (nested.length) parts.push(nestedAgentsText(nested));
   return parts.length ? parts.join("\n\n") : null;
 }
 
@@ -151,6 +151,23 @@ export function codexInstructionsArg(clone, listing, root, limit) {
 /** Of agentsFiles' rows, the nested files the text can name, in path order. */
 const nestedAgents = (rows) => rows.filter((r) => r.path !== "AGENTS.md" && ![...r.path].some((c) => c === "`" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)).sort((a, b) => (a.path < b.path ? -1 : 1));
 
+/** The list of a repository's nested AGENTS.md files (`nested`, nestedAgents' rows), each for its folder, as an agent is told of them. */
+const nestedAgentsText = (nested) => ["# AGENTS.md files for parts of this repository", "", "These folders have an AGENTS.md of their own. Before you read or change a file under one of them, read that folder's AGENTS.md and follow it there. A deeper folder's file adds to those above it.", "", ...nested.map(({ path }) => `- \`${dirname(path)}/\`: \`${path}\``)].join("\n");
+
+// Each checkout's nestedAgentsText for Copilot, in this process, where its prompt is made: nothing the agent can write holds it.
+const COPILOT_NESTED = new Map();
+/**
+ * Keep the list of `clone`'s nested AGENTS.md files for its Copilot runs (#1609), from `listing` (`git ls-files -s -z` of
+ * the AGENTS.md paths). Copilot 1.0.129 loads the root file at its start and a folder's own once its view tool opens a
+ * file there, but not when a shell command, a search or a new file touches the folder (checked against a local model
+ * endpoint), so it is told of each, as Codex is.
+ */
+export function keepCopilotNested(clone, listing) {
+  const nested = nestedAgents(agentsFiles(listing));
+  if (nested.length) COPILOT_NESTED.set(clone, nestedAgentsText(nested));
+  else COPILOT_NESTED.delete(clone);
+}
+
 /** The AGENTS.md files a `git ls-files -s -z` listing tracks as regular files, merged (stage 0): [{path, oid}]. */
 export function agentsFiles(listing) {
   return String(listing || "")
@@ -163,5 +180,13 @@ export function agentsFiles(listing) {
     .map(({ meta, path }) => ({ path, oid: meta[1] }));
 }
 
-/** A prompt with the harness's rules ahead of it, for a harness with no instruction channel (Copilot). */
-export const promptWithRules = (harness, prompt, { agent = null } = {}) => (harness === "copilot" && RULES.copilot && !agent ? `${contextRules("copilot")}\n\n---\n\n${prompt}` : prompt);
+/**
+ * A prompt with what a harness with no instruction channel (Copilot) is told ahead of it: its rules, unless it runs as an
+ * `agent`, whose file has them, and the nested instruction files of the checkout `clone` (keepCopilotNested; null for a
+ * reviewer call, whose rules come from the default branch).
+ */
+export function promptWithRules(harness, prompt, { agent = null, clone = null } = {}) {
+  if (harness !== "copilot") return prompt;
+  const told = [agent ? "" : contextRules("copilot"), COPILOT_NESTED.get(clone)].filter(Boolean);
+  return told.length ? `${told.join("\n\n")}\n\n---\n\n${prompt}` : prompt;
+}

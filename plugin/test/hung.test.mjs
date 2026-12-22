@@ -66,6 +66,16 @@ test("runReading and hangVerdict: what cannot be read decides nothing", async ()
   assert.deepEqual(["00:01:02", "1:02.03", "1-00:00:00", "0:00.5", "x"].map(cpuTimeMs), [62_000, 62_030, 86_400_000, 500, null]);
 });
 
+test("#1609 harnessActivity counts Copilot's tool calls, from the events its CLI prints for a view and a command", () => {
+  const a = harnessActivity();
+  a.feed(line({ type: "tool.execution_start", data: { toolCallId: "call_0", toolName: "view", toolTitle: "Viewing file", arguments: { path: "/c/part/a.txt" }, turnId: "0" } }));
+  a.feed(line({ type: "tool.execution_complete", data: { toolCallId: "call_0", success: true, result: { content: "hello" } } }));
+  assert.deepEqual([a.snapshot().toolCalls, a.snapshot().lastTool], [1, "view"]);
+  a.feed(line({ type: "tool.execution_start", data: { toolCallId: "call_1", toolName: "bash", toolTitle: "Running command", arguments: { command: "cat part/a.txt", description: "read" }, turnId: "1" } }));
+  a.feed(line({ type: "tool.shell_output", data: { toolCallId: "call_1", stream: "stdout", text: "hello", sequence: 0 } }));
+  assert.equal(a.snapshot().toolCalls, 2);
+});
+
 test("harnessActivity: open() counts each open command item once, a Claude sub-agent's task included", () => {
   const a = harnessActivity();
   a.feed(line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Task", input: { description: "look" } }] } }));

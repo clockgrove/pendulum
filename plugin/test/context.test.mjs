@@ -7,7 +7,7 @@ import { codexRunnerLayout } from "../scripts/lib/codex-runner.mjs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_SUBAGENT_WAIT_MS, CLAUDE_WAIT_MS, CODEX_WAIT_MS, CODEX_WIDE_MODELS, CODEX_INSTRUCTIONS_SH, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexCompactionDefault, codexInstructionsArg, codexRepositoryInstructions, contextRules, contextSettings, promptWithRules } from "../scripts/lib/context.mjs";
+import { CLAUDE_SUBAGENT_WAIT_MS, CLAUDE_WAIT_MS, CODEX_WAIT_MS, CODEX_WIDE_MODELS, CODEX_INSTRUCTIONS_SH, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexCompactionDefault, codexInstructionsArg, codexRepositoryInstructions, contextRules, contextSettings, keepCopilotNested, promptWithRules } from "../scripts/lib/context.mjs";
 import { HARNESS_IDLE_MS, harnessCommand } from "../scripts/lib/harness.mjs";
 import { codexInstructions } from "../scripts/lib/checkout.mjs";
 
@@ -94,6 +94,16 @@ test("#1061 Copilot has no instruction channel: its rules lead the prompt; the o
   assert.equal(promptWithRules("copilot", "P"), `${contextRules("copilot")}\n\n---\n\nP`);
   for (const h of ["claude", "codex"]) assert.equal(promptWithRules(h, "P"), "P");
   assert.deepEqual(contextSettings("copilot"), { args: [], env: {} });
+});
+
+test("#1609 Copilot's prompt names each nested AGENTS.md of its checkout, and never a reviewer call's", () => {
+  const row = (path) => `100644 0123456789abcdef0123456789abcdef01234567 0\t${path}`;
+  keepCopilotNested("/c", [row("AGENTS.md"), row("pkg/api/AGENTS.md"), ""].join("\0"));
+  const named = (o) => promptWithRules("copilot", "P", o).split("\n").filter((l) => l.startsWith("- `"));
+  assert.deepEqual(named({ clone: "/c" }), ["- `pkg/api/`: `pkg/api/AGENTS.md`"]);
+  assert.deepEqual(named({ clone: null }), []);
+  keepCopilotNested("/c", row("AGENTS.md"));
+  assert.deepEqual(named({ clone: "/c" }), []);
 });
 
 test("#1061 no rule leaves a placeholder, and every sub-agent file carries its harness's rules with its own wait", () => {
