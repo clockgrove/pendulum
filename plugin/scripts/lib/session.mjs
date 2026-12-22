@@ -3468,7 +3468,7 @@ export function coveredHead({ reviews = [], comments = [], issue, since = null }
 /**
  * The covered head's own change, from where it left the default branch (`base`, its head now), replayed onto `head`'s
  * merge base with it (git merge-tree), in Pendulum's mirror: `{tree, headTree}`, or `{why}` when a commit cannot be had or
- * the replay conflicts.
+ * the replay conflicts, then with `conflicted`: git's conflicted `tree`, its `paths` and the merge base (`onto`).
  */
 async function replayOnto(mgit, { base, covered, head }) {
   try {
@@ -3485,60 +3485,129 @@ async function replayOnto(mgit, { base, covered, head }) {
   const r = await replay(mgit, { from, onto, theirs: covered });
   // A conflict is git's exit 1; any other failure is git's own (a git before 2.40 has no --merge-base).
   if (!r.tree) return { why: `git merge-tree failed (exit ${r.code}) replaying ${covered.slice(0, 7)}` };
-  if (!r.clean) return { why: `the reviewed head ${covered.slice(0, 7)} does not replay cleanly onto ${onto.slice(0, 7)}`, conflicted: { tree: r.tree, paths: r.conflicts } };
+  if (!r.clean) return { why: `the reviewed head ${covered.slice(0, 7)} does not replay cleanly onto ${onto.slice(0, 7)}`, conflicted: { tree: r.tree, paths: r.conflicts, onto } };
   return { tree: r.tree, headTree };
+}
+
+/** git's diff from `a` to `b` in Pendulum's mirror, of `paths` (pathspecs; none: every file): `{diff}`, or `{why}` when it cannot be read whole. */
+async function treeDiff(mgit, a, b, { paths = [], maxBytes, flags = [] }) {
+  const d = await mgit(["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...flags, a, b, "--", ...paths], { maxBytes });
+  if (d.code !== 0 || d.truncated) return { why: d.truncated ? `the diff since the reviewed head is over ${maxBytes} bytes` : `git diff failed (${d.code})` };
+  return { diff: String(d.stdout) };
+}
+
+/** The paths that differ from `a` to `b` in Pendulum's mirror (a rename as both its paths), or null when git could not say. */
+async function treePaths(mgit, a, b) {
+  const d = await mgit(["diff", "--name-only", "-z", "--no-renames", a, b]);
+  return d.code === 0 && !d.truncated ? String(d.stdout).split("\0").filter(Boolean) : null;
 }
 
 /**
  * What the PR's `head` adds to the head Pendulum's review covers (`covered`, coveredHead), decided on trees in Pendulum's
  * mirror (#350, replayOnto). `{rebase: true}`: head is the covered head, or exactly its replay (a clean rebase, GitHub's
  * update-branch merge). Else `{rebase: false, diff}`: head against the replay, which is the commits written since without
- * the default branch's changes, or `diff` null when the replay conflicts or a commit cannot be had (then the whole PR is
- * reviewed again), with `why`. `resolved` (#1315, conflictOnly): Pendulum's records prove `head` is a send-back's
- * conflict stage's merge of the default branch into `covered`, with its conflicts resolved and nothing else written but
- * its fix passes; a replay that conflicts is then diffed as git leaves it, its conflicted files holding git's conflict
- * markers (both sides' lines), so the diff is each resolution and what was written after it, and `conflicts` names
- * those files. Every line of `head` that is neither the reviewed change nor the default branch's, merged by git alone, is
- * in that diff; a conflicted file the diff does not hold (one side's deletion against the other's change, the changed
- * side kept: no markers) leaves `diff` null, the whole PR reviewed.
+ * the default branch's changes, or `diff` null when a commit cannot be had (then the whole PR is reviewed again), with
+ * `why`. A replay that conflicts (#1315, #1588) is diffed as git leaves it, its conflicted files (`conflicts`) holding
+ * git's conflict markers (both sides' lines), so whoever merged, every line of `head` that is neither the reviewed change
+ * nor the default branch's, merged by git alone, is in that diff. A conflicted file `head` holds exactly as git left it (one
+ * side's deletion against the other's change, a binary file: no markers) is shown against the side it differs from.
  */
-export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1024 * 1024, resolved = false }) {
+export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1024 * 1024 }) {
   if (covered === head) return { rebase: true };
   const r = await replayOnto(mgit, { base, covered, head });
-  if (r.why && !(resolved && r.conflicted)) return { rebase: false, diff: null, why: r.why };
+  if (r.why && !r.conflicted) return { rebase: false, diff: null, why: r.why };
   if (!r.why && r.tree === r.headTree) return { rebase: true };
-  const d = await mgit(["diff", "--no-color", "--no-ext-diff", "--no-textconv", r.why ? r.conflicted.tree : r.tree, head], { maxBytes });
-  if (d.code !== 0 || d.truncated) return { rebase: false, diff: null, why: d.truncated ? `the diff since the reviewed head is over ${maxBytes} bytes` : `git diff failed (${d.code})` };
-  if (!r.why) return { rebase: false, diff: String(d.stdout) };
-  // A conflict git writes no markers for (a file one side deleted and the other changed: git keeps the changed side) is
-  // in no diff when the resolution keeps that side: the file's fate would go unread, so the whole PR is reviewed.
-  const named = await mgit(["diff", "--name-only", "-z", "--no-renames", r.conflicted.tree, head]);
-  if (named.code !== 0) return { rebase: false, diff: null, why: `git diff failed (${named.code})` };
-  const shown = new Set(String(named.stdout).split("\0").filter(Boolean));
-  const unshown = r.conflicted.paths.filter((p) => !shown.has(p));
-  if (unshown.length) return { rebase: false, diff: null, why: `the resolution of ${unshown.slice(0, 5).join(", ")} is in no diff against git's conflicted merge` };
-  return { rebase: false, diff: String(d.stdout), conflicts: r.conflicted.paths };
+  const d = await treeDiff(mgit, r.conflicted?.tree ?? r.tree, head, { maxBytes });
+  if (d.why) return { rebase: false, diff: null, why: d.why };
+  if (!r.conflicted) return { rebase: false, diff: d.diff };
+  let diff = d.diff;
+  let named = await treePaths(mgit, r.conflicted.tree, head);
+  let unshown = r.conflicted.paths;
+  for (const side of [r.conflicted.onto, covered]) {
+    if (!named) return { rebase: false, diff: null, why: "the files a conflicted merge changed could not be listed" };
+    const shown = new Set(named);
+    unshown = unshown.filter((p) => !shown.has(p));
+    if (!unshown.length) break;
+    const more = await treeDiff(mgit, side, head, { paths: unshown.map((p) => `:(literal)${p}`), maxBytes, flags: ["--no-renames"] });
+    if (more.why) return { rebase: false, diff: null, why: more.why };
+    diff += more.diff;
+    named = await treePaths(mgit, side, head);
+  }
+  return { rebase: false, diff, conflicts: r.conflicted.paths };
 }
 
 /**
- * What was written on the branch from `from` to `head`, the default branch's changes left out (replayOnto), as git's own
- * count: `{files: [{path, lines, binary?}], lines}` (lines added and removed; a file git counts as binary, its numstat
- * `-`, counts none and is marked `binary`), or null when it cannot
- * be told (a conflicting replay, a commit that cannot be had).
+ * The branch's own line from `from` to `head` (first parents), split at each merge of the default branch (`base`, its head
+ * now) on it (#1588): `{spans, resolved}`. `spans` are the `[from, to]` pairs of commits between those merges. `resolved`
+ * are the files a merge commit holds otherwise than git alone merges its two parents, or could not merge: the resolution,
+ * read from the trees, so neither who made the merge nor what its message says is trusted. A merge of anything the
+ * default branch does not hold is an ordinary commit of its span, everything it brought in counted as written. Null when
+ * `from` is not on that line (a rebase), when such a merge brought default branch commits in with it (what was resolved off
+ * the line does not show on it), or when git cannot tell.
  */
-export async function writtenSince(mgit, { base, from, head }) {
-  if (from === head) return { files: [], lines: 0 };
+async function branchLine(mgit, { base, from, head }) {
+  const l = await mgit(["rev-list", "--first-parent", "--reverse", "--parents", `${from}..${head}`]);
+  if (l.code !== 0 || l.truncated) return null;
+  const commits = String(l.stdout).split("\n").filter(Boolean).map((x) => x.split(" "));
+  if (commits[0]?.[1] !== from) return null;
+  const spans = [];
+  const resolved = new Set();
+  let at = from;
+  for (const [sha, ours, theirs, ...more] of commits) {
+    if (!theirs) continue;
+    if (more.length || (await mgit(["merge-base", "--is-ancestor", theirs, base])).code !== 0) {
+      const [was, now] = [await mgit(["merge-base", base, ours]), await mgit(["merge-base", base, sha])];
+      if (was.code !== 0 || now.code !== 0 || String(was.stdout) !== String(now.stdout)) return null;
+      continue;
+    }
+    const mb = await mgit(["merge-base", theirs, ours]);
+    if (mb.code !== 0) return null;
+    const r = await replay(mgit, { from: String(mb.stdout).split("\n")[0].trim(), onto: theirs, theirs: ours });
+    const paths = r.tree ? await treePaths(mgit, r.tree, sha) : null;
+    if (!paths) return null;
+    for (const p of [...r.conflicts, ...paths]) resolved.add(p);
+    if (at !== ours) spans.push([at, ours]);
+    at = sha;
+  }
+  if (at !== head) spans.push([at, head]);
+  return { spans, resolved: [...resolved] };
+}
+
+/**
+ * What was written on the branch from `from` to `head`, the default branch's changes left out, and apart from it how the
+ * merges of the default branch in between were resolved (#1588): `{diff, files: [{path, binary?}], resolved}`, `files`
+ * git's own count (a file it counts as binary, its numstat `-`, is marked `binary`). With a resolution on the branch's own
+ * line (branchLine), or a replay that conflicts, `diff` is what the commits between the merges wrote and `resolved` the
+ * files those merges resolved; otherwise it is head against the replay (replayOnto). Where that line cannot be read and
+ * the replay conflicts, the conflicted files cannot be told apart: they are `resolved`, and `diff` holds every other file.
+ * `{why}` when it cannot be told at all.
+ */
+export async function writtenSince(mgit, { base, from, head, maxBytes = 16 * 1024 * 1024 }) {
+  const none = { diff: "", files: [], resolved: [] };
+  if (from === head) return none;
   const r = await replayOnto(mgit, { base, covered: from, head });
-  if (r.why) return null;
-  const d = await mgit(["diff", "--numstat", "--no-renames", "-z", r.tree, head]);
-  if (d.code !== 0) return null;
-  const files = String(d.stdout)
-    .split("\0")
-    .filter(Boolean)
-    .map((l) => /^(-|\d+)\t(-|\d+)\t(.+)$/s.exec(l))
-    .filter(Boolean)
-    .map(([, add, del, path]) => ({ path, lines: (Number(add) || 0) + (Number(del) || 0), ...(add === "-" || del === "-" ? { binary: true } : {}) }));
-  return { files, lines: files.reduce((n, f) => n + f.lines, 0) };
+  if (r.why && !r.conflicted) return { why: r.why };
+  if (!r.why && r.tree === r.headTree) return none;
+  const line = await branchLine(mgit, { base, from, head });
+  const byLine = line && (r.conflicted || line.resolved.length);
+  const spans = byLine ? line.spans : [[r.conflicted?.tree ?? r.tree, head]];
+  const resolved = byLine ? line.resolved : (r.conflicted?.paths ?? []);
+  const paths = byLine ? [] : resolved.map((p) => `:(exclude,literal)${p}`);
+  let diff = "";
+  const files = [];
+  for (const [a, b] of spans) {
+    const d = await treeDiff(mgit, a, b, { paths, maxBytes });
+    if (d.why) return { why: d.why };
+    diff += d.diff;
+    if (Buffer.byteLength(diff) > maxBytes) return { why: `the diff since the reviewed head is over ${maxBytes} bytes` };
+    const n = await treeDiff(mgit, a, b, { paths, maxBytes, flags: ["--numstat", "--no-renames", "-z"] });
+    if (n.why) return { why: n.why };
+    for (const l of n.diff.split("\0")) {
+      const m = /^(-|\d+)\t(-|\d+)\t(.+)$/s.exec(l);
+      if (m) files.push({ path: m[3], ...(m[1] === "-" || m[2] === "-" ? { binary: true } : {}) });
+    }
+  }
+  return { diff, files, resolved };
 }
 
 /**
@@ -3652,18 +3721,18 @@ export function bodyChanges(mgit, read) {
  * it (sinceReview), or null for the whole PR. `head`: the head it was decided for; `answer` and `held`: coveredHead's.
  * `doubted` (#1120): the files the answer gate doubted (coveredHead `doubted`), while `head` is the head it judged or a
  * rebase of it, so nothing was written since that the gate did not judge (review.mjs reviewRead reads those files'
- * changes alone); else null. `conflicts` (#1315): the head is a send-back's conflict stage's resolution of the covered
- * head's merge with the default branch (conflictOnly), and `diff` is that resolution and what its fix passes wrote, the
- * files the merge conflicted in named; a replay that conflicts without that proof leaves `diff` null (the whole PR).
+ * changes alone); else null. `conflicts` (#1315): the files the covered head's merge with the default branch conflicts in,
+ * `diff` holding each as it was resolved (sinceReview); `conflictOnly` with it: Pendulum's records prove the commits since
+ * are a send-back's conflict stage's and nothing else (conflictOnly).
  */
 export async function reviewScope(mgit, { reviews, comments, issue, base, head, maxBytes }) {
   const at = coveredHead({ reviews, comments, issue });
   if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false };
-  const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes, resolved: conflictOnly(resolutionOf(comments, issue), at, head) });
+  const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
   const held = at.answer ? { held: at.held } : {};
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
-  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts } : {}) };
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}) };
 }
 
 /**
@@ -3671,7 +3740,7 @@ export async function reviewScope(mgit, { reviews, comments, issue, base, head, 
  * (#1315): its resolution record (`rec`, resolutionOf) starts at the covered head (`at`, coveredHead) and ends at `head`,
  * and the covered record names no held answer after it. The worker's rebase stage alone writes that record, and runs no
  * pass but its conflict pass and its fix passes; anything else (no record, another start, a commit after it, an answer
- * pass) is not proven, and a replay that conflicts gets the whole PR reviewed.
+ * pass) is not proven, and the reviewer is told the commits since may hold other work.
  */
 export const conflictOnly = (rec, at, head) => !!rec && !!at && !at.answer && rec.from === at.sha && rec.to === head;
 
@@ -4825,7 +4894,7 @@ export async function recordMergeable(repo, prNumber, issue, sha, opts) {
 }
 
 const COVERED = (issue) => `<!-- pendulum:${issue}:covered:`;
-const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(?::answer:([1-9]\d*))?(?: (\{.*\}))? -->/;
+const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(?::answer:(\d+))?(?: (\{.*\}))? -->/;
 
 /**
  * The most characters of the covered record's doubt (coveredTail): GitHub takes a comment of up to 65,536, and the record
@@ -4842,8 +4911,8 @@ const doubtJson = (doubted) => {
 
 /**
  * The covered record's first line after its mark (recordCovered, coveredHead): `sha`, `:answer:<held>` when the commits
- * after it are an answer the gate held (`held`: how many gate holds in a row they are, review.mjs coverAfter), and then
- * the gate's doubt (`doubted`, doubtJson); with no doubt, or one over DOUBT_MAX, none.
+ * after it are an answer the gate held (`held`: how many gate holds in a row they are, 0 when only a merge's resolution is
+ * open, review.mjs coverAfter), and then the gate's doubt (`doubted`, doubtJson); with no doubt, or one over DOUBT_MAX, none.
  */
 export function coveredTail(sha, { answer = false, held = 1, doubted = null } = {}) {
   const json = answer && doubted ? doubtJson(doubted) : "";
@@ -4875,7 +4944,7 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
   const said = !answer
     ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review (its reviewed head with the answer and fix passes that followed); later commits beyond a rebase get a review pass before the merge.`
     : doubted
-      ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${doubted.paths.length === 1 ? "1 file" : `${doubted.paths.length} files`} could not be read as only what the review's findings and the failing checks asked, so they get a review pass before the merge.`
+      ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${doubted.paths.length === 1 ? "1 file" : `${doubted.paths.length} files`} resolve a merge's conflicts or could not be read as only what the review's findings and the failing checks asked, so they get a review pass before the merge.`
       : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it do more than the review's findings and the failing checks asked (or that could not be told), so they get a review pass before the merge.`;
   await upsertComment(repo, prNumber, COVERED(issue), said, opts, { head: coveredTail(sha, { answer, held, doubted }) });
   return doubted;
@@ -4887,7 +4956,7 @@ const RESOLUTION = (issue) => `<!-- pendulum:${issue}:resolution:`;
  * Record on the PR the head a send-back's conflict stage delivered (#1315): Pendulum merged the default branch into
  * `from`, the PR's head when the stage started, its conflict pass resolved the files that conflicted and its fix passes
  * made validation green, as `to`. Only the worker's rebase stage writes it (that stage runs no other pass), and one
- * stands at a time. Its review reads what the resolution changed when `from` is the head Pendulum's review covers and
+ * stands at a time. Its review is told nothing else was written when `from` is the head Pendulum's review covers and
  * `to` the head it reviews (reviewScope, conflictOnly).
  */
 export function recordResolution(repo, prNumber, issue, { from, to }, opts) {

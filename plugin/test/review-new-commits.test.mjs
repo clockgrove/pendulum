@@ -868,33 +868,33 @@ test("#1315: after a conflict-only send-back the reviewer reads the resolution a
   }
 });
 
-test("#1315: a conflicting replay that no record of Pendulum's proves conflict-only gets the whole PR reviewed", async () => {
+test("#1588: a conflicting replay is reviewed as its resolution and what was written since, whoever merged; only Pendulum's record proves nothing else was written", async () => {
   const r = repos();
   setSelf(SELF);
   try {
     const { head } = conflictStage(r);
     const reviews = [review(r.reviewed)];
-    const whole = async (comments) => {
+    const read = async (comments) => {
       const s = await scopeNow(r, { reviews, comments });
-      return [s.covered, s.diff, s.conflicts ?? null];
+      return [s.covered, files(s.diff), s.conflicts, s.conflictOnly];
     };
-    assert.deepEqual(await whole([]), [false, null, null], "no resolution record");
-    assert.deepEqual(await whole([resolution(r.reviewed, head, { login: "kirk", type: "User" })]), [false, null, null], "a record nobody but Pendulum wrote");
-    assert.deepEqual(await whole([resolution("f".repeat(40), head)]), [false, null, null], "a stage that started from a head the review does not cover");
-    assert.deepEqual(await whole([resolution(r.reviewed, head), record(r.reviewed, "2026-11-15T10:30:00Z", true)]), [false, null, null], "a held answer after the covered head");
-    // A pass that changed the work after the stage delivered (an answer to the findings, a person's push): not the head
-    // the stage recorded.
+    const unproven = [false, ["app.txt", "fix.txt"], ["app.txt"], false];
+    assert.deepEqual(await read([resolution(r.reviewed, head)]), [...unproven.slice(0, 3), true]);
+    assert.deepEqual(await read([]), unproven, "no resolution record");
+    assert.deepEqual(await read([resolution(r.reviewed, head, { login: "kirk", type: "User" })]), unproven, "a record nobody but Pendulum wrote");
+    assert.deepEqual(await read([resolution("f".repeat(40), head)]), unproven, "a stage that started from a head the review does not cover");
+    assert.deepEqual(await read([resolution(r.reviewed, head), record(r.reviewed, "2026-11-15T10:30:00Z", true)]), unproven, "a held answer after the covered head");
     r.put("app.txt", "one\ntwo reviewed, from main, and changed\nthree\n");
     r.run("commit", "-q", "-m", "change the work");
     r.push();
-    assert.deepEqual(await whole([resolution(r.reviewed, head)]), [false, null, null], "commits after the stage's head");
+    assert.deepEqual(await read([resolution(r.reviewed, head)]), unproven, "commits after the stage's head");
   } finally {
     setSelf(null);
     rmSync(r.root, { recursive: true, force: true });
   }
 });
 
-test("#1315: a conflict git writes no markers for (main deleted a file the PR changed, the resolution keeps it) gets the whole PR reviewed", async () => {
+test("#1588: a conflict git writes no markers for (main deleted a file the PR changed, the resolution keeps it) is read against the side it differs from", async () => {
   const r = repos();
   setSelf(SELF);
   try {
@@ -914,9 +914,109 @@ test("#1315: a conflict git writes no markers for (main deleted a file the PR ch
     r.run("commit", "-q", "--no-edit");
     const head = r.push();
     const s = await scopeNow(r, { reviews: [review(r.reviewed)], comments: [resolution(r.reviewed, head)] });
-    assert.deepEqual([s.covered, s.since, s.diff, s.conflicts ?? null], [false, r.reviewed, null, null]);
+    assert.deepEqual([s.covered, s.since, files(s.diff), s.conflicts], [false, r.reviewed, ["app.txt"], ["app.txt"]]);
+    assert.deepEqual(changed(s.diff, "+"), ["one", "two reviewed", "three"]);
   } finally {
     setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
+test("#1588: an answer after a resolved merge is judged by its own commits; the resolution alone gets one review pass, which counts towards no Block", async () => {
+  const r = repos();
+  setSelf(SELF);
+  const gate = (from, head, ask) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from, head, ask }));
+  const cover = (g, reviewedAt, head, held) => coverAfter({ answerQuestion: false, answerFrom: reviewedAt, answerTo: head, head, reviewedAt, gate: g, held });
+  try {
+    // The merge and its resolution of app.txt, then the answer's commits: fix.txt, and a line of app.txt itself.
+    conflictStage(r);
+    r.put("app.txt", "one\ntwo reviewed, from main\nthree answered\n");
+    r.run("commit", "-q", "-m", "answer");
+    const head = r.push();
+    const { ask, asked } = fakeAsk(yes);
+    const g = await gate(r.reviewed, head, ask);
+    assert.equal(asked.length, 1);
+    assert.deepEqual([changed(asked[0].input, "+"), changed(asked[0].input, "-")], [["three answered", "a validation fix"], ["three"]]);
+    assert.deepEqual([g.review, g.merge, g.doubted], [true, true, ["app.txt"]]);
+    // At the bound, and with nothing held before: a review pass either way, the count as it was.
+    for (const held of [0, HELD_PASSES]) {
+      const c = cover(g, r.reviewed, head, held);
+      assert.deepEqual([c.review, c.block, c.held], [true, undefined, held]);
+      const at = { ...record(r.reviewed, "2026-11-15T10:30:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(c.record, c)}\nPendulum: covered.` };
+      const scope = await scopeNow(r, { reviews: [review(r.reviewed)], comments: [at] });
+      assert.deepEqual([scope.answer, scope.held, scope.doubted], [true, held, ["app.txt"]]);
+      const read = await reviewRead({ scope, head, wholeDiff: async () => "" });
+      assert.deepEqual([files(read.reviewDiff), read.scoped.rest], [["app.txt"], ["fix.txt"]]);
+    }
+    // An answer the gate holds as well is a held answer, counted, and its files are read with the resolution's.
+    const more = await gate(r.reviewed, head, fakeAsk(no).ask);
+    assert.deepEqual([more.merge, more.doubted.sort(), cover(more, r.reviewed, head, HELD_PASSES).block], [undefined, ["app.txt", "fix.txt"], true]);
+    // The next answer, after the pass that read the resolution, is judged alone: the merge is not held again.
+    r.put("fix.txt", "a later answer\n");
+    r.run("commit", "-q", "-m", "answer again");
+    assert.equal((await gate(head, r.push(), fakeAsk(yes).ask)).review, false);
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
+test("#1588: a merge commit is trusted by its trees alone: what neither parent holds is reviewed, and a merge of anything but the default branch is written work", async () => {
+  const r = repos();
+  const gate = async (head) => {
+    const { ask, asked } = fakeAsk(yes);
+    const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, ask }));
+    return [g.review, g.doubted ?? null, asked.flatMap((a) => changed(a.input, "+"))];
+  };
+  try {
+    // A merge git makes cleanly, with a line of neither parent edited in under Pendulum's own message.
+    r.mainMoves("other.txt", "a\nb from a sibling\n");
+    r.run("merge", "-q", "--no-commit", "--no-ff", "main");
+    r.put("feature.txt", "reviewed feature\nslipped in\n");
+    r.run("commit", "-q", "-m", "Merge main into pendulum/7");
+    assert.deepEqual(await gate(r.push()), [true, ["feature.txt"], []]);
+    // The same message on a merge of a branch the default branch does not hold: all it brought in is judged as written.
+    r.run("reset", "-q", "--hard", r.reviewed);
+    r.run("checkout", "-q", "-b", "side");
+    r.put("side.txt", "never reviewed\n");
+    r.run("commit", "-q", "-m", "side");
+    r.run("checkout", "-q", "pendulum/7");
+    r.run("merge", "-q", "--no-ff", "-m", "Merge main into pendulum/7", "side");
+    assert.deepEqual(await gate(r.push()), [false, [], ["never reviewed"]]);
+    // A side branch that resolved a conflict with the default branch, by a new line or by dropping the default branch's: the
+    // file is reviewed.
+    const main = r.mainMoves("app.txt", "one\ntwo from main\nthree\n");
+    for (const two of ["two resolved aside", "two reviewed"]) {
+      r.run("checkout", "-q", "-B", "side", r.reviewed);
+      try {
+        r.run("merge", "-q", "--no-ff", main);
+      } catch {
+        // the conflict
+      }
+      r.put("app.txt", `one\n${two}\nthree\n`);
+      r.run("commit", "-q", "--no-edit");
+      r.run("checkout", "-q", "-B", "pendulum/7", r.reviewed);
+      r.run("merge", "-q", "--no-ff", "--no-edit", "side");
+      assert.deepEqual((await gate(r.push())).slice(0, 2), [true, ["app.txt"]], two);
+    }
+  } finally {
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
+test("#1588: a branch rebased with conflicts cannot be told apart in the conflicted files alone: those are reviewed, the rest is judged as the answer", async () => {
+  const r = repos();
+  try {
+    const main = r.mainMoves("app.txt", "one\ntwo from main\nthree\n");
+    r.run("reset", "-q", "--hard", main);
+    r.put("app.txt", "one\ntwo reviewed, from main\nthree\n");
+    r.put("feature.txt", "reviewed feature\nanswered\n");
+    r.run("commit", "-q", "-m", "the work, rebased, with the answer");
+    const head = r.push();
+    const { ask, asked } = fakeAsk(yes);
+    const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, ask }));
+    assert.deepEqual([g.review, g.merge, g.doubted, changed(asked[0].input, "+")], [true, true, ["app.txt"], ["answered"]]);
+  } finally {
     rmSync(r.root, { recursive: true, force: true });
   }
 });
