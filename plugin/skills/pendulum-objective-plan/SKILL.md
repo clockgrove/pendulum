@@ -29,7 +29,7 @@ One PR is the default. Give an item a later `part` only when its change belongs 
 
 No one is there to answer, so choose the simplest reading that meets every entry and decision, and record it under Assumptions.
 
-Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. An addition that leaves every existing use working, or a choice that is easy to undo, is an assumption, never a Question.
+Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. Any other choice, such as an addition that leaves every existing use working or one that is easy to undo, is an assumption, never a Question.
 
 ## Needs from outside
 
@@ -37,7 +37,7 @@ Put each on its own line in plan.md, then why; Pendulum reads these lines. Delet
 
 - `Needs-Repository: OWNER/NAME`: a change in another repository.
 - `Needs-Handover: <path>`: a protected file the plan changes.
-- `Needs-Host: <host>`: a host your commands reach beyond GitHub and the npm and Yarn registries.
+- `Needs-Host: <host>`: a host the work reaches (to install, build or test) beyond GitHub and the npm and Yarn registries.
 
 Another repository's change, or a proof you cannot run (`unrun`), is a Question to ask now: write a `question` exit record and stop before code, since work built on it may be thrown away.
 

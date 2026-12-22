@@ -13,7 +13,7 @@ Build the plan's lowest open part, and end with one integrated tree that does wh
 You may write the code yourself or hand items to the job's `implementer` sub-agent. Delegate for what it gives you:
 
 - **A small context.** Every call you make re-reads your whole conversation, so long reading, editing and test output is cheaper and clearer in a sub-agent that reports back in a few lines.
-- **Work side by side.** Items that share no file can run at the same time.
+- **Work side by side.** Items that share no file, and do not need each other's result, can run at the same time.
 
 A small change you already understand is usually quicker to make yourself.
 
@@ -21,7 +21,7 @@ An implementer sees only its brief: give it the item, the files it owns, the con
 
 ## What the change should be
 
-- Use the official SDK or a maintained library for a protocol, file format, codec or provider's API, because hand-written ones miss cases. Write it by hand only when none fits, and say why under Assumptions.
+- Use the official SDK or a maintained library whose licence fits for a protocol, file format, codec or provider's API, because hand-written ones miss cases. Write it by hand only when none fits, and say why under Assumptions.
 - Leave out scaffolding: temporary tests, debug output, answered TODOs.
 - Comment code only where it cannot explain itself.
 - Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
@@ -29,6 +29,6 @@ An implementer sees only its brief: give it the item, the files it owns, the con
 
 ## Parts
 
-Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix each `Finding:` line in the design note, in this part's code and theirs. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json, within `max_parts`.
+Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix each `Finding:` line in the design note, in this part's code and theirs. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json.
 
 Next: pendulum-prove-acceptance.
