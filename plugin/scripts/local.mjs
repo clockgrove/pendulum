@@ -742,7 +742,7 @@ export const COMMANDS = {
     args: [],
     flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true } },
     check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
-    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; prints its URL (#918)",
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; `--labels pendulum:objective,pendulum:draft` files it as a draft Objective, and one filed without is named as untracked; prints its URL (#918)",
   },
   "file-plan": {
     args: ["plan"],

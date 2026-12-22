@@ -35,11 +35,11 @@ One Objective is one outcome that merges on its own and that one review pass can
 
 ## Create it
 
-Show the issue and its labels. On a yes, prefix the body with `pendulum zone` and a blank line. Create it with both labels:
+Show it and its labels. On a yes, prefix the body with `pendulum zone` and a blank line. Create it with both labels (an untracked issue: with neither, nor the zone line):
 
 `pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft`
 
-It refuses an issue lacking type or priority and creates missing labels; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, and any agreed harness, model or host labels. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft. To save a draft, leave both labels on.
+It refuses an issue lacking type or priority and creates missing labels; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, and any agreed harness, model or host labels. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft.
 
 ## An existing issue (given its number)
 

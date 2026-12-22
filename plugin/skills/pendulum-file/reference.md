@@ -8,7 +8,7 @@ Pendulum never pushes a change on a protected path (`.github/` with its workflow
 
 ## Issue metadata
 
-Every issue filed in a repository Pendulum runs on, an Objective or not, carries its owner's issue type and exactly one priority label: P0 (drop everything), P1 (next) or P2 (in turn). Read the types with `gh api orgs/OWNER/issue-types --jq '.[].name'`; a user account has none (404), and then none is set. Where the owner's types are Task, Bug and Feature: Feature for an Objective or a new capability, Bug for a defect, Task for maintenance, investigation or measurement. Labels never stand in for a type.
+Every issue filed in a repository Pendulum runs on, an Objective or not, carries its owner's issue type and exactly one priority label: P0 (drop everything), P1 (next) or P2 (in turn). Read the types with `gh api orgs/OWNER/issue-types --jq '.[].name'`; a user account has none (404), and then none is set. Where the owner's types are Task, Bug and Feature: Feature for a new capability, Bug for a defect, Task for maintenance, investigation or measurement. Labels never stand in for a type.
 
 `pendulum file-issue` refuses an issue lacking either, writing nothing, and checks that GitHub holds both once filed; `pendulum file-plan` refuses a plan entry lacking either. `pendulum status` lists the open issues missing one (Missing type or priority). To fix an existing issue: `gh api -X PATCH repos/OWNER/NAME/issues/<issue> -f type=<type>` and `gh issue edit <issue> --repo OWNER/NAME --add-label <P>`.
 

@@ -31,14 +31,14 @@
       }
     },
     "pendulum-file": {
-      "sha256": "64b89cabf72f29382b7b67950cf87ddccf74054ab59fee1c764ce9247d2ae392",
+      "sha256": "18e066ab3c545a57bc79c191405ca71d91fc41905bdfd6bf1afa26c7fe2723a1",
       "lines": 54,
       "words": 700,
       "files": {
         "reference.md": {
-          "sha256": "690b2c2289ba03945a72bfcfb354257ffeff6ff35e88732983f02b2ad73f9c90",
+          "sha256": "c3e4091d39d860e8794788de70b50551dbccbb56642e1936185c762e70c89dd4",
           "lines": 84,
-          "words": 2002
+          "words": 1999
         }
       }
     },
