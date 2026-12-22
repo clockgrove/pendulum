@@ -1354,6 +1354,10 @@ const { execFileSync } = require("child_process");
 const mode = process.argv[1], root = process.cwd();
 const keep = [process.env.pnpm_config_store_dir, process.env.npm_config_store_dir, process.env.BUN_INSTALL_CACHE_DIR].filter(Boolean).map((p) => path.resolve(root, p));
 const dirs = [], mods = [];
+// What git tracks, submodules' too. A git that cannot say ends the script: nothing is cleared.
+const files = fs.existsSync(path.join(root, ".git")) ? execFileSync("git", ["ls-files", "-z", "--recurse-submodules"], { encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean) : null;
+// A directory below the root with a .git of its own is another checkout (a linked worktree, a clone), not this one's, unless it is a submodule.
+const other = (d) => files && fs.existsSync(path.join(d, ".git")) && !files.some((f) => path.join(root, f).startsWith(d + path.sep));
 const walk = (d) => {
   let es;
   try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
@@ -1361,17 +1365,15 @@ const walk = (d) => {
   for (const e of es) {
     if (!e.isDirectory() || e.name === ".git") continue;
     if (e.name === "node_modules") { mods.push(path.join(d, e.name)); continue; }
-    walk(path.join(d, e.name));
+    if (!other(path.join(d, e.name))) walk(path.join(d, e.name));
   }
 };
 walk(root);
-// The node_modules directories git tracks files in, submodules' too. A git that cannot say ends the script: nothing is cleared.
+// The node_modules directories git tracks files in.
 const tracked = new Set();
-if (fs.existsSync(path.join(root, ".git"))) {
-  for (const f of execFileSync("git", ["ls-files", "-z", "--recurse-submodules"], { encoding: "utf8", maxBuffer: Infinity }).split("\0")) {
-    const at = f.split("/"), i = at.indexOf("node_modules");
-    if (i >= 0) tracked.add(path.join(root, ...at.slice(0, i + 1)));
-  }
+for (const f of files || []) {
+  const at = f.split("/"), i = at.indexOf("node_modules");
+  if (i >= 0) tracked.add(path.join(root, ...at.slice(0, i + 1)));
 }
 if (mode === "clear") {
   for (const m of mods.filter((m) => !tracked.has(m))) for (const e of fs.readdirSync(m)) {

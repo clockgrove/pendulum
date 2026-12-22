@@ -186,9 +186,12 @@ test("#1601: a node_modules git tracks files in is neither judged nor emptied", 
   const git = (...a) => assert.equal(spawnSync("git", ["-C", f.checkout, ...a]).status, 0);
   git("init", "-q");
   git("add", "-f", "test");
+  // The same files in a linked worktree below the checkout: another checkout's, so git here does not list them.
+  git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "fixture");
+  git("worktree", "add", "-q", "--detach", "item");
   // The install's own gap clears and reinstalls; the fixture's never made one.
   const r = await installDeps(f.checkout, f.command, { env: f.env });
-  assert.deepEqual([r.ok, r.repairs, existsSync(kept)], [true, 1, true]);
+  assert.deepEqual([r.ok, r.repairs, existsSync(kept), existsSync(join(f.checkout, "item", "test", "fixtures", "app", "node_modules", "foo", "package.json"))], [true, 1, true, true]);
 });
 
 test("#1601: a bin a git dependency's skipped prepare would build is no gap; the same bin missing from a published tarball is", async () => {
