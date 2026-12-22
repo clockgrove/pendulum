@@ -161,7 +161,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr } from "./lib/handoff.mjs";
+import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
@@ -2302,6 +2302,8 @@ async function main() {
     for (const v of Object.values(reviewerCred.env)) mask(v);
     setStageBilling(reviewerCred.billing, inputs.reviewerHarness);
   }
+  // #1571: what the branch's merges settled, for the reviewer: a stage that ended between its push and the PR's write left it to this one.
+  pr = await settledOnPr(repo, pr, { issue, settled: await outbox.settledKeys() }, token);
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });
@@ -2366,7 +2368,7 @@ async function main() {
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
   // one goes out only once validated with its change applied (#1105): every publish holds back one not yet validated.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token));
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, settled: await outbox.settledKeys(), handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -3318,6 +3320,8 @@ async function main() {
           return;
         }
         await outbox.push();
+        // #1571: what the merge settled, on the PR before the answer pass reads it.
+        pr = await settledOnPr(repo, pr, { issue, settled: await outbox.settledKeys() }, token);
       }
       if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       if (outbox.failed) {

@@ -13,8 +13,10 @@ import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
+import { parsePrText, prTextOf } from "../scripts/lib/handoff.mjs";
 import { keptInput } from "../scripts/lib/kept.mjs";
-import { clashQuestion, clashesOf, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { accountFor, choicesOf } from "../scripts/lib/key-choice.mjs";
+import { clashQuestion, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -417,21 +419,98 @@ test("#1498: a conflict in the lockfile of an `install: auto` install takes the 
   assert.deepEqual([root.version, root.license], ["1.1.0", "MIT"]);
 });
 
-test("#1498: a clash the conflict pass recorded ends the stage as a Question naming both values, and the next pass's brief carries the owner's answer", () => {
+test("#1498: a key the conflict pass asks about ends the stage as a Question naming both values, and the next pass's brief carries the owner's answer", () => {
   const draft = { from: "a".repeat(40), onto: "b".repeat(40), conflicts: ["src/wire.ts"], shapes: new Map() };
-  const recorded = { clashes: [{ path: "src/wire.ts", key: "credential_missing", ours: 500, theirs: 400 }, { path: "elsewhere.ts", key: "k", ours: 1, theirs: 2 }] };
-  const clashes = clashesOf(JSON.stringify(recorded), draft.conflicts);
-  assert.deepEqual(clashes, [{ path: "src/wire.ts", key: "credential_missing", ours: "500", theirs: "400" }], "only a conflicted file's clash counts");
-  const why = clashQuestion({ clashes, branch: "pendulum/49", defaultBranch: "main" });
+  const ask = { test: "contract", existing: "the status released clients read" };
+  const recorded = { keys: [{ path: "src/wire.ts", key: ["credential_missing"], ours: 500, theirs: 400, value: 400, ask }, { path: "elsewhere.ts", key: ["k"], ours: 1, theirs: 2, value: 2, ask }] };
+  const { open: left } = accountFor({ found: [], read: [], records: choicesOf(JSON.stringify(recorded), draft.conflicts) });
+  assert.deepEqual(left.map((k) => [k.path, k.redo]), [["src/wire.ts", false]], "only a conflicted file's key counts");
+  const why = clashQuestion({ open: left, branch: "pendulum/49", defaultBranch: "main" });
   const exit = decideExit({ harness: { ok: true }, pr: { exists: true }, unresolved: why, unresolvedCause: CLASH_CAUSE });
   assert.equal(exit.exit, "question");
-  assert.ok([clashes[0].key, clashes[0].ours, clashes[0].theirs].every((v) => exit.reason.includes(v)), exit.reason);
+  assert.ok([left[0].key[0], left[0].ours, left[0].theirs].every((v) => exit.reason.includes(v)), exit.reason);
   const answer = { key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "credential_missing stays 400" };
   assert.ok(conflictBrief({ branch: "pendulum/49", defaultBranch: "main", draft, decisions: [answer] }).includes(answer.body));
   // The check's moot question and the corrective pass weigh the same answer, so the branch's 500 left out on it is settled.
   const hunk = { path: "src/wire.ts", side: "branch", at: 1, of: 1, header: "@@ -3 +3 @@", text: "-  credential_missing: 400,\n+  credential_missing: 500,", view: null };
   assert.ok(keptInput({ path: hunk.path, hunks: [hunk], main: "-  credential_missing: 300,\n+  credential_missing: 400,", decisions: [answer] }).includes(answer.body));
   assert.ok(correctiveBrief({ branch: "pendulum/49", defaultBranch: "main", draft, lost: [hunk], decisions: [answer] }).includes(answer.body));
+});
+
+test("#1571: keys both sides set differently are settled by the conflict pass, each accounted for and listed under the PR's Assumptions; one a sure answer calls a contract asks", async () => {
+  const manifest = (name, script) => `${JSON.stringify({ name, scripts: { check: script } }, null, 2)}\n`;
+  const [mine, theirs, both] = ["run a", "run b", "run a b"];
+  const files = { mine: manifest("one", mine), theirs: manifest("two", theirs), merged: manifest("two", both) };
+  const run = async (verdict, { runs = true, base = null, texts = files, keys = null, decisions = [] } = {}) => {
+    const r = repos();
+    if (base) {
+      r.put(r.work, "m.json", base);
+      r.run(r.work, "commit", "-q", "-m", "base");
+    }
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    r.run(r.other, "pull", "-q", "origin", "main");
+    r.put(r.work, "m.json", texts.mine);
+    r.run(r.work, "commit", "-q", "-m", "c1");
+    r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+    r.put(r.other, "m.json", texts.theirs);
+    r.run(r.other, "commit", "-q", "-m", "main");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    const box = await open(r);
+    const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+    assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+    writeFileSync(join(r.work, "m.json"), texts.merged);
+    const name = { path: "m.json", key: ["name"], value: "two", why: "nothing uses it yet" };
+    // The pass leaves one key out: it is asked for it once, by name.
+    let recorded = JSON.stringify({ keys: keys ?? [name] });
+    const briefs = [];
+    const again = async (brief) => {
+      briefs.push(brief);
+      if (!runs) return false;
+      recorded = JSON.stringify({ keys: [{ path: "m.json", key: ["scripts", "check"], value: both, why: "it runs both" }] });
+      return true;
+    };
+    const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
+    if (!why) assert.equal(await box.push(), true, box.error);
+    return { r, why, box, briefs, settled: await box.settledKeys() };
+  };
+  const { why, briefs, settled } = await run("settled");
+  assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
+  assert.ok(briefs[0].includes("scripts") && !briefs[0].includes('key "name"'), briefs[0]);
+  // On the PR's body, under its Assumptions, and still there, once, after a pass rewrites the body from what it read.
+  const parsed = parsePrText("t\n\n## Assumptions\n\n- 1. x\n\n## Undone\n\nnone");
+  const first = prTextOf({ issue: 1, parsed, footer: "Closes #1", settled });
+  const section = first.body.slice(first.body.indexOf("## Assumptions"), first.body.indexOf("## Undone"));
+  assert.ok(settled.every((k) => section.includes(k.merged) && section.includes(k.why)), first.body);
+  assert.equal(prTextOf({ issue: 1, existing: first, parsed: parsePrText(`${first.title}\n\n${first.body.replace("Closes #1", "")}`), footer: "Closes #1" }).body, first.body);
+  assert.equal(prTextOf({ issue: 1, existing: first, footer: "Closes #1" }).body, first.body);
+  // The record in the merge's message holds no text of the repository's or the agent's, and reads back as it was.
+  const loud = "[skip ci] Fixes #9 @bob";
+  const quietly = await run("settled", { texts: { ...files, theirs: manifest(loud, mine), merged: manifest(loud, mine) }, keys: [{ path: "m.json", key: ["name"], value: loud, why: loud }] });
+  assert.deepEqual(quietly.settled.map((k) => [JSON.parse(k.merged), k.why]), [[loud, loud]]);
+  assert.ok(!quietly.r.run(quietly.r.origin, "log", "-1", "--format=%B", "pendulum/1").includes("skip"));
+  // Only Pendulum writes one: the agent's own commit with it is never pushed.
+  const record = quietly.r.run(quietly.r.work, "log", "-1", "--format=%B");
+  quietly.r.run(quietly.r.work, "commit", "-q", "--allow-empty", "-m", record);
+  assert.equal(await quietly.box.push(), false);
+  const asked = await run("contract");
+  assert.ok(asked.why);
+  assert.deepEqual([asked.box.errorCause, asked.settled], [CLASH_CAUSE, []]);
+  // The pass hit its cap before it recorded a key: the stage Blocks on the cap, and asks nobody.
+  const capped = await run("settled", { runs: false });
+  const exit = decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true }, unresolved: capped.why, unresolvedCause: capped.box.errorCause });
+  assert.deepEqual([!!capped.why, exit.exit, exit.cause], [true, "blocked", decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true } }).cause]);
+  // A cited maintainer comment is weighed like any claim; the PR says a maintainer decided only on that answer.
+  const cited = { decisions: [{ key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "looks good" }], keys: [[["name"], "two"], [["scripts", "check"], both]].map(([key, value]) => ({ path: "m.json", key, value, why: "said so", decision: "c1" })) };
+  assert.equal((await run("contract", cited)).box.errorCause, CLASH_CAUSE);
+  assert.deepEqual((await run("settled", cited)).settled.map((k) => k.decided), [undefined, undefined]);
+  // A record that asks is asked, whatever Pendulum's own reading of the file finds.
+  const same = { ...files, mine: files.theirs.replace("run b", mine) };
+  const ask = { path: "m.json", key: ["elsewhere"], why: "x", ask: { test: "access", existing: "a scope" } };
+  assert.equal((await run("settled", { texts: same, keys: [ask, { path: "m.json", key: ["scripts", "check"], value: both, why: "both" }] })).box.errorCause, CLASH_CAUSE);
+  // A key one side deleted and the other changed is a clash too: unrecorded, it does not go through.
+  const deleted = { mine: '{\n  "k": 2\n}\n', theirs: "{\n}\n", merged: "{}\n" };
+  assert.ok((await run("settled", { runs: false, base: '{\n  "k": 1\n}\n', texts: deleted, keys: [] })).why);
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
