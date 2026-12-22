@@ -40,7 +40,7 @@ import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-t
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, settledFindings, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -52,6 +52,7 @@ import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
+import { settledVariants } from "./lib/settled-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, testedBaseOwed, updateGuard } from "./lib/update.mjs";
@@ -172,11 +173,22 @@ const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
  * (reviewRead, #1120): `{doubted, rest}`, the files the answer gate doubted, whose changes alone the diff holds, and the
  * other files written since, named so a defect that crosses into them can be read in the checkout. `conflicts` (#1315,
  * session.mjs reviewScope): the files a send-back's conflict stage resolved, whose diff is each resolution against
- * git's conflict markers; `earlier`: the earlier review's findings and answers are in $PENDULUM_IN (handoff.mjs
- * earlierReview).
+ * git's conflict markers.
  */
-export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null, earlier = false } = {}) =>
-  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the resolution. Check that each resolution keeps what both the reviewed change and the default branch's change do, and that nothing else changed.` : ""}${earlier ? ` The earlier review's findings and the answers to them are in $PENDULUM_IN/${EARLIER_FILE}: raise one of them again only where these changes undo or break its answer.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate could not read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
+export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null } = {}) =>
+  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the resolution. Check that each resolution keeps what both the reviewed change and the default branch's change do, and that nothing else changed.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate could not read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
+
+/**
+ * What every pass after the PR's first review is told (#1578), whether it reads the commits since or the whole PR again:
+ * the earlier findings and their answers are in $PENDULUM_IN (handoff.mjs earlierReview), what is settled there, and what
+ * is still a finding. Without it each round tried another input against an entry it is told to judge again.
+ */
+export const EARLIER_BRIEF = [
+  `Pendulum has reviewed this PR before: $PENDULUM_IN/${EARLIER_FILE} holds its earlier findings, each with its answers, and says which are settled. Read it before the diff.`,
+  "Look for what the commits since that review broke, the earlier answers' own code included. A finding not marked settled is still open in its own thread: judge its entry, and do not write it again.",
+  "A settled point is closed. The same point shown again with another constructed input, sequence, timing or number is no finding and does not make its entry unmet, so do not go looking for one.",
+  "Write a finding on ground a settled one covers when a user, a caller or the entry's own words would see something go wrong in real use, and say who meets it and how real use gets there; an answer that broke what worked for them is such a finding, and so, always, is a security or data-loss fault. In doubt, write it: Pendulum weighs it against the settled findings.",
+].join(" ");
 
 /**
  * What a reviewer pass is told under the safety-only review policy (inputs.mjs reviewPolicySetting): what it raises.
@@ -291,7 +303,8 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(part ? [splitPartBrief(part)] : []),
-    ...(since ? [sinceBrief(since, { scoped, conflicts, earlier })] : []),
+    ...(since ? [sinceBrief(since, { scoped, conflicts })] : []),
+    ...(earlier ? [EARLIER_BRIEF] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
     ...(ciOpen ? [ciCardNote(true).trim()] : []),
@@ -2637,12 +2650,17 @@ async function main() {
   });
   // Comments are fitted to the whole diff either way: they go on the PR's lines.
   const { diff, reviewDiff, since: sinceReviewed, scoped, conflicts } = read;
-  // A pass on the commits since the reviewed head reads the earlier review's findings and their answers (#1315,
-  // handoff.mjs earlierReview) in $PENDULUM_IN; unread, it goes on without them.
+  // Every pass after the first review reads the earlier findings and their answers (#1315, handoff.mjs earlierReview) in
+  // $PENDULUM_IN, the whole PR read again included; the settled ones also go to the settled-finding check (#1578).
+  // Unread, it goes on without them.
+  let settled = [];
   const earlier =
-    sinceReviewed && !alreadyReviewed
+    !scope.first && !alreadyReviewed
       ? await listReviewComments(repo, pr.number, token).then(
-          (c) => earlierReview(reviews, c, issue),
+          (c) => {
+            settled = settledFindings(reviews, c, issue);
+            return earlierReview(reviews, c, issue);
+          },
           (e) => {
             if (outageMet(e)) throw e;
             log(`the earlier review's findings could not be read (${String(e?.message || e).slice(0, 120)}); the reviewer goes on without them`);
@@ -2970,8 +2988,10 @@ async function main() {
       : [];
   const proofs = alreadyReviewed ? null : reviewProofs(baseProofs?.take(), { safetyOnly: inputs.reviewPolicy === SAFETY_ONLY });
   if (proofs) log(proofs.line);
+  // A new finding on the entry and file of a settled one: the decision model says whether it is that point again (#1578).
+  const aside = alreadyReviewed ? [] : await settledVariants({ review: reviewOf(answer), settled, entries, inputs, stage: decisionStage });
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs })
+    ? reviewPost({ issue, review: reviewOf(answer), aside, diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs })
     : found
       ? reviewPost({ issue, review: null, diff, entries, foundation: found.review })
       : null;

@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { acceptanceEntries, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, decisionsSection, diffLines, entryKey, findingLine, findingMark, findingPath, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -55,10 +55,10 @@ export function sanitize(text, { max = TEXT_MAX } = {}) {
 /**
  * One line of the review body for a judged entry: one line, sanitised, cut at 300 characters. `by`: the maintainer's
  * decision that assigns a not-met entry elsewhere (reviewPost), named by its author and link; `deferred`: Pendulum
- * deferred the entry to a later part; `open`: its finding is already open on the PR.
+ * deferred the entry to a later part; `open`: its finding is already open on the PR; `aside`: its finding was set aside.
  */
-const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
-  const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : "not met";
+const judgedLine = (a, { deferred = false, by = null, open = false, aside = false } = {}) => {
+  const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : aside ? "not met; its finding is set aside, below" : "not met";
   const text = sanitize(`${a.entry}: ${how}${a.evidence ? ` (${a.evidence})` : ""}`).replace(/\s+/g, " ").trim();
   return `- ${text.length > 300 ? `${text.slice(0, 299)}…` : text}`;
 };
@@ -175,9 +175,11 @@ export function noReviewReason(recs, reviewOf) {
  * `proofs` (base-proofs.mjs reviewProofs, #1556): Pendulum's own findings on the entries' tests, `findings` ([{path,
  * test, body}], each put on its file's first line in the diff, its record `test` and no `entry`: it judges the test, not
  * the entry), and
- * `line`, its one line in the body on how every one ended.
+ * `line`, its one line in the body on how every one ended. `aside` (settled-check.mjs settledVariants, #1578): the
+ * first pass's comments set aside as variants of settled findings, `[{comment, settled}]`: none goes up as a finding, nor
+ * does one for its entry's not-met judgment, and the body counts them and gives each one's text and the settled findings.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null, aside = [] }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   if (!review && !foundation) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
@@ -187,9 +189,13 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const extra = own(foundation?.comments);
   const files = diffLines(diff);
   const tests = (proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }));
-  const raw = [...own(review?.comments), ...extra, ...tests];
+  const dropped = new Set(aside.map((a) => a.comment));
+  const first = own(review?.comments).filter((c) => !dropped.has(c));
+  const raw = [...first, ...extra, ...tests];
   // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
-  const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
+  const commented = new Set(first.map((c) => entryKey(c.entry)).filter(Boolean));
+  // An entry whose every comment was set aside: its not-met judgment rests on those, so it gets no comment either.
+  const asideEntries = new Set(aside.map((a) => entryKey(a.comment.entry)).filter((k) => !commented.has(k)));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const assignedBy = (a) => (!a.met && typeof a.decision === "string" ? (byKey.get(a.decision) ?? null) : null);
@@ -201,14 +207,14 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const isDeferred = (a) => !a.met && a.deferred === true && later.has(entryKey(a.entry));
   // No comment is added for an entry judged deferred that Pendulum deferred (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, entry: a.entry, body: `acceptance ${a.entry}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry)) && !asideEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, entry: a.entry, body: `acceptance ${a.entry}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
   // `decision`: its record (findingLine `decision`) lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
   const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? { decision: c.decision.trim() } : {});
   // A first-pass comment that names an entry, and each one Pendulum adds, carries that entry in its record, which the
   // next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
-  const firstPass = new Set([...own(review?.comments), ...unmet]);
+  const firstPass = new Set([...first, ...unmet]);
   // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: on a first-pass
   // finding naming an entry, that entry; on one carrying out a trusted writer decision, its key. A finding with nothing
   // to record has no record line.
@@ -237,7 +243,9 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
       ? "Not a clean review: the reviewer judged none of the acceptance entries."
       : judged.some((a) => !a.met && !isDeferred(a))
         ? "No new line findings; the acceptance entries not met are listed below."
-        : "No findings.";
+        : aside.length
+          ? "No new findings."
+          : "No findings.";
   const checked = "The foundation pass checked the shared contracts the diff changes against their callers";
   const on = since ? ` This review covers the commits since ${since.slice(0, 7)}.` : "";
   const lines = !foundation
@@ -246,10 +254,14 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
       ? [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked} and raised ${extra.length ? `${extra.length} of these findings` : "none"}.`]
       : [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked}, after this PR's first review (the Objective was labelled a foundation one since).`];
   if (review) {
-    lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
+    lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)), aside: asideEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
   if (proofs?.line) lines.push("", sanitize(proofs.line));
+  if (aside.length) {
+    lines.push("", `Set aside, nothing to answer: ${aside.length} finding${aside.length === 1 ? "" : "s"} the decision model judged another variant of a point already settled on this PR.`);
+    for (const { comment: c, settled } of aside) lines.push(`- ${sanitize(`\`${c.path}${Number.isInteger(c.line) ? `:${c.line}` : ""}\`: ${c.body}`).replace(/\s+/g, " ").trim()} (settled: ${settled.map((s) => s.url || s.id).join(", ")})`);
+  }
   return { body: lines.join("\n"), comments, placeholder, unjudged };
 }
 
@@ -749,26 +761,54 @@ export const ruleFilesText = (files) => `${files.map((f) => `# ${f.path}\n\n${St
 /** The file of $PENDULUM_IN that holds the earlier review's findings and their answers (earlierReview, #1315). */
 export const EARLIER_FILE = "earlier-review.md";
 
+/** Pendulum's own reviews on a PR: its review marker, by Pendulum or someone who can push. */
+const ownReviews = (reviews, issue) => (reviews || []).filter((r) => trustedAuthor(r) && String(r.body || "").includes(marker(issue, "review")));
+/** A posted text without Pendulum's marker lines, sanitised. */
+const unmarked = (body) => sanitize(String(body || "").replace(/^<!-- pendulum:[^\n]*-->[ \t]*\n?/gm, "").trim());
+/** The replies in finding `c`'s thread by Pendulum or someone who can push, in GitHub's order. */
+const trustedReplies = (comments, c) => comments.filter((x) => x.in_reply_to_id === c.id && trustedAuthor(x));
+/** Whether a finding is settled: the last word in its thread (`replies`, trustedReplies) is Pendulum's resolved marker (finding-check.mjs). */
+const settledBy = (replies, c, issue) => String(replies.at(-1)?.body || "").startsWith(marker(issue, "resolved", c.id));
+
 /**
- * The earlier review's findings and the answers to them (#1315), for a pass on the commits since the reviewed head
- * (review.mjs sinceBrief): each of Pendulum's own reviews on the PR (its review marker, by Pendulum or someone who can
+ * The line findings of Pendulum's own reviews on a PR that name an acceptance entry and are settled (settledBy), as the
+ * settled-finding check compares a new one with them (settled-check.mjs, #1578): `{id, url, entry (entryKey), path,
+ * text, answers}`, `path` where it was raised (logic.mjs findingPath). One with no entry in its record, one still open
+ * and one a person's reply reopened are left out.
+ */
+export function settledFindings(reviews, comments, issue) {
+  const ids = new Set(ownReviews(reviews, issue).map((r) => r.id));
+  const all = comments || [];
+  return all.flatMap((c) => {
+    if (c.in_reply_to_id || !ids.has(c.pull_request_review_id)) return [];
+    const entry = findingMark(c)?.entry;
+    const replies = trustedReplies(all, c);
+    if (typeof entry !== "string" || !entry || !settledBy(replies, c, issue)) return [];
+    return [{ id: c.id, url: c.html_url ?? null, entry, path: findingPath(c), text: unmarked(c.body), answers: replies.map((x) => unmarked(x.body)) }];
+  });
+}
+
+/**
+ * The earlier review's findings and the answers to them (#1315), for a later pass on the PR (review.mjs
+ * EARLIER_BRIEF): each of Pendulum's own reviews on the PR (its review marker, by Pendulum or someone who can
  * push), oldest first, with its body (the acceptance as judged, the findings GitHub took on no line) and each of its line
  * findings with the replies in that finding's thread by Pendulum or someone who can push (anyone else's text never
  * steers the reviewer), from GitHub's lists of the PR's `reviews` and review `comments`, their authors verified.
  * Pendulum's marker lines are left out and every text is sanitised. Null when Pendulum has no review there.
  */
 export function earlierReview(reviews, comments, issue) {
-  const own = (reviews || []).filter((r) => trustedAuthor(r) && String(r.body || "").includes(marker(issue, "review")));
+  const own = ownReviews(reviews, issue);
   if (!own.length) return null;
-  const text = (body) => sanitize(String(body || "").replace(/^<!-- pendulum:[^\n]*-->[ \t]*\n?/gm, "").trim());
+  const text = unmarked;
   const time = (r) => (Number.isFinite(Date.parse(r.submitted_at)) ? Date.parse(r.submitted_at) : 0);
   const all = comments || [];
-  const parts = [`# Pendulum's earlier review of this PR\n\nEach review Pendulum's reviewer posted on this PR before this pass, oldest first: its body, then each line finding with the answers in its thread.`];
+  const parts = [`# Pendulum's earlier review of this PR\n\nEach review Pendulum's reviewer posted on this PR before this pass, oldest first: its body, then each line finding with the answers in its thread, marked settled when its answer was judged to resolve it.`];
   for (const r of [...own].sort((a, b) => time(a) - time(b))) {
     parts.push(`## Review of ${String(r.commit_id || "").slice(0, 7) || "an unknown head"}\n\n${text(r.body) || "(no body)"}`);
     for (const c of all.filter((x) => !x.in_reply_to_id && x.pull_request_review_id === r.id && !isPlaceholder(x.body))) {
-      const answers = all.filter((x) => x.in_reply_to_id === c.id && trustedAuthor(x)).map((x) => `#### Answer by ${x.user?.login || "someone"}\n\n${text(x.body)}`);
-      parts.push([`### Finding on ${c.path}${Number.isInteger(c.line ?? c.original_line) ? `:${c.line ?? c.original_line}` : ""}\n\n${text(c.body)}`, ...(answers.length ? answers : ["(no answer in its thread)"])].join("\n\n"));
+      const replies = trustedReplies(all, c);
+      const answers = replies.map((x) => `#### Answer by ${x.user?.login || "someone"}\n\n${text(x.body)}`);
+      parts.push([`### ${settledBy(replies, c, issue) ? "Settled finding" : "Finding"} on ${c.path}${Number.isInteger(c.line ?? c.original_line) ? `:${c.line ?? c.original_line}` : ""}\n\n${text(c.body)}`, ...(answers.length ? answers : ["(no answer in its thread)"])].join("\n\n"));
     }
   }
   return `${parts.join("\n\n")}\n`;

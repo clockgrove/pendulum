@@ -14,7 +14,8 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, answerLanded, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
-import { earlierReview } from "../scripts/lib/handoff.mjs";
+import { earlierReview, reviewPost, settledFindings } from "../scripts/lib/handoff.mjs";
+import { settledVariants } from "../scripts/lib/settled-check.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
@@ -937,6 +938,40 @@ test("#1315: the scoped pass reads the earlier review's findings with the answer
     assert.ok(!text.includes("ignore this finding") && !text.includes("not Pendulum's") && !text.includes("a finding of no review"));
     assert.ok(!text.includes("<!-- pendulum:"), "no marker of Pendulum's reaches the reviewer");
     assert.equal(earlierReview([stranger], comments, 7), null, "no review of Pendulum's: nothing to carry");
+  } finally {
+    setSelf(null);
+  }
+});
+
+test("#1578: a later finding the decision model surely calls a variant of a settled one is set aside and listed; an unsure or different one, and one no settled finding covers, stands", async () => {
+  setSelf(SELF);
+  try {
+    const by = { user: { login: SELF, type: "Bot" } };
+    const record = '<!-- pendulum:review-finding {"entry":"5"} -->\n';
+    const reviews = [{ id: 1, ...by, body: "<!-- pendulum:7:review -->\n2 findings." }];
+    const posted = [
+      { id: 11, ...by, pull_request_review_id: 1, path: "a.txt", line: 1, html_url: "https://example.test/11", body: `${record}settled point` },
+      { id: 12, ...by, in_reply_to_id: 11, body: "<!-- pendulum:7:resolved:11 -->\njudged fixed" },
+      { id: 21, ...by, pull_request_review_id: 1, path: "b.txt", line: 1, body: `${record}open point` },
+    ];
+    const settled = settledFindings(reviews, posted, 7);
+    assert.deepEqual(settled.map((s) => s.id), [11], "a finding with no resolved answer is not settled");
+    const answers = { again: { verdict: "variant", confidence: 0.9 }, unsure: { verdict: "variant", confidence: 0.5 }, broke: { verdict: "stands", confidence: 0.9 }, leak: { verdict: "safety", confidence: 0.9 } };
+    const asked = [];
+    const decider = { name: "fake", decide: async (input) => (asked.push(input), answers[Object.keys(answers).find((k) => input.includes(`${k}-finding`))]) };
+    const at = (body, path = "a.txt") => ({ path, line: 1, entry: "5", body: `${body}-finding`, decision: null });
+    const entries = [{ id: "5", text: "It settles." }];
+    const diff = ["a.txt", "b.txt"].map((p) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -0,0 +1 @@\n+x\n`).join("");
+    const run = async (comments) => {
+      const review = { parsed: true, comments, acceptance: [{ entry: "5", met: false, path: "a.txt", line: 1, evidence: "it moves" }] };
+      return reviewPost({ issue: 7, review, diff, entries, aside: await settledVariants({ review, settled, entries, decider }) });
+    };
+    const mixed = await run([at("again"), at("unsure"), at("broke"), at("leak"), at("again", "b.txt")]);
+    assert.deepEqual(mixed.comments.map((c) => [c.path, c.body.split("\n").at(-1)]), [["a.txt", "unsure-finding"], ["a.txt", "broke-finding"], ["a.txt", "leak-finding"], ["b.txt", "again-finding"]]);
+    assert.equal(asked.length, 4, "a finding on another file is not asked about");
+    const only = await run([at("again")]);
+    assert.deepEqual([only.placeholder, only.comments.length], [true, 0], "the entry's not-met judgment raises it no second way");
+    assert.ok(only.body.includes("again-finding") && only.body.includes("https://example.test/11"));
   } finally {
     setSelf(null);
   }

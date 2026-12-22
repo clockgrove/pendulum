@@ -21,6 +21,7 @@ A review comment is tied to a line on the new side of the diff (one that fits no
 
 - the acceptance entry (`acceptance 3`), the repository rule (`testing.md: one integration test per claim`) or the Pendulum review rule (`Pendulum review rule: swallowed error`) it concerns;
 - what the line does that the entry or rule does not allow, or what the entry requires that the line does not do;
+- on an entry, what a user, a caller or its own words would see go wrong; a constructed input counts only when real use can produce it: say how;
 - where the fix would go, when that is not obvious.
 
 No comment without a named entry or rule. A defect a Pendulum review rule names is a finding; style, naming and taste are not, unless a repository rule makes them one.

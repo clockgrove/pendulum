@@ -54,14 +54,15 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | a red matched only by its folded failure lines gets the next fix pass; any other ends the loop as Pendulum's |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
-| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change no other rule admits, with the maintainers' decisions and the red's lead lines as data | refused; only the plan's files (plan.json) let it in |
+| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change no other rule admits | refused; only the plan's files (plan.json) let it in |
 | Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
-| Plan-answer check | `lib/plan-answer.mjs` | per repository or acceptance entry a plan-time Question named, once: an answer is recorded | no comment answers it; the Question names both ways out (a decision model, or a split or rewrite), and a rerun on a reply stops at its plan |
+| Plan-answer check | `lib/plan-answer.mjs` | per repository or acceptance entry a plan-time Question named, once: an answer is recorded | no comment answers it; the Question names both ways out, and a rerun on a reply stops at its plan |
 | Base-test check | `lib/base-proofs.mjs` | an acceptance test on the starting commit: passed, failed, never ran | "not settled" |
+| Settled-finding check | `lib/settled-check.mjs` | per later-review finding on a settled one's entry and file: a variant? | every finding stands |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
 
-Triage and drift have their own model settings; other calls use triage's. The finding check is the reviewer's own session, no decision call.
+Triage and drift have their own model settings; other calls use triage's. The finding check is the reviewer's own session.
 
 | Operation | Does |
 | --- | --- |
@@ -71,8 +72,8 @@ Triage and drift have their own model settings; other calls use triage's. The fi
 
 To add a call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's `stage`, and act only on a verdict at the floor.
 
-- **The floor** is `triage_min_confidence` while a hosted triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass, outages end the stage, others Block. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **The floor** is `triage_min_confidence` while a hosted triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence and settled-finding checks never go under 0.7.
+- **No answer equals no decider** for triage, drift and the answer, edit, comment and settled-finding checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass, outages end the stage, others Block. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only a hosted provider answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **Deciders with the same `stage`** share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness (logged).
@@ -82,7 +83,7 @@ To add a call: define the question (`type: "choice"`, `name`, `instructions`, `c
 ### The `vercel-ai-gateway` vendor
 
 - **Cost per call,** in order:
-  - The answer's own cost (`provider_metadata.gateway.cost`, else `providerMetadata.gateway`), to ten decimal places. A $0 on an answer that counts tokens is no figure (BYOK may report 0).
+  - The answer's own cost (`provider_metadata.gateway.cost`, else `providerMetadata.gateway`). A $0 on an answer that counts tokens is no figure (BYOK may report 0).
   - Else the named generation's `total_cost` from `/v1/generation` (`gateway-relay.mjs` `generationCost`, within two minutes).
   - A call the gateway refused before any model ran costs $0 (a redirect, an auth, size, rate or budget refusal, or a pre-model error type).
   - Else unknown cost, with an `UNKNOWN_WHY` code: `decision-no-cost`, `decision-lookup`, `decision`, or `decision-unsettled` (the stage wrote its usage first).
