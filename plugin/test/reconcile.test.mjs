@@ -958,3 +958,10 @@ test("a Block whose notice never reached the issue is found by a later pass unti
   assert.equal(blockUnsaid([notice(marker(7, "blocked", "git-identity:dispatch:ab12"), -5), exits], 7), null);
   assert.equal(blockUnsaid([exits], 7, { writersKnown: false }), null);
 });
+
+test("another holder's stage that wrote its Block under its live lease shows Blocked to every reader, and its lease's stage until then", () => {
+  const review = lease({ holder: "actions:1", action: "review" });
+  assert.equal(decided({ lease: review, exits: [exit("delivered", -9)], pr: open() }).state, "In review");
+  const d = decided({ lease: review, exits: [exit("delivered", -9), exit("blocked", -1)], pr: open() });
+  assert.deepEqual([d.state, d.action, d.event], ["Blocked", "wait", "lease"]);
+});
