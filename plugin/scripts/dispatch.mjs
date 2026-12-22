@@ -480,6 +480,27 @@ export function* startSteps(n, events, { label, issue }) {
 }
 
 /**
+ * One write of a tick on Objective `n`, made under its lease (`take`: reconcile.mjs withLease around the write). What
+ * the write returned; or null, with a `retry` named, when it is the next tick's: another pass holds the lease, who holds
+ * it could not be read, or GitHub failed the lease or the write (`action`, said with the failure). The one place a tick
+ * owes a write to the next, so no write's failure ends the tick for the Objectives after it.
+ */
+export async function leasedWrite(n, action, take, { retry, note = log }) {
+  let got;
+  try {
+    got = await take();
+  } catch (e) {
+    note(`  #${n}: ${action} failed (${String(e?.message || e).slice(0, 120)}); the next tick does it`);
+    retry(`#${n}'s ${action}`);
+    return null;
+  }
+  if ("result" in got) return got.result;
+  note(`  #${n}: ${got.unread ? "who holds it could not be read" : `${got.held.holder} holds it for ${got.held.action}`}; ${action} waits`);
+  retry(`#${n}'s lease`);
+  return null;
+}
+
+/**
  * The stopped pass on an Objective listed under `label` that a person stopped (unlabeled, or made a draft): "tidy"
  * (stop.mjs applyStop) now; for a Running one, whose stage may still be stopping itself, only once STOP_GRACE_MS has
  * passed since the stop (`off`, its time; null when none is on the timeline), "wait" until then, "retry" when that time
@@ -1052,13 +1073,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
   /** Do a writing action on an Objective under its lease (taken, then released): null when another pass holds it. */
-  const under = async (n, action, fn) => {
-    const got = await withLease(repo, n, { ...me, action }, opts, fn);
-    if ("result" in got) return got.result;
-    log(`  #${n}: ${got.unread ? "who holds it could not be read" : `${got.held.holder} holds it for ${got.held.action}`}; ${action} waits`);
-    retry(`#${n}'s lease`);
-    return null;
-  };
+  const under = (n, action, fn) => leasedWrite(n, action, () => withLease(repo, n, { ...me, action }, opts, fn), { retry });
   // The projection is redrawn from the facts on every pass (#803): a state label or a card that no longer shows what
   // reconcile reads (a Blocked Objective a person resumed while every slot is taken) is corrected here, and nothing is
   // written when it already does. A stopped Objective's is the stopped pass's to clear, with its PR, after its grace.
@@ -1178,10 +1193,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const n = issue.number;
     const r = recon[n];
     if (dryRun || !r || restarting[n] || r.decision.action !== "hold" || !backend().trigger.routes(issue)) continue;
-    const done = await under(n, "hold", () => act(repo, n, r.facts, r.decision, { stage: "dispatch" }, opts)).catch((e) => {
-      log(`  #${n}: its hold could not be written (${String(e?.message || e).slice(0, 120)}); next tick`);
-      return { action: "wait" };
-    });
+    const done = await under(n, "hold", () => act(repo, n, r.facts, r.decision, { stage: "dispatch" }, opts));
     if (done?.action !== "hold") {
       if (done) retry(`#${n}'s hold`);
       continue;
@@ -1246,11 +1258,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const r = recon[n];
     const d = r.decision;
     if (dryRun || restarting[n] || !(d.action === "next part" || (d.action === "finish" && r.facts.issue.open) || (d.action === "block" && d.followed))) continue;
-    const done = await under(n, d.action, () => act(repo, n, r.facts, d, { notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => {
-      log(`  #${n}: PR #${d.followed}'s merge could not be followed (${String(e?.message || e).slice(0, 120)}); next tick`);
-      retry(`#${n}'s merged PR`);
-      return null;
-    });
+    const done = await under(n, d.action, () => act(repo, n, r.facts, d, { notify: inputs.notify, stage: "dispatch" }, opts));
     if (!done) continue;
     if (d.action === "next part") nextParts.push(n);
     if (d.action === "finish") issue.state = "closed";
@@ -1350,10 +1358,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const n = issue.number;
     const r = recon[n];
     if (dryRun || !r || restarting[n] || resumedHere.includes(n) || r.decision.state !== "Blocked" || r.decision.action !== "nothing" || r.facts.lease?.live || !blockUnsaid(r.facts.read.comments, n)) continue;
-    await under(n, "notice", () => sayBlock(repo, n, inputs.notify, opts)).then(
-      (said) => said && log(`  #${n}: its Block had no notice on the issue; posted now`),
-      (e) => (log(`  #${n}: its Blocked notice could not be posted (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Blocked notice`)),
-    );
+    if (await under(n, "notice", () => sayBlock(repo, n, inputs.notify, opts))) log(`  #${n}: its Block had no notice on the issue; posted now`);
   }
 
   watch.mark("recovery");
@@ -1391,8 +1396,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // The Block for an Objective nothing came back to.
   const blockWait = async (n, { reason, cause }) => {
     const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-    // A Block that cannot be written is tried again next tick.
-    await under(n, "block", () => applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
+    await under(n, "block", () => applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts));
   };
   // In review with its review owed (an open PR, not a draft, labelled pendulum:review-trigger, or unlabelled with a third-party
   // wait record no review has taken up since: third-party-review.mjs): only a local loop runs that review, so it waits
@@ -1560,7 +1564,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     } else if (d.action === "block") {
       vanished.push(n);
       statuses[n] = "Blocked";
-      if (!dryRun) await under(n, "block", () => act(repo, n, facts, d, { notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
+      if (!dryRun) await under(n, "block", () => act(repo, n, facts, d, { notify: inputs.notify, stage: "dispatch" }, opts));
     }
   }
   // A runner job's or a sandbox stage's lease that expired with no exit record since (#730): its stage is lost, and
