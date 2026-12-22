@@ -150,11 +150,9 @@ export async function runGithubFails(c, { sha, check }) {
       await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:draft");
       const first = await tick({ what: `PR #${pr.number}'s draft`, status: 502, when: "before", pick: (method, url, body) => url.endsWith("/graphql") && body.includes("convertPullRequestToDraft") });
       const drafted = (await c.pull(pr.number)).draft;
-      // The state label is how a later tick finds a stop still to finish.
-      const owed = (await stateLabels(n)).length > 0;
       const second = await tick();
       return [
-        ["the tick drafts its PR, or leaves the state label that brings the next one back", drafted || owed],
+        ["the same tick sends the draft again and it takes", drafted],
         ["its PR ends a draft, its state label off", (await c.pull(pr.number)).draft === true && none(await stateLabels(n))],
         ["nothing starts", ![...first.started, ...second.started].includes(n)],
       ];
