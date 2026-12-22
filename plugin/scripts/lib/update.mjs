@@ -162,8 +162,27 @@ export function filesOf(answers) {
   }
 }
 
+/** #1576: whether ANSWERS_FILE's text is an answer at all: one JSON object. */
+const isAnswer = (text) => {
+  try {
+    const v = JSON.parse(String(text ?? ""));
+    return !!v && typeof v === "object" && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+};
+
+/** Why a merge without the files `dropped` (outbox.mjs unneeded, each {path, why}), which its pass named, does not go out as it is. */
+const droppedSaid = (dropped) => `the merge goes without ${dropped.map((x) => `${JSON.stringify(x.path)} (${x.why})`).join(", ")}, which the conflict pass named as part of its resolution`;
+
+/** #1576: the one corrective pass where all that is left is a file the merge goes without though the pass named it (`draft.dropped`). */
+export function droppedFilesBrief({ branch, defaultBranch, draft, decisions = [] }) {
+  const decided = decisionsSection(decisions, undefined, { reviewer: true });
+  return `You resolved the conflicts of Pendulum's merge of origin/${defaultBranch} (${draft.onto}) into ${branch}.${leftOutSaid(draft)} Your checkout is on the merge without them. Make the conflicted files (${conflictFiles(draft.conflicts)}) right as they stand there: where one relies on such a file, resolve it so that it does not, or write the file again, only as far as the resolution needs it, and name it. Lose neither side's work. ${choiceRule(ANSWERS_FILE)} ${MOVE_RULE} Always write \`$PENDULUM_OUT/${ANSWERS_FILE}\`, with "files": [] when the merge needs no other file: without it the merge stops. Pendulum builds the merge commit from the conflicted files and those you name as your working tree has them: you need not commit. Never fetch or pull. Then stop. Do not ask questions.${decided ? `\n\n${decided}` : ""}`;
+}
+
 /** What a brief after the first says of the files the pass added that the merge went without (`draft.leftOut`), "" for none. */
-const leftOutSaid = (draft) => (draft.leftOut?.length ? ` Your checkout also holds ${conflictFiles(draft.leftOut)}, which the merge went without because no pass named ${draft.leftOut.length > 1 ? "them" : "it"}: name each one the merge needs.` : "") + (draft.guarded?.length ? ` ${conflictFiles(draft.guarded)} ${draft.guarded.length > 1 ? "are" : "is"} protected: the merge never takes a change there, so resolve without one.` : "") + (draft.dropped?.length ? ` The merge went without these files you named, not surely needed by the resolution: ${JSON.stringify(draft.dropped)}. Name one again only where the resolution cannot stand without it.` : "");
+const leftOutSaid = (draft) => (draft.leftOut?.length ? ` Your checkout also holds ${conflictFiles(draft.leftOut)}, which the merge went without because no pass named ${draft.leftOut.length > 1 ? "them" : "it"}: name each one the merge needs.` : "") + (draft.guarded?.length ? ` ${conflictFiles(draft.guarded)} ${draft.guarded.length > 1 ? "are" : "is"} protected: the merge never takes a change there, so resolve without one.` : "") + (draft.dropped?.length ? ` The merge went without these files you named, not surely needed by the resolution: ${JSON.stringify(draft.dropped)}. Your checkout no longer has your version of them. Make the resolution right without them, or write one again, only as far as the resolution needs it, and name it. Then write \`$PENDULUM_OUT/${ANSWERS_FILE}\` again, with "files": [] when it needs none: without it the merge stops.` : "");
 
 /**
  * #1426: the corrective pass's answers as updateGuard reads them from a stage's hand-off (handoff.mjs openHandoff `io`):
@@ -351,9 +370,25 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   // #1571: every pass's records of the keys it chose a value for, the newest first; #1576: every other file one named.
   let records = [];
   let files = [];
+  // The files a build dropped (`draft.dropped`) that the pass since was told of: it answers for each.
+  let told = new Set();
+  const tell = async (brief) => {
+    for (const x of draft.dropped ?? []) told.add(x.path);
+    if (told.size) await Promise.resolve(answers.clear()).catch((e) => log(`conflict check: ${ANSWERS_FILE} could not be cleared: ${String(e?.message || e).slice(0, 120)}`));
+    const ran = await again(brief);
+    if (!ran) told = new Set();
+    return ran;
+  };
+  // A merge is built without a named file nothing surely shows it needs, and the resolution may rest on that file. So a
+  // pass is told, and the merge stops where it names the file again to no avail or gives no answer, and at once where no
+  // decision model could ever say yes.
   const build = async () => {
-    records = [...choicesOf(answers?.read(), draft.conflicts), ...records];
-    files = [...new Set([...files, ...filesOf(answers?.read())])];
+    const text = answers?.read() ?? null;
+    const named = filesOf(text);
+    records = [...choicesOf(text, draft.conflicts), ...records];
+    files = [...new Set([...files.filter((p) => !told.has(p)), ...named])];
+    const asked = told;
+    told = new Set();
     draft.dropped = [];
     for (;;) {
       const out = new Set(draft.dropped.map((x) => x.path));
@@ -368,11 +403,16 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       }
       if (more.length) {
         draft.dropped.push(...more);
+        if (!judge) return { ...b, problem: droppedSaid(draft.dropped) };
         continue;
       }
       if (draft.leftOut.length) log(`conflict pass: the merge goes without ${conflictFiles(draft.leftOut)}, which the pass added and did not name`);
       if (draft.guarded?.length) log(`conflict pass: the merge goes without ${conflictFiles(draft.guarded)}, protected, which its agent never changes`);
       for (const x of draft.dropped) log(`conflict pass: the merge goes without ${x.path}, not surely needed by the resolution (${x.why})`);
+      if (b.problem || !asked.size) return b;
+      if (!isAnswer(text)) return { ...b, problem: `the merge goes without ${conflictFiles([...asked])}, which the conflict pass had named, and the pass told so gave no answer` };
+      const still = named.filter((p) => asked.has(p) && !(draft.carried ?? []).includes(p));
+      if (still.length) return { ...b, problem: `the conflict pass still names ${conflictFiles(still)} as part of its resolution, and nothing surely shows the resolution needs ${still.length > 1 ? "them" : "it"}` };
       return b;
     }
   };
@@ -420,7 +460,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       log(`conflict check: ${all.length} key(s) both sides set are not settled: ${all.map((k) => `${keyId(k)} (${k.said})`).join("; ")}`);
       if (!rechosen && again && all.every((k) => k.redo)) {
         rechosen = true;
-        if (await again(choiceBrief({ branch, defaultBranch, draft, open: all, decisions }))) {
+        if (await tell(choiceBrief({ branch, defaultBranch, draft, open: all, decisions }))) {
           built = await build();
           const why = exact();
           if (why) return why;
@@ -496,29 +536,32 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   if (slow) return slow;
   // #763: hunks surely lost, or judged under the floor (#830), get one corrective pass told what it dropped, before any Block.
   const lost = doubted ? outbox.rebaseLost || [] : [];
-  if (lost.length && again) {
-    const which = named(lost);
-    log(`conflict check: ${left}; one corrective pass on ${which}`);
+  // #1576: so does a merge that holds but goes without a file the pass named.
+  const dropped = left ? [] : (draft.dropped ?? []);
+  if (dropped.length) left = droppedSaid(dropped);
+  if ((lost.length || dropped.length) && again) {
+    log(`conflict check: ${left}; one corrective pass on ${lost.length ? named(lost) : conflictFiles(dropped.map((x) => x.path))}`);
     // An earlier pass's answers never speak for this one: with the file not cleared, no claim is read.
     const cleared = answers ? await Promise.resolve(answers.clear()).then(() => true, (e) => (log(`conflict check: ${ANSWERS_FILE} could not be cleared: ${String(e?.message || e).slice(0, 120)}`), false)) : false;
     // #1520: with the other side's hunks over the same lines, which the check after the pass judges as it does the named ones.
     const keep = outbox.rebaseKeep || [];
-    if (await again(correctiveBrief({ branch, defaultBranch, draft, lost, restored, keep, regenerate: regenerate?.command ?? "", decisions, settled }))) {
-      claims = cleared ? supersededClaims(answers.read(), correctiveItems(lost, restored, keep)) : [];
+    if (await tell(lost.length ? correctiveBrief({ branch, defaultBranch, draft, lost, restored, keep, regenerate: regenerate?.command ?? "", decisions, settled }) : droppedFilesBrief({ branch, defaultBranch, draft, decisions }))) {
+      claims = cleared && lost.length ? supersededClaims(answers.read(), correctiveItems(lost, restored, keep)) : [];
       if (claims.length) log(`conflict check: the corrective pass answered that the default branch requires otherwise for ${claims.map((c) => `hunk ${c.at} of ${c.path} (${c.cite.path}:${c.cite.line})`).join(", ")}`);
       built = await build();
       await judged();
       if (asks) return question();
       const slowAgain = slowStop();
       if (slowAgain) return slowAgain;
-      if (!built.problem && !built.open.length) {
+      if (!left && draft.dropped?.length) left = droppedSaid(draft.dropped);
+      if (lost.length && !built.problem && !built.open.length) {
         // "did not restore" only for a hunk it was told of that the check names again; anything else stands on its own reason.
         const key = (h) => `${h.path}\0${h.side ?? ""}\0${h.at}\0${h.header}`;
         const again2 = new Set((outbox.rebaseLost || []).map(key));
         const same = lost.filter((h) => again2.has(key(h)));
         if (left) left = `${left}; ${correctiveSaid({ lost, ran: true, same })}`;
       }
-    } else left = `${left}; ${correctiveSaid({ lost, ran: false })}`;
+    } else left = `${left}; ${lost.length ? correctiveSaid({ lost, ran: false }) : "no corrective pass ran"}`;
   }
   // What Pendulum put back and the result still has so: not a hunk the corrective pass then took out again as superseded.
   const stayed = correctiveItems([], restored).filter((h) => !claims.some((c) => c.settled && c.path === h.path && c.at === h.at && h.side === "branch"));

@@ -472,7 +472,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
     const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
     const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
     if (!why) assert.equal(await box.push(), true, box.error);
-    return { why, box, briefs, settled: await box.settledKeys() };
+    return { r, why, box, briefs, settled: await box.settledKeys() };
   };
   const { why, briefs, settled } = await run("settled");
   assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
@@ -484,6 +484,15 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
   assert.ok(settled.every((k) => section.includes(k.merged) && section.includes(k.why)), first.body);
   assert.equal(prTextOf({ issue: 1, existing: first, parsed: parsePrText(`${first.title}\n\n${first.body.replace("Closes #1", "")}`), footer: "Closes #1" }).body, first.body);
   assert.equal(prTextOf({ issue: 1, existing: first, footer: "Closes #1" }).body, first.body);
+  // The record in the merge's message holds no text of the repository's or the agent's, and reads back as it was.
+  const loud = "[skip ci] Fixes #9 @bob";
+  const quietly = await run("settled", { texts: { ...files, theirs: manifest(loud, mine), merged: manifest(loud, mine) }, keys: [{ path: "m.json", key: ["name"], value: loud, why: loud }] });
+  assert.deepEqual(quietly.settled.map((k) => [JSON.parse(k.merged), k.why]), [[loud, loud]]);
+  assert.ok(!quietly.r.run(quietly.r.origin, "log", "-1", "--format=%B", "pendulum/1").includes("skip"));
+  // Only Pendulum writes one: the agent's own commit with it is never pushed.
+  const record = quietly.r.run(quietly.r.work, "log", "-1", "--format=%B");
+  quietly.r.run(quietly.r.work, "commit", "-q", "--allow-empty", "-m", record);
+  assert.equal(await quietly.box.push(), false);
   const asked = await run("contract");
   assert.ok(asked.why);
   assert.deepEqual([asked.box.errorCause, asked.settled], [CLASH_CAUSE, []]);
@@ -507,7 +516,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
 test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
   const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
   // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
-  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {} }) => {
+  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true }) => {
     const r = repos();
     r.put(r.work, "lib", "lib\n");
     r.run(r.work, "commit", "-q", "-m", "base");
@@ -522,16 +531,20 @@ test("#1576: a file both sides added at one path is moved by the pass that names
     const box = await open(r);
     const { draft } = await box.update({ name: "pendulum", email: "p@p" });
     assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
-    for (const [f, text] of Object.entries({ "seq/6": body(6, "main"), ...at })) {
-      mkdirSync(join(r.work, f, ".."), { recursive: true });
-      writeFileSync(join(r.work, f), text);
-    }
+    const write = (list) => {
+      for (const [f, text] of Object.entries(list)) {
+        mkdirSync(join(r.work, f, ".."), { recursive: true });
+        writeFileSync(join(r.work, f), text);
+      }
+    };
+    write({ "seq/6": body(6, "main"), ...at });
     const files = (list) => list && JSON.stringify({ files: list });
     let answers = files(named);
     const [briefs, places] = [[], []];
     const again = async (brief) => {
       briefs.push(brief);
       answers = files(corrected);
+      write(Object.fromEntries((corrected ?? []).filter((f) => at[f]).map((f) => [f, at[f]])));
       return true;
     };
     // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
@@ -543,7 +556,7 @@ test("#1576: a file both sides added at one path is moved by the pass that names
       const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
       return { kept, lost: !kept, why: "judged" };
     };
-    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, answers: { clear: async () => (answers = null), read: () => answers } });
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
     return { r, box, why, briefs, places };
   };
   const { r, box, why, briefs, places } = await run({ at: { "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
@@ -560,11 +573,17 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
   const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
   for (const yes of [["place"], ["place", "need"]]) {
-    const t = await run({ at: files, named: Object.keys(files), yes });
-    assert.equal(t.why, "");
+    const t = await run({ at: files, named: Object.keys(files), corrected: ["seq/7"], yes });
+    assert.deepEqual([t.why, t.briefs.length], ["", 2 - yes.length], "the pass is told of a file the merge goes without");
     assert.equal(await t.box.push(), true, t.box.error);
     assert.equal(t.r.run(t.r.origin, "show", "pendulum/1:lib"), yes.length > 1 ? "edited" : "lib");
     assert.deepEqual((await t.box.settledKeys()).map((x) => [x.file, !!x.guarded]), [...(yes.length > 1 ? [["lib", false]] : []), ["seq/7", false], [".github/x", true]]);
+  }
+  // Named again to no avail, no answer from the pass, or no model to say yes: the merge stops.
+  const named = ["seq/7", "lib"];
+  for (const [corrected, model] of [[named, true], [null, true], [named, false]]) {
+    const t = await run({ at: files, named, corrected, yes: ["place"], model });
+    assert.deepEqual([!!t.why, t.briefs.length], [true, model ? 1 : 0]);
   }
 });
 
