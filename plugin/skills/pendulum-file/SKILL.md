@@ -17,7 +17,7 @@ The issue is the whole specification: a worker that sees nothing else builds fro
 - **`## Context`,** when there is any: the user's decisions, contracts that must not change, what is out of scope (never under Acceptance: every item there is judged, sub-headings included).
 - **Type and priority:** one owner issue type, exactly one of P0, P1, P2 ([reference.md](reference.md), Issue metadata).
 
-A bug or task is a draft Objective too, so Pendulum tracks it. Only a trivial fix, or work the repository keeps out of Pendulum, goes without `pendulum:` labels, Goal and Acceptance.
+A bug or task is a draft Objective too, so Pendulum tracks it. Only a trivial fix, or work the repository keeps out of Pendulum, is filed with `--untracked` and needs no Goal or Acceptance.
 
 Ask only for what the issue cannot be written without; elsewhere write the simplest reading and say so.
 
@@ -35,7 +35,7 @@ One Objective is one outcome that merges on its own and that one review pass can
 
 ## Create it
 
-Show it and its labels. On a yes, prefix the body with `pendulum zone` and a blank line. Create it with both labels (an untracked issue: with neither, nor the zone line):
+Show it and its labels. On a yes, prefix the body with `pendulum zone` and a blank line. Create it with both labels (untracked: neither, no zone line):
 
 `pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft`
 

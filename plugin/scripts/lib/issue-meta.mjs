@@ -42,7 +42,19 @@ export function metaProblems({ type = null, labels = [] }, types) {
   return [...out, ...typeProblems(type, types)];
 }
 
-/** What a filing says when the issue it made carries no Objective label (`labels`, as GitHub holds them), or null: nothing else shows that Pendulum does not follow it. */
-export const untrackedNote = (issue, labels) => (labelNames(labels).includes(DEFAULTS.objective_label) ? null : `#${issue} is not tracked by Pendulum: it has no ${DEFAULTS.objective_label} label. To track it as a draft, give it a ## Goal and ## Acceptance, then add ${DRAFT_LABEL} and ${DEFAULTS.objective_label}`);
+/** The label names a repeated `--labels A,B` flag gives. */
+export const labelsGiven = (flag) => (flag ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+
+/** Whether `labels` make an issue an Objective. */
+export const isObjective = (labels) => labels.includes(DEFAULTS.objective_label);
+
+/** Why a filing's flags contradict each other, or null: `untracked` opts out of the label `labels` ask for (#1597). */
+export const untrackedClash = (untracked, labels) => (untracked && isObjective(labels) ? `--untracked files an issue Pendulum does not follow: leave ${DEFAULTS.objective_label} out of --labels, or --untracked` : null);
+
+/**
+ * The labels `pendulum file-issue` files with (#1597): in a repository Pendulum runs on (`runsHere`), an issue asked for
+ * without the Objective label is made a draft Objective, so Pendulum follows it, unless the filer said `untracked`.
+ */
+export const filedLabels = (labels, { runsHere, untracked = false }) => (runsHere && !untracked && !isObjective(labels) ? [...new Set([...labels, DEFAULTS.objective_label, DRAFT_LABEL])] : labels);
 
 export const metaOf = (issue) => ({ type: typeof issue?.type?.name === "string" ? issue.type.name : null, labels: issue?.labels || [] });
