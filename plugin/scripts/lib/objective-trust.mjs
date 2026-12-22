@@ -135,12 +135,14 @@ export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum act
 /**
  * What the Blocked notice tells a person to do, by who failed the check. The author is checked on every run and no edit
  * changes it, so only a new issue fixes an untrusted author; an untrusted last edit is fixed by a writer saving the body.
+ * `then`: what goes on once it is fixed (`resume`; `pendulum start`'s refusal: start it).
  */
-export const AUTHOR_FIX = {
+export const authorFix = (then) => ({
   author: "Editing this issue cannot fix that because its author is checked on every run. A person who can push files the Objective as a new issue and starts it.",
-  "last editor": `Fix by having a person who can push read the body and save it (they become its last editor), then resume.`,
-  "title renamer": `Fix by having a person who can push read the title and change it (saving the same title records no rename; they become its latest renamer), then resume.`,
-};
+  "last editor": `Fix by having a person who can push read the body and save it (they become its last editor), then ${then}.`,
+  "title renamer": `Fix by having a person who can push read the title and change it (saving the same title records no rename; they become its latest renamer), then ${then}.`,
+});
+export const AUTHOR_FIX = authorFix("resume");
 
 /**
  * The issue as a stage acts on it, from objectiveTrusted's verdict `t`: `issueData` (the REST read) with the title and

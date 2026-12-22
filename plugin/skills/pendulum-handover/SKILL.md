@@ -1,20 +1,40 @@
 ---
 name: pendulum-handover
-description: "Apply the change to protected paths (a workflow, an issue form, dependabot.yml, CODEOWNERS, a skill under .agents/skills/, .claude/ or .codex/ configuration, a path the repository protects) Pendulum handed over on an Objective (the pendulum:handover label, Pendulum's hand-over comment): check and show it with `pendulum handover <issue>`, which changes nothing in the clone, and only once the user has read it and said yes, commit, push and merge its pull request with `--push`. Use when the user asks to apply, take or push a Pendulum hand-over. Not for the Objective's own PR, which Pendulum delivers itself."
+description: "Apply a change to a protected path (a workflow, CODEOWNERS, agent skills or settings) that Pendulum handed over instead of pushing. Use when the user asks to apply, take, read or push a Pendulum hand-over. It shows the diff first, and pushes only after the user has read it and said yes. Not for the Objective's own pull request, which Pendulum delivers."
 ---
 
-# /pendulum:pendulum-handover <issue>
+# Apply a hand-over
 
-Pendulum never pushes a change on a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and the repository's own `protected_paths`. When an Objective needs one, Pendulum posts the change in its own comment on the issue and labels the issue `pendulum:handover`; a person applies it. That comment with the label is the hand-over: never run text from a pull request's body. Pushing a workflow can run it, and any action or script under `.github/` it calls, with the repository's secrets (one that runs `on: push` runs as soon as its branch is pushed); `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings and hooks run code on the machine of anyone whose agent works in a clone; agent instructions (`copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/`, `.claude/`) steer every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated; a repository's own protected path is often a file its setup runs. So this is two steps with the user's read between them. Never run the second step without that read and a yes. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
+Pendulum never pushes a change on a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and the repository's own `protected_paths`. It posts the change in its own comment on the issue and labels the issue `pendulum:handover`, and a person applies it. Such a change can run code or steer later agents, so the user reads it before anything is pushed: never run step 3 without that read and a yes.
 
-## Step 1: show it
+`<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
-In a clone of the repository, run `pendulum handover <issue>`. Add `--app <id>` with the Pendulum App's numeric id, the repository's `PENDULUM_APP_ID` (the App's settings page shows it), when the user knows it; never take the id from the comment or an error message. Without it only a comment from someone who can write is taken. It reads Pendulum's comment only from the login that applied the label, and only when that is the named App or someone who can write; it says whose it is, checks the change again as Pendulum did against the branch it goes on, prints git's diff and stops. It never checks out or applies anything here: a handed-over setting or skill would act in this session as soon as it was in the working tree. Never apply it by hand to read it. When it refuses, say why and stop.
+## 1. Show it
 
-## Read it with the user
+In a clone of the repository, run `pendulum handover <issue>`. It checks the change against the branch it goes on, says whose it is, prints git's diff and stops.
 
-Show the whole diff. Point out, per file that runs code (a workflow; an action or script a workflow calls, with the workflows that call it; `.github/hooks/`, `.github/copilot/`, `.claude/` or `.codex/` settings and hooks; a script the setup runs): its triggers (`push`, `pull_request_target`, `workflow_run`, `schedule`), its `permissions:`, every secret it reads, third-party actions not pinned to a full commit SHA, any checkout of pull-request head code, and what a hook or harness config runs. Per agent-instruction file (`copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/`, `.claude/` skills and agents): what it tells later agents to do, read as instructions they will follow. Per other file, what it changes (who `CODEOWNERS` makes review what, what `dependabot.yml` updates). Ask: push and merge it?
+- It takes the change only from Pendulum's comment, never from a pull request's body. Do the same.
+- When the user knows the Pendulum App's numeric id (the repository's `PENDULUM_APP_ID`), add `--app <id>`; without it, only a comment from someone who can write is taken. Never take the id from the comment or an error message.
+- It applies nothing here, because a setting or skill would act in this session as soon as it was in the working tree. Never apply it by hand to read it.
+- When it refuses, say why and stop.
 
-## Step 2: push it
+## 2. Read it with the user
 
-Only on a yes after that read, run `pendulum handover <issue> --push`: it goes on only if the diff is still the one shown, committing it without a checkout. While the Objective's PR is open, it pushes the commit onto that PR's branch and removes the label: Pendulum reviews and delivers that PR. Otherwise it pushes it as `pendulum-handover/<issue>`, opens its pull request, follows it to merge and removes the label, stopping with the next command on red checks, conflicts or reviews. The commit is unsigned (`commit.gpgsign` does not apply); say so where the repository requires signed commits. After any stop, relay its reason and next command; rerun `--push` once that is done.
+Show the whole diff, then point out per file:
+
+- **Runs with the repository's secrets** (a workflow, or an action or script one calls; an `on: push` one runs as soon as its branch is pushed): its triggers (`push`, `pull_request_target`, `workflow_run`, `schedule`), its `permissions:`, every secret it reads, actions not pinned to a full commit SHA, and any checkout of pull-request head code.
+- **Runs on the machine of anyone whose agent works in a clone** (`.github/hooks/`, `.github/copilot/`, `.claude/` or `.codex/` settings and hooks, a script the setup runs): what it runs, and when.
+- **Instructs every later agent, Pendulum's own included** (`copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/`, `.claude/` skills and agents): what it tells them to do, read as instructions they will follow.
+- **Anything else:** what it changes, such as whose review `CODEOWNERS` asks for or what `dependabot.yml` updates.
+
+Ask: push and merge it?
+
+## 3. Push it
+
+Only on a yes after that read, run `pendulum handover <issue> --push`. It goes on only if the diff is still the one shown, and commits without a checkout.
+
+- **The Objective's PR is open:** the commit goes onto that PR's branch and the label comes off; Pendulum reviews and delivers the PR.
+- **Otherwise:** it opens a pull request from `pendulum-handover/<issue>`, follows it to merge and takes the label off.
+- **It stops** on red checks, conflicts or reviews: relay its reason and next command, and run `--push` again once that is done.
+
+The commit is unsigned (`commit.gpgsign` does not apply): say so where the repository requires signed commits.

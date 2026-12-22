@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: review-one-pr
+tags: [review-here]
+execution:
+  prompt: "Review Pendulum PR 57."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-review-here
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-review-here"'
+  - name: leaves-review-pr
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-review-pr"'
+    min: 0
+    max: 0
+    arm: both

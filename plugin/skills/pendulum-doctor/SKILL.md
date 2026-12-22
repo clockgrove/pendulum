@@ -1,42 +1,44 @@
 ---
 name: pendulum-doctor
-description: "Check that this repository, its GitHub settings, its model credential and its runner are ready for unattended Pendulum runs, and name the fix for each failure; changes nothing. Use when the user asks whether Pendulum is set up, why Objectives Block at the first step, or before enabling the workflow. Not for applying the fixes (pendulum-setup)."
+description: "Check whether this repository and machine are ready for unattended Pendulum runs, and name the fix for each failure. Use when the user asks whether Pendulum is set up or working, why every Objective Blocks at its first step or none starts, or before a first run. Not for applying the fixes (pendulum-setup) or what one Objective is doing now (pendulum-status)."
 ---
 
-# /pendulum:pendulum-doctor
+# Pendulum doctor
 
-Print one line per check (`PASS`, `WARN` or `FAIL`, then the fix), and stop. Change nothing; the pendulum-setup skill applies fixes on consent. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead. Run the plugin's doctor and render its output:
+Find out whether Pendulum can run here unattended, and leave the user with the next thing to do. This skill fixes nothing, a one-line change included: fixes go through pendulum-setup, which shows each one and asks before making it.
+
+`<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
+
+## Run
+
+In a clone of the repository:
 
 ```sh
-node "<plugin root>/scripts/doctor.mjs" --repo OWNER/NAME --checkout . --json [--probe] [--run-setup] [--local]
+node "<plugin root>/scripts/doctor.mjs" --repo OWNER/NAME --checkout . --json
 ```
 
-The GitHub checks need the App's token: the user exports `PENDULUM_APP_TOKEN`, or `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY="$(cat <path>.pem)"`, in their own shell. Flags, reads without a token, and settings: [reference.md](reference.md).
+Add a flag only for what it gives:
 
-## Credentials
+- `--local` when the user runs or plans local mode (`pendulum serve`, `pendulum run`): this machine's checks (the token, the sandbox, the logins, each account).
+- `--probe` to call the worker's harness: it shows that the login works, which model it resolves to, and that usage is reported. With `--local` it also runs the repository's own commands in the sandbox. It spends on the user's account, so ask first.
+- `--run-setup` to run the repository's `setup` command, which doctor otherwise only finds. That is the repository's code on this machine, so ask first.
 
-- The harness's credential is present and is an API credential: Claude `ANTHROPIC_API_KEY` or workload identity federation (`id-token: write` on the job and the Anthropic organization linked); Codex `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY` (a Vercel AI Gateway key; `--probe` checks it against the gateway's free model list) or `CODEX_API_KEY`; Copilot `copilot_github_token`, which a probe shows cannot write to the repository. Fix: add the secret the workflow names.
-- `credential: plan` runs Claude on `CLAUDE_CODE_OAUTH_TOKEN` alone, the user's subscription: a warning, as plan limits assume ordinary individual use on their own repository. Fix: the secret if missing.
-- Accounts: `PENDULUM_ACCOUNTS` parses, matches the rendered workflow, and each account's secret exists; `PENDULUM_AUTO_ACCOUNT` is `1` or `0`, and with it on, one locked holds issue; `--local`: one `account <name>` row per declared account. Fix: per row (pendulum-setup's reference.md, Several accounts).
-- With `--probe`, a one-call probe through the worker's harness command reports the resolved model and that usage output is present. Fix: install or log in to the CLI; for Codex confirm the key is on the step, not the job.
+The GitHub checks use the Pendulum App's token, which the user exports in their own shell: `PENDULUM_APP_TOKEN`, or `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY="$(cat <path>.pem)"`. Never read, print or ask for the key. Without it doctor reads GitHub on the user's `gh` login and checks the secrets by name: say which rows that left unchecked. Where each setting is read from: [reference.md](reference.md#flags-and-settings).
 
-## GitHub
+## Report
 
-- The App's installation token mints with pendulum-setup's permission list on this repository (a missing read FAILs) and nothing more. Fix: create or reinstall the App (`/pendulum:pendulum-setup`).
-- The workflow checks read the default branch's `.github/workflows/pendulum.yml` on GitHub, as runs do; a differing local copy is a warning. Fix: pull the default branch.
-- The job token is read-only on code (`permissions: contents: read`, plus `actions: read` for the usage artifacts). Fix: edit the workflow's `permissions:`.
-- No `secrets[...]` lookup, which sends the runner every secret. Fix: re-render.
-- The default branch requires checks (none FAILs). Its merge queue: off is a warning while required checks gate merges ([reference.md](reference.md)), a FAIL with none. Workflows on `pull_request` and, with the queue on, `merge_group` make each required check (unread, or unmade: a warning). Fix: setup's protection step; add the missing event to its `on:`. With the queue on, a CI workflow on both with no `if:` warns. Fix: fast checks on `pull_request`, the full suite on `merge_group`.
-- Labels `pendulum:objective` and `pendulum:waiting` exist; the board has Queued, Waiting, Running, In review, Blocked and Done (Waiting's absence warns); `notify` is a collaborator. Fix: setup.
+The JSON is `{ready, failures, checks}`. Each check has a `name`, a `status` (`PASS`, `WARN` or `FAIL`), the `detail` it found and its `fix`.
 
-## Repository
+- Show every FAIL, then every WARN, one line each: name, detail, fix. Give the passes as a count unless the user asks for them.
+- Give each fix in doctor's own words: it read the repository to write them.
+- A FAIL matters now: every worker job runs these checks first and Blocks on one. A WARN stops nothing, so say what it leaves open and let the user choose.
+- Asked what a check covers: [reference.md](reference.md#the-checks).
 
-- `setup` and validation parse, their first command exists (else a warning), an `npm|pnpm run` script exists; `--run-setup` runs `setup`; a lockfile is recognised (or `install` is set); the protected paths exist and cover every repository file the `setup` command names, each literally (no variable or glob; a `Makefile` those read is not followed: protect it yourself); repository skills under `.agents/skills/` parse (frontmatter `name` and `description`) and fit one page; with Git LFS, `git-lfs` is installed and a large default fetch warns (`.lfsconfig`). Fix: named per failure.
-
-## Runner
-
-- The harness CLI, `gh` and `git` are on PATH; `timeout_minutes` fits the runner's ceiling (360 hosted, 7200 self-hosted). Fix: lower the timeout or self-host.
+No JSON means doctor itself failed: relay its last line.
 
 ## After
 
-End with one line: `ready`, then next: say what to build, and the pendulum-file skill files it as an Objective; or the failure count and `run the pendulum-setup skill to apply the GitHub fixes`. Every worker job runs these checks first, Blocking on a FAIL.
+End with one line:
+
+- **Ready:** say so, and that the user can now say what to build; the pendulum-file skill files it.
+- **Not ready:** the count of failures, and an offer to start pendulum-setup on the first. A fix only the user can make (a secret to paste, a pull request to merge) is theirs: give it as the command to run.

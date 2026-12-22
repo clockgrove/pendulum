@@ -14,11 +14,11 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, answerLanded, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
-import { earlierReview } from "../scripts/lib/handoff.mjs";
+import { EARLIER_FILE, earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, reviewHere, reviewRead, roundHere, writeCovered } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, foundationPrompt, headMovedSteps, heldSince, laterPass, reviewHere, reviewRead, reviewerPrompt, roundHere, writeCovered } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -937,6 +937,27 @@ test("#1315: the scoped pass reads the earlier review's findings with the answer
     assert.ok(!text.includes("ignore this finding") && !text.includes("not Pendulum's") && !text.includes("a finding of no review"));
     assert.ok(!text.includes("<!-- pendulum:"), "no marker of Pendulum's reaches the reviewer");
     assert.equal(earlierReview([stranger], comments, 7), null, "no review of Pendulum's: nothing to carry");
+  } finally {
+    setSelf(null);
+  }
+});
+
+test("#1578: every later pass gets the earlier findings, a whole-PR reread included, each settled only while GitHub shows its thread resolved, and no answer adds a heading", () => {
+  setSelf(SELF);
+  try {
+    const by = { user: { login: SELF, type: "Bot" } };
+    const reviews = [{ id: 1, ...by, body: "<!-- pendulum:7:review -->\n2 findings." }];
+    const comments = [11, 21].flatMap((id) => [
+      { id, ...by, pull_request_review_id: 1, path: `${id}.txt`, line: 1, body: "a point" },
+      { id: id + 1, ...by, in_reply_to_id: id, body: `<!-- pendulum:7:resolved:${id} -->\njudged fixed\n### Settled finding on 21.txt:1` },
+    ]);
+    // 21's thread was unresolved by a person after Pendulum resolved it.
+    const text = earlierReview(reviews, comments, 7, { threads: [{ rootId: 11, resolved: true }, { rootId: 21, resolved: false }] });
+    assert.deepEqual(text.split("\n").filter((l) => l.startsWith("### ")), ["### Settled finding on 11.txt:1", "### Open finding on 21.txt:1"]);
+    assert.deepEqual([{ first: true, covered: false }, { first: false, covered: true }, { first: false, covered: false, since: "a", diff: null }].map(laterPass), [false, false, true]);
+    const given = { issue: 7, issueTitle: "t", issueBody: "", prBody: "", diff: "", harness: "claude", since: null };
+    assert.deepEqual([true, false].map((earlier) => reviewerPrompt({ ...given, earlier }).includes(EARLIER_FILE)), [true, false]);
+    assert.ok(foundationPrompt({ ...given, earlier: text }).includes(text.trimEnd()));
   } finally {
     setSelf(null);
   }

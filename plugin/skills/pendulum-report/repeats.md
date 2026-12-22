@@ -21,7 +21,7 @@ Run `pendulum report --json --findings [scope]`, its output to a file outside th
 
 ## Who groups them
 
-A named model judges: the model the user names, else Fable 5.2 (`claude-fable-5-2`). Where this harness can start a sub-agent on that model, give it `findings.list`, this page and the clone's path, and relay its answer as it wrote it. Where it cannot, or that model is not on this login, do it yourself. Name the model that did it, never another.
+A named model judges: the model the user names, else the one this harness's `reviewer` agent definition pins ([proposals.md](proposals.md), Who writes them). Where this harness can start a sub-agent on that model, give it `findings.list`, this page and the clone's path, and relay its answer as it wrote it. Where it cannot, or that model is not on this login, do it yourself. Name the model that did it, never another.
 
 The model reads the list, and in the clone only the files that say which checks exist: lint configuration, tests, and the instructions the repository's reviewers read (`AGENTS.md`, `CLAUDE.md` or what they point to). It runs and changes nothing.
 

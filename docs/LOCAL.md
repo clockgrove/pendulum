@@ -65,8 +65,9 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
 ```sh
 pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
-pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-status)
-pendulum stop <issue> [--json]                    # hold it (/pendulum:pendulum-stop)
+pendulum start <issue> [--check] [--sha SHA] [--json]   # (/pendulum:pendulum-file)
+pendulum resume <issue> [--json]                  # let a stopped one go on (/pendulum:pendulum-resume)
+pendulum stop <issue> [--json]                    # hold (/pendulum:pendulum-stop)
 pendulum restart <issue> [--check] [--json]       # start over (/pendulum:pendulum-restart)
 pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here)
@@ -81,7 +82,7 @@ pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and to
 pendulum file-plan <plan.json> [--check] [--release] [--json]   # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
-pendulum token set                                # save the local token
+pendulum token set                                # save the token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
@@ -89,22 +90,22 @@ pendulum token set                                # save the local token
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.
-- `run` and `review` exit 0 delivered (with `--wait`, merged), 75 paused (resumable), 1 otherwise; `resume`, `stop` and `restart` exit 0 done, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
+- `run` and `review` exit 0 delivered (with `--wait`, merged), 75 paused (resumable), 1 otherwise; `start`, `resume`, `stop` and `restart` exit 0 done, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
 
 ### Routing
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
 The Action's review job still starts when the local loop labels the PR `pendulum:review-trigger`; it ends at once, writing nothing on the issue.
-Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
+Where no Action runs, `serve` and `run` take unlabelled Objectives, adding `pendulum:local`.
 Pendulum marks each label it adds with a comment, so the scorer tells it from yours.
 
 An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active and its `PENDULUM_ROUTE` is not `local` (setup's `--route local`); a failed read changes nothing.
 A workflow that has run only from another branch also lists as active, so the loop leaves unlabelled Objectives to the Action.
 `serve` checks at start and every few minutes, counting queued Objectives it leaves the Action.
 
-`--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active, where both race for each unlabelled one.
+`--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective; an active Action races it for unlabelled ones.
 
-Objectives the loop takes run here even when the workflow sets a cloud sandbox (`PENDULUM_SANDBOX`).
+Objectives the loop takes run here even with a cloud sandbox (`PENDULUM_SANDBOX`) set.
 
 ### Where `run` starts
 

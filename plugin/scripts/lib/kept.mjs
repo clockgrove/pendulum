@@ -20,6 +20,8 @@
 import { randomBytes } from "node:crypto";
 import { openDecider, openSecondOpinion } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
+import { NEED_QUESTION, PLACE_QUESTION, needParts, placeParts } from "./carried-file.mjs";
+import { KEY_QUESTION, choiceParts } from "./key-choice.mjs";
 import { decisionsSection } from "./logic.mjs";
 import { holdsChange } from "./sentences.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
@@ -40,6 +42,7 @@ export const KEPT_QUESTION = {
     "A hunk that adds a whole file (from no line) beside the other side's change that adds the same file whole, shown for context, is one of two files made apart, with no version in common: judge the hunk by what its file brings, against both files. " +
     "You may also be given the keys of the file both sides set to different values, each with the side's value, the other side's and the merge's. A merge can hold one value for a key, so where it holds the other side's, decide whether the hunk's side loses something it needs: " +
     "its code or scripts depending on that version or setting, or an entry, command or script of its own that no longer exists. That is lost. Where one value must win and the hunk's side needs nothing of its own (the name the file gives the package) it is kept. " +
+    "A key marked settled was judged on its own already, with both sides' files: the merge's value there stands, and no hunk is lost for that key's value. " +
     "Only a key's value is such a choice: two function bodies, or any code the two sides wrote differently, are never one value, and code of the hunk's the merge leaves out is judged like any other. " +
     "A hunk that adds lines may be followed by a count of exact lines over the whole file: the lines it adds that the file does not hold as often as both sides' changes need, or that the file holds them all, and the numbers of the lines the merge added to the base that are lines the hunk adds. " +
     "A block both sides added can be kept once, where the other side put it, with this side's lines in it: the file's lines at those numbers follow the hunk, and when the file holds every line, judge the hunk by them, not by where it applied. " +
@@ -670,17 +673,19 @@ const spans = (ns) => runsOf(ns).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`
  * of the hunk stands on no exact line, and `intent` ({title, body}, the Objective) follows when given.
  * #1498: `decisions`, the maintainers' decisions (session.mjs objectiveDecisions), go with a moot question, which then
  * weighs them (mootQuestion `decided`).
+ * #1576: `placed`, the path the merge has this side's file at, when both sides added one at `path`.
  * #1458: `keys` (json-merge.mjs bothSet, this side's value as `ours`): the keys of a JSON file both sides set to
- * different values, one a line after the hunks, each with this side's value, the other side's and the merge's.
+ * different values, one a line after the hunks, each with this side's value, the other side's and the merge's, and
+ * `settled` for one whose value the check of the conflict pass's choice accepted (#1571, KEY_QUESTION).
  */
-export function keptInput({ path, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0, keys = [], decisions = [] }, tag = randomBytes(8).toString("hex")) {
+export function keptInput({ path, placed = null, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0, keys = [], decisions = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text, empty) => block(tag, title, text, empty);
   const other = side === "main" ? "The branch's" : "The default branch's";
   const them = side === "main" ? "the branch" : "the default branch";
   const [mine, yours] = side === "main" ? ["default branch", "branch"] : ["branch", "default branch"];
   const parts = [
     ...hunks.map((h) => hunkPart(h, { of, side, tag })),
-    ...(keys.length ? data(`Keys both sides set to different values, one a line as JSON: the key's names from the top, the ${mine}'s value, the ${yours}'s and the merge's (none: the merge has no such key):`, keys.map((k) => JSON.stringify({ key: k.key, [mine]: k.ours, [yours]: k.theirs, ...("merged" in k ? { merge: k.merged } : {}) })).join("\n")) : []),
+    ...(keys.length ? data(`Keys both sides set to different values, one a line as JSON: the key's names from the top, the ${mine}'s value, the ${yours}'s and the merge's (none: the merge has no such key):`, keys.map((k) => JSON.stringify({ key: k.key, [mine]: k.ours, [yours]: k.theirs, ...("merged" in k ? { merge: k.merged } : {}), ...(k.settled ? { settled: true } : {}) })).join("\n")) : []),
   ];
   // #1327: what a kept question reads its hunks with: the side's other hunks (the rest of the group a hunk asked alone
   // came from) and the other side's hunks near them (nearOf), each for context, never asked about.
@@ -711,7 +716,8 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
           ...(decisions.length ? data("The maintainers' decisions on this Objective, oldest first:", decisionsSection(decisions)) : []),
           ...(elsewhere === null ? [`Other files were not checked for the lines ${them} removed here: they may stand in one.`, ""] : []),
         ];
-  return redactSecrets([...data("File:", path), ...parts, ...context, ...theirs, ...whole].join("\n").trimEnd());
+  const at = placed ? data(`Both sides added a file at that path; the merge has the ${mine}'s, the file judged here, at:`, placed) : [];
+  return redactSecrets([...data("File:", path), ...at, ...parts, ...context, ...theirs, ...whole].join("\n").trimEnd());
 }
 
 /**
@@ -740,6 +746,22 @@ export function supersededInput({ path, hunks = [], of = hunks.length, cite, ont
 }
 
 /**
+ * What a typed question (`typedOf`) is given of `item`, its optional parts only while the whole stays
+ * within `max` bytes; null when what it cannot go without is over that.
+ */
+export function typedInput(item, max = CHOICE_MAX_BYTES, tag = randomBytes(8).toString("hex")) {
+  let out = "";
+  for (const [title, text, optional = false] of typedOf(item).parts(item)) {
+    const next = `${out}${block(tag, title, text).join("\n")}\n`;
+    if (Buffer.byteLength(next) <= max) out = next;
+    else if (!optional) return null;
+  }
+  return redactSecrets(out.trimEnd());
+}
+/** The size outbox.mjs JUDGE_PATH_MAX_BYTES holds every question of the conflict check to. */
+const CHOICE_MAX_BYTES = 64 * 1024;
+
+/**
  * The judge the conflict check asks (outbox.mjs kept), or null when there is no decider (decider.mjs openDecider: no
  * gateway key and no `stage`, or `decision_route` off; the exact checks of outbox.mjs result then stand alone). judge(item) resolves {kept, why} for a
  * path's hunks, all or one (keptInput's fields), `lost` for a `lost` at the floor or more, and `unsure` for a `kept` or
@@ -751,7 +773,10 @@ export function supersededInput({ path, hunks = [], of = hunks.length, cite, ont
  * ask (the stage's harness answered the first question, or there is no harness), the first model's sure `moot` stands.
  * An item with `cite` (#1426) asks SUPERSEDED_QUESTION about its one hunk and resolves {superseded, why, said} on two
  * sure answers from two deciders, never on one: with no second opinion to ask it is not superseded.
- * A KEPT_QUESTION the gateway's decision model answered unsure is asked once more of the stage's own harness
+ * An item with `choice` (#1571) asks KEY_QUESTION about a file's keys and resolves as a kept question does, `kept` for a
+ * sure `settled` or `decided` and `lost` for a sure answer that is not, its label in `verdict` (typedVerdict); one
+ * with `place` or `need` (#1576) asks carried-file.mjs's question about a file the pass named, and resolves the same way.
+ * A KEPT_QUESTION (or KEY_QUESTION) the gateway's decision model answered unsure is asked once more of the stage's own harness
  * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
  * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
  * hunks a merge had kept whole, reworded to fit the other side, and both stages Blocked. A sure gateway verdict stands.
@@ -780,7 +805,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   const askOf = async (asker, item, signal, call) => {
     let a;
     try {
-      a = await asker.decide(item.cite ? supersededInput(item) : keptInput(item), item.cite ? SUPERSEDED_QUESTION : item.main ? mootQuestion(item.side, !!item.same?.length, !!item.gone, !!item.decisions?.length) : KEPT_QUESTION, { signal, call });
+      a = await asker.decide(typedOf(item) ? typedInput(item) : item.cite ? supersededInput(item) : keptInput(item), typedOf(item) ? typedOf(item).question : item.cite ? SUPERSEDED_QUESTION : item.main ? mootQuestion(item.side, !!item.same?.length, !!item.gone, !!item.decisions?.length) : KEPT_QUESTION, { signal, call });
     } catch (e) {
       a = { verdict: null, confidence: null, error: "vendor", thrown: String(e?.message || e).slice(0, 160) };
     }
@@ -793,9 +818,12 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   // `call()`, the check's count of model calls (outbox.mjs judgeCalls), which every call the decider makes asks first
   // (decider.mjs). null: the count refused the question's first call, so it was not asked.
   const judge = async (item, { signal = null, endsAt = Infinity, call = null } = {}) => {
+    const typed = typedOf(item);
+    if (typed && typedInput(item) === null) return { kept: false, lost: false, why: "too much to ask the decision model about" };
+    const verdictOf = typed ? (x, by, floor) => typedVerdict(x, by, floor, typed.stands) : keptVerdict;
     // The verdict that passes a hunk not kept, which takes two sure answers: `superseded` (#1426) or `moot`; null for a kept question.
     const two = item.cite ? "superseded" : item.main ? "moot" : null;
-    const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
+    const which = typed ? typed.which(item) : `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
     let { a, who } = await askOf(ask, item, signal, call);
     // #1457: a call that ran out of its own time is no judgement and no outage: asked once more, and one that times out
     // again is kept for the check's end (`timedOut()`), which Blocks on it as Pendulum's, never as a change not kept.
@@ -841,7 +869,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
       if (at(s.b, s.otherFloor)) return { [two]: true, why: "", said: both };
       return { [two]: false, why: `${both}${s.b.verdict === two ? `, under ${s.otherFloor}` : ""}`, said: both };
     }
-    const first = keptVerdict(a, who, floor);
+    const first = verdictOf(a, who, floor);
     if (!first.unsure) return first;
     const other = secondOpinion();
     const s = other ? await askSecond(other, "was unsure") : null;
@@ -850,7 +878,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     // Only a sure answer decides. Anything else (unsure, no answer, cut short) leaves the first verdict's `unsure`, which
     // asks the worker before anything Blocks, with both answers in its why. A usage limit on the second ask stops the
     // stage's harness: `limited()` then says so, and the send-back ends as a pass meeting the limit does (updateGuard).
-    const verdict = keptVerdict(b, by, otherFloor);
+    const verdict = verdictOf(b, by, otherFloor);
     return verdict.kept || verdict.lost ? verdict : { ...first, ...(first.leans || verdict.leans ? { leans: true } : {}), why: `${first.why}; ${verdict.why}` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
@@ -877,6 +905,22 @@ const SECOND_MARGIN_MS = 5_000;
 
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
+
+/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, and how a log line names it. */
+const TYPED = {
+  choice: { question: KEY_QUESTION, parts: choiceParts, stands: ["settled", "decided"], which: (i) => `${i.keys.length} key(s)` },
+  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], which: (i) => `at ${i.placed}` },
+  need: { question: NEED_QUESTION, parts: needParts, stands: ["needed"], which: () => "carried" },
+};
+const typedOf = (item) => TYPED[Object.keys(TYPED).find((k) => item[k])] ?? null;
+
+/** #1571: openKeptCheck's reading of one typed question's answer, in keptVerdict's shape, with the label in `verdict`: only a sure answer among `stands` is `kept`. */
+export function typedVerdict(a, who, floor, stands) {
+  const sure = !!a.verdict && typeof a.confidence === "number" && a.confidence >= floor;
+  const why = `the decision model (${who}) said ${saidOf(a)}${a.verdict && !sure ? `, under ${floor}` : ""}`;
+  if (sure) return { kept: stands.includes(a.verdict), lost: !stands.includes(a.verdict), verdict: a.verdict, why };
+  return { kept: false, lost: false, ...(a.verdict || a.error === "no_answer" ? { unsure: true } : {}), why };
+}
 
 /**
  * openKeptCheck's reading of one KEPT_QUESTION answer `a` from `who` at `floor`: {kept, lost, why} with `unsure` for a

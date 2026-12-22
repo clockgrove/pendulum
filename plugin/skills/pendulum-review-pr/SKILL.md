@@ -1,6 +1,6 @@
 ---
 name: pendulum-review-pr
-description: "Internal: the Pendulum reviewer's instructions, loaded only by Pendulum's reviewer job, its reviewer agents and the pendulum-review-here skill. One pass of line-tied review comments on a Pendulum PR (an Objective's pull request), each naming the acceptance entry, repository rule or Pendulum review rule it concerns, with behaviour-changing assumptions flagged; no verdict, no approval, no request for changes, no refusal."
+description: "Internal: the Pendulum reviewer's instructions, loaded by Pendulum's review job, its reviewer agents and pendulum-review-here. To review a Pendulum pull request, use pendulum-review-here."
 user-invocable: false
 ---
 
@@ -21,6 +21,7 @@ A review comment is tied to a line on the new side of the diff (one that fits no
 
 - the acceptance entry (`acceptance 3`), the repository rule (`testing.md: one integration test per claim`) or the Pendulum review rule (`Pendulum review rule: swallowed error`) it concerns;
 - what the line does that the entry or rule does not allow, or what the entry requires that the line does not do;
+- on an entry, what a user, a caller or its own words would see go wrong; a constructed input counts only when real use can produce it or an attacker can send it: say how;
 - where the fix would go, when that is not obvious.
 
 No comment without a named entry or rule. A defect a Pendulum review rule names is a finding; style, naming and taste are not, unless a repository rule makes them one.

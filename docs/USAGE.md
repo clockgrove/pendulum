@@ -136,7 +136,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 ## An Objective's lifecycle
 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
-- **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. It starts at the next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
+- **Start.** `pendulum start <issue>` checks who wrote it, then removes `pendulum:draft` (`--check` writes nothing). Removing Draft by hand starts it unchecked. It starts at the next tick with capacity.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** `pendulum stop <issue>` adds `pendulum:draft`; closing the issue stops it too.
@@ -275,21 +275,22 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 
 ## Commands
 
-Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words; use the command if your session picks wrongly. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
+Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words, or use the command. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
 
 | Say | Command | What it does |
 | --- | --- | --- |
-| "Set up Pendulum for this repository." | [`/pendulum:pendulum-setup`](../plugin/skills/pendulum-setup/SKILL.md) | Installs Pendulum step by step, with consent, and opens the workflow's PR |
-| "Is Pendulum set up correctly here?" | [`/pendulum:pendulum-doctor`](../plugin/skills/pendulum-doctor/SKILL.md) | Checks the repository, settings, credential and runner; changes nothing |
+| "Set up Pendulum for this repository." | [`/pendulum:pendulum-setup`](../plugin/skills/pendulum-setup/SKILL.md) | Installs Pendulum step by step, on your yes |
+| "Is Pendulum set up correctly here?" | [`/pendulum:pendulum-doctor`](../plugin/skills/pendulum-doctor/SKILL.md) | Checks the repository, settings, credential and runner |
 | "File a Pendulum Objective: ...", "Start Pendulum Objective 12." | [`/pendulum:pendulum-file`](../plugin/skills/pendulum-file/SKILL.md) `[issue]` | Writes, refines or starts an Objective, on your yes |
-| "Why is Pendulum Objective 12 Blocked?" | [`/pendulum:pendulum-status`](../plugin/skills/pendulum-status/SKILL.md) `[issue]` | Shows each Objective's state, reason and next step; `pendulum status` also lists open issues that need an owner |
+| "Why is Pendulum Objective 12 Blocked?" | [`/pendulum:pendulum-status`](../plugin/skills/pendulum-status/SKILL.md) `[issue]` | Shows each Objective's state and reason |
+| "Retry Pendulum Objective 12." | [`/pendulum:pendulum-resume`](../plugin/skills/pendulum-resume/SKILL.md) `<issue>` | Resumes it, or answers its Question, keeping its work, on your yes |
 | "Stop Pendulum Objective 12." | [`/pendulum:pendulum-stop`](../plugin/skills/pendulum-stop/SKILL.md) `<issue>` | Adds `pendulum:draft` on your yes |
-| "Restart Pendulum Objective 12." | [`/pendulum:pendulum-restart`](../plugin/skills/pendulum-restart/SKILL.md) `<issue>` | Applies `pendulum:restart` on your yes |
+| "Restart Pendulum Objective 12." | [`/pendulum:pendulum-restart`](../plugin/skills/pendulum-restart/SKILL.md) `<issue>` | Discards its work and starts over, on your yes |
 | "Run Pendulum Objective 42 here." | [`/pendulum:pendulum-run`](../plugin/skills/pendulum-run/SKILL.md) `<issue>` | Runs one Objective on this machine |
 | "Review Pendulum PR 57." | [`/pendulum:pendulum-review-here`](../plugin/skills/pendulum-review-here/SKILL.md) `<pr>` | Runs the reviewer on one PR in your session |
 | "Start the Pendulum local loop." | [`/pendulum:pendulum-serve`](../plugin/skills/pendulum-serve/SKILL.md) | Starts or supervises the local loop |
 | "Kick the Pendulum dispatcher." | [`/pendulum:pendulum-kick`](../plugin/skills/pendulum-kick/SKILL.md) `[issue]` | Runs the Action's dispatcher now |
-| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Shows a hand-over of protected paths, changing nothing in your clone; pushes it only on your yes |
+| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Shows a hand-over of protected paths; pushes it only on your yes |
 | "Show the Pendulum scorecard." | [`/pendulum:pendulum-score`](../plugin/skills/pendulum-score/SKILL.md) | Prints walk-away, quality, operator minutes and cost per Objective |
 | "What did Pendulum cost this month?" | [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) `[scope]` | Presents `pendulum report --json` as you ask ([REPORT.md](REPORT.md)) |
 
@@ -299,4 +300,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `status`, `resume`, `stop`, `restart` and `accept-merge`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `status`, `start`, `resume`, `stop`, `restart` and `accept-merge`.

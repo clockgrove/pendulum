@@ -3467,14 +3467,14 @@ export function codexExecutorRows(harness, { outer = outerProbe, env = process.e
 }
 
 /**
- * doctor's last line: "ready", or the failures and setup's command for the GitHub fixes. setup's `all` leaves out the
+ * doctor's last line: "ready", or the failures and setup's command for the GitHub fixes, one step at a time. setup's `all` leaves out the
  * default token, a repository-wide setting the repository's other workflows run on, so a FAIL there names its own step.
  */
 export function doctorFooter(results, repo) {
   const fails = results.filter((r) => r.status === "FAIL").length;
   if (!fails) return "\nready\n";
-  const tokenFix = results.some((r) => r.status === "FAIL" && r.name === "default workflow token") ? `; the default workflow token needs its own step, --apply default-token, whose dry run names the workflows it reaches` : "";
-  return `\n${fails} failure(s); run node ${join(PLUGIN_ROOT, "scripts/setup.mjs")} --repo ${repo.full} --yes to apply the GitHub fixes${tokenFix}\n`;
+  const tokenFix = results.some((r) => r.status === "FAIL" && r.name === "default workflow token") ? `; the default workflow token is previewed only by --apply default-token, whose dry run names the workflows it reaches` : "";
+  return `\n${fails} failure(s); run node ${join(PLUGIN_ROOT, "scripts/setup.mjs")} --repo ${repo.full} to preview the GitHub fixes, then with --apply <step> --yes for each one you want${tokenFix}\n`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

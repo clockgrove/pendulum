@@ -1334,7 +1334,7 @@ export function clip(text, max = REASON_MAX) {
  */
 /**
  * #1498: the cause updateGuard (update.mjs) refuses a conflict pass's merge with when the only thing left open is a
- * clash the pass recorded (one key, two values): not a Block's cause, but the mark that the stage asks (clashAsked).
+ * clash (one key, two values) Pendulum does not settle (#1571): not a Block's cause, but the mark that the stage asks (clashAsked).
  */
 export const CLASH_CAUSE = "clash";
 
@@ -1430,7 +1430,7 @@ const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
  * runner keeps nothing); `generated`: the declared generated paths the merge took the default branch's side of, which
  * the regeneration check never ran on (update.mjs updateGuard); `paths`: the conflicted paths the conflict check
  * doubted, each with its `side` (`branch` or `main`, whose change it doubts) and the hunks it named of that side's diff
- * (`at` its 1-based index, `header` its `@@` line). What would take the record past KEPT_CHARS is left out, paths and
+ * (`at` its 1-based index, `header` its `@@` line), and `placed` (#1576) the path the merge has that side's file at. What would take the record past KEPT_CHARS is left out, paths and
  * hunks last first, and counted in `omitted`; the merge itself still holds them. `restores` (#1395), true when the
  * check that stopped the merge puts back itself the lines the text settles (outbox.mjs restore), so what it names is
  * not Pendulum's to settle again (dispatch.mjs keptToSettle); absent otherwise. Null when it names no commit, or no
@@ -1443,7 +1443,7 @@ export function keptMergeOf(k) {
   const host = text(k.host, KEPT_MAX.host);
   if (!ref && !host) return null;
   const all = (Array.isArray(k.paths) ? k.paths : [])
-    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
+    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", ...(text(p?.placed, KEPT_MAX.path) ? { placed: text(p.placed, KEPT_MAX.path) } : {}), hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
     .filter((p) => p.path);
   // A record already bounded once (setAside's, read again by exitRecord) keeps the counts it left out.
   const before = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
@@ -1866,7 +1866,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
   if (lfsPlain.length) return { exit: "blocked", reason: `committed as plain git blobs though .gitattributes routes them to Git LFS: ${lfsPlain.slice(0, 5).join(", ")}`, cause: "work" };
-  // #1498: a conflict left open only by the clashes its pass recorded is the owner's to answer, on any route.
+  // #1498: a conflict left open only by clashes Pendulum does not settle is the owner's to answer, on any route.
   const clash = clashAsked(unresolved, unresolvedCause) ?? clashAsked(pushRejected, pushCause);
   if (clash) return clash;
   // Pendulum refused or GitHub rejected a push (outbox.mjs): what GitHub holds is not what was checked. Always Blocked.

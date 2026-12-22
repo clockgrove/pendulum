@@ -46,6 +46,7 @@ const SCHEMA_NOTES = {
   "pendulum-context": "`pendulum report --context --json`",
   "pendulum-status": "`pendulum status --json`",
   "pendulum-resume": "`pendulum resume --json`",
+  "pendulum-start": "`pendulum start --json`",
   "pendulum-stop": "`pendulum stop --json`",
   "pendulum-restart": "`pendulum restart --json`",
   "pendulum-accept-merge": "`pendulum accept-merge --json`",

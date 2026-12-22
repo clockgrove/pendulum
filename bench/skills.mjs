@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `node bench/skills.mjs [--plugin DIR] [--out bench/skills.json] [--check]`: record the
+ * `node bench/skills.mjs [--plugin DIR] [--out bench/skills.json] [--check | --pin-links]`: record the
  * skills as versioned text. One entry per skill with its SKILL.md's SHA-256, line and word
  * counts, plus `files` for every other file in the skill's directory (its reference files,
  * loaded on demand). The file holds only those per-skill entries, each on lines of its own, so two
@@ -8,7 +8,8 @@
  * computed from the entries wherever it is read (skillsDigest), and the scorecard carries it so
  * every row names the skills it ran on. The one-page cap (doctor.mjs SKILL_PAGE) applies to
  * SKILL.md only. `--check` exits 3 when the recorded entries differ from the tree (a skill or one of its
- * files changed without a new record). Both forms exit 4 when a skill or agent definition names something an installed
+ * files changed without a new record). `--pin-links`, the release step's, first points the skills' links into Pendulum's
+ * repository at the version the manifests now name (pinLinks). Every form exits 4 when a skill or agent definition names something an installed
  * plugin does not hold (unshippedRefs), 5 when a skill breaks a rule of how it is shown and loaded (skillRules), and 6 when
  * this checkout's plugin holds other skills than the pinned set (skillSet).
  */
@@ -17,7 +18,6 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { RELEASE_TAG } from "../plugin/scripts/lib/logic.mjs";
 import { parseYaml } from "../plugin/scripts/lib/yaml.mjs";
 
 export const SKILL_PAGE = { lines: 60, words: 700 };
@@ -61,6 +61,11 @@ export function recordSkills(pluginDir) {
 const ADOPTER_NAMES = new Set([".github", ".agents", "AGENTS.md"]);
 /** A full link into Pendulum's repository: its ref, path and heading. */
 const PENDULUM_LINK = /https:\/\/github\.com\/clockgrove\/pendulum\/(?:blob|tree)\/([^/\s]+)\/([^\s#)>`'"]+)(?:#([^\s)>`'"]+))?/g;
+/** The tag of the release the plugin tree is (its plugin.json's version), or null in a tree that names none. */
+export function releaseTag(pluginDir) {
+  const manifest = join(pluginDir, "plugin.json");
+  return existsSync(manifest) ? `v${JSON.parse(readFileSync(manifest, "utf8")).version}` : null;
+}
 /** A path-shaped word: a `<placeholder>` (which may hold spaces) or any run of characters prose does not end a path with. */
 const WORD = /(?:<[^<>\s][^<>\n]*>|[^\s`'"()[\]{},;<>|*])+/g;
 /** The roots a skill may write a path from, and the tree each one names: the installed plugin, or a clone of Pendulum. */
@@ -87,11 +92,30 @@ function textFiles(dir) {
 }
 
 /**
+ * Point every link from the plugin's skills and agent definitions into Pendulum's repository at the plugin's own release
+ * (releaseTag), so an installed plugin links the docs of its own version. Returns the files it changed. The release step
+ * runs it (`--pin-links`) once it has set the manifests' version.
+ */
+export function pinLinks(pluginDir) {
+  const tag = releaseTag(pluginDir);
+  const changed = [];
+  for (const file of [...textFiles(join(pluginDir, "skills")), ...textFiles(join(pluginDir, "agents"))]) {
+    const text = readFileSync(file, "utf8");
+    const pinned = text.replace(PENDULUM_LINK, (link, ref) => link.replace(`/${ref}/`, `/${tag}/`));
+    if (pinned === text) continue;
+    writeFileSync(file, pinned);
+    changed.push(file);
+  }
+  return changed;
+}
+
+/**
  * Every reference in the plugin's skills and agent definitions to something an installed plugin does not hold. An install
  * copies the plugin directory alone (every marketplace entry names `plugin`), so a skill can name:
  * - a path in the installed plugin, from its root (`${CLAUDE_PLUGIN_ROOT}/…` or `<plugin root>/…`), which must exist there;
  * - a path in a clone of Pendulum (`<pendulum clone>/…`), for a tool the plugin does not ship, which must exist in the checkout;
- * - a full link into Pendulum's repository at a release tag, to a file of the checkout and, with an anchor, one of its headings;
+ * - a full link into Pendulum's repository at the plugin's own release tag (pinLinks sets it), to a file of the checkout
+ *   and, with an anchor, one of its headings;
  * - anything else in the repository it works in.
  * A path that starts with a top-level entry of Pendulum's checkout (`docs/`, `bench/`, `plugin/`, `README.md`), the bare
  * name of a top-level file or of a file in `docs/`, or a top-level file's upper-case name without its extension (`README`)
@@ -106,6 +130,7 @@ export function unshippedRefs(pluginDir) {
   const docs = existsSync(join(checkout, "docs")) ? readdirSync(join(checkout, "docs")).filter((n) => statSync(join(checkout, "docs", n)).isFile()) : [];
   const bare = new Set([...files, ...docs].flatMap((n) => [n, n.replace(/\.[^.]+$/, "")].filter((x) => x === n || /^[A-Z][A-Z0-9_-]*$/.test(x))));
   const trees = { plugin, checkout };
+  const tag = releaseTag(plugin);
   const out = [];
   for (const file of [...textFiles(join(plugin, "skills")), ...textFiles(join(plugin, "agents"))]) {
     const rel = relative(checkout, file).split(sep).join("/");
@@ -113,7 +138,7 @@ export function unshippedRefs(pluginDir) {
     let text = readFileSync(file, "utf8");
     for (const [link, ref, path, anchor] of text.matchAll(PENDULUM_LINK)) {
       const target = join(checkout, path.replace(/\/$/, ""));
-      if (!RELEASE_TAG.test(ref)) flag(link, "a link into Pendulum's repository pins a release tag (vX.Y.Z, or vX.Y.Z-rc.N)");
+      if (ref !== tag) flag(link, `a link into Pendulum's repository pins the plugin's own release, ${tag}: run node bench/skills.mjs --pin-links`);
       else if (!existsSync(target)) flag(link, `the checkout has no ${path}`);
       else if (anchor && (statSync(target).isDirectory() || !readFileSync(target, "utf8").split("\n").some((l) => /^#{1,6}\s/.test(l) && slug(l.replace(/^#+\s+/, "")) === anchor))) flag(link, `${path} has no heading #${anchor}`);
     }
@@ -148,14 +173,15 @@ export function unshippedRefs(pluginDir) {
 export const INTERNAL_SKILLS = ["pendulum-objective-plan", "pendulum-implement-split", "pendulum-prove-acceptance", "pendulum-deliver-pr", "pendulum-review-pr"];
 
 /**
- * The skills a user sees, one verb each: write, refine and start an Objective (file), see where they stand and what a
- * Blocked one or a Question needs (status), stop, restart, run one here, serve the queue here, review a PR here, kick the
+ * The skills a user sees, one verb each: write, refine and start an Objective (file), see where they stand (status), let
+ * a Blocked one or a Question go on (resume), stop, restart, run one here, serve the queue here, review a PR here, kick the
  * Action's dispatcher, apply a workflow hand-over, score, report cost and tokens, check the setup (doctor) and install (setup). Every other skill
  * is internal (INTERNAL_SKILLS); skillSet holds the plugin to exactly these.
  */
 export const USER_SKILLS = [
   "pendulum-file",
   "pendulum-status",
+  "pendulum-resume",
   "pendulum-stop",
   "pendulum-restart",
   "pendulum-run",
@@ -185,6 +211,9 @@ function frontmatter(text) {
   }
 }
 
+/** Whether a page runs a `pendulum` command: named in a code span, or on a line of a fenced block. */
+const runsPendulum = (text) => /`pendulum [a-z]/.test(text) || [...text.matchAll(/^\s*```.*\n([\s\S]*?)^\s*```/gm)].some(([, block]) => /(?:^|[;&|(]\s*)[ \t]*(?:\$ )?pendulum [a-z]/m.test(block));
+
 /**
  * Every break of how the plugin's skills are shown and loaded, as `{skill, why}`:
  * - an internal skill (INTERNAL_SKILLS) is out of Claude Code's `/` menu (`user-invocable: false`) but still loaded by
@@ -193,8 +222,8 @@ function frontmatter(text) {
  *   starts `Internal`, which is all Copilot has;
  * - a user skill's description starts with what it does, never a `/command` line, which only Claude Code reads as one
  *   (its listing shows `<issue>` escaped) and the other harnesses show as text, and it sets no `user-invocable`;
- * - a skill that names a plugin path (from `<plugin root>/` or `${CLAUDE_PLUGIN_ROOT}/`) in any of its files says how to
- *   find the plugin in its SKILL.md, in PLUGIN_ROOT_SENTENCE.
+ * - a skill that names a plugin path (from `<plugin root>/` or `${CLAUDE_PLUGIN_ROOT}/`) in any of its files, and a user
+ *   skill whose SKILL.md runs a `pendulum` command, says how to find the plugin in its SKILL.md, in PLUGIN_ROOT_SENTENCE.
  */
 export function skillRules(pluginDir) {
   const dir = join(pluginDir, "skills");
@@ -223,15 +252,27 @@ export function skillRules(pluginDir) {
     const files = [file, ...skillFiles(join(dir, skill)).map((f) => join(dir, skill, f))];
     if (files.some((f) => /(?:<plugin root>|\$\{CLAUDE_PLUGIN_ROOT\})\//.test(readFileSync(f, "utf8").replaceAll(PLUGIN_ROOT_SENTENCE, ""))) && !text.includes(PLUGIN_ROOT_SENTENCE)) {
       flag("a skill that names a plugin path says how to find the plugin, in the shared sentence (PLUGIN_ROOT_SENTENCE), in its SKILL.md");
+    } else if (!INTERNAL_SKILLS.includes(skill) && runsPendulum(text) && !text.includes(PLUGIN_ROOT_SENTENCE)) {
+      flag("a skill that runs a `pendulum` command says how to find it off PATH, in the shared sentence (PLUGIN_ROOT_SENTENCE)");
     }
   }
   return out;
 }
 
 /**
+ * How many characters of a skill's description a full listing shows, so its `Use when` must begin before them. Claude Code
+ * gives the whole listing 1% of the model's context and shortens descriptions past it (code.claude.com/docs/en/skills,
+ * "Skill descriptions are cut short"), Codex 2% (learn.chatgpt.com/docs/build-skills), and neither documents a length per
+ * skill. This is the shortest cut seen: Claude Code 2.1.354 with over 100 skills installed cut Pendulum's
+ * longer descriptions after 260 to 268 characters.
+ */
+export const LISTED_CHARS = 260;
+
+/**
  * Every difference between the plugin's skills and the pinned set, as `{skill, why}`: a pinned skill (USER_SKILLS,
  * INTERNAL_SKILLS) the plugin lacks, a skill it has that is pinned as neither, and a user skill whose description does
- * not say when to use it (`Use when`) and what it is not for, against its nearest neighbour (`Not for`). The CLI holds
+ * not say when to use it (`Use when`, begun inside the part a full listing shows: LISTED_CHARS) and then what it is not
+ * for, against its nearest neighbour (`Not for`). The CLI holds
  * this checkout's own plugin to it; a plugin tree made for a test has skills of its own.
  */
 export function skillSet(pluginDir, { user = USER_SKILLS, internal = INTERNAL_SKILLS } = {}) {
@@ -246,9 +287,9 @@ export function skillSet(pluginDir, { user = USER_SKILLS, internal = INTERNAL_SK
       continue;
     }
     const description = frontmatter(readFileSync(join(dir, skill, "SKILL.md"), "utf8"))?.description;
-    if (typeof description !== "string" || !/\bUse when\b/.test(description) || !/\bNot for\b/.test(description)) {
-      out.push({ skill, why: "a user skill's description says what it does, when to use it (`Use when`) and what it is not for (`Not for`)" });
-    }
+    const [use, not] = ["Use when", "Not for"].map((words) => String(description ?? "").search(new RegExp(`\\b${words}\\b`)));
+    if (use < 0 || not < use) out.push({ skill, why: "a user skill's description says what it does, then when to use it (`Use when`), then what it is not for (`Not for`)" });
+    else if (use >= LISTED_CHARS) out.push({ skill, why: `a user skill's \`Use when\` begins at character ${use}: a full listing cuts a description after about ${LISTED_CHARS}` });
   }
   return out;
 }
@@ -261,9 +302,10 @@ export function skillsDigest(skills) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { plugin: { type: "string" }, out: { type: "string" }, check: { type: "boolean" } } });
+  const { values } = parseArgs({ options: { plugin: { type: "string" }, out: { type: "string" }, check: { type: "boolean" }, "pin-links": { type: "boolean" } } });
   const plugin = resolve(values.plugin ?? join(import.meta.dirname, "..", "plugin"));
   const out = resolve(values.out ?? join(import.meta.dirname, "skills.json"));
+  if (values["pin-links"]) for (const f of pinLinks(plugin)) process.stdout.write(`links pinned to ${releaseTag(plugin)}: ${f}\n`);
   const rec = recordSkills(plugin);
   const digest = skillsDigest(rec.skills);
   const over = Object.entries(rec.skills).filter(([, s]) => s.lines > SKILL_PAGE.lines || s.words > SKILL_PAGE.words);
@@ -273,7 +315,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const refs = unshippedRefs(plugin);
   if (refs.length) {
-    process.stderr.write(`skills name what an installed plugin does not hold (an install copies plugin/ alone):\n${refs.map((r) => `  ${r.file}: ${r.ref} (${r.why})`).join("\n")}\nWrite a plugin file from <plugin root>/, a tool the plugin does not ship from <pendulum clone>/ (and say up front that the skill needs a clone), and a page a person reads as a link at a release tag.\n`);
+    process.stderr.write(`skills name what an installed plugin does not hold (an install copies plugin/ alone):\n${refs.map((r) => `  ${r.file}: ${r.ref} (${r.why})`).join("\n")}\nWrite a plugin file from <plugin root>/, a tool the plugin does not ship from <pendulum clone>/ (and say up front that the skill needs a clone), and a page a person reads as a link at the plugin's release tag.\n`);
     process.exit(4);
   }
   const rules = skillRules(plugin);

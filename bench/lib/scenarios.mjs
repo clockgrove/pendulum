@@ -2527,6 +2527,57 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "key-choice",
+    covers: ["plugin/scripts/lib/key-choice.mjs", "plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/update.mjs"],
+    issues: "#1571",
+    minutes: 120,
+    proves: "an Objective whose PR and main each create the same JSON file, with different values for a key the issue leaves open, merges with no Question and no Block: its conflict pass chooses the value, and the PR's Assumptions list the key under Pendulum's marker",
+    cost: "one small Objective and its rebase stage; the direct PR's CI and queue runs",
+    changes: "merges a direct PR creating data/<fn>.json while the Objective's PR is open",
+    bases: ["digitStepCount"],
+    steps: ["file the Objective (the function, its test, data/<fn>.json with a one-sentence `about` of its own wording)", "once its PR is open, merge a direct PR creating data/<fn>.json with another `about` and a key of its own (not exercised if the PR is already queued or merged)", "wait for the Objective to end; assert merged, no Question, no Block, main's key kept, and a settled-key marker in the PR's body", "sweep"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n) and its data file`,
+      body: objectiveBody({
+        goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: how many adjacent pairs of an integer's decimal digits differ by exactly one. \`data/${fn}.json\` describes it.`,
+        acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: \`${fn}(0)\` returns 0, \`${fn}(1234)\` returns 3, \`${fn}(1357)\` returns 0 and \`${fn}(-21)\` returns 1 (the sign is ignored).`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`data/${fn}.json\` is a JSON object with the key \`about\`: one sentence, in your own words, saying what the function counts.`, "No other file changes."],
+        sources: ["`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const path = `data/${o.fn}.json`;
+      const f = await c.file(o);
+      const pr = await c.prOrEnd(f.number, { every: 10_000 });
+      const settled = async () => {
+        const facts = await c.mergeFacts(pr.number);
+        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
+      };
+      const early = await settled();
+      if (early) return c.notExercised(`PR #${pr.number} was already ${early} before main created ${path}`);
+      const d = await c.directPr({ branch: `scenario/key-choice-${c.stamp}`, path, edit: () => `${JSON.stringify({ about: "Counts neighbouring digits one apart.", owner: "main" }, null, 2)}\n`, title: `${path} (key-choice scenario)`, body: "Creates the file the key-choice scenario's Objective also creates (bench/drill.mjs --scenario key-choice)." });
+      c.evidence.direct = d.number;
+      try {
+        await c.mergeQueued(d);
+      } catch (e) {
+        const late = e.stuck ? await settled() : null;
+        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first`);
+        throw e;
+      }
+      const end = await c.ended(f.number);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(f.number);
+      if (end !== "closed" || !p.merged) return c.fail(`#${f.number} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
+      const kept = JSON.parse(await c.raw(path));
+      c.evidence.kept = kept;
+      if (kept.owner !== "main" || typeof kept.about !== "string") return c.fail(`${path} on main lost a side's key`);
+      if (!(p.body || "").includes(marker(f.number, "settled-key", "x").split("x -->")[0])) return c.fail(`PR #${pr.number}'s body lists no settled key`);
+      return c.pass(`PR #${pr.number} merged with no Question, its Assumptions listing the key both sides set`);
+    },
+  },
+  {
     name: "red-hold",
     covers: ["plugin/scripts/lib/red-hold.mjs"],
     issues: "#1242",
@@ -2705,12 +2756,12 @@ export const SCENARIOS = [
     name: "stop-restart",
     issues: "#1459",
     minutes: 100,
-    proves: "`pendulum stop` and `pendulum restart`, run as the operator with `--json`, act through the labels every pass reads: stop puts Draft on and keeps the PR; `restart --check` names the PR and the `pendulum/<issue>` branch at its head and writes nothing; restart applies `pendulum:restart`, which waits for Draft's removal; the dispatcher's restart record then names the same PR and head, and the restarted Objective merges and closes through a new PR",
+    proves: "`pendulum stop` and `pendulum restart`, run as the operator with `--json`, act through the labels every pass reads: stop puts Draft on and keeps the PR; `restart --check` names the PR and the `pendulum/<issue>` branch at its head and writes nothing; restart applies `pendulum:restart`, which waits for Draft's removal; `pendulum start` removes Draft, naming who vouches for the issue's text; the dispatcher's restart record then names the same PR and head, and the restarted Objective merges and closes through a new PR",
     cost: "two runs of one small Objective (a work stage, a stopped review, then a work and a review stage)",
-    changes: "runs `pendulum stop` and `pendulum restart` from this checkout (local.mjs) as the operator's gh login, outside any clone; takes `pendulum:draft` off the Objective",
+    changes: "runs `pendulum stop`, `pendulum restart` and `pendulum start` from this checkout (local.mjs) as the operator's gh login, outside any clone",
     covers: ["plugin/scripts/lib/stop-restart.mjs"],
     bases: ["evenDigitsOf"],
-    steps: ["file the Objective; wait for its PR", "run `pendulum stop <issue> --repo OWNER/NAME --json`: assert exit 0, outcome stopped, Draft on", "run `pendulum restart <issue> --repo OWNER/NAME --check --json`: assert outcome checked, its discards name the PR and the branch, and no restart label", "run it without --check: assert outcome restarted and the restart label on", "remove pendulum:draft", "wait for the restart record: assert it names the PR and head the discards named", "assert the Objective merges and closes through a new PR", "sweep"],
+    steps: ["file the Objective; wait for its PR", "run `pendulum stop <issue> --repo OWNER/NAME --json`: assert exit 0, outcome stopped, Draft on", "run `pendulum restart <issue> --repo OWNER/NAME --check --json`: assert outcome checked, its discards name the PR and the branch, and no restart label", "run it without --check: assert outcome restarted and the restart label on", "run `pendulum start <issue> --repo OWNER/NAME --json`: assert exit 0, outcome started, Draft off", "wait for the restart record: assert it names the PR and head the discards named", "assert the Objective merges and closes through a new PR", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1284)\` returns 3 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -2738,7 +2789,9 @@ export const SCENARIOS = [
       const restart = await cli("restart");
       c.evidence.restart = restart.out && { outcome: restart.out.outcome, to: restart.out.to, next: restart.out.next };
       if (restart.code !== 0 || restart.out?.outcome !== "restarted" || !(await c.issue(n)).labels.includes("pendulum:restart")) return c.fail(`\`pendulum restart ${n}\` exited ${restart.code}, outcome ${restart.out?.outcome ?? restart.err}`);
-      await c.gh("issue", "edit", String(n), "-R", c.repo, "--remove-label", "pendulum:draft");
+      const start = await cli("start");
+      c.evidence.start = start.out && { outcome: start.out.outcome, people: start.out.people, to: start.out.to, refused: start.out.refused };
+      if (start.code !== 0 || start.out?.outcome !== "started" || !start.out.people?.length || (await c.issue(n)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum start ${n}\` exited ${start.code}, outcome ${start.out?.outcome ?? start.err}, and the Draft label is ${(await c.issue(n)).labels.includes("pendulum:draft") ? "on" : "off"}`);
       const { restartRecordOf } = await import("../../plugin/scripts/lib/stop.mjs");
       const record = await c.waitFor(`#${n}'s restart record`, async () => (await c.issueComments(n)).map(restartRecordOf).find(Boolean) ?? null, { every: 20_000, until: Date.now() + 20 * 60_000, soft: true });
       c.evidence.record = record ?? null;

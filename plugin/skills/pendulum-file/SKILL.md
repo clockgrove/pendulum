@@ -1,11 +1,11 @@
 ---
 name: pendulum-file
-description: "Read issue readiness before source discovery. On the user's yes, file any issue with its type and one priority, or file, refine or start a Pendulum Objective. Use when asked to file an issue or hand work to Pendulum, even in plain language. Not for executing an Objective or resuming a Blocked run."
+description: "File an issue, or write, refine or start a Pendulum Objective, on the user's yes. Use when the user asks to file an issue or bug, hand work to Pendulum, have it build something, edit an Objective's text, or start or kick off a draft. Not for running one on this machine (pendulum-run), or letting a stopped one go on (pendulum-resume)."
 ---
 
-# /pendulum:pendulum-file [issue]
+# File, refine or start an issue
 
-The issue is the whole specification. Read text, labels and readiness before source discovery. The dispatched worker plans, owns its branch and edits, and delegates implementation. Write to GitHub only on a yes.
+The issue is the whole specification: a worker that sees nothing else builds from it, unattended. Write it with the user and do not start on the work here. Write to GitHub only on a yes.
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
@@ -19,7 +19,7 @@ The issue is the whole specification. Read text, labels and readiness before sou
 
 Any other issue (a bug, a task) needs no Goal or Acceptance; file it as below without `pendulum:` labels.
 
-Ask only for what the issue cannot be written without. Where a choice is open, write the simplest reading and say so.
+Ask only for what the issue cannot be written without; elsewhere write the simplest reading and say so.
 
 ## Size it
 
@@ -29,7 +29,7 @@ One Objective is one outcome that merges on its own and that one review pass can
 
 - **Doable now, here.** Every entry can be met from the default branch as it stands, in this repository; another repository's work is its own Objective.
 - **Docs beside the code,** not in AGENTS.md ([reference.md](reference.md), Sizing).
-- **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts, blockers and the draft label: [reference.md](reference.md).
+- **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts and blockers: [reference.md](reference.md).
 - **Trust.** Pendulum acts only on an issue whose author and last editor can push or are maintainers the workflow names: unless `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, a maintainer files it.
 - **Nothing private.** No token, key or secret.
 
@@ -46,8 +46,8 @@ It refuses an issue lacking either and creates missing labels; never use `gh iss
 Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels` and show it. Closed: say so and stop. As the user asked:
 
 - **Refine it:** as Write the issue, keeping the text that still fits; save it back on a yes ([reference.md](reference.md), Refine a draft). A started one (`pendulum:objective`, no `pendulum:draft`) Blocks on a non-wording edit after its plan: say so first.
-- **Start it:** remove Draft after the trust check ([reference.md](reference.md), Start a draft). Keep `pendulum:objective` and any dependencies. Follow queued work through its dispatcher or existing run. Use pendulum-status for Blocked work or Questions, and pendulum-restart only on request.
+- **Start it:** `pendulum start <issue> --check`, show it, and on a yes start it ([reference.md](reference.md#start-a-draft)). One that ran before and stopped goes on with pendulum-resume, and pendulum-restart only when the user asks to start over.
 
 ## After
 
-Print the issue's URL and state. Draft removal queues the Objective. Cite a run, progress comment or live lease before reporting that work began. Use pendulum-status or pendulum-serve to follow it.
+Print the issue's URL and state. Starting queues it: say work began only once a progress comment or a run shows it. pendulum-status shows where it stands.

@@ -13,33 +13,13 @@ Pendulum keeps each Objective's state in one label and, for an organization repo
 | `pendulum:running` | Running | A stage works it and its progress comment says what it is doing. Adding Draft stops it. | no |
 | `pendulum:in-review` | In review | Its PR goes through the review, the worker's answer to it, the required checks and the merge on its own. A resume runs a work stage again, as after its PR was closed unmerged. | yes |
 | `pendulum:blocked` | Blocked | Waits for a person: its Blocked notice names the reason, the fix and whether to resume or restart. | yes |
-| `pendulum:question` | Question | Waits for the decision it asks: answer it (Questions). | yes |
+| `pendulum:question` | Question | Waits for the decision it asks: answer it (the pendulum-resume skill). | yes |
 
-Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted, or stopped without its Objective label), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
-
-## Resume
-
-Use this after resolving the cause of a Block, or when the user wants the worker to take a Question again. Get the user's approval for the resume. Keep `pendulum:objective` on the issue.
-
-Run `pendulum resume <issue> --repo OWNER/NAME --json` (a Blocked notice, and `pendulum status --json`'s Blocked row as `command`, give it whole). As the user, it adds `pendulum:draft` if absent and removes it, then reads the go back. Relay its result (`pendulum-resume/1`): `from` and `to` (state and action), `writes`, and each `next` command with its why. A `to` of Waiting means an open Blocked-by dependency holds it: name each issue in `blockers.open` and `blockers.unseen`, the count it could not read, and say it starts by itself once they close.
-
-- **Exit 0:** resumed (`outcome` `resumed`, or `already` when a go was on the timeline). `next` names `pendulum wait`; for a local Objective, `pendulum serve` when no serve of the repository runs on this machine, or `pendulum status <issue> --checkout <clone>` naming the clone one runs from. Cite current start evidence before reporting that it is running.
-- **Exit 1:** refused, nothing written; `refused` gives the `code` and reason: a stage still holds it (`lease`), its stage was lost (`lost`, `away`), a restart is pending, its PR is in the merge queue (`queue`), its Blocked notice says only a restart gets past it (`replan`, `none`), Pendulum's App id is unknown (`app`: ask the user for it, from the App's settings page), it has nothing to resume, or the user cannot push. Offer its `next`; a restart only on a second yes. Never toggle the labels around a refusal.
-- **Exit 2:** written, but the go is not read back yet: run the same command again; it writes only what is missing.
-
-On GitHub's web page alone, the same go by hand: add `pendulum:draft` if it is missing, wait until no stage runs and the PR is out of the merge queue (pendulum-stop), then remove it.
-
-For a stopped issue missing the Objective label, use the filing skill's Draft-first steps to restore it safely.
-
-## Accept a kept merge
-
-A Block whose notice says the conflict pass's result is kept (as `refs/pendulum-kept/<issue>` on GitHub, or on the machine that ran it) holds a merge of the PR's head and the default branch that Pendulum's check doubted. Run `pendulum accept-merge <issue> --repo OWNER/NAME --json`, on that machine when the notice says so. It writes nothing: it checks the merge's parents are the PR's head and the default branch commit, and that the PR's head has not moved, then gives each doubted hunk (`paths[].hunks`) with both sides, the merged lines and the lines each side added that the merge lacks. Show the user each hunk and say what the merge kept and dropped from each side. When `kept.omitted` counts paths or hunks, the record left them out: say so. A merge with `generated` paths is not offered: its `next` is a resume.
-
-Only on the user's yes to that merge, run the `--accept <sha>` command its `next` gives, with the printed sha. It runs Pendulum's push checks (protected paths, the setup guard, Git LFS, and the secret scan on the worker secrets set in this shell, as `pendulum serve` reads them), pushes it as the PR's branch only if the head is still the one shown, reads it back, resumes the Objective and deletes the kept ref. Relay its result (`pendulum-accept-merge/1`): `outcome` (`shown`, `accepted`, `refused`, `unconfirmed`), `kept`, `pushed`, `resumed`, `dropped`, and each `next` with its why. Exit 0 shown or accepted; 1 refused, nothing pushed, with `refused.code`: `shallow` (a shallow clone: its `next` deepens it, then runs it again), `no-kept`, `not-blocked`, `lease`, `unreachable` (run it on the host named), `parents` or `moved` (the PR's head is not the one the merge was built on), `sha` (not the merge shown: show it again), `regenerate` (generated files no regeneration check ran on), `protected`, `secret` or `push` (the push checks refused it), `app`, `token` (GitHub refused the token's read: its `next` saves another); offer its `next`, a resume merges again. 2 not confirmed: `pushed.confirmed` false when the push may have landed, else the resume is not read back; run its `next`. A restart deletes the kept merge.
+Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (not Pendulum's), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
 
 ## Block causes
 
-A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>","next":"<way on>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, `pendulum resume` the way on (the Block's exit record holds it too), and a notice without the record shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives for a notice without one, or when the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
+A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>","next":"<way on>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, `pendulum resume` the way on (the Block's exit record holds it too), and a notice without the record shows its cause and link. The notice's own last paragraph says the way on; use this table when the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
 
 | Cause | External | Way on | What stopped it |
 | --- | --- | --- | --- |
@@ -51,17 +31,6 @@ A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<caus
 | `setup` | no | resume | a setup gap: a credential, a secret, a host, an install, the repository's settings or rules, the author's access |
 | `pendulum` | no | resume | Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply |
 | `work` | no | work | the work: the worker's own Block, red validation, review findings, a protected path, the Objective's size, an edit after its plan |
-
-## Questions
-
-Pendulum's Question notice on the issue starts with the marker `<!-- pendulum:<issue>:question:<stage>:<run>:<form> -->`, `<form>` saying where the answer goes. The latest notice since the issue's last `pendulum:question` label counts. A Question its PR asks often has no notice on the issue: its review request on the PR is the notice.
-
-| Form | Asked | Answer |
-| --- | --- | --- |
-| `issue` | on the issue: before any code (the plan-time Question), or with no open PR | A comment on the issue. The Objective goes back to the queue at the dispatcher's next tick, on every route. Marking the PR ready would start its review and merge the part done so far. |
-| `pr` | in the draft PR's body, as `QUESTION:` items | A comment on the issue or the PR (a review or a line comment works too), then the PR marked ready: the review job applies the answer, and with no answer since the Question the PR goes back to a Question rather than merging. |
-
-A decision model reads whether the comments since the Question decide it. With no model (`decision_route` off, or `gateway` with no key), any comment resumes it. A resume instead reruns the worker with the answer unjudged and takes precedence over a ready mark beside it.
 
 ## Repository triage
 
@@ -84,7 +53,7 @@ Each Objective's **now** line is the one fact it is on, from Pendulum's own reco
 | `check-waiting` | In review | a required check pending on the PR's head, since its oldest pending run started; `reported: false` when it has no run yet but a workflow run on the head is going (since that run's creation) | the default branch's rules, else its protection; the head's check runs, commit statuses and workflow runs |
 | `check-no-run` | In review | a required check with no check run or status on the head and no workflow run going there; the commit and when it was pushed | as above, and the branch's activity for the push |
 | `checks-done` | In review | every required check reported on the head, and those that failed | as above |
-| `blocked`, `question` | Blocked, Question | the reason and the way on (Blocked, Question) | Pendulum's latest notice |
+| `blocked`, `question` | Blocked, Question | the reason and the way on | Pendulum's latest notice |
 | `queued` | Queued | `holds: "max_concurrent"` when the repository's Running Objectives fill it, with `running` and `max` | the labels, and `PENDULUM_MAX_CONCURRENT` (the repository variable over the default branch's workflow) |
 | `draft` | Draft | held until Draft is removed | the label |
 | `unknown` | any | why it could not be read | |

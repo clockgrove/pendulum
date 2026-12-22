@@ -128,7 +128,7 @@ test("defaultTokenJobs and asksWrite: an empty mapping and write-all are permiss
 
 test("doctor's last line names --apply default-token when the default workflow token FAILs, since setup's all leaves it out", () => {
   const fail = (name) => ({ name, status: "FAIL" });
-  assert.match(doctorFooter([fail("default workflow token")], REPO), /--yes to apply the GitHub fixes; the default workflow token needs its own step, --apply default-token/);
+  assert.match(doctorFooter([fail("default workflow token")], REPO), /--apply default-token/);
   assert.doesNotMatch(doctorFooter([fail("merge queue")], REPO), /default-token/);
   assert.equal(doctorFooter([{ name: "x", status: "PASS" }], REPO), "\nready\n");
 });
