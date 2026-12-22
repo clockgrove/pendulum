@@ -2,6 +2,37 @@
 
 Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
 
+## 1.3
+
+### [1.3.1](https://github.com/clockgrove/pendulum/releases/tag/v1.3.1) · 2026-12-22
+
+Issues filed in a repository that uses Pendulum are tracked by default.
+
+##### Changed
+- **`pendulum file-issue` files a draft Objective** ([#1597](https://github.com/clockgrove/pendulum/issues/1597)) when the repository has Pendulum's workflow. The draft starts nothing until `pendulum start`. Add `--untracked` for a plain issue. Repositories without Pendulum are unchanged.
+- **The `pendulum-file` skill** files bugs and tasks as draft Objectives too. Only a trivial fix, or work the repository keeps out of Pendulum, is filed untracked.
+
+### [1.3.0](https://github.com/clockgrove/pendulum/releases/tag/v1.3.0) · 2026-12-22
+
+Fewer stops that wait for a person, one command to start an Objective, and user-facing skills that trigger on the words people type.
+
+##### Added
+- **`pendulum start <issue>`** ([#1573](https://github.com/clockgrove/pendulum/issues/1573)). Starts a drafted Objective in one command: it checks who wrote and edited the issue, says what the Objective waits on, and refuses with nothing written when it can't start. `--check` only looks.
+- **A `pendulum-resume` skill** ([#1572](https://github.com/clockgrove/pendulum/issues/1572)). Resume, retry, answer a Question or accept a kept merge. Every user-facing skill now says what it does, when to use it and which neighbour to use instead.
+
+##### Changed: merge conflicts
+- **A conflict pass can add, move and rename files** ([#1576](https://github.com/clockgrove/pendulum/issues/1576)), so a file both sides added at one path can move to a new one. The check on the result is strict, and **a correct renumbered file can still stop the Objective** ([#1591](https://github.com/clockgrove/pendulum/issues/1591)): nothing wrong is merged, and `pendulum accept-merge` shows what it doubted. A whole-merge review to replace that check is being tested ([#1595](https://github.com/clockgrove/pendulum/issues/1595)).
+- **Two different files are never quietly made into one** ([#1583](https://github.com/clockgrove/pendulum/issues/1583)). A combined file is judged as a whole, and stands only on a sure answer.
+- **A value both sides set differently is settled in the conflict pass** ([#1571](https://github.com/clockgrove/pendulum/issues/1571)) and listed in the pull request under Assumptions, instead of asking a person.
+- **A resolved conflict no longer brings the whole pull request back for review** ([#1588](https://github.com/clockgrove/pendulum/issues/1588)). Only the resolved files get one more review, and it doesn't count toward a Block.
+
+##### Fixed
+- **A merged Objective is never Blocked** ([#1592](https://github.com/clockgrove/pendulum/issues/1592)). When GitHub refuses a write after the merge, Pendulum finishes it on a later tick. A Block whose notice was refused is also told later.
+- **The agent on a runner gets every hand-off directory** ([#1593](https://github.com/clockgrove/pendulum/issues/1593)): CI logs, handed-over protected files and on-request LFS files had no path there.
+- **Pendulum waits out GitHub's limit on new content** ([#1585](https://github.com/clockgrove/pendulum/issues/1585)), once for the whole account, instead of pausing the stage and paying for its passes again.
+- **A hand-over's `uses:` references are looked up first** ([#1580](https://github.com/clockgrove/pendulum/issues/1580)), so it can't pin an action commit that doesn't exist.
+- **Later review rounds are told which findings are settled** ([#1578](https://github.com/clockgrove/pendulum/issues/1578)).
+
 ## 1.2
 
 ### [1.2.3](https://github.com/clockgrove/pendulum/releases/tag/v1.2.3) · 2026-12-21

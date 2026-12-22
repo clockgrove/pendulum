@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { FILE_CAP, MAX_PARTS, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
+import { asAgent, setAgent } from "../scripts/lib/proc.mjs";
 import { liveActivity } from "../scripts/lib/session.mjs";
 import { reviewerCall } from "../scripts/review.mjs";
 
@@ -131,4 +132,14 @@ test("closingVerdict: a PR read as closing nothing yet is GitHub's lag, not anot
   assert.equal(closingVerdict("12", ""), "other");
   assert.equal(closingVerdict("o/r#3", "12"), "other");
   assert.equal(closingVerdict(null, "12"), "unread");
+});
+
+test("a runner's agent gets every hand-off directory's variable", async () => {
+  const { env } = await handoffDirs({ PATH: process.env.PATH }, mkdtempSync(join(tmpdir(), "pendulum-handoff-test-")));
+  setAgent({ user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set() });
+  try {
+    assert.deepEqual(asAgent("true", [], env)[2], env);
+  } finally {
+    setAgent(null);
+  }
 });

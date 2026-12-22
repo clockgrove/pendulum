@@ -4,6 +4,9 @@
 // holds, so a filing that drops either is refused or named, never left to drift. `pendulum file-issue`, `pendulum
 // file-plan` and `pendulum status` decide by them.
 
+import { DRAFT_LABEL } from "./activation.mjs";
+import { DEFAULTS } from "./inputs.mjs";
+
 /** The priority labels: exactly one on every issue. */
 export const PRIORITIES = ["P0", "P1", "P2"];
 
@@ -38,5 +41,20 @@ export function metaProblems({ type = null, labels = [] }, types) {
   const out = priorities.length === 1 ? [] : [`exactly one priority label (${PRIORITIES.join(", ")}), not ${priorities.length ? priorities.join(" and ") : "none"}`];
   return [...out, ...typeProblems(type, types)];
 }
+
+/** The label names a repeated `--labels A,B` flag gives. */
+export const labelsGiven = (flag) => (flag ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+
+/** Whether `labels` make an issue an Objective. */
+export const isObjective = (labels) => labels.includes(DEFAULTS.objective_label);
+
+/** Why a filing's flags contradict each other, or null: `untracked` opts out of the label `labels` ask for (#1597). */
+export const untrackedClash = (untracked, labels) => (untracked && isObjective(labels) ? `--untracked files an issue Pendulum does not follow: leave ${DEFAULTS.objective_label} out of --labels, or --untracked` : null);
+
+/**
+ * The labels `pendulum file-issue` files with (#1597): in a repository Pendulum runs on (`runsHere`), an issue asked for
+ * without the Objective label is made a draft Objective, so Pendulum follows it, unless the filer said `untracked`.
+ */
+export const filedLabels = (labels, { runsHere, untracked = false }) => (runsHere && !untracked && !isObjective(labels) ? [...new Set([...labels, DEFAULTS.objective_label, DRAFT_LABEL])] : labels);
 
 export const metaOf = (issue) => ({ type: typeof issue?.type?.name === "string" ? issue.type.name : null, labels: issue?.labels || [] });

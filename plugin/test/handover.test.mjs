@@ -678,12 +678,12 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
   assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
-  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
+  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
   assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
   assert.match(worker, /if \(\(decision\.handoverOnly && handoverLeft\) \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
-  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
+  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
   // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);

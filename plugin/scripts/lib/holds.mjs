@@ -290,7 +290,7 @@ function probeOf(v, account) {
 }
 
 /** An account's file of one record (a start or a quota reading) parsed, when this user made it and no one else may write it; else null. */
-function ownFile(dir, name, uid) {
+export function ownFile(dir, name, uid) {
   try {
     const file = join(dir, name);
     const st = lstatSync(file, { throwIfNoEntry: false });
@@ -302,7 +302,7 @@ function ownFile(dir, name, uid) {
 }
 
 /** Write `value` to `dir`/`name` whole: a temp file of the account's, renamed into place. Throws on a failure. */
-function replaceFile(dir, account, name, value, uid) {
+export function replaceFile(dir, account, name, value, uid) {
   const temp = join(dir, `.${account}.${randomBytes(8).toString("hex")}.tmp`);
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -5,7 +5,7 @@
 // copies its anchor's value, against an expansion budget, and an anchor name may be used once. What GitHub does not take, or a reader could not be sure of,
 // throws: several documents, a `%YAML` directive other than 1.2, any explicit tag, a `<<` key, a repeated key (compared
 // as the text it reads as), a key that is not a scalar, any parse error or warning. Doctor then FAILs rather than guess.
-import { isAlias, isMap, isScalar, isSeq, parseDocument } from "../../vendor/yaml/browser/index.js";
+import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from "../../vendor/yaml/browser/index.js";
 
 /** The most value nodes all aliases of one document may copy, in total. */
 export const ALIAS_BUDGET = 100_000;
@@ -69,6 +69,19 @@ export function parseYaml(text, { aliases = true, typed = false } = {}) {
     return v;
   };
   return value(doc.contents);
+}
+
+/** The comments on the line of each scalar at a key `key`, anywhere in the document: a Map of its value to [comment, "" for none]. */
+export function trailingComments(text, key) {
+  const out = new Map();
+  visit(parseDocument(String(text), { version: "1.2", merge: false, uniqueKeys: false }), {
+    Pair(_, p) {
+      if (p.key?.value !== key || !isScalar(p.value)) return;
+      const v = String(p.value.value);
+      out.set(v, [...(out.get(v) ?? []), String(p.value.comment ?? "").split("\n")[0]]);
+    },
+  });
+  return out;
 }
 
 /** An object whose every key is its own (a `__proto__` key included), never the prototype's. */

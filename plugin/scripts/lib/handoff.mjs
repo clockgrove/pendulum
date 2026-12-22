@@ -1156,10 +1156,12 @@ export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = n
 const settledMark = (issue, k) => marker(issue, k.file ? "carried-file" : "settled-key", createHash("sha256").update(k.file ?? keyId(k)).digest("hex").slice(0, 16));
 
 /** #1576: one file a conflicted merge took beside the conflicted ones, or went without as protected, as the PR lists it. */
-function carriedLine({ file, from = null, guarded = false, onto = "" }) {
+function carriedLine({ file, from = null, guarded = false, combined = false, why = "", onto = "" }) {
   const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
   const said = guarded
     ? `the conflict pass wanted to change this protected file, which its agent never does. ${merge} goes without that change, which is a person's to make`
+    : combined
+      ? `both sides added this file, and ${merge} has one made of the two${typeof why === "string" && why ? `. The pass's reason: ${inert(why)}` : ""}`
     : typeof from === "string"
       ? `${merge} has the branch's file here. Both sides added one at ${codeSpan(from)}, where the default branch's stands`
       : `had no conflict, and ${merge} changes it as part of the resolution`;
@@ -1297,9 +1299,11 @@ async function syncHandover(repo, { issue, posted, text, label, onWritten = () =
  * before its validation. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
  * `carrier()`: the issue's open hand-over PR ({number, branch}: `pendulum-handover/<issue>`), or null; one whose change
  * is the hand-over as just regenerated (outbox.mjs handoverCarries) carries it (#1181): nothing is posted again (undefined), and `carried()` names that PR
- * until the next now(), so a hand-over-only stage's Block names it.
+ * until the next now(), so a hand-over-only stage's Block names it. `references` (uses.mjs referenceReader) looks up the
+ * `uses:` references the hand-over adds or changes (#1580): toValidate() names those that do not resolve, and its
+ * record those that could not be read.
  */
-export function handoverChecker(read, outbox, keeper = () => null, built = async () => null, carrier = async () => null) {
+export function handoverChecker(read, outbox, keeper = () => null, built = async () => null, carrier = async () => null, references = null) {
   const seen = new Map();
   let refused = "";
   // The open hand-over PR the last now() found carrying the hand-over (carrier's {number, branch}), or null.
@@ -1316,6 +1320,8 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   // Each hand-over text's validation record (handoverValidated, of the patch checked as it would go out), the one last
   // written to the comment, and the text a publish held back for want of one (`held`).
   const validated = new Map();
+  // Each hand-over text's references that could not be looked up, for its record.
+  const unchecked = new Map();
   let shown = null;
   let held = null;
   const settle = (out) => {
@@ -1345,14 +1351,17 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     },
     /**
      * The hand-over the stage's validation applies (session.mjs validationPasses `handoverLeg`): the directory's text,
-     * checked as it would go out with its files' bytes (outbox.mjs checkHandover `keep`): {text, patch, files, kept};
-     * null with none to validate.
+     * checked as it would go out with its files' bytes (outbox.mjs checkHandover `keep`): {text, patch, files, kept,
+     * faults: each reference that does not resolve, with why}; null with none to validate.
      */
     async toValidate() {
       const text = await Promise.resolve().then(built).catch(() => null);
       if (!text) return null;
       const c = await outbox.handover(text, { keep: true }).catch(() => null);
-      return c?.ok && c.patch ? { text, patch: c.patch, files: c.files, kept: c.kept } : null;
+      if (!c?.ok || !c.patch) return null;
+      const looked = references && c.references ? await references(c.references) : { faults: [], unchecked: [] };
+      unchecked.set(text, looked.unchecked);
+      return { text, patch: c.patch, files: c.files, kept: c.kept, faults: looked.faults };
     },
     /**
      * What the validation said of hand-over `text` (handoverValidated's fields), validated as `patch` (toValidate's):
@@ -1361,7 +1370,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     record(text, fields, patch = text) {
       const had = validated.get(text);
       if (fields.skipped && had?.passed?.length && had.patch === patchId(patch)) return;
-      validated.set(text, handoverValidated(patch, fields));
+      validated.set(text, handoverValidated(patch, { ...fields, unchecked: unchecked.get(text) ?? [] }));
     },
     /** Whether the newest hand-over was held back from a publish and has no record of the patch it goes out as yet. */
     held: () => !!held && !(seen.get(held)?.patch && validated.get(held)?.patch === patchId(seen.get(held).patch)),

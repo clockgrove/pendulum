@@ -80,7 +80,7 @@ pendulum hold list | pendulum hold release <account>   # this machine's usage-li
 pendulum status [<issue>] [--json] [--max-calls N]   # open issues and stalls; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--check] [--release] [--json]   # file a plan of many Objectives as linked Drafts (Filing a plan)
-pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
+pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B] [--untracked]   # one draft Objective (/pendulum:pendulum-file)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
 pendulum token set                                # save the token
 ```
@@ -281,9 +281,9 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
-A spent quota (REST, GraphQL or search) pauses, never crashes.
-A stage waits out a reset within 15 minutes in place; a later one ends it `paused`, and `serve` resumes it after the reset.
-`serve` itself starts nothing until a quota its own reads spent resets.
+A spent quota pauses, never crashes: a stage waits up to 15 minutes in place, else ends `paused` until the reset.
+`serve` starts nothing until a quota its reads spent resets.
+When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.
 
 ### A harness's usage limit
 

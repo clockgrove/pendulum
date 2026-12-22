@@ -14,7 +14,7 @@ import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
 import { parsePrText, prTextOf } from "../scripts/lib/handoff.mjs";
-import { keptInput } from "../scripts/lib/kept.mjs";
+import { keptInput, openKeptCheck } from "../scripts/lib/kept.mjs";
 import { accountFor, choicesOf } from "../scripts/lib/key-choice.mjs";
 import { clashQuestion, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
@@ -472,7 +472,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
     const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
     const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
     if (!why) assert.equal(await box.push(), true, box.error);
-    return { r, why, box, briefs, settled: await box.settledKeys() };
+    return { r, why, box, briefs, settled: (await box.settledKeys()).filter((k) => k.key) };
   };
   const { why, briefs, settled } = await run("settled");
   assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
@@ -516,7 +516,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
 test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
   const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
   // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
-  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true }) => {
+  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true, after = {}, decider = null }) => {
     const r = repos();
     r.put(r.work, "lib", "lib\n");
     r.run(r.work, "commit", "-q", "-m", "base");
@@ -545,18 +545,19 @@ test("#1576: a file both sides added at one path is moved by the pass that names
       briefs.push(brief);
       answers = files(corrected);
       write(Object.fromEntries((corrected ?? []).filter((f) => at[f]).map((f) => [f, at[f]])));
+      write(after);
       return true;
     };
     // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
     const judge = async (item) => {
-      const about = ["place", "need"].find((k) => item[k]);
+      const about = ["place", "need", "blend"].find((k) => item[k]);
       if (about) return { kept: yes.includes(about), lost: !yes.includes(about), why: about };
       if (item.choice) return { kept: true, verdict: "settled" };
       places.push(item.placed);
       const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
       return { kept, lost: !kept, why: "judged" };
     };
-    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: decider ? openKeptCheck({ inputs: {}, decider: decider("first"), second: decider("second") }).judge : model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
     return { r, box, why, briefs, places };
   };
   const { r, box, why, briefs, places } = await run({ at: { "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
@@ -569,7 +570,32 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   assert.ok((await run({ at: { "seq/6.orig": body(6, "branch") }, named: ["seq/6.orig"], yes: [] })).why);
   // Nor does one beside a file that is neither side's: its keys still have to be accounted for.
   const [branch, main, mixed] = ["b", "m", "neither"].map((v) => `${JSON.stringify({ k: v }, null, 2)}\n`);
-  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"] })).box.errorCause, CLASH_CAUSE);
+  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"], yes: ["place", "need", "blend"] })).box.errorCause, CLASH_CAUSE);
+  // One file that holds every line of both stands for two only on a sure answer: the pass is told once, and moves one or stops.
+  const blend = body(6, "main") + body(6, "branch");
+  const sent = await run({ at: { "seq/6": blend, "seq/7": body(7, "branch") }, after: { "seq/6": body(6, "main"), "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
+  assert.deepEqual([sent.why, sent.briefs.length, (await sent.box.push()) && sent.r.run(sent.r.origin, "show", "pendulum/1:seq/6")], ["", 1, body(6, "main").trim()]);
+  assert.ok((await run({ at: { "seq/6": blend } })).why);
+  const one = await run({ at: { "seq/6": blend }, yes: ["blend"] });
+  assert.deepEqual([one.why, one.briefs.length], ["", 0]);
+  // As the check reads the model's answer: a sure one stands, and an unsure one takes no second opinion.
+  const unsureFirst = (sure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) });
+  for (const sure of [true, false]) {
+    assert.equal(!(await run({ at: { "seq/6": blend }, decider: unsureFirst(sure) })).why, sure);
+  }
+  // Too large to ask about: it stands where Pendulum reads that it holds every key of both, and not where one is gone.
+  const big = (side) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${side}${i}`, "x".repeat(20)]));
+  const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
+  const large = { branch: json(big("b")), main: json(big("m")) };
+  const { b0, ...less } = { ...big("m"), ...big("b") };
+  const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
+  // The branch's large file moved and changed in one line is asked about as its difference, and stands on a sure answer to that alone.
+  const long = (n) => `number ${n}\n${"a line of the branch's\n".repeat(2000)}`;
+  const placeOnly = (firstSure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: q.choices[0].value === "in_effect" && (firstSure || by === "second") ? 0.9 : 0.5 }) });
+  for (const sure of [true, false]) assert.equal(!(await run({ texts: { branch: long(6) }, at: { "seq/7": long(7) }, named: ["seq/7"], decider: placeOnly(sure) })).why, sure);
+  for (const [v, stands] of [[{ b0, ...less }, true], [less, false]]) {
+    assert.equal(!(await run({ texts: large, at: { "seq/6": json(v) }, decider: yes })).why, stands);
+  }
   // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
   const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
   for (const yes of [["place"], ["place", "need"]]) {

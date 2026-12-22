@@ -71,6 +71,7 @@ import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
+import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { hostQuestion, plannedHosts } from "./lib/plan-hosts.mjs";
@@ -170,7 +171,7 @@ async function main() {
   const reads = keepStageReads(new ReadCache(), { file: local ? stageReadsFile(repo) : null });
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
-  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
+  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
   // Locally this stage writes as a person: Pendulum's App id (serve's read, or the local copy) lets it know the App's
   // own plan comment and records (app-id.mjs primePendulumApp). On Actions it writes as the App itself.
   if (local) await primePendulumApp(repo);
@@ -1588,7 +1589,7 @@ async function main() {
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
   // only once validated with its change applied (#1105): every publish holds back one not yet validated.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token));
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
   const handoverNow = () => handover.now({ hold: true });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
@@ -1885,10 +1886,10 @@ async function main() {
     else await postValidated(repo, pr.number, issue, head, token);
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
     // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so
-    // the review reads what the resolution changed (session.mjs conflictOnly); unrecorded, it reviews the whole PR.
+    // the review is told nothing else was written (session.mjs conflictOnly); unrecorded, that it may have been.
     // Only the head Pendulum pushed: one GitHub shows after someone else's push is not the stage's resolution.
-    if (rebaseMode && rebaseOnto && head !== outbox.expected()) log(`resolution record: ${head.slice(0, 7)} is not the head this stage pushed; the review reads the whole PR`);
-    else if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; the review reads the whole PR`));
+    if (rebaseMode && rebaseOnto && head !== outbox.expected()) log(`resolution record: ${head.slice(0, 7)} is not the head this stage pushed; its review is told other work may be in it`);
+    else if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; its review is told other work may be in it`));
     pr = await markReady(repo, pr, token);
     // A conflicting PR gets no pull_request runs at all (GitHub cannot build its merge ref), so it may reach
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and

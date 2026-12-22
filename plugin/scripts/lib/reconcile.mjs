@@ -10,8 +10,8 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -245,9 +245,10 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
  * deleted; its own live lease, or one adopted, is renewed in place with the new action; with another holder's live
  * lease nothing is written (`{ok: false, other}`); else a lease comment is written
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
- * holds. Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
+ * holds. A lease GitHub's limit on new content holds back is taken anew from the start once that lifts, never written
+ * with a stale stamp, within one call's bound outside a stage (`end`). Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
  */
-export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false } = {}) {
+export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false, end = callEnd() } = {}) {
   const writersKnown = await primeWriters(repo, opts);
   const stamp = now();
   const take = leaseTake(await listComments(repo, issue, opts), issue, who, stamp, { gone, adopt, writersKnown });
@@ -255,11 +256,16 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   for (const id of take.drop) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...opts, method: "DELETE" });
   const { held, own, body } = take;
   if (own) {
-    await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "PATCH", body: { body } });
+    await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "PATCH", body: { body }, holdWait: false });
     return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, expires: stamp + LEASE_MS, live: true } };
   }
   if (held?.live) return { ok: false, other: held };
-  const mine = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
+  const path = `repos/${repo.full}/issues/${issue}/comments`;
+  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil ? null : Promise.reject(e)));
+  if (!mine) {
+    await contentOpen(path, opts, end);
+    return takeLease(repo, issue, who, opts, { now, gone, adopt, end });
+  }
   // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
   const after = await listComments(repo, issue, { ...opts, fresh: true });
   const lease = leaseOf(after, issue, now(), { writersKnown });
@@ -279,13 +285,14 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
  * always changes. The lease is read first, and one that names another live holder is that holder's (`{lost}`:
  * this pass's action ends, nothing is written); else its own comment is rewritten, which moves its expiry. A lease gone
  * (released by a pass that took this one for expired) is `{lost: null}`. `comments`: the issue's comments as a read made
- * after this holder's last write gave them (serve's kept reads), so none is made; `{ok, comment}` carries the edit.
+ * after this holder's last write gave them (serve's kept reads), so none is made; `{ok, comment}` carries the edit. It
+ * never waits a secondary limit out past a call's bound (`holdWait`): its caller tries again with a fresh stamp.
  */
 export async function renewLease(repo, issue, who, opts, { now = githubNow, comments = null } = {}) {
-  const lease = leaseOf(comments ?? (await listComments(repo, issue, opts)), issue, now());
+  const lease = leaseOf(comments ?? (await listComments(repo, issue, { ...opts, holdWait: false })), issue, now());
   if (lease?.unread) return { ok: false, unread: true };
   if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.live ? lease.holder : null };
-  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) } });
+  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) }, holdWait: false });
   return { ok: true, comment };
 }
 
@@ -490,6 +497,8 @@ export const checksWaitResume = ({ wait, head, done, conflict = false, hung = fa
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;
+/** A reason as an exit record holds it. */
+const reasonKept = (reason) => String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX);
 
 /**
  * A `waiting` or `paused` exit's wait as its record's fields (`event`, `on`, `until`), from what the stage that ends
@@ -528,7 +537,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     stage,
     at,
     ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}),
-    ...(reason ? { reason: String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
+    ...(reason ? { reason: reasonKept(reason) } : {}),
     ...(cause ? { cause } : {}),
     ...(kind === "blocked" && BLOCK_NEXT.includes(next) ? { next } : {}),
     ...(form ? { form } : {}),
@@ -653,6 +662,29 @@ export const exitsRetire = (issue) => [EXITS(issue), marker(issue, "restarted-ex
 
 /** When the Objective was last Blocked, from its exit records (the newest `blocked` one's time), or null. */
 export const lastBlockAt = (exits) => (exits || []).findLast((x) => x.kind === "blocked")?.at ?? null;
+
+/**
+ * The Objective's newest exit record when it is a Block whose notice (session.mjs applyExit) is not on the issue, else
+ * null: the record is written first, so a notice GitHub refused, or a process that ended between the two, leaves a Block
+ * nobody was told of. The notice is one written since the record, on GitHub's clock, or one a repeated condition keeps
+ * under a key of its own (a run's starts with the stage), that says this Block already. A Bot's counts whichever App it
+ * is, since a notice may be an App's this process does not know; a person's only when they can push (recordAuthor).
+ * Null when the records or their authors cannot be read.
+ */
+export function blockUnsaid(comments, issue, { writersKnown = true } = {}) {
+  const last = writersKnown ? exitsOf(comments, issue).records?.at(-1) : null;
+  if (last?.kind !== "blocked") return null;
+  const notice = `<!-- pendulum:${issue}:blocked:`;
+  const says = (c) => {
+    if (Date.parse(c.updated_at ?? c.created_at) >= Date.parse(last.at)) return true;
+    const said = c.body.startsWith(`${notice}${last.stage}:`) ? null : blockReasonOf(c.body);
+    return !!said && said.stage === last.stage && reasonKept(said.reason) === last.reason;
+  };
+  return (comments || []).some((c) => (c.body || "").startsWith(notice) && (recordAuthor(c) || c.user?.type === "Bot") && says(c)) ? null : last;
+}
+
+/** The marker of the notice a later pass posts for the Block record `r` (blockUnsaid): one comment, whichever pass posts it. */
+export const lateBlockMark = (issue, r) => marker(issue, "blocked", `${r.stage}:${Date.parse(r.at)}`);
 
 /** When the Objective last asked a Question its PR carries (form `pr`: answered by a person's ready mark), from its exit records, or null. */
 export const lastAskedAt = (exits) => (exits || []).findLast((x) => x.kind === "question" && x.form === "pr")?.at ?? null;

@@ -93,6 +93,15 @@ export const quotaResource = (url) => {
 export const quotaKey = (url, token = null) => `${new URL(url).origin} ${quotaResource(url)} ${token ? createHash("sha256").update(String(token)).digest("hex").slice(0, 12) : "anonymous"}`;
 const quotaName = (key) => String(key).split(" ")[1] || "core";
 
+/** The quota name (quotaName) of a wait on GitHub's limit on creating content (content-hold.mjs), and on any other secondary limit that refused a core request. */
+export const CONTENT = "content";
+export const SECONDARY = "secondary";
+/** The key a wait for a secondary limit met on core quota `key` goes under: apart from the quota's own, which is not spent. */
+export const secondaryKey = (key) => String(key).replace(/ core /, ` ${SECONDARY} `);
+/** "GitHub's core API rate limit on api.github.com is spent until 5:04 PM": which limit of GitHub's on `host` holds until `until` (written out). */
+export const limitText = (quota, host, until) =>
+  quota === CONTENT ? `GitHub takes no new comment, review, issue or PR from this account on ${host} until ${until} (its secondary rate limit)` : quota === SECONDARY ? `GitHub's secondary rate limit on ${host} holds until ${until}` : `GitHub's ${quota} API rate limit on ${host} is spent until ${until}`;
+
 /**
  * Whether an answer may be GitHub's primary rate limit spent: x-ratelimit-remaining 0 with an x-ratelimit-reset, and no
  * Retry-After (a secondary limit's own wait). GitHub's count (GET /rate_limit: quotaNow) then says whether it is.
@@ -258,13 +267,13 @@ export const originOf = (url) => {
 export class NetworkDown extends Error {
   constructor({ origin, code, since, resetAt = null, key = null }) {
     const spent = Number.isFinite(resetAt);
-    super(spent ? `${limitName(origin, key)} is spent until ${whenText(resetAt)} (met at ${whenText(since)})` : serverDown(code) ? `${hostOf(origin)} answered ${code} to every try since ${whenText(since)}` : `${hostOf(origin)} unreachable from this machine since ${whenText(since)} (${code || "no answer"})`);
+    super(spent ? `${limitText(quotaName(key), hostOf(origin), whenText(resetAt))} (met at ${whenText(since)})` : serverDown(code) ? `${hostOf(origin)} answered ${code} to every try since ${whenText(since)}` : `${hostOf(origin)} unreachable from this machine since ${whenText(since)} (${code || "no answer"})`);
     this.name = "NetworkDown";
     Object.assign(this, { offline: true, transport: true, unsent: true, status: 0, origin, code: spent ? RATE_LIMIT_SPENT : code || "", since, ...(spent ? { resetAt, key } : {}) });
   }
 }
 
-// null: the process does not wait outages out (the client's own retry bound applies). Else {until(since) -> ms}.
+// null: the process does not wait outages out (the client's own retry bound applies). Else {until(since) -> ms, limited}.
 let MODE = null;
 let STOPPED = false;
 const EPISODES = new Map();
@@ -291,9 +300,12 @@ let GEN = 0;
 /**
  * Wait outages out in this process: a request that cannot leave this machine waits for its host to answer again, up to
  * `until(since)` (ms; Infinity for serve). Called by the stages and serve; every other command keeps the client's bound.
+ * `limited`: the same bound for a secondary limit of GitHub's, which a stage waits out to its deadline (#1585): ending on
+ * it would run again what the refused write is the result of. Null (serve, which writes again at a later tick): a call's
+ * own retry bound.
  */
-export function waitOutages({ until = () => Infinity } = {}) {
-  MODE = { until };
+export function waitOutages({ until = () => Infinity, limited = null } = {}) {
+  MODE = { until, limited };
   STOPPED = false;
 }
 
@@ -305,6 +317,9 @@ export const waitingOutages = () => MODE !== null && !STOPPED;
  * null when it does not wait. A harness's usage limit with a known reset is waited for within it (harness.mjs runHarness).
  */
 export const waitBound = (since = OUTAGE.now()) => (waitingOutages() ? MODE.until(since) : null);
+
+/** The latest moment (ms) this process waits in place for a secondary limit met at `since` (waitOutages `limited`), or null for a call's own bound. */
+export const limitBound = (since = OUTAGE.now()) => (waitingOutages() && MODE.limited ? MODE.limited(since) : null);
 
 /** Whether this process waited outages out and has stopped (stopWaiting): a request that cannot leave fails at once. */
 export const stoppedWaiting = () => MODE !== null && STOPPED;
@@ -358,9 +373,10 @@ export async function givenUp() {
 /**
  * The outage a failed call met, as its error: a host this machine could not reach (unreachable: a NetworkDown, or a bare
  * connect-level failure), or GitHub's core REST quota spent, the one every write of Pendulum's goes against. Else null: a
- * spent GraphQL or search quota is no outage of the stage's writes, and any answer from the host is no outage at all.
+ * spent GraphQL or search quota is no outage of the stage's writes, and any answer from the host is no outage at all. A
+ * secondary limit on those writes is one too.
  */
-export const outageMet = (e) => (unreachable(e) && (e.code !== RATE_LIMIT_SPENT || quotaName(e.key) === "core") ? e : null);
+export const outageMet = (e) => (unreachable(e) && (e.code !== RATE_LIMIT_SPENT || ["core", CONTENT, SECONDARY].includes(quotaName(e.key))) ? e : null);
 
 /** Record that quota `key` (quotaKey) answered spent until `resetAt` (ms), its latest answer; any process (spentUntil). */
 export function noteSpent(key, resetAt) {
@@ -467,10 +483,10 @@ export async function unreachableNow(origins) {
  * The outage on `origin` under way, or a new one: its probe loop runs until the host answers or the limit passes. With
  * `resetAt` (ms), quota `key`'s spent rate limit: one sleep to the reset instead (spentEpisode).
  */
-function episode(origin, code, resetAt = null, key = origin, check = OUTAGE.probe) {
+function episode(origin, code, resetAt = null, key = origin, check = OUTAGE.probe, limit = undefined) {
   const known = EPISODES.get(key);
   if (known) return known;
-  if (Number.isFinite(resetAt)) return spentEpisode(origin, resetAt, key);
+  if (Number.isFinite(resetAt)) return spentEpisode(origin, resetAt, key, limit);
   // A host lost again within OUTAGE.flapMs of answering (a network that comes and goes): the same outage, its first loss
   // and its limit carried over, and no new log line, so a flapping network neither floods the log nor waits afresh. One
   // that then stays down past OUTAGE.flapMs is a loss of its own in the log: one line when it has, one when it answers.
@@ -527,9 +543,10 @@ function episode(origin, code, resetAt = null, key = origin, check = OUTAGE.prob
  * other quotas go on. One log line when met (or given up), one when the reset has passed. A refusal that comes after the
  * stated reset has passed here (GitHub not refreshed yet) waits OUTAGE.probeMs, doubling, not the jitter again; one within
  * OUTAGE.flapMs of a reset whose new reset is that near is the same wait, not logged again. A quota spent again until a
- * later reset is a new wait with its own two lines.
+ * later reset is a new wait with its own two lines. A secondary limit waits the same way, `limit` (ms) its bound; its
+ * end is no news, since only GitHub's next answer says whether it has lifted, so it has the first line alone.
  */
-function spentEpisode(origin, resetAt, key) {
+function spentEpisode(origin, resetAt, key, bound) {
   const now = OUTAGE.now();
   const last = RECENT.get(key);
   const again = !!last && Number.isFinite(last.resetAt) && now - last.back < OUTAGE.flapMs && resetAt - now <= OUTAGE.flapMs;
@@ -537,29 +554,30 @@ function spentEpisode(origin, resetAt, key) {
   const stale = resetAt <= now;
   const backoffMs = stale ? Math.min(OUTAGE.probeMs.at(-1), again && last.backoffMs ? last.backoffMs * 2 : OUTAGE.probeMs[0]) : 0;
   const end = (stale ? now + backoffMs : resetAt) + Math.round(OUTAGE.quotaJitterMs * (0.1 + 0.9 * OUTAGE.random()));
-  const limit = MODE.until(since);
+  const limit = bound ?? MODE.until(since);
   const stop = new AbortController();
   const gen = GEN;
   const ep = { origin, key, code: RATE_LIMIT_SPENT, since, end, resetAt, stop, back: null };
   EPISODES.set(key, ep);
-  const name = limitName(origin, key);
+  const name = limitText(quotaName(key), hostOf(origin), logTime(resetAt));
+  const secondary = [CONTENT, SECONDARY].includes(quotaName(key));
   const givenUp = () => {
     if (gen === GEN) GIVEN_UP.set(key, { origin, key, code: RATE_LIMIT_SPENT, since, resetAt });
   };
   ep.done = (async () => {
     if (end > limit) {
-      log(`network: ${name} is spent until ${logTime(resetAt)}, past this process's wait (until ${logTime(limit)}); no longer waiting for it`);
+      log(`network: ${name}, past this process's wait (until ${logTime(limit)}); no longer waiting for it`);
       givenUp();
       return false;
     }
-    if (!again) log(`network: ${name} is spent until ${logTime(resetAt)}; no request goes against it until then (${minutesText(end - now)})`);
+    if (!again) log(`network: ${name}; ${quotaName(key) === CONTENT ? "reads and edits go on, and what is new is written then" : "no request goes against it until then"} (${minutesText(end - now)})`);
     await OUTAGE.sleep(end - OUTAGE.now(), stop.signal);
     if (stop.signal.aborted) {
       givenUp();
       return false;
     }
     ep.back = OUTAGE.now();
-    if (!again) log(`network: ${name} has reset; requests go again after ${minutesText(ep.back - since)}`);
+    if (!again && !secondary) log(`network: ${limitName(origin, key)} has reset; requests go again after ${minutesText(ep.back - since)}`);
     if (gen === GEN) RECENT.set(key, { since, end, code: RATE_LIMIT_SPENT, back: ep.back, resetAt, backoffMs });
     return true;
   })().finally(() => {
@@ -575,8 +593,9 @@ function spentEpisode(origin, resetAt, key) {
  * reset past `deadlineAt` throws at once, since that wait cannot end in time. `check`: the probe the wait makes, `probe`
  * unless the caller waits on another reading of the network under a `key` of its own (machineDown). `signal` (an
  * AbortSignal) ends this caller's wait, which throws the signal's reason; the outage and its other waiters go on.
+ * `limit` (ms): the bound of a secondary limit's wait, in place of the process's.
  */
-export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt = null, key = origin, check = OUTAGE.probe, signal = null } = {}) {
+export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt = null, key = origin, check = OUTAGE.probe, signal = null, limit = undefined } = {}) {
   signal?.throwIfAborted();
   if (!waitingOutages()) {
     const since = OUTAGE.now();
@@ -584,7 +603,7 @@ export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt
     if (Number.isFinite(resetAt) && MODE !== null) GIVEN_UP.set(key, { origin, key, code: RATE_LIMIT_SPENT, since, resetAt });
     throw new NetworkDown({ origin, code, since, resetAt, ...(Number.isFinite(resetAt) ? { key } : {}) });
   }
-  const ep = episode(origin, code, resetAt, key, check);
+  const ep = episode(origin, code, resetAt, key, check, limit);
   // The caller's own end of the wait, raced in each wait below; its listener goes once the wait is over.
   let cut = null;
   const done = signal ? Promise.race([ep.done, new Promise((_, no) => signal.addEventListener("abort", (cut = () => no(signal.reason)), { once: true }))]) : ep.done;
@@ -667,10 +686,10 @@ export function lostDuring(startedMs, endedMs = OUTAGE.now(), seen = new Set()) 
  */
 export function heldDuring(startedMs, endedMs = OUTAGE.now()) {
   // A spent quota holds a REST write only when it is the core one: a GraphQL or search quota's wait is not this write's.
-  const core = (key, code) => code !== RATE_LIMIT_SPENT || quotaName(key) === "core";
+  const core = (key, code) => code !== RATE_LIMIT_SPENT || ["core", SECONDARY].includes(quotaName(key));
   const live = [...EPISODES.entries()].map(([key, o]) => ({ ...o, key })).find((o) => o.since <= endedMs && core(o.key, o.code));
   // A spent quota's wait that ended is kept in RECENT (spentEpisode), a host's in PAST.
-  const spent = [...RECENT.entries()].map(([key, r]) => ({ ...r, key })).findLast((r) => r.code === RATE_LIMIT_SPENT && quotaName(r.key) === "core" && r.back >= startedMs && r.since <= endedMs);
+  const spent = [...RECENT.entries()].map(([key, r]) => ({ ...r, key })).findLast((r) => r.code === RATE_LIMIT_SPENT && core(r.key, r.code) && r.back >= startedMs && r.since <= endedMs);
   const past = PAST.findLast((p) => p.kind === "network" && p.back >= startedMs && p.since <= endedMs);
   const o = live ?? spent ?? past;
   return o ? { code: o.code, since: o.since, back: live ? null : o.back, quota: o.code === RATE_LIMIT_SPENT ? quotaName(o.key ?? "") : null } : null;
@@ -860,4 +879,4 @@ export function outageOf(e, now = OUTAGE.now()) {
 
 /** A paused or Blocked stage's reason for an outage (outageOf's fields, `since` and `resetAt` in ms). */
 export const outageReason = ({ host, code, since, resetAt, quota = "core", endpoint = null }, now = OUTAGE.now()) =>
-  Number.isFinite(resetAt) ? `GitHub's ${quota} API rate limit on ${host} is spent until ${whenText(resetAt)} (met at ${whenText(since)})` : `${lostText(host, code, endpoint)} from ${whenText(since)}, ${minutesText(Math.max(0, now - since))} so far`;
+  Number.isFinite(resetAt) ? `${limitText(quota, host, whenText(resetAt))} (met at ${whenText(since)})` : `${lostText(host, code, endpoint)} from ${whenText(since)}, ${minutesText(Math.max(0, now - since))} so far`;

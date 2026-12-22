@@ -8,7 +8,7 @@ Pendulum never pushes a change on a protected path (`.github/` with its workflow
 
 ## Issue metadata
 
-Every issue filed in a repository Pendulum runs on, an Objective or not, carries its owner's issue type and exactly one priority label: P0 (drop everything), P1 (next) or P2 (in turn). Read the types with `gh api orgs/OWNER/issue-types --jq '.[].name'`; a user account has none (404), and then none is set. Where the owner's types are Task, Bug and Feature: Feature for an Objective or a new capability, Bug for a defect, Task for maintenance, investigation or measurement. Labels never stand in for a type.
+Every issue filed in a repository Pendulum runs on, an Objective or not, carries its owner's issue type and exactly one priority label: P0 (drop everything), P1 (next) or P2 (in turn). Read the types with `gh api orgs/OWNER/issue-types --jq '.[].name'`; a user account has none (404), and then none is set. Where the owner's types are Task, Bug and Feature: Feature for a new capability, Bug for a defect, Task for maintenance, investigation or measurement. Labels never stand in for a type.
 
 `pendulum file-issue` refuses an issue lacking either, writing nothing, and checks that GitHub holds both once filed; `pendulum file-plan` refuses a plan entry lacking either. `pendulum status` lists the open issues missing one (Missing type or priority). To fix an existing issue: `gh api -X PATCH repos/OWNER/NAME/issues/<issue> -f type=<type>` and `gh issue edit <issue> --repo OWNER/NAME --add-label <P>`.
 
@@ -60,7 +60,7 @@ When the user wants another harness or model than the workflow's for this Object
 
 ## Refine a draft
 
-A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.2.3/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `pendulum stop <issue> --repo OWNER/NAME` (the pendulum-stop skill), which ends a running stage.
+A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.3.1/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `pendulum stop <issue> --repo OWNER/NAME` (the pendulum-stop skill), which ends a running stage.
 
 Refine it as SKILL.md writes an Objective: the title, `## Goal`, `## Acceptance`, `## Context`, and its checks. Change only what you discussed. Then show the whole new title and body, and say what changed. Write nothing to GitHub without a yes; on a no, keep discussing or leave the issue as it is. On a yes:
 

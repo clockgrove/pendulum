@@ -96,6 +96,19 @@ export function clashingKeys(texts) {
   return v && clashing(v).filter((k) => !held(k, ["base", "ours", "theirs", "merged"]) && !held(k, ["base", "theirs", "ours", "merged"]));
 }
 
+/**
+ * #1576: whether `merged`, one JSON file made of two both sides added, holds every key either side's brings, and as that
+ * side has it where the other does not set it: whatever is left is clashingKeys'. False when a text does not parse.
+ */
+export function keepsEach({ ours, theirs, merged }) {
+  const v = valuesOf({ base: "", ours, theirs, merged });
+  const held = (o, t, m) => {
+    if (o === ABSENT || t === ABSENT || same(o, t)) return same(o === ABSENT ? t : o, m);
+    return ![o, t].every(isObject) || (isObject(m) && [...new Set([...Object.keys(o), ...Object.keys(t)])].every((k) => held(at(o, k), at(t, k), at(m, k))));
+  };
+  return !!v && held(v.ours, v.theirs, v.merged);
+}
+
 /** Whether two parsed JSON values are the same. */
 export const sameValue = (a, b) => isDeepStrictEqual(a, b);
 
