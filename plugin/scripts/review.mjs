@@ -3756,7 +3756,7 @@ async function main() {
         void stopNow(stoppedMeanwhile);
         await holdIfStopped();
       }
-      log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`);
+      log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)}${cover.merge ? "" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`}`);
       // As a stage started on this head would: the PR and its reviews read again, nothing held or running beside it, no
       // decision unread.
       passOwed = true;
