@@ -997,20 +997,6 @@ export const exitedUnder = (lease, exits) => {
 };
 
 /**
- * Whether the stage holding `lease` ended with its newest exit record (exitedUnder): written in the lease's stint, of a
- * kind no stint goes on after. A Block or a Question ends it whichever stage wrote it: a conflict pass runs the worker
- * (`work`) under a review or start lease (#1497). Any other record ends it only when the lease's own stage wrote it: a
- * `waiting` or `paused` one, or the other stage's (a review chained after its work under one lease), leaves the lease's
- * stage the state.
- */
-const stageEnded = (lease, exits) => {
-  if (!exitedUnder(lease, exits)) return false;
-  const last = exits.at(-1);
-  if (last.kind === "blocked" || last.kind === "question") return true;
-  return last.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
-};
-
-/**
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.
  * Returns `{state, action, why}` and, with the action: a Block's `cause` and `reason`; a wait's `event` and `until`
  * (ms, when only time ends it); an ask's `reason` (the Question the merge pass holds the PR with); a start's `stage`, and `resumes` (the wait it ends) when it takes a waiting stage up
@@ -1052,14 +1038,12 @@ function held(facts) {
   const d = decide(facts);
   const { lease } = facts;
   // A pass acts only under the lease: with another holder's live one, every writing action waits for its release, and
-  // the state shown is that holder's stage (Running, In review) while one runs. Once that stage wrote its exit record
-  // (stageEnded) the state is the record's: the stage draws it and tells it before its lease goes, and every reader
-  // (a tick's redraw, `pendulum wait`, status) says the same.
+  // the state shown is that holder's stage (Running, In review) while one runs.
   if (lease?.unread && writes(d.action)) return { state: d.state, action: "wait", event: "read", why: "who holds the Objective could not be read; nothing rests on that" };
   const others = lease?.live && !ownLease(lease, facts.holder);
   if (others) {
     // A closed issue is Done and a stop is Queued whoever holds it; else the holder's stage is what the state shows.
-    const state = d.state === "Done" || d.stops || stageEnded(lease, facts.exits) ? d.state : (leaseState(lease.action) ?? d.state);
+    const state = d.state === "Done" || d.stops ? d.state : (leaseState(lease.action) ?? d.state);
     if (writes(d.action) || d.action === "nothing") return { state, action: "wait", event: "lease", until: lease.expires, why: `${lease.holder} holds it for ${lease.action}${writes(d.action) ? `; then: ${d.action}` : ""}` };
     return { ...d, state };
   }

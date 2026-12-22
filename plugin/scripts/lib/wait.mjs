@@ -17,7 +17,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
-import { PROJECTION, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
+import { PROJECTION, exitedUnder, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 import { HOLD_CAPS, heldOf, holdsOf } from "./cap-hold.mjs";
 
@@ -236,12 +236,28 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 }
 
 /**
+ * Whether the stage holding `lease` ended with its newest exit record (reconcile.mjs exitedUnder): written in the
+ * lease's stint, of a kind no stint goes on after. A Block or a Question ends it whichever stage wrote it: a conflict
+ * pass runs the worker (`work`) under a review or start lease (#1497). Any other record ends it only when the lease's
+ * own stage wrote it: a `waiting` or `paused` one, or the other stage's (a review chained after its work under one
+ * lease), leaves the lease's stage the state.
+ */
+const stageEnded = (lease, exits) => {
+  const last = exits?.at(-1);
+  if (!exitedUnder(lease, exits)) return false;
+  if (last.kind === "blocked" || last.kind === "question") return true;
+  return last.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
+};
+
+/**
  * One watched Objective's reading for a `{read: "state", issue, data, attention}` step: its facts read (reconcile.mjs
  * readFacts; `data`, the issue as the open listing gave it, when given, is not read again; `given`, more reads made
  * already) and reconciled, and with `attention` its stall (attention.mjs attentionOf), its PR's timeline read only when
  * the decision waits for a ready mark (who made it a draft). Pendulum's App (`appId`) is set first, as `pendulum status`
- * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective. The
- * state is reconcile's, as the dispatcher draws it. `maxParts` and `settings` (auto_merge and the claim pause, reconcile.mjs stateSettings)
+ * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective. Under a
+ * live lease whose stage wrote its exit record already (reconcile.mjs exitedUnder), the state is the record's, not the
+ * lease's stage: that stage sets its label and notice after the record, so the label's cue reads the Block, Question
+ * or In review the record says. `maxParts` and `settings` (auto_merge and the claim pause, reconcile.mjs stateSettings)
  * are the repository's settings as the dispatcher reads them (local.mjs repoSettings, #1312).
  * `{state, attention, expires, pr, held}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its
  * PR's number, whose close or draft among the events is the cue to; `held`, its newest spend-cap hold note (cap-hold.mjs
@@ -251,12 +267,13 @@ export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts
   if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
   const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...stateSettings(settings), ...given, ...(step.data ? { issue: step.data } : {}) });
   const decision = reconcile(facts);
+  const state = facts.lease?.live && stageEnded(facts.lease, facts.exits) ? reconcile({ ...facts, lease: null }).state : decision.state;
   let attention = null;
   if (step.attention) {
     const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await timeline(repo, facts.pr.number, opts), { local: facts.issue.local }) : null;
     attention = attentionOf({ ...facts, drafted }, decision, { repo: repo.full });
   }
-  return { state: decision.state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null, held: heldOf(facts.read?.comments, step.issue) };
+  return { state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null, held: heldOf(facts.read?.comments, step.issue) };
 }
 
 /**
