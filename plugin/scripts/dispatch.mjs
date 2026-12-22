@@ -483,12 +483,13 @@ export function* startSteps(n, events, { label, issue }) {
  * A restart of Objective `n` GitHub refused (its branch stays), as steps: `{write: "block"}`, the Block that names the
  * fix, then `{write: "unlabel"}`, the restart label off, so the person re-applies it once fixed. The label is what a tick
  * reads the restart from, so it comes off only once the Block is on record. Returns whether both were written; one
- * GitHub failed leaves the label on: the next tick restarts again, or, with the Block on record, only takes the label
- * off (refusedRestartBlock).
+ * GitHub failed leaves the label on, and the next tick restarts again. `blocked`: the Objective's newest exit record is
+ * this restart's Block already (refusedRestartBlock: an earlier tick wrote it and could not take the label off), so
+ * only the label is tried, and no second record or notice is written.
  */
-export function* refusedRestartSteps(n, note = log) {
+export function* refusedRestartSteps(n, { blocked = false, note = log } = {}) {
   try {
-    yield { write: "block" };
+    if (!blocked) yield { write: "block" };
     yield { write: "unlabel" };
     return true;
   } catch (e) {
@@ -497,12 +498,7 @@ export function* refusedRestartSteps(n, note = log) {
   }
 }
 
-/**
- * Whether `last`, an Objective's newest exit record, is the Block of the refused restart asked for at `asked` (the
- * restart label's event): an earlier tick wrote it and could not take the label off. The restart pass then only takes
- * the label off: restarting again would write the restart's record anew, which hides the plan and the exit records
- * until it is withdrawn, and a second Block.
- */
+/** Whether `last`, an Objective's newest exit record, is the Block of the refused restart asked for at `asked` (the restart label's event). */
 export const refusedRestartBlock = (last, asked) => last?.kind === "blocked" && last.stage === "restart" && Date.parse(last.at) >= Date.parse(asked);
 
 /**
@@ -1185,15 +1181,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         continue;
       }
       if (dryRun) continue;
-      if (refusedRestartBlock(recon[n]?.facts.exits.at(-1), ev?.at)) {
-        restarting[n] = "Blocked: its restart could not delete its branch";
-        await removeLabel(repo, n, RESTART_LABEL, opts).then(
-          () => (issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL)),
-          (e) => (log(`  #${n}: ${RESTART_LABEL}: ${String(e?.message || e).slice(0, 120)}`), retry(`#${n}'s restart label`)),
-        );
-        await reread(issue);
-        continue;
-      }
       try {
         const r = await restartObjective(repo, n, { at: since, by: ev?.actor?.login ?? null, project }, opts);
         if (!r.finished) {
@@ -1212,7 +1199,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           restarting[n] = "Blocked: its restart could not delete its branch";
           log(`  #${n}: ${e.message}`);
           const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-          const told = await drive(refusedRestartSteps(n), (s) => (s.write === "block" ? applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart" }, opts) : removeLabel(repo, n, RESTART_LABEL, opts)));
+          // Its notice is keyed by the restart asked for (the label's event), so a tick that meets the refusal again
+          // with the label still on rewrites that notice.
+          const told = await drive(refusedRestartSteps(n, { blocked: refusedRestartBlock(recon[n]?.facts.exits.at(-1), ev?.at) }), (s) => (s.write === "block" ? applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart", key: ev?.at ? `restart:${Date.parse(ev.at)}` : null }, opts) : removeLabel(repo, n, RESTART_LABEL, opts)));
           if (told) issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
           else retry(`#${n}'s restart`);
           await reread(issue);
