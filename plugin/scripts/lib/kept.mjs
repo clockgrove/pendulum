@@ -20,7 +20,7 @@
 import { randomBytes } from "node:crypto";
 import { openDecider, openSecondOpinion } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { NEED_QUESTION, PLACE_QUESTION, needParts, placeParts } from "./carried-file.mjs";
+import { BLEND_QUESTION, NEED_QUESTION, PLACE_QUESTION, blendParts, needParts, placeParts } from "./carried-file.mjs";
 import { KEY_QUESTION, choiceParts } from "./key-choice.mjs";
 import { decisionsSection } from "./logic.mjs";
 import { holdsChange } from "./sentences.mjs";
@@ -775,7 +775,7 @@ const CHOICE_MAX_BYTES = 64 * 1024;
  * sure answers from two deciders, never on one: with no second opinion to ask it is not superseded.
  * An item with `choice` (#1571) asks KEY_QUESTION about a file's keys and resolves as a kept question does, `kept` for a
  * sure `settled` or `decided` and `lost` for a sure answer that is not, its label in `verdict` (typedVerdict); one
- * with `place` or `need` (#1576) asks carried-file.mjs's question about a file the pass named, and resolves the same way.
+ * with `place`, `need` or `blend` (#1576) asks carried-file.mjs's question about a file the pass named or made of two, and resolves the same way.
  * A KEPT_QUESTION (or KEY_QUESTION) the gateway's decision model answered unsure is asked once more of the stage's own harness
  * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
  * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
@@ -822,7 +822,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     if (typed && typedInput(item) === null) return { kept: false, lost: false, why: "too much to ask the decision model about" };
     const verdictOf = typed ? (x, by, floor) => typedVerdict(x, by, floor, typed.stands) : keptVerdict;
     // The verdict that passes a hunk not kept, which takes two sure answers: `superseded` (#1426) or `moot`; null for a kept question.
-    const two = item.cite ? "superseded" : item.main ? "moot" : null;
+    const two = typed ? null : item.cite ? "superseded" : item.main ? "moot" : null;
     const which = typed ? typed.which(item) : `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
     let { a, who } = await askOf(ask, item, signal, call);
     // #1457: a call that ran out of its own time is no judgement and no outage: asked once more, and one that times out
@@ -870,7 +870,8 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
       return { [two]: false, why: `${both}${s.b.verdict === two ? `, under ${s.otherFloor}` : ""}`, said: both };
     }
     const first = verdictOf(a, who, floor);
-    if (!first.unsure) return first;
+    // A question whose one wrong yes loses a file (`alone`) takes no second word for a first that was not sure.
+    if (!first.unsure || typed?.alone) return first;
     const other = secondOpinion();
     const s = other ? await askSecond(other, "was unsure") : null;
     if (!s) return first;
@@ -906,10 +907,11 @@ const SECOND_MARGIN_MS = 5_000;
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
 
-/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, and how a log line names it. */
+/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, whether an unsure answer is final (`alone`), and how a log line names it. */
 const TYPED = {
   choice: { question: KEY_QUESTION, parts: choiceParts, stands: ["settled", "decided"], which: (i) => `${i.keys.length} key(s)` },
-  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], which: (i) => `at ${i.placed}` },
+  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], alone: true, which: (i) => `at ${i.placed}` },
+  blend: { question: BLEND_QUESTION, parts: blendParts, stands: ["combined"], alone: true, which: () => "one file of two" },
   need: { question: NEED_QUESTION, parts: needParts, stands: ["needed"], which: () => "carried" },
 };
 const typedOf = (item) => TYPED[Object.keys(TYPED).find((k) => item[k])] ?? null;

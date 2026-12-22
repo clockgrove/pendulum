@@ -25,9 +25,9 @@ import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secr
 import { untarAsAgent } from "./untar.mjs";
 import { addedUses, localPath, namesActions } from "./uses.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn, typedInput } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { bothSet, clashingKeys, jsonMerge, keepsBoth, sameValue } from "./json-merge.mjs";
+import { bothSet, clashingKeys, jsonMerge, keepsBoth, keepsEach, sameValue } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -955,7 +955,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
   /**
    * #1571: the merge `head` box.result built of `draft` made again with what it settled in its message (SETTLED_TRAILER,
-   * `record`: {keys: settledFact each, files: each carried file's {file, from}, or {file, guarded}}), same tree, parents and identity, and the checkout put on it: the record goes up
+   * `record`: {keys: settledFact each, files: each carried file's {file, from}, {file, guarded} or {file, combined, why}}), same tree, parents and identity, and the checkout put on it: the record goes up
    * with the merge itself, so no end of the stage between the push and the PR's write loses it. {sha} or {problem}.
    */
   box.settle = async ({ draft, head, record }) => {
@@ -1373,6 +1373,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, or lacks lines ${who} moved from there, and ${other} changed none of them`, stood(h) ? h.restore : h.restore.filter(moved))).join(", ");
       }
       const unjudged = [];
+      // #1576: a file moved to a path of its own was compared whole with the branch's when its place was accepted
+      // (box.placements), so a hunk of it too large for a question of its own is judged already.
+      if (placedAt) for (const h of hunks.filter((x) => x.over)) h.held = true;
       for (const h of hunks.filter((x) => x.over && !x.held)) {
         const a = removedOf(h.raw).length ? null : await afterText();
         if (a === null || !linesHeld(addedOf(h.raw), a, text)) unjudged.push(h);
@@ -2133,17 +2136,79 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return out;
   };
 
+  /**
+   * What the merge `head` shows of a file at `path`: {beside: the names in its directory, mentions: the lines that name
+   * one of `names` or that directory, changed: what the pass changed beside `skip`, own: what Pendulum's own merge settled
+   * (an index of such files, say), as it differs from the default branch}, each cut at JUDGE_MAX_BYTES.
+   */
+  const aroundOf = async (draft, head, path, fileNames, skip) => {
+    const dir = posix.dirname(path);
+    const read = async (args) => {
+      const x = await git(args, { maxBytes: JUDGE_MAX_BYTES });
+      return x.truncated ? `${x.stdout}\n(cut here)` : x.stdout;
+    };
+    const plain = ["--no-color", "--no-ext-diff", "--no-textconv"];
+    const beside = await git(["--literal-pathspecs", "ls-tree", "--name-only", "-z", head, ...(dir === "." ? [] : [`${dir}/`])]);
+    const words = [...new Set([...fileNames.map((p) => posix.basename(p)), ...(dir === "." ? [] : [dir])])];
+    const others = (await names([draft.sha, head])).filter((p) => !skip.includes(p));
+    return {
+      beside: String(beside.stdout).split("\0").filter(Boolean),
+      mentions: (await read(["grep", "-n", "-I", "-F", ...words.flatMap((n) => ["-e", n]), head])).replaceAll(`${head}:`, ""),
+      changed: others.length ? await read(["--literal-pathspecs", "diff", ...plain, draft.sha, head, "--", ...others]) : "",
+      own: draft.settled?.length ? await read(["--literal-pathspecs", "diff", ...plain, draft.onto, head, "--", ...draft.settled]) : "",
+    };
+  };
+
+  /** The file of entry `e` for a question that holds the file of entry `to` whole: {text, diff}, whole or as how `to` differs from it (`diff` true), which says the same: whichever is smaller. */
+  const shorter = async (e, to) => {
+    const whole = await entryText(e);
+    const d = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", e.split(" ")[1], to.split(" ")[1]], { maxBytes: JUDGE_PATH_MAX_BYTES });
+    const diff = d.code === 0 && !d.truncated && whole !== null && d.stdout !== "" && Buffer.byteLength(d.stdout) < Buffer.byteLength(whole);
+    return { text: diff ? d.stdout : whole, diff };
+  };
+
   /** What PLACE_QUESTION is asked on (carried-file.mjs placeParts): the branch's file `from` at the new place `to` of the merge `head`. */
   const placeItem = async (draft, head, from, to, intent) => {
-    const dir = posix.dirname(to.path);
-    const beside = await git(["--literal-pathspecs", "ls-tree", "--name-only", "-z", head, ...(dir === "." ? [] : [`${dir}/`])]);
-    const found = await git(["grep", "-n", "-I", "-F", ...[...new Set([...[from.path, to.path].map((p) => posix.basename(p)), ...(dir === "." ? [] : [dir])])].flatMap((n) => ["-e", n]), head], { maxBytes: JUDGE_MAX_BYTES });
-    const others = (await names([draft.sha, head])).filter((p) => p !== to.path && p !== from.path);
-    const changed = others.length ? await git(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", draft.sha, head, "--", ...others], { maxBytes: JUDGE_MAX_BYTES }) : { stdout: "" };
-    // What Pendulum's own merge settled (an index of such files, say), as it differs from the default branch.
-    const own = draft.settled?.length ? await git(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", draft.onto, head, "--", ...draft.settled], { maxBytes: JUDGE_MAX_BYTES }) : { stdout: "" };
-    const cut = (x) => (x.truncated ? `${x.stdout}\n(cut here)` : x.stdout);
-    return { place: true, path: from.path, placed: to.path, was: await entryText(from.entry), text: await entryText(to.entry), beside: String(beside.stdout).split("\0").filter(Boolean), mentions: cut(found).replaceAll(`${head}:`, ""), changed: cut(changed), merged: cut(own), intent };
+    const { own, ...around } = await aroundOf(draft, head, to.path, [from.path, to.path], [from.path, to.path]);
+    const was = await shorter(from.entry, to.entry);
+    return { place: true, path: from.path, placed: to.path, was: was.text, diff: was.diff, text: await entryText(to.entry), ...around, merged: own, intent };
+  };
+
+  /**
+   * The files both sides added at one path where the merge `head` of `draft` has one that is neither side's: {combined,
+   * refused}, each a list of {path, why}. One stands (`combined`, `why` the pass's reason) only on the judge's sure answer
+   * that one file made of both is right there (carried-file.mjs BLEND_QUESTION), asked once on the whole file: that it
+   * holds every line of both, which the check on content reads, does not say so. `reasons`: a Map of a path to the pass's
+   * reason. With no `judge`, or
+   * past the size of a question, one whose keys Pendulum reads and that holds every key either side brings stands too,
+   * its clashing keys left to their own check (box.clashes).
+   */
+  box.blended = async ({ draft, head, judge = null, intent = null, reasons = new Map() }) => {
+    const out = { combined: [], refused: [] };
+    const calls = judgeCalls();
+    for (const path of draft.conflicts) {
+      const st = draft.stages.get(path) ?? {};
+      if (st[1] || !st[2] || !st[3]) continue;
+      const now = await treeEntry(head, path);
+      if (!now || [st[2], st[3]].some((e) => e.split(" ")[1] === now.split(" ")[1])) continue;
+      const [merged, branch, main] = [await entryText(now), await entryText(st[2]), await entryText(st[3])];
+      const reason = reasons.get(path) ?? "";
+      if (!judge) {
+        if (!keepsEach({ ours: branch, theirs: main, merged })) out.refused.push({ path, why: NO_MODEL });
+        continue;
+      }
+      const around = await aroundOf(draft, head, path, [path], [path]);
+      const [b, m] = [await shorter(st[2], now), await shorter(st[3], now)];
+      const item = { blend: true, path, merged, branch: b.text, main: m.text, diffs: { branch: b.diff, main: m.diff }, reason, ...around, intent };
+      if (typedInput(item) === null && keepsEach({ ours: branch, theirs: main, merged })) {
+        out.combined.push({ path, why: reason });
+        continue;
+      }
+      const a = await askOnce(`blend\0${path}\0${now}\0${reason}\0${around.changed}\0${around.own}`, () => judge(item, { call: calls.take }));
+      if (a.kept) out.combined.push({ path, why: reason });
+      else out.refused.push({ path, why: a.why });
+    }
+    return out;
   };
 
   /**

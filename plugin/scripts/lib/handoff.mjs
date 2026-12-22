@@ -1156,10 +1156,12 @@ export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = n
 const settledMark = (issue, k) => marker(issue, k.file ? "carried-file" : "settled-key", createHash("sha256").update(k.file ?? keyId(k)).digest("hex").slice(0, 16));
 
 /** #1576: one file a conflicted merge took beside the conflicted ones, or went without as protected, as the PR lists it. */
-function carriedLine({ file, from = null, guarded = false, onto = "" }) {
+function carriedLine({ file, from = null, guarded = false, combined = false, why = "", onto = "" }) {
   const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
   const said = guarded
     ? `the conflict pass wanted to change this protected file, which its agent never does. ${merge} goes without that change, which is a person's to make`
+    : combined
+      ? `both sides added this file, and ${merge} has one made of the two${typeof why === "string" && why ? `. The pass's reason: ${inert(why)}` : ""}`
     : typeof from === "string"
       ? `${merge} has the branch's file here. Both sides added one at ${codeSpan(from)}, where the default branch's stands`
       : `had no conflict, and ${merge} changes it as part of the resolution`;
