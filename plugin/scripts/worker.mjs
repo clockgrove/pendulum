@@ -171,7 +171,7 @@ async function main() {
   const reads = keepStageReads(new ReadCache(), { file: local ? stageReadsFile(repo) : null });
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
-  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
+  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
   // Locally this stage writes as a person: Pendulum's App id (serve's read, or the local copy) lets it know the App's
   // own plan comment and records (app-id.mjs primePendulumApp). On Actions it writes as the App itself.
   if (local) await primePendulumApp(repo);

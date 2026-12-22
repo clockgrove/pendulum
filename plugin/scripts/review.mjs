@@ -1582,7 +1582,7 @@ async function main() {
   if (local) await primePendulumApp(repo);
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
-  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
+  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
   // srt gone from the PATH mid-stage (a reinstall) is waited out within the same bound (harness.mjs srtBack).
   SRT_GONE.wait = srtBack;
   const protectedList = protectedPaths(inputs.protectedAdditions);

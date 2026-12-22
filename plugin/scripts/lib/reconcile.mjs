@@ -10,7 +10,7 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
+import { CHECKS_APPEAR_MS, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { BLOCK_NEXT, RESUME_REASONS, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
@@ -245,7 +245,8 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
  * deleted; its own live lease, or one adopted, is renewed in place with the new action; with another holder's live
  * lease nothing is written (`{ok: false, other}`); else a lease comment is written
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
- * holds. Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
+ * holds. A lease GitHub's limit on new content holds back is taken anew from the start once that lifts, never written
+ * with a stale stamp. Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
  */
 export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false } = {}) {
   const writersKnown = await primeWriters(repo, opts);
@@ -259,7 +260,12 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
     return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, expires: stamp + LEASE_MS, live: true } };
   }
   if (held?.live) return { ok: false, other: held };
-  const mine = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
+  const path = `repos/${repo.full}/issues/${issue}/comments`;
+  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil ? null : Promise.reject(e)));
+  if (!mine) {
+    await contentOpen(path, opts);
+    return takeLease(repo, issue, who, opts, { now, gone, adopt });
+  }
   // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
   const after = await listComments(repo, issue, { ...opts, fresh: true });
   const lease = leaseOf(after, issue, now(), { writersKnown });
