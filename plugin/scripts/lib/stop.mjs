@@ -426,9 +426,7 @@ export function watchObjective({ read, label, everyMs = STOP_POLL_MS, onStop }) 
  * Leave the issue's Objective stopped: its open PR (`pr`, or the pendulum/<issue> branch's, found here when undefined) out
  * of the merge queue and a draft without the review label, so nothing merges it and no review starts; and, unless the issue is closed (the
  * dispatcher's Done pass moves a closed one), no state label and its card in Queued, so removing Draft starts it
- * again. Each step on the PR is tried whatever the one before did, and the state label and the card stay while one of
- * them failed: the dispatcher's stopped pass finds the Objective by that label and does it again. Returns the failures'
- * messages (none: []). Its reads and writes
+ * again. Each step is tried whatever the one before did; returns the failures' messages (none: []). Its reads and writes
  * are stopSteps', made on GitHub (stopIO).
  */
 export async function applyStop(repo, issue, { pr = undefined, closed = false, project = undefined } = {}, opts) {
@@ -439,8 +437,9 @@ export async function applyStop(repo, issue, { pr = undefined, closed = false, p
  * applyStop's reads and writes as steps (steps.mjs, answered by stopIO): `{read: "pr"}` (only when `pr` is undefined),
  * per PR `{read: "queue"}`, `{read: "pull"}` (its node id, only when queued and not given), `{write: "dequeue"}`,
  * `{write: "draft"}`, `{write: "unlabel"}` (the review label); when `closed`, `{write: "drop-kept"}` (its kept conflict
- * merge, keptRef); unless `closed` or a step before failed, `{write: "state"}`, `{read: "project"}` (only when `project`
- * is undefined) and `{write: "card"}`. A refusal thrown in fails that step alone, logged and returned.
+ * merge, keptRef); unless `closed`, `{write: "state"}`, `{read: "project"}` (only when `project` is undefined) and
+ * `{write: "card"}`. A refusal thrown in fails that step alone, logged and
+ * returned.
  */
 export function* stopSteps(issue, { pr = undefined, closed = false, project = undefined } = {}) {
   const failed = [];
@@ -480,9 +479,7 @@ export function* stopSteps(issue, { pr = undefined, closed = false, project = un
       yield { write: "drop-kept", issue };
     })());
   }
-  // The state label is how the dispatcher's stopped pass finds a stopped Objective: it comes off, and the card moves,
-  // only once the PR is left stopped, so the next tick does a step GitHub failed.
-  if (!closed && !failed.length) {
+  if (!closed) {
     yield* step("state label", (function* () {
       yield { write: "state", number: issue };
     })());
