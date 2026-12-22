@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECKS_APPEAR_MS, checkRuns, getPr, githubNow, graphql, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
-import { HANDOVER_LABEL, patchFiles } from "./handover.mjs";
+import { HANDOVER_LABEL, addedWorkflows, patchFiles } from "./handover.mjs";
 import { CONFLICT_CODE, QUEUE_TRIES, WORKFLOWS_DIR, evaluateChecks, latestByName, settledRun } from "./logic.mjs";
 import { exec } from "./proc.mjs";
 import { drive } from "./steps.mjs";
@@ -335,7 +335,8 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
       } catch {
         label = false;
       }
-      yield line({ event: "merged" }, { merged: d.merged, label, outcome: "merged", reason: null, failed: [], next: label ? [] : [c.label], exit: LAND_EXIT.merged });
+      const firstRuns = ctx.added?.length ? yield { read: "first-runs", sha: d.merged } : null;
+      yield line({ event: "merged" }, { merged: d.merged, label, ...(firstRuns ? { firstRuns } : {}), outcome: "merged", reason: null, failed: [], next: label ? [] : [c.label], exit: LAND_EXIT.merged });
       return LAND_EXIT.merged;
     }
     if (d.stop) return yield* end(d.stop, facts.pr.base);
@@ -417,7 +418,7 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
   const opts = { token };
   // Conditional reads of the PR and its head's checks: an unchanged page answers 304, outside the rate limit.
   const cache = new Map();
-  const ctx = { issue, number, repoFull: repo.full, defaultBranch, again, show };
+  const ctx = { issue, number, repoFull: repo.full, defaultBranch, again, show, added: addedWorkflows(shown) };
   const workflows = patchFiles(shown).some((p) => p.startsWith(WORKFLOWS_DIR));
   const perform = async (s) => {
     if (s.say) return emit(s.say);
@@ -445,6 +446,8 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
         return mergeVerified(repo, number, s.sha, { queue: s.write === "enqueue", title: s.title, message: s.message }, opts);
       case "update":
         return updatePrBranch(repo, number, opts);
+      case "first-runs":
+        return firstRuns(repo, ctx.added, s.sha, opts);
       case "unlabel":
         return removeLabel(repo, issue, HANDOVER_LABEL, opts);
       default:
@@ -453,6 +456,26 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
   };
   return drive(landSteps({ ctx, workflows, pollMs, timeoutMs }), perform);
 }
+
+/**
+ * The first run on commit `sha` of each workflow a hand-over added (`added`, handover.mjs addedWorkflows), read once as
+ * GitHub has it now, nothing waited for (#1580): [{workflow, run: {url, status, conclusion} or null for none yet}],
+ * `unread: true` on one GitHub did not answer for. A workflow GitHub does not know yet (404) has none.
+ */
+export function firstRuns(repo, added, sha, opts) {
+  return Promise.all(added.map(async (workflow) => {
+    try {
+      const run = (await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflow.split("/").at(-1))}/runs?head_sha=${sha}`, { ...opts, noRateWait: true }))?.workflow_runs?.at(-1);
+      return { workflow, run: run ? { url: run.html_url, status: run.status, conclusion: run.conclusion ?? null } : null };
+    } catch (e) {
+      return { workflow, run: null, ...(e?.status === 404 ? {} : { unread: true }) };
+    }
+  }));
+}
+
+/** firstRuns' answers on commit `sha` for a person, each on a line of its own with the way to look again; "" for none added. */
+export const firstRunsText = (runs, sha) =>
+  (runs ?? []).map(({ workflow, run, unread }) => `\n  ${workflow}: ${run?.status === "completed" ? `its first run ended: ${run.conclusion} (${run.url})` : run ? `its first run is ${run.status}: ${run.url}` : `${unread ? "its first run could not be read" : `no run on ${short(sha)} yet`}; look with: gh run list --workflow ${workflow.split("/").at(-1)} --commit ${sha}`}`).join("");
 
 /** A landing line (landSteps' `say`) as one line of text for a person. */
 export function landLine(e) {
@@ -480,7 +503,7 @@ export function landLine(e) {
     case "read-failed":
       return `${n}: GitHub could not be read (${e.error}); reading again`;
     case "merged":
-      return `${n} merged as ${short(e.merged)}; ${e.label ? `label off #${e.issue}` : `the label is still on #${e.issue}: ${e.next[0].command}`}`;
+      return `${n} merged as ${short(e.merged)}; ${e.label ? `label off #${e.issue}` : `the label is still on #${e.issue}: ${e.next[0].command}`}${firstRunsText(e.firstRuns, e.merged)}`;
     case "stopped":
       return [`${n}: stopped: ${e.reason}`, ...e.failed.filter((f) => f.url).map((f) => `  failed: ${f.name} ${f.url}`), ...e.next.map((x) => `  next: ${x.command}   (${x.why})`)].join("\n");
     default:

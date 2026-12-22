@@ -2057,17 +2057,17 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // A hand-over (#1105, handoff.mjs handoverChecker `toValidate`, `record`) is validated with its change applied, in a
   // scratch clone of the checkout's head (checkout.mjs scratchRun, with the stage's install and Git LFS copy: `scratch`,
   // {install, tools, media, follow}), once the branch's own validation is green on the pass; with no commands to run, its
-  // record says so.
+  // record says so. false: a reference of its does not resolve (referencesRed), so the loop runs for its fix pass.
   const noCommands = async (why) => {
     const h = handoverLeg ? await handoverLeg.toValidate().catch(() => null) : null;
-    if (h) handoverLeg.record(h.text, { skipped: why }, h.patch);
+    if (h && !h.faults?.length) handoverLeg.record(h.text, { skipped: why }, h.patch);
+    return !h?.faults?.length;
   };
   // The progress card's flag on the steps of checks the stage asks GitHub to run itself (cross-os.mjs crossOsChecks `flag`).
   const dispatched = checks?.request ? { [checks.flag || "crossOs"]: true } : {};
   // A hand-over that carries the workflow file may set the first validation commands (#1369): the loop runs it.
   const followed = async () => !!scratch?.follow && carriesWorkflow(handoverLeg ? await handoverLeg.toValidate().catch(() => null) : null);
-  if (!byChecks && !commands.length && !regeneration && !(await followed())) {
-    await noCommands("the repository declares no validation commands");
+  if (!byChecks && !commands.length && !regeneration && !(await followed()) && (await noCommands("the repository declares no validation commands"))) {
     return { green: true, passes: 0, lastOutput: "", usage, skipped: "no validation commands" };
   }
   // The backend's gate: locally the heavy suites run on the box, not in CI, so the commands run as well as the checks:
@@ -2098,6 +2098,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       return null;
     });
     if (!h) return null;
+    // A `uses:` reference of its that does not resolve (#1580): no command could tell, so it is red before any runs.
+    if (h.faults?.length) return referencesRed(h.faults, await checkoutHead());
     // No command to run it on: the repository's validation is its required checks (never run on a hand-over, which
     // Pendulum never pushes), its regeneration check (which reads the branch's own generated files), or both. A
     // hand-over that may set the first validation commands in the workflow file (#1369) goes on to its run, which
@@ -3069,6 +3071,13 @@ function handoverMediaRed(paths, head) {
   const output = `Pendulum: the hand-over carries ${paths.join(", ")} as Git LFS pointer(s) to objects the checkout's Git LFS store lacks, so no validation command could run with it applied. A hand-over carries no Git LFS object: point only to an object the branch already has, or leave the file out for a person to add.`;
   const failed = { command: withHandover("its Git LFS media"), plain: null, ok: false, code: 1, timedOut: false, output, full: output };
   return { green: false, results: [failed], failed, failures: [failed], head, handover: true, media: paths };
+}
+
+/** A hand-over's red for the `uses:` references that do not resolve (`faults`, uses.mjs, #1580), in handoverMediaRed's shape. */
+export function referencesRed(faults, head) {
+  const output = `Pendulum: the hand-over names actions or reusable workflows that GitHub does not have as written, so its jobs would fail as they start. Correct each under $PENDULUM_HANDOVER, from the action's own repository or releases, never from memory:\n${faults.map((f) => `- ${f}`).join("\n")}`;
+  const failed = { command: withHandover("its `uses:` references"), plain: null, ok: false, code: 1, timedOut: false, output, full: output };
+  return { green: false, results: [failed], failed, failures: [failed], head, handover: true };
 }
 
 /** A fix pass's word on a red triage read as outside the change (#1223): what it may change, and what Pendulum refuses. */
