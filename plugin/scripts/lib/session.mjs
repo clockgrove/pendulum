@@ -89,7 +89,7 @@ import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outa
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, handoverPosted, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
-import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
+import { blockUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
@@ -4199,6 +4199,29 @@ export function doctorBlock(rows) {
  * install command made: Pendulum resumes that one by itself once they change (commandsResume). Returns the exit applied and
  * its reason: a Question whose PR GitHub would not draft is applied as a Block (cause `pendulum`).
  */
+/** Who a notice tells, `notify` as its first words, or nothing. */
+const mention = (notify) => (notify ? `@${notify} ` : "");
+
+/** A Blocked notice's text after its marker (applyExit, sayBlock): who it tells, blockedLine, the last output, the cause line. */
+export const blockedBody = ({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false }) =>
+  `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+
+/**
+ * Post the notice, and the finish card, of a Block whose record stands without one (reconcile.mjs blockUnsaid), from
+ * that record alone: the caller holds the Objective's lease, and the comments are read afresh, so it is posted once. An
+ * outage's mentions no one, as the stage's own does. Returns whether it posted.
+ */
+export async function sayBlock(repo, issue, notify, { token, notice = null }) {
+  const writersKnown = await primeWriters(repo, { token });
+  const r = blockUnsaid(await listComments(repo, issue, { token, fresh: true }), issue, { writersKnown });
+  if (!r) return false;
+  const { stage, reason = "", cause = "pendulum", next = null } = r;
+  const body = blockedBody({ issue, pr: r.pr ? { number: r.pr } : null, stage, reason, cause, next, repo, notify: cause === "outage" ? null : notify, commands: !!r.commands, unjudged: r.unjudged });
+  await noticePost({ notice, token, what: "Blocked notice", post: (o) => upsertComment(repo, issue, lateBlockMark(issue, r), body, o) });
+  await stateCard(repo, issue, { exit: "blocked", reason, next: next || nextOf(cause), cause }, { token });
+  return true;
+}
+
 /** How long a Blocked or Question end waits on its finish card (stateCard) before it goes on without it. */
 export const STATE_CARD_MS = 20_000;
 /**
@@ -4264,7 +4287,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked" && commands && !fix) fix = backend().sandbox.refusedFix();
   reason = sanitize(reason || "", { max: 2000 });
   detail = sanitize(detail || "", { max: 4000 });
-  const at = notify ? `@${notify} ` : "";
+  const at = mention(notify);
   const postNotice = (what, post) => noticePost({ notice, token, what, post });
   // The exit's one fact about what happens next: its record (reconcile.mjs writeExit). The label and the card are then
   // drawn from it (settle), never set here.
@@ -4278,8 +4301,14 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands: !!commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
-    await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
+    const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged });
+    // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
+    const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
+      const last = exitsOf(list, issue).records?.at(-1);
+      const mark = last && lateBlockMark(issue, last);
+      return mark && list.some((c) => recordAuthor(c) && (c.body || "").startsWith(mark)) ? mark : null;
+    }).catch(() => null);
+    await postNotice("Blocked notice", (o) => upsertComment(repo, issue, late ?? marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
   }

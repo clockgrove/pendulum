@@ -2,7 +2,7 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { getIssue, getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, dropKept, heldText } from "./stop.mjs";
 import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
@@ -10,6 +10,7 @@ import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice }
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
 import { orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
+import { drive } from "./steps.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
@@ -216,11 +217,12 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       // A pass that does not hold the lease yet (`ctx.lease`) takes it only when the merge call comes to a write: a PR
       // that waits (on its checks, the queue, a person) is read under no lease, so a waiting PR writes nothing a tick.
       const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report, lease: ctx.lease ?? null }, opts);
-      if (how === "merged") {
-        if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
-        const pr = await getPr(repo, facts.pr.number, opts);
-        return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
-      }
+      if (how === "merged")
+        return afterMerge(async () => {
+          if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
+          const pr = await getPr(repo, facts.pr.number, opts);
+          return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
+        });
       const next = { ...facts, merge: { how, report, reason: report.reason ?? mergeBlockReason(how, report) } };
       const d = reconcile(next);
       // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
@@ -296,12 +298,37 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       return out;
     case "finish":
       if (facts.issue.open) {
-        await rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
-        log(`  #${issue}: PR #${decision.followed} merged and left its issue open; closed as completed`);
+        const how = await drive(closeSteps(), (s) => (s.read ? getIssue(repo, issue, opts) : rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } })));
+        log(`  #${issue}: PR #${decision.followed} merged${how === "closed" ? " and left its issue open; closed as completed" : "; its issue is closed"}`);
       }
       return out;
     default:
       return out;
+  }
+}
+
+/** Run `follow`, what a pass does once its merge call merged the PR: an error it throws carries `merged`, so no caller takes it for the merge's (review.mjs mergeLeft). */
+export async function afterMerge(follow) {
+  try {
+    return await follow();
+  } catch (e) {
+    throw Object.assign(e, { merged: true });
+  }
+}
+
+/**
+ * Close a finished Objective's issue: `{write: "close"}`, then, when GitHub refuses it, `{read: "issue"}`, the issue as
+ * it stands. GitHub closes the issue itself a moment after a merge that names it, and refuses an update that meets that
+ * close (#1592). Returns "closed", or "stood" when it was refused and the issue is closed. A refusal that leaves it open
+ * is thrown, as is a failure for now (transientError): the next pass closes it.
+ */
+export function* closeSteps() {
+  try {
+    yield { write: "close" };
+    return "closed";
+  } catch (e) {
+    if (transientError(e) || (yield { read: "issue" }).state !== "closed") throw e;
+    return "stood";
   }
 }
 

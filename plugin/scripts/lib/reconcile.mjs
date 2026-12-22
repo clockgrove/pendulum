@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -497,6 +497,8 @@ export const checksWaitResume = ({ wait, head, done, conflict = false, hung = fa
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;
+/** A reason as an exit record holds it. */
+const reasonKept = (reason) => String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX);
 
 /**
  * A `waiting` or `paused` exit's wait as its record's fields (`event`, `on`, `until`), from what the stage that ends
@@ -535,7 +537,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     stage,
     at,
     ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}),
-    ...(reason ? { reason: String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
+    ...(reason ? { reason: reasonKept(reason) } : {}),
     ...(cause ? { cause } : {}),
     ...(kind === "blocked" && BLOCK_NEXT.includes(next) ? { next } : {}),
     ...(form ? { form } : {}),
@@ -660,6 +662,29 @@ export const exitsRetire = (issue) => [EXITS(issue), marker(issue, "restarted-ex
 
 /** When the Objective was last Blocked, from its exit records (the newest `blocked` one's time), or null. */
 export const lastBlockAt = (exits) => (exits || []).findLast((x) => x.kind === "blocked")?.at ?? null;
+
+/**
+ * The Objective's newest exit record when it is a Block whose notice (session.mjs applyExit) is not on the issue, else
+ * null: the record is written first, so a notice GitHub refused, or a process that ended between the two, leaves a Block
+ * nobody was told of. The notice is one written since the record, on GitHub's clock, or one a repeated condition keeps
+ * under a key of its own (a run's starts with the stage), that says this Block already. A Bot's counts whichever App it
+ * is, since a notice may be an App's this process does not know; a person's only when they can push (recordAuthor).
+ * Null when the records or their authors cannot be read.
+ */
+export function blockUnsaid(comments, issue, { writersKnown = true } = {}) {
+  const last = writersKnown ? exitsOf(comments, issue).records?.at(-1) : null;
+  if (last?.kind !== "blocked") return null;
+  const notice = `<!-- pendulum:${issue}:blocked:`;
+  const says = (c) => {
+    if (Date.parse(c.updated_at ?? c.created_at) >= Date.parse(last.at)) return true;
+    const said = c.body.startsWith(`${notice}${last.stage}:`) ? null : blockReasonOf(c.body);
+    return !!said && said.stage === last.stage && reasonKept(said.reason) === last.reason;
+  };
+  return (comments || []).some((c) => (c.body || "").startsWith(notice) && (recordAuthor(c) || c.user?.type === "Bot") && says(c)) ? null : last;
+}
+
+/** The marker of the notice a later pass posts for the Block record `r` (blockUnsaid): one comment, whichever pass posts it. */
+export const lateBlockMark = (issue, r) => marker(issue, "blocked", `${r.stage}:${Date.parse(r.at)}`);
 
 /** When the Objective last asked a Question its PR carries (form `pr`: answered by a person's ready mark), from its exit records, or null. */
 export const lastAskedAt = (exits) => (exits || []).findLast((x) => x.kind === "question" && x.form === "pr")?.at ?? null;

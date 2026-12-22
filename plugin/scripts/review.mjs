@@ -1414,6 +1414,23 @@ export async function writeCovered(cover, { held = 0, write, note = log }) {
 }
 
 /**
+ * What a review stage's merge pass that threw `e` leaves to the dispatcher's next pass: "follow", the PR merged and
+ * something after it failed (#1592: `e.merged`, act.mjs afterMerge; else `{read: "pr"}` shows it, another pass's merge);
+ * "merge", GitHub or the network failing for now (transientError) once the mergeable head is on record (`recorded`), or
+ * at that read, so the next pass reads the PR again. Null: the merge itself failed, and the stage Blocks.
+ */
+export function* mergeLeft(e, recorded) {
+  if (e.merged) return "follow";
+  if (!recorded) return null;
+  if (transientError(e)) return "merge";
+  try {
+    return (yield { read: "pr" }).merged ? "follow" : null;
+  } catch (unread) {
+    return transientError(unread) ? "merge" : null;
+  }
+}
+
+/**
  * The most review passes in a row on answers the gate held (coverAfter): the answer rounds' bound (session.mjs
  * ANSWER_ROUNDS). Each such pass reads new commits answering new findings, so only this count bounds the chain.
  */
@@ -3848,9 +3865,10 @@ async function main() {
         } catch (e) {
           log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
           const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
-          // GitHub or the network failing for now, after the mergeable head is recorded: the PR stays delivered and the
-          // dispatcher's merge pass (ticked as this stage ends) merges it. A transient error requeues; it never Blocks.
-          if (recorded && transientError(e)) log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
+          // The PR stays delivered, and the dispatcher's pass (ticked as this stage ends) goes on from it: mergeLeft.
+          const left = await drive(mergeLeft(e, recorded), () => getPr(repo, pr.number, token));
+          if (left === "merge") log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
+          else if (left === "follow") log(`PR #${pr.number} merged; what follows its merge failed (${code}), and the dispatcher does it on its next tick`);
           else {
             // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
             Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
