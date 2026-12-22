@@ -4,15 +4,15 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, blockUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
-import { closeSteps, startVerdict } from "../scripts/lib/act.mjs";
+import { afterMerge, closeSteps, startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
-import { blockFields, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
+import { blockFields, blockedBody, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
@@ -921,7 +921,7 @@ test("#1376: with auto_merge and no required check, the merge pass Blocks as a s
   assert.deepEqual([{ status: 404 }, { status: 403 }, { status: 403, rateLimited: true }, { status: 502 }].map(classicUnseen), [true, true, false, false]);
 });
 
-test("a refused close of a merged Objective's issue is done when the issue is closed, and no refusal after a merge Blocks the review stage (#1592)", () => {
+test("a refused close of a merged Objective's issue is done when the issue is closed, and no refusal after a merge Blocks the review stage (#1592)", async () => {
   const refused = Object.assign(new Error("x"), { status: 422 });
   const down = Object.assign(new Error("x"), { status: 502 });
   const close = (e, state) => {
@@ -939,4 +939,22 @@ test("a refused close of a merged Objective's issue is done when the issue is cl
     return first.done ? first.value : steps.next({ merged }).value;
   };
   assert.deepEqual([left(refused, true), left(refused, false), left(down, false)], ["follow", null, "merge"]);
+  const unread = mergeLeft(refused, true);
+  unread.next();
+  assert.equal(unread.throw(down).value, "merge");
+  const after = await afterMerge(() => Promise.reject(Object.assign(new Error("x"), { status: 422 }))).catch((e) => e);
+  assert.deepEqual(mergeLeft(after, true).next(), { value: "follow", done: true });
+});
+
+test("a Block whose notice never reached the issue is found by a later pass until one is there, and by none after", () => {
+  const c = (body, min) => ({ id: min, user: bot, body, created_at: at(min), updated_at: at(min) });
+  const record = exitRecord({ kind: "blocked", stage: "dispatch", cause: "work", reason: "split into 2 PRs", followed: 40 });
+  const notice = (mark, min) => c(`${mark}\n${blockedBody({ issue: 7, stage: record.stage, reason: record.reason, cause: record.cause, repo: { full: "o/r" } })}`, min);
+  const exits = c(exitsBody(7, [record], { env: {} }), 0);
+  const earlier = notice(marker(7, "blocked", "dispatch:123-1"), -5);
+  const owed = blockUnsaid([earlier, exits], 7);
+  assert.deepEqual([owed.followed, owed.at], [40, at(0)]);
+  assert.equal(blockUnsaid([earlier, exits, notice(lateBlockMark(7, owed), 1)], 7), null);
+  assert.equal(blockUnsaid([notice(marker(7, "blocked", "git-identity:dispatch:ab12"), -5), exits], 7), null);
+  assert.equal(blockUnsaid([exits], 7, { writersKnown: false }), null);
 });

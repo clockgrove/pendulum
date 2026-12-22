@@ -1414,18 +1414,19 @@ export async function writeCovered(cover, { held = 0, write, note = log }) {
 }
 
 /**
- * What a review stage's merge pass that threw `e` leaves to the dispatcher's next pass, once the mergeable head is on
- * record (`recorded`): "merge", GitHub or the network failing for now (transientError); "follow", GitHub refused
- * something, but `{read: "pr"}` shows the PR merged, so it was no refusal of the merge (#1592). Null: the merge itself
- * failed, or nothing says it did not, and the stage Blocks.
+ * What a review stage's merge pass that threw `e` leaves to the dispatcher's next pass: "follow", the PR merged and
+ * something after it failed (#1592: `e.merged`, act.mjs afterMerge; else `{read: "pr"}` shows it, another pass's merge);
+ * "merge", GitHub or the network failing for now (transientError) once the mergeable head is on record (`recorded`), or
+ * at that read, so the next pass reads the PR again. Null: the merge itself failed, and the stage Blocks.
  */
 export function* mergeLeft(e, recorded) {
+  if (e.merged) return "follow";
   if (!recorded) return null;
   if (transientError(e)) return "merge";
   try {
     return (yield { read: "pr" }).merged ? "follow" : null;
-  } catch {
-    return null;
+  } catch (unread) {
+    return transientError(unread) ? "merge" : null;
   }
 }
 

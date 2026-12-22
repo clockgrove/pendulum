@@ -33,7 +33,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
-import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
+import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -41,7 +41,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -1343,6 +1343,18 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     resumedFor[n] = resume.cause;
   }
   if (resumedHere.length) log(`Blocked, ${resumedHere.map((n) => `#${n} ${resumeReason(resumedFor[n])} (\`${resumedFor[n]}\`)`).join("; ")}`);
+
+  // A Block on record whose notice never reached the issue (reconcile.mjs blockUnsaid): told now, by whichever pass
+  // finds it. One whose lease is live is its holder's to tell: a stage posts the notice after the record.
+  for (const issue of wanted) {
+    const n = issue.number;
+    const r = recon[n];
+    if (dryRun || !r || restarting[n] || resumedHere.includes(n) || r.decision.state !== "Blocked" || r.decision.action !== "nothing" || r.facts.lease?.live || !blockUnsaid(r.facts.read.comments, n)) continue;
+    await under(n, "notice", () => sayBlock(repo, n, inputs.notify, opts)).then(
+      (said) => said && log(`  #${n}: its Block had no notice on the issue; posted now`),
+      (e) => (log(`  #${n}: its Blocked notice could not be posted (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Blocked notice`)),
+    );
+  }
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,

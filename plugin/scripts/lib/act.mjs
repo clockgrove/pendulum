@@ -217,11 +217,12 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       // A pass that does not hold the lease yet (`ctx.lease`) takes it only when the merge call comes to a write: a PR
       // that waits (on its checks, the queue, a person) is read under no lease, so a waiting PR writes nothing a tick.
       const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report, lease: ctx.lease ?? null }, opts);
-      if (how === "merged") {
-        if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
-        const pr = await getPr(repo, facts.pr.number, opts);
-        return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
-      }
+      if (how === "merged")
+        return afterMerge(async () => {
+          if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
+          const pr = await getPr(repo, facts.pr.number, opts);
+          return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
+        });
       const next = { ...facts, merge: { how, report, reason: report.reason ?? mergeBlockReason(how, report) } };
       const d = reconcile(next);
       // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
@@ -303,6 +304,15 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       return out;
     default:
       return out;
+  }
+}
+
+/** Run `follow`, what a pass does once its merge call merged the PR: an error it throws carries `merged`, so no caller takes it for the merge's (review.mjs mergeLeft). */
+export async function afterMerge(follow) {
+  try {
+    return await follow();
+  } catch (e) {
+    throw Object.assign(e, { merged: true });
   }
 }
 
