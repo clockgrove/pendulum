@@ -341,6 +341,10 @@ test("#20: a Block's record goes before its draft; a Question's refused record t
   w = writes(limited);
   await assert.rejects(blockWrites({ pr: ready, ...w }), (x) => x === limited);
   assert.deepEqual(w.done, [], "no record, no draft: the PR stays ready for the stage's resume");
+  // A notice GitHub refuses once the record is written: the exit is applied, and a later pass posts the notice.
+  w = writes(null);
+  await blockWrites({ pr: ready, ...w, say: () => (w.done.push("say"), Promise.reject(refused)) });
+  assert.deepEqual(w.done, ["record", "draft true", "say"]);
 
   for (const [fail, undo] of [[refused, true], [limited, true], [bad, false], [lost, false]]) {
     w = writes(fail);

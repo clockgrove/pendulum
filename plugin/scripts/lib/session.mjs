@@ -4246,11 +4246,15 @@ export const refusedOutright = (e) => notDone(e) || (Number.isInteger(e?.status)
  * A Block's writes to its PR (applyExit): its exit record (`record()`), then the PR back to draft (`draft(true)`, a
  * failure logged). The record first: a Block whose record never reached GitHub (its writes refused) leaves its PR as it
  * was, so the next pass reads the stage as lost and resumes it. A PR drafted with no record behind it reads as a
- * person's hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach).
+ * person's hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach). Last its notice (`say()`),
+ * a failure logged: the Block is on record by then, so the exit is applied, and a later pass posts the notice from the
+ * record (reconcile.mjs blockUnsaid, sayBlock). Thrown, it would read to the stage as an exit that failed, whose second
+ * Block would take the record's place.
  */
-export async function blockWrites({ pr, record, draft }) {
+export async function blockWrites({ pr, record, draft, say = async () => {} }) {
   await record();
   if (pr) await draft(true).catch((e) => log(`draft: ${String(e?.message || e).slice(0, 120)}`));
+  await say().catch((e) => log(`Blocked notice: ${String(e?.message || e).slice(0, 120)}; a later pass posts it from the record`));
 }
 
 /**
@@ -4298,17 +4302,19 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
-    await draw();
-    // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged });
-    // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
-    const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
-      const last = exitsOf(list, issue).records?.at(-1);
-      const mark = last && lateBlockMark(issue, last);
-      return mark && list.some((c) => recordAuthor(c) && (c.body || "").startsWith(mark)) ? mark : null;
-    }).catch(() => null);
-    await postNotice("Blocked notice", (o) => upsertComment(repo, issue, late ?? marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
+    const say = async () => {
+      await draw();
+      // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
+      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged });
+      // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
+      const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
+        const last = exitsOf(list, issue).records?.at(-1);
+        const mark = last && lateBlockMark(issue, last);
+        return mark && list.some((c) => recordAuthor(c) && (c.body || "").startsWith(mark)) ? mark : null;
+      }).catch(() => null);
+      await postNotice("Blocked notice", (o) => upsertComment(repo, issue, late ?? marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
+    };
+    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }), say });
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
   }
