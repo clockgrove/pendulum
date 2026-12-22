@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.3
 
+### [1.3.1](https://github.com/clockgrove/pendulum/releases/tag/v1.3.1) · 2026-12-22
+
+Issues filed in a repository that uses Pendulum are tracked by default.
+
+##### Changed
+- **`pendulum file-issue` files a draft Objective** ([#1597](https://github.com/clockgrove/pendulum/issues/1597)) when the repository has Pendulum's workflow. The draft starts nothing until `pendulum start`. Add `--untracked` for a plain issue. Repositories without Pendulum are unchanged.
+- **The `pendulum-file` skill** files bugs and tasks as draft Objectives too. Only a trivial fix, or work the repository keeps out of Pendulum, is filed untracked.
+
 ### [1.3.0](https://github.com/clockgrove/pendulum/releases/tag/v1.3.0) · 2026-12-22
 
 Fewer stops that wait for a person, one command to start an Objective, and user-facing skills that trigger on the words people type.
