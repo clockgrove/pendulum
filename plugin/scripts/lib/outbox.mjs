@@ -63,8 +63,11 @@ const PACKAGE_JSON_MAX = 1024 * 1024;
  */
 export const JUDGE_MAX_BYTES = 32 * 1024;
 export const JUDGE_VIEW_LINES = 60;
-/** #1571: the trailer of Pendulum's merge commit that records what its conflict pass settled (box.settle), one JSON object. */
+/** #1571: the trailer of Pendulum's merge commit that records what its conflict pass settled (box.settle): one JSON object in base64url, so nothing a value or a reason says is text of the message (a word CI or GitHub acts on). */
 const SETTLED_TRAILER = "Pendulum-Settled";
+/** Each secret Pendulum knows is cut out first, as no scan reads through the encoding. */
+const encodeRecord = (record) => Buffer.from(JSON.stringify(record, (_, v) => (typeof v === "string" ? redactSecrets(v) : v))).toString("base64url");
+const decodeRecord = (text) => JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
 /**
  * The most of a path's hunks and its file (or their views) asked about in one question: more goes in groups of hunks
  * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when it
@@ -928,6 +931,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return { found, read, files, sides, changed: { branch: await side(draft.from, draft.onto), main: await side(draft.onto, draft.from) }, calls: judgeCalls() };
   };
 
+  // The commits this outbox wrote a record in, each with the default branch's commit it merged.
+  const recorded = new Map();
+  /** Of the commits `head` would add to the branch, those that carry a record Pendulum did not write this stage: the agent's own, which would speak for Pendulum on the PR. */
+  const forged = async (head) => {
+    const known = [expected, base, ...recorded.values()].filter(Boolean);
+    const list = await must(["log", "-z", `--format=%H%n%(trailers:key=${SETTLED_TRAILER},valueonly,unfold)`, head, "--not", ...known]);
+    return list.split("\0").map((x) => x.split("\n")).filter(([sha, ...lines]) => lines.some(Boolean) && !recorded.has(sha)).map(([sha]) => sha);
+  };
   /**
    * #1571: the merge `head` box.result built of `draft` made again with what it settled in its message (SETTLED_TRAILER,
    * `record`: {keys: settledFact each}), same tree, parents and identity, and the checkout put on it: the record goes up
@@ -937,7 +948,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     try {
       const { name, email } = box.author;
       const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
-      const sha = await must(["commit-tree", `${head}^{tree}`, "-p", draft.from, "-p", draft.onto, "-F", "-"], { env: { ...gitEnv(), ...who }, input: `Merge ${defaultBranch} into ${branch}\n\n${SETTLED_TRAILER}: ${JSON.stringify(record)}\n` });
+      const sha = await must(["commit-tree", `${head}^{tree}`, "-p", draft.from, "-p", draft.onto, "-F", "-"], { env: { ...gitEnv(), ...who }, input: `Merge ${defaultBranch} into ${branch}\n\n${SETTLED_TRAILER}: ${encodeRecord(record)}\n` });
+      recorded.set(sha, draft.onto);
       const on = await box.putOnFromMirror("settled", sha);
       if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum recorded its choices in (${sha.slice(0, 7)}): ${on.error}` };
       return await takenCheck(draft, sha);
@@ -954,7 +966,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const [parents, ...lines] = x.split("\n");
       return lines.filter(Boolean).flatMap((l) => {
         try {
-          return JSON.parse(l).keys.filter((k) => typeof k.path === "string" && Array.isArray(k.key) && typeof k.why === "string").map((k) => ({ ...k, onto: parents.split(" ")[1] ?? "" }));
+          return decodeRecord(l).keys.filter((k) => typeof k.path === "string" && Array.isArray(k.key) && typeof k.why === "string").map((k) => ({ ...k, onto: parents.split(" ")[1] ?? "" }));
         } catch {
           return [];
         }
@@ -3359,6 +3371,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // A new branch with no commits of its own (a Question, nothing to change, a harness that stopped early): nothing goes
     // out, so the run reads as one that left no commits; never a branch that is only some older default-branch commit.
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
+    // #1571: only Pendulum records what a merge settled.
+    const own = await forged(head).catch((e) => e);
+    if (own instanceof Error) return refuse(`the new commits' messages could not be read: ${own.message.slice(0, 160)}`);
+    if (own.length) return refuse(`${listed(own.map((x) => x.slice(0, 7)))} ${own.length > 1 ? "carry" : "carries"} a \`${SETTLED_TRAILER}\` trailer, which only Pendulum writes, in a merge it builds itself`);
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass resolves its conflicted files and
     // the merge Pendulum builds from them is pushed (#1206, update.mjs updateGuard); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.

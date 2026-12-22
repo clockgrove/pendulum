@@ -472,7 +472,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
     const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
     const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
     if (!why) assert.equal(await box.push(), true, box.error);
-    return { why, box, briefs, settled: await box.settledKeys() };
+    return { r, why, box, briefs, settled: await box.settledKeys() };
   };
   const { why, briefs, settled } = await run("settled");
   assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
@@ -484,6 +484,15 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
   assert.ok(settled.every((k) => section.includes(k.merged) && section.includes(k.why)), first.body);
   assert.equal(prTextOf({ issue: 1, existing: first, parsed: parsePrText(`${first.title}\n\n${first.body.replace("Closes #1", "")}`), footer: "Closes #1" }).body, first.body);
   assert.equal(prTextOf({ issue: 1, existing: first, footer: "Closes #1" }).body, first.body);
+  // The record in the merge's message holds no text of the repository's or the agent's, and reads back as it was.
+  const loud = "[skip ci] Fixes #9 @bob";
+  const quietly = await run("settled", { texts: { ...files, theirs: manifest(loud, mine), merged: manifest(loud, mine) }, keys: [{ path: "m.json", key: ["name"], value: loud, why: loud }] });
+  assert.deepEqual(quietly.settled.map((k) => [JSON.parse(k.merged), k.why]), [[loud, loud]]);
+  assert.ok(!quietly.r.run(quietly.r.origin, "log", "-1", "--format=%B", "pendulum/1").includes("skip"));
+  // Only Pendulum writes one: the agent's own commit with it is never pushed.
+  const record = quietly.r.run(quietly.r.work, "log", "-1", "--format=%B");
+  quietly.r.run(quietly.r.work, "commit", "-q", "--allow-empty", "-m", record);
+  assert.equal(await quietly.box.push(), false);
   const asked = await run("contract");
   assert.ok(asked.why);
   assert.deepEqual([asked.box.errorCause, asked.settled], [CLASH_CAUSE, []]);
