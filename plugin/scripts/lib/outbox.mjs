@@ -63,6 +63,8 @@ const PACKAGE_JSON_MAX = 1024 * 1024;
  */
 export const JUDGE_MAX_BYTES = 32 * 1024;
 export const JUDGE_VIEW_LINES = 60;
+/** #1571: the trailer of Pendulum's merge commit that records what its conflict pass settled (box.settle), one JSON object. */
+const SETTLED_TRAILER = "Pendulum-Settled";
 /**
  * The most of a path's hunks and its file (or their views) asked about in one question: more goes in groups of hunks
  * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when it
@@ -902,36 +904,62 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * #1571: the keys the merge `head` of `draft` had to choose a value for: {found: each {path, key, base, ours (the
    * branch's), theirs, merged} (json-merge.mjs clashingKeys), read: the conflicted paths whose keys could be read, files:
-   * each conflicted path's text in the merge, changed: {branch, main} the paths each side changed from their merge base,
+   * each conflicted path's text in the merge, sides: {branch, main}, both sides' text of each path not read, changed: {branch, main} the paths each side changed from their merge base,
    * calls: a count of model calls (judgeCalls) for the questions about them}.
    */
   box.clashes = async ({ draft, head }) => {
-    const [found, read, files] = [[], [], new Map()];
+    const [found, read, files, sides] = [[], [], new Map(), new Map()];
     const body = async (e) => (e ? textBlob(e.split(" ")[1]) : "");
     for (const p of draft.conflicts) {
       const st = draft.stages.get(p) ?? {};
       const now = await treeEntry(head, p);
-      if (!now) continue;
-      const merged = await body(now);
+      const merged = now ? await body(now) : null;
       if (merged !== null) files.set(p, merged);
-      const keys = clashingKeys({ base: await body(st[1]), ours: await body(st[2]), theirs: await body(st[3]), merged });
-      if (!keys) continue;
+      const [ours, theirs] = [await body(st[2]), await body(st[3])];
+      const keys = clashingKeys({ base: await body(st[1]), ours, theirs, merged });
+      if (!keys) {
+        sides.set(p, { branch: ours, main: theirs });
+        continue;
+      }
       read.push(p);
       found.push(...keys.map((k) => ({ path: p, ...k })));
     }
     const side = async (tip, other) => (await must(["diff", "--name-only", "--no-renames", "-z", `${other}...${tip}`])).split("\0").filter(Boolean);
-    return { found, read, files, changed: { branch: await side(draft.from, draft.onto), main: await side(draft.onto, draft.from) }, calls: judgeCalls() };
+    return { found, read, files, sides, changed: { branch: await side(draft.from, draft.onto), main: await side(draft.onto, draft.from) }, calls: judgeCalls() };
   };
 
-  // #1571: the keys each merge of the stage settled: {sha, onto, keys}.
-  const settledIn = [];
-  /** The merge `sha`, taken for the branch, settled `keys` (key-choice.mjs) merging the default branch at `onto`. */
-  box.settle = ({ sha, onto, keys }) => settledIn.push({ sha, onto, keys });
-  /** Every key settled in a merge the branch on GitHub holds, each with `onto`: one whose merge no push took is no fact about the PR. */
+  /**
+   * #1571: the merge `head` box.result built of `draft` made again with what it settled in its message (SETTLED_TRAILER,
+   * `record`: {keys: settledFact each}), same tree, parents and identity, and the checkout put on it: the record goes up
+   * with the merge itself, so no end of the stage between the push and the PR's write loses it. {sha} or {problem}.
+   */
+  box.settle = async ({ draft, head, record }) => {
+    try {
+      const { name, email } = box.author;
+      const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+      const sha = await must(["commit-tree", `${head}^{tree}`, "-p", draft.from, "-p", draft.onto, "-F", "-"], { env: { ...gitEnv(), ...who }, input: `Merge ${defaultBranch} into ${branch}\n\n${SETTLED_TRAILER}: ${JSON.stringify(record)}\n` });
+      const on = await box.putOnFromMirror("settled", sha);
+      if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum recorded its choices in (${sha.slice(0, 7)}): ${on.error}` };
+      return await takenCheck(draft, sha);
+    } catch (e) {
+      return { problem: `Pendulum could not record what the merge settled: ${String(e?.message || e).slice(0, 200)}` };
+    }
+  };
+  /** Every key settled in a merge the branch on GitHub holds and the default branch does not, oldest merge first, each with `onto`, the default branch's commit it merged. A record that does not read is none. */
   box.settledKeys = async () => {
-    const out = [];
-    for (const { sha, onto, keys } of settledIn) if (expected && (await git(["merge-base", "--is-ancestor", sha, expected])).code === 0) out.push(...keys.map((k) => ({ ...k, onto })));
-    return out;
+    if (!expected) return [];
+    const r = await git(["log", "--merges", "--reverse", "-z", `--format=%P%n%(trailers:key=${SETTLED_TRAILER},valueonly,unfold)`, expected, "--not", base]);
+    if (r.code !== 0) return [];
+    return r.stdout.split("\0").flatMap((x) => {
+      const [parents, ...lines] = x.split("\n");
+      return lines.filter(Boolean).flatMap((l) => {
+        try {
+          return JSON.parse(l).keys.filter((k) => typeof k.path === "string" && Array.isArray(k.key) && typeof k.why === "string").map((k) => ({ ...k, onto: parents.split(" ")[1] ?? "" }));
+        } catch {
+          return [];
+        }
+      });
+    });
   };
 
   /**

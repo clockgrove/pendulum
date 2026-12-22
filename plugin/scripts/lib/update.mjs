@@ -9,7 +9,7 @@ import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
 import { shellQuote } from "./handover.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { sameValue } from "./json-merge.mjs";
-import { accountFor, choiceRule, choicesOf, keyId, recordRule, unsettled } from "./key-choice.mjs";
+import { accountFor, choiceRule, choicesOf, keyId, recordRule, settledFact, weighed } from "./key-choice.mjs";
 import { CLASH_CAUSE, conflictFiles, decisionsSection } from "./logic.mjs";
 import { NetworkDown, OUTAGE, networkBack, unreachable } from "./network.mjs";
 
@@ -88,13 +88,13 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
 }
 
 /** A key as a sentence names it: its file, its names from the top, and both sides' values, each one JSON string of repository text. */
-const keyNamed = ({ path, key, ours, theirs }, { branch, defaultBranch }) => `in ${JSON.stringify(path)}, key ${JSON.stringify(key.length > 1 ? key : key[0] ?? "")}: ${branch} has ${JSON.stringify(ours ?? null)}, \`${defaultBranch}\` has ${JSON.stringify(theirs ?? null)}`;
+const keyNamed = ({ path, key, ours, theirs }, { branch, defaultBranch }) => `in ${JSON.stringify(path)}, key ${JSON.stringify(key.length > 1 ? key : key[0] ?? "")}: ${branch} has ${ours === undefined ? "no such key" : JSON.stringify(ours)}, \`${defaultBranch}\` has ${theirs === undefined ? "no such key" : JSON.stringify(theirs)}`;
 
 /** The keys `open` as a Block or a Question lists them, each with why it is not settled (`said`). */
 const clashNamed = ({ open, ...sides }) => open.map((c) => `${keyNamed(c, sides)} (${c.said})`).join("; ");
 
 /**
- * #1498: the Question the keys `open` (key-choice.mjs accountFor, unsettled) ask: each file, key and both values, why
+ * #1498: the Question the keys `open` (key-choice.mjs accountFor, weighed) ask: each file, key and both values, why
  * Pendulum did not settle it (`said`), and which to keep.
  */
 export function clashQuestion({ open, branch, defaultBranch }) {
@@ -275,10 +275,10 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of; `regenerate.command` is the repository's command, which the passes' briefs name.
  * #1571: before any check on content, and again after the corrective pass, every key both sides gave different values
- * (outbox.mjs clashes) is held to the choice the pass recorded in `answers` (key-choice.mjs accountFor, unsettled). One
+ * (outbox.mjs clashes) is held to the choice the pass recorded in `answers` (key-choice.mjs accountFor, weighed). One
  * not recorded, or whose value drops something a side ran, gets one more pass (choiceBrief), once in all; with none to
  * run the merge is refused as unresolved, so a cap stays the stage's reason. What then does not stand refuses the merge with cause CLASH_CAUSE and the Question naming it (clashQuestion), which every route
- * asks (logic.mjs clashAsked, #1498). What stands goes to outbox.mjs settle, for the PR's Assumptions.
+ * asks (logic.mjs clashAsked, #1498). What stands goes into the merge's own message (outbox.mjs settle), which the PR's Assumptions are written from.
  * `decisions`: the stage's maintainer decisions, which a re-pass, the check's moot question and the corrective pass are
  * all given, so a hunk left out on the owner's answer is settled, not lost.
  * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (falsy: none may run, or the
@@ -308,7 +308,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   const goal = intent ? { title: intent.title ?? "", body: intent.body ?? "" } : null;
   const check = () =>
     asking(async () => {
-      const why = await outbox.kept({ draft, head: built.sha, judge, claims, intent: goal, decisions, settled });
+      const why = await outbox.kept({ draft, head: built.sha, judge, claims, intent: goal, decisions, settled: settled.filter((k) => k.sure) });
       for (const s of outbox.rebaseSuperseded || []) claims = claims.map((c) => (c.path === s.path && c.at === s.at ? { ...c, settled: s.said } : c));
       return why;
     });
@@ -360,13 +360,13 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       const at = await outbox.clashes({ draft, head: built.sha }).catch((e) => log(`conflict check: ${String(e?.message || e).slice(0, 200)}`));
       if (!at) return "Pendulum could not read the keys of the merge's conflicted files";
       const { chosen, open } = accountFor({ ...at, records, decisions, same: sameValue });
-      const stood = (k) => settled.some((s) => keyId(s) === keyId(k) && sameValue(s.merged, k.merged) && s.why === k.why);
-      let refused = [];
+      const stood = (k) => settled.find((s) => keyId(s) === keyId(k) && sameValue(s.merged, k.merged) && s.why === k.why);
+      let [fresh, refused] = [[], []];
       await asking(async () => {
-        refused = await unsettled({ chosen: chosen.filter((k) => !stood(k)), judge, at, intent: goal, decided: decisionsSection(decisions) });
+        ({ settled: fresh, refused } = await weighed({ chosen: chosen.filter((k) => !stood(k)), judge, at, intent: goal, decided: decisionsSection(decisions, undefined, { reviewer: true }) }));
         return refused.length ? "a key's value does not stand" : "";
       });
-      settled = chosen.filter((k) => !refused.some((r) => keyId(r) === keyId(k)));
+      settled = [...chosen.map(stood).filter(Boolean), ...fresh];
       const all = [...open, ...refused];
       if (!all.length) return "";
       log(`conflict check: ${all.length} key(s) both sides set are not settled: ${all.map((k) => `${keyId(k)} (${k.said})`).join("; ")}`);
@@ -485,14 +485,17 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       log(`rebase note: ${String(e?.message || e).slice(0, 120)}`);
     }
   }
-  if (!left && regenerate?.check && draft.generated.length) left = await regenerate.check(draft.generated);
-  if (!left) {
-    if (settled.length) {
-      outbox.settle({ sha: built.sha, onto, keys: settled });
+  // #1571: what the merge settled goes into the merge itself, before it is pushed.
+  if (!left && settled.length) {
+    const next = await outbox.settle({ draft, head: built.sha, record: { keys: settled.map(settledFact) } });
+    if (next.problem) left = next.problem;
+    else {
+      built = next;
       log(`conflict check: the merge settles ${settled.map(keyId).join(", ")}, listed under the PR's Assumptions`);
     }
-    return "";
   }
+  if (!left && regenerate?.check && draft.generated.length) left = await regenerate.check(draft.generated);
+  if (!left) return "";
   // The merge Pendulum built is kept (outbox.mjs setAside): one the check on content stopped on GitHub too, for
   // `pendulum accept-merge`, when it builds on the branch as GitHub holds it (a catch-up's merge of commits never pushed
   // went through none of the push's checks, and could only be refused as moved); any other only in local mode's

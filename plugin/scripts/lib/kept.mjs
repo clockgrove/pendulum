@@ -771,7 +771,7 @@ const CHOICE_MAX_BYTES = 64 * 1024;
  * An item with `cite` (#1426) asks SUPERSEDED_QUESTION about its one hunk and resolves {superseded, why, said} on two
  * sure answers from two deciders, never on one: with no second opinion to ask it is not superseded.
  * An item with `choice` (#1571) asks KEY_QUESTION about a file's keys and resolves as a kept question does, `kept` for a
- * sure `settled` and `lost` for a sure answer that is not, its label in `verdict` (choiceVerdict).
+ * sure `settled` or `decided` and `lost` for a sure answer that is not, its label in `verdict` (choiceVerdict).
  * A KEPT_QUESTION (or KEY_QUESTION) the gateway's decision model answered unsure is asked once more of the stage's own harness
  * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
  * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
@@ -901,11 +901,14 @@ const SECOND_MARGIN_MS = 5_000;
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
 
-/** #1571: openKeptCheck's reading of one KEY_QUESTION answer, in keptVerdict's shape, with the label in `verdict`: only a sure `settled` is `kept`. */
+/** KEY_QUESTION's answers on which a key's value stands. */
+const KEY_STANDS = ["settled", "decided"];
+
+/** #1571: openKeptCheck's reading of one KEY_QUESTION answer, in keptVerdict's shape, with the label in `verdict`: only a sure `settled` or `decided` is `kept`. */
 export function choiceVerdict(a, who, floor) {
   const sure = !!a.verdict && typeof a.confidence === "number" && a.confidence >= floor;
   const why = `the decision model (${who}) said ${saidOf(a)}${a.verdict && !sure ? `, under ${floor}` : ""}`;
-  if (sure) return { kept: a.verdict === "settled", lost: a.verdict !== "settled", verdict: a.verdict, why };
+  if (sure) return { kept: KEY_STANDS.includes(a.verdict), lost: !KEY_STANDS.includes(a.verdict), verdict: a.verdict, why };
   return { kept: false, lost: false, ...(a.verdict || a.error === "no_answer" ? { unsure: true } : {}), why };
 }
 
