@@ -128,7 +128,6 @@ import {
   recordCovered,
   reviewScope,
   coveredHead,
-  sinceReview,
   writtenSince,
   mergeReadyOne,
   stopStage,
@@ -172,11 +171,11 @@ const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
  * holds only what changed after it, and the acceptance entries are still judged on the PR as it now stands. `scoped`
  * (reviewRead, #1120): `{doubted, rest}`, the files the answer gate doubted, whose changes alone the diff holds, and the
  * other files written since, named so a defect that crosses into them can be read in the checkout. `conflicts` (#1315,
- * session.mjs reviewScope): the files a send-back's conflict stage resolved, whose diff is each resolution against
- * git's conflict markers.
+ * session.mjs reviewScope): the files whose conflicts the commits since resolved, whose diff is each resolution against
+ * git's conflict markers; `conflictOnly`: a send-back's conflict stage wrote those commits, and nothing else did.
  */
-export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null } = {}) =>
-  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the resolution. Check that each resolution keeps what both the reviewed change and the default branch's change do, and that nothing else changed.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate could not read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
+export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null, conflictOnly = false } = {}) =>
+  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since ${conflictOnly ? "are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green" : "merge the default branch with those conflicts resolved, and may hold other work"}: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the file as it now stands (a file git writes no markers for is shown against the side it differs from). Check that each resolution keeps what both the reviewed change and the default branch's change do${conflictOnly ? ", and that nothing else changed" : ""}.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate left to this pass: each resolves a merge's conflicts, or could not be read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
 
 /** Whether a review pass on this scope (session.mjs reviewScope) follows an earlier one, so it reads that one's findings: the commits since it, or the whole PR again. */
 export const laterPass = (scope) => !scope.first && !scope.covered;
@@ -292,7 +291,7 @@ export const ruleFilesBrief = (files, base) => {
   ].join(" ");
 };
 
-export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, scoped = null, conflicts = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
+export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
@@ -306,7 +305,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(part ? [splitPartBrief(part)] : []),
-    ...(since ? [sinceBrief(since, { scoped, conflicts })] : []),
+    ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
     ...(earlier ? [earlierBrief(`in $PENDULUM_IN/${EARLIER_FILE}`)] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
@@ -344,14 +343,14 @@ export async function reviewerCall(io, call, run = runHarness) {
  * only: the first pass judges the acceptance entries. `earlier` (handoff.mjs earlierReview) goes in the prompt itself: on
  * a backend that runs both passes at once, the first pass's call writes $PENDULUM_IN after this one starts.
  */
-export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, since = null, scoped = null, conflicts = null, earlier = null, policy = "all", generated = null }) {
+export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, since = null, scoped = null, conflicts = null, conflictOnly = false, earlier = null, policy = "all", generated = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/${FOUNDATION_AGENT}${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   return [
     `You are the Pendulum reviewer's foundation pass for the pull request on issue #${issue}: ${issueTitle}. The Objective is labelled \`pendulum:foundation\`: later work builds on what it adds.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr), its reference.md section "Foundation review", exactly. Another pass reviews the rest of the PR and judges the acceptance entries; this pass does neither.`,
     "Read the repository as you need to: the callers are in the checkout, on the PR's head. Do NOT post anything to GitHub yourself: the job posts your findings with the other pass's. Your answer is one JSON object of this shape, which the run's answer schema checks; the end of this prompt says how to deliver it:",
     '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
     "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the id of the acceptance entry the finding falls under, exactly as the issue's list gives it, else `foundation`.",
-    ...(since ? [sinceBrief(since, { judge: false, scoped, conflicts })] : []),
+    ...(since ? [sinceBrief(since, { judge: false, scoped, conflicts, conflictOnly })] : []),
     ...(earlier ? [earlierBrief('under "Earlier findings" below')] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     "",
@@ -1296,21 +1295,26 @@ export function answerGateLine(gate, ask) {
 }
 
 /**
- * The answer gate on the branch (answerGate): what was written from the head the review read (`from`) to `head`, the
- * default branch's changes left out (session.mjs sinceReview, in Pendulum's mirror `mgit`, read up to ANSWER_READ_BYTES).
- * Nothing written but a rebase is no review and no question. A file git counts as binary (session.mjs writtenSince, its
- * numstat `-`), or a count that cannot be had, is a review pass on all of it with no question: the model would not see
- * its content. `verdicts`: the finding check's (answerGate).
+ * The answer gate on the branch (answerGate): what the passes wrote from the head the review read (`from`) to `head`, the
+ * default branch's changes left out (session.mjs writtenSince, in Pendulum's mirror `mgit`, read up to ANSWER_READ_BYTES).
+ * Nothing written but a rebase is no review and no question. A file git counts as binary is a review pass on all of it
+ * with no question: the model would not see its content. The files a merge of the default branch in between resolved
+ * (`resolved`) are no answer, so the model is not asked about them: they get their review pass whatever it says of the
+ * rest (#1588), `merge` true when they are all that is held. `verdicts`: the finding check's (answerGate).
  */
 export async function answerCovered(mgit, { base, from, head, comments = [], checks = [], verdicts = [], generated = null, ask = null, maxBytes = ANSWER_READ_BYTES, spent = null, deadlineAt = Infinity }) {
-  const s = await sinceReview(mgit, { base, covered: from, head, maxBytes });
-  if (s.rebase) return { review: false, why: "", verdict: null, confidence: null, error: null };
-  if (typeof s.diff === "string") {
-    const w = await writtenSince(mgit, { base, from, head });
-    const binary = (w?.files || []).filter((f) => f.binary).map((f) => f.path);
-    if (!w || binary.length) return { review: true, why: w ? `the answer and fix passes changed ${binary.slice(0, 5).join(", ")}${binary.length > 5 ? ` and ${binary.length - 5} more` : ""}, which git diffs as binary, whose content no model reads` : "what the answer and fix passes wrote could not be counted from the default branch's changes", verdict: null, confidence: null, error: null, doubted: null };
-  }
-  return answerGate({ diff: s.diff, why: s.why, comments, checks, verdicts, generated, ask, spent, deadlineAt });
+  const { why, diff = null, files = [], resolved = [] } = await writtenSince(mgit, { base, from, head, maxBytes });
+  const clear = { review: false, why: "", verdict: null, confidence: null, error: null };
+  const binary = files.filter((f) => f.binary).map((f) => f.path);
+  const own = binary.length
+    ? { ...clear, review: true, why: `the answer and fix passes changed ${listed(binary)}, which git diffs as binary, whose content no model reads`, doubted: null }
+    : diff === ""
+      ? clear
+      : await answerGate({ diff, why, comments, checks, verdicts, generated, ask, spent, deadlineAt });
+  if (!resolved.length) return own;
+  const merge = `no review has read how the merge of the default branch was resolved in ${listed(resolved)}`;
+  if (!own.review) return { ...own, review: true, merge: true, why: merge, doubted: resolved };
+  return { ...own, why: `${own.why}; ${merge}`, doubted: own.doubted && [...new Set([...own.doubted, ...resolved])] };
 }
 
 /**
@@ -1335,7 +1339,7 @@ export async function answerSettle(mgit, { base, reviewedAt, head, taken = null,
 /**
  * Whether what was written from `from` to `head` (session.mjs writtenSince, the default branch's changes left out)
  * touches a file a finding among `comments` names, where the reviewer raised it (logic.mjs findingPath); true when one
- * names no file, or what was written cannot be counted.
+ * names no file, what was written cannot be told, or a merge in between was resolved (a resolution is no answer).
  */
 export async function findingWritten(mgit, { base, from, head, comments = [] }) {
   const paths = comments.map(findingPath);
@@ -1343,7 +1347,7 @@ export async function findingWritten(mgit, { base, from, head, comments = [] }) 
   if (paths.some((p) => !p)) return true;
   const named = new Set(paths.map((p) => String(p).replace(/^\.\//, "")));
   const w = await writtenSince(mgit, { base, from, head });
-  return !w || w.files.some((f) => named.has(f.path));
+  return !!w.why || w.resolved.length > 0 || w.files.some((f) => named.has(f.path));
 }
 
 /**
@@ -1440,7 +1444,7 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   decision.reason = cover.taken
     ? `${String(cover.taken).slice(0, 7)} was pushed to the PR's branch during this stage, after the head its review read (${String(reviewedAt).slice(0, 7)}), and taken as the branch's newest state; the review runs again on the commits after that head before the merge`
     : cover.answer
-      ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`
+      ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge${cover.merge ? "" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`}`
       : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
   return "review";
 }
@@ -1466,7 +1470,9 @@ export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(an
  * (`held` one more, `held` given here being how many holds in a row this stage's review read: 0 for none), up to
  * HELD_PASSES passes in a row; held after those it is no review pass but a Block for a person (`block` true), the
  * record staying on the head the last pass read, so no gate loops. On pendulum-demo-beach #6 the second hold, on new
- * commits answering a new finding, Blocked at once. Decisions applied start the count again: a person spoke. `record`:
+ * commits answering a new finding, Blocked at once. Decisions applied start the count again: a person spoke. A gate that
+ * held only how a merge was resolved (`gate.merge`, answerCovered) is no held answer (#1588): its review pass leaves the
+ * count as it was and never Blocks; `merge` says so. `record`:
  * the head to record (session.mjs recordCovered) when the review's own commit_id does not already say it, else null.
  * `doubted` (#1120), with the gate's review: `{to, paths}`, the head the gate judged and the files it doubted
  * (answerGate `doubted`), which alone that pass reads while the PR's head is `to` or a rebase of it; null when it
@@ -1479,12 +1485,14 @@ export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewe
   if (taken) return { review: true, answer: false, record: null, taken };
   if (answerApplied({ answerQuestion, answerFrom, answerTo })) {
     // What came before that answer pass (a fix pass after the review) held by the gate too: the pass reads from the review.
-    if (gate?.review) return { review: true, answer: true, held: 1, record: reviewedAt, why: gate.why };
+    if (gate?.review) return { review: true, answer: true, held: gate.merge ? 0 : 1, record: reviewedAt, why: gate.why, ...(gate.merge ? { merge: true } : {}) };
     return { review: true, answer: false, record: answerFrom !== reviewedAt ? answerFrom : null };
   }
   if (head && head !== reviewedAt && gate?.review) {
+    const doubted = gate.doubted ? { to: head, paths: gate.doubted } : null;
+    if (gate.merge) return { review: true, answer: true, merge: true, held, record: reviewedAt, why: gate.why, doubted };
     if (held >= HELD_PASSES) return { review: false, block: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why };
-    return { review: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why, doubted: gate.doubted ? { to: head, paths: gate.doubted } : null };
+    return { review: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why, doubted };
   }
   return { review: false, answer: false, record: head && head !== reviewedAt ? head : null };
 }
@@ -2559,7 +2567,7 @@ async function main() {
   const alreadyReviewed = scope.covered;
   const foundationDue = foundation && (!alreadyReviewed || !covered.foundation);
   if (alreadyReviewed) log(`PR #${pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}no second reviewer pass: its open findings are answered, then it is validated and merged`);
-  else if (scope.since) log(`PR #${pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, the send-back's resolution of its conflicts in ${conflictFiles(scope.conflicts)} and its fix passes` : ", the changes since that head"}`);
+  else if (scope.since) log(`PR #${pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, ${scope.conflictOnly ? "the send-back's resolution of its conflicts" : "the changes since that head, with the resolution of the conflicts"} in ${conflictFiles(scope.conflicts)}${scope.conflictOnly ? " and its fix passes" : ""}` : ", the changes since that head"}`);
   // A head already reviewed whose stage applies maintainers' decisions (a Question's answer, a comment no pass had read):
   // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
   // they apply the decisions, by the review stage that reviews them.
@@ -2771,7 +2779,7 @@ async function main() {
                       effort,
                       label,
                       timeoutMs,
-                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
                       schema: reviewSchema({ entries: acceptanceEntries(issueData.body), foundation: true }),
                       maxUsd: lanes.foundation.cap,
                       cwd: checkout,
@@ -2821,7 +2829,7 @@ async function main() {
     harness: inputs.reviewerHarness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
     schema: reviewSchema({ entries: acceptanceEntries(issueData.body), decisions }),
     agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
@@ -2894,7 +2902,7 @@ async function main() {
         harness: inputs.reviewerHarness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
         schema: reviewSchema({ entries, decisions }),
         agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
