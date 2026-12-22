@@ -72,7 +72,7 @@ export function addedUses(files) {
   const refs = [];
   const unread = [];
   // What came before it matters only to a local path: a step added ahead of a remote reference does not make that one new.
-  const key = (r) => JSON.stringify([r.uses, r.version, r.job, r.uses.startsWith("./") && r.made]);
+  const key = (r) => JSON.stringify([r.uses, r.version, r.job, isLocal(r.uses) && r.made]);
   for (const f of files) {
     if (f.after === null || !namesActions(f.path)) continue;
     let had = new Set();
