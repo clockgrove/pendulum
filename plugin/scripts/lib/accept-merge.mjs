@@ -232,7 +232,7 @@ export const cloneGit = (dir, env = process.env) => (args, o = {}) => exec("git"
  */
 export async function keptView(git, kept) {
   const paths = [];
-  for (const { p, mine, theirs, files, moves } of await keptSides(git, kept)) {
+  for (const { p, placed, mine, theirs, files, moves } of await keptSides(git, kept)) {
     const counts = lineCounts(files);
     const hunks = namedHunks(p, mine).map(({ at, h }) => {
       const end = h.from + Math.max(h.count, 1);
@@ -240,7 +240,7 @@ export async function keptView(git, kept) {
       const view = files.head === null ? null : hunkView({ file: files.head, hunk: h, moves, max: VIEW.max, context: VIEW.context, whole: false });
       return { side: p.side, at, header: h.header, ours: h.text, theirs: over.map((t) => t.text).join("\n"), merged: view?.file ?? null, lines: view?.lines ?? null, missing: linesMissing(addedOf(h), counts) };
     });
-    paths.push({ path: p.path, side: p.side, hunks });
+    paths.push({ path: p.path, side: p.side, ...(placed ? { placed } : {}), hunks });
   }
   return paths;
 }
@@ -305,13 +305,16 @@ async function keptSides(git, kept) {
   };
   const sides = [];
   for (const p of kept.paths) {
-    const ids = { base: await blobAt(base, p.path), branch: await blobAt(kept.from, p.path), main: await blobAt(kept.onto, p.path), merged: await blobAt(kept.sha, p.path) };
+    const ids = { base: await blobAt(base, p.path), branch: await blobAt(kept.from, p.path), main: await blobAt(kept.onto, p.path), merged: null };
+    // #1576: this side's file where the merge has it.
+    const placed = p.placed ? await blobAt(kept.sha, p.placed) : null;
+    ids.merged = placed ?? (await blobAt(kept.sha, p.path));
     const other = p.side === "main" ? "branch" : "main";
     const mine = await diff(ids.base, ids[p.side]);
     const theirs = await diff(ids.base, ids[other]);
     const files = { before: await text(ids.base), after: await text(ids[p.side]), other: await text(ids[other]), head: await text(ids.merged) };
     const moves = await diff(ids.base, ids.merged, ["-U0", "--inter-hunk-context=0"]);
-    sides.push({ p, ids, other, mine, theirs, files, moves, diff });
+    sides.push({ p, placed: placed ? p.placed : null, ids, other, mine, theirs, files, moves, diff });
   }
   return sides;
 }
@@ -411,7 +414,7 @@ export function acceptMergeText(r) {
             `${printable(p.path)}, hunk ${h.at} of ${whose(h.side)} change (${printable(h.header)}):`,
             `  ${whose(h.side)} change:\n${indent(h.ours)}`,
             `  ${whose(h.side === "main" ? "branch" : "main")} change to the same lines:\n${h.theirs ? indent(h.theirs) : "    (none)"}`,
-            `  the merge${h.lines ? ` (lines ${h.lines.from} to ${h.lines.to} of ${h.lines.total})` : ""}:\n${h.merged === null ? "    (no such file in the merge)" : indent(h.merged)}`,
+            `  the merge${p.placed ? `, at ${printable(p.placed)}` : ""}${h.lines ? ` (lines ${h.lines.from} to ${h.lines.to} of ${h.lines.total})` : ""}:\n${h.merged === null ? "    (no such file in the merge)" : indent(h.merged)}`,
             h.missing.length ? `  lines it adds that the merge holds fewer times than both sides need:\n${indent(h.missing.join("\n"))}` : "  the merge holds every line it adds as often as both sides need",
           ].join("\n"),
         ),

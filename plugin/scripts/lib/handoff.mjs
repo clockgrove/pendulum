@@ -1153,7 +1153,18 @@ export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = n
 }
 
 /** The marker line of one settled key (#1571): the key's own, so a later merge's choice for it takes the line's place. */
-const settledMark = (issue, k) => marker(issue, "settled-key", createHash("sha256").update(keyId(k)).digest("hex").slice(0, 16));
+const settledMark = (issue, k) => marker(issue, k.file ? "carried-file" : "settled-key", createHash("sha256").update(k.file ?? keyId(k)).digest("hex").slice(0, 16));
+
+/** #1576: one file a conflicted merge took beside the conflicted ones, or went without as protected, as the PR lists it. */
+function carriedLine({ file, from = null, guarded = false, onto = "" }) {
+  const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
+  const said = guarded
+    ? `the conflict pass wanted to change this protected file, which its agent never does. ${merge} goes without that change, which is a person's to make`
+    : typeof from === "string"
+      ? `${merge} has the branch's file here. Both sides added one at ${codeSpan(from)}, where the default branch's stands`
+      : `had no conflict, and ${merge} changes it as part of the resolution`;
+  return `- ${sanitize(`${codeSpan(file)}: ${said}.`).replace(/\s+/g, " ").trim()}`;
+}
 
 /** Harness text as plain words in a line of Pendulum's: no HTML, and nothing Markdown would render (an image, a link). */
 const inert = (s) => String(s).replace(/[\\`*_[\]!~|<>]/g, "\\$&");
@@ -1174,16 +1185,16 @@ function settledLine({ path, key, why, decided = false, claimed = false, onto = 
 
 /**
  * #1571: `body` with the keys conflicted merges settled at the end of its `## Assumptions` section (added when it has
- * none): the lines `kept` (the PR's body so far) lists under Pendulum's markers, then `settled`, one line a key, the
- * newest choice of a key in its place. A copy of such a line in the harness's text goes, as Pendulum's own is written.
+ * none): the lines `kept` (the PR's body so far) lists under Pendulum's markers, then `settled`, one line a key or
+ * carried file (#1576), the newest in its place. A copy of such a line in the harness's text goes, as Pendulum's own is written.
  */
 export function withSettled(body, issue, settled = [], kept = "") {
-  const prefix = marker(issue, "settled-key", "x").split("x -->")[0];
+  const prefixes = ["settled-key", "carried-file"].map((kind) => marker(issue, kind, "x").split("x -->")[0]);
   const lines = String(kept ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
-  const all = new Map(lines.flatMap((l, i) => (l.startsWith(prefix) && lines[i + 1] ? [[l, lines[i + 1]]] : [])));
-  for (const k of settled) all.set(settledMark(issue, k), settledLine(k));
+  const all = new Map(lines.flatMap((l, i) => (prefixes.some((p) => l.startsWith(p)) && lines[i + 1] ? [[l, lines[i + 1]]] : [])));
+  for (const k of settled) all.set(settledMark(issue, k), k.file ? carriedLine(k) : settledLine(k));
   if (!all.size) return body;
-  const forms = [prefix, prefix.replace("<!--", "&lt;!--")];
+  const forms = prefixes.flatMap((p) => [p, p.replace("<!--", "&lt;!--")]);
   const own = (l) => forms.some((f) => l !== undefined && l.startsWith(f));
   const text = String(body ?? "").split("\n").filter((l, i, a) => !own(l) && !own(a[i - 1]));
   const at = text.findIndex((l) => l.trimEnd() === ASSUMPTIONS);
