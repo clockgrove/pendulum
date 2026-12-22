@@ -3,14 +3,13 @@
 // setting the file states (the review policy, the spend caps, PENDULUM_INSTALL, the runner, the CI workflow) and takes the
 // jobs from the commit's own template, so the check runs the commit's code under the commit's jobs.
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { repinWorkflow } from "./scenarios.mjs";
 
 const run = promisify(execFile);
-const PATH = ".github/workflows/pendulum.yml";
 
 /**
  * The environment the commit's setup and doctor run in: this shell's, without any PENDULUM_* (each would be a setting
@@ -36,7 +35,7 @@ export async function pluginAt(root, sha) {
 
 /**
  * Renders the pendulum.yml in the working tree `tree` (repository `repo`'s first commit) with `plugin`'s setup (its
- * workflow step alone, which changes nothing on GitHub), every Pendulum step then pinned to `sha` and labelled `label`
+ * workflow step alone, which changes nothing on GitHub), every Pendulum step of every workflow then pinned to `sha` and labelled `label`
  * (repinWorkflow). Throws when setup fails.
  */
 export async function renderWorkflowIn(tree, { repo, plugin, sha, label }) {
@@ -44,6 +43,7 @@ export async function renderWorkflowIn(tree, { repo, plugin, sha, label }) {
   await run(process.execPath, args, { cwd: tree, env: setupEnv(), maxBuffer: 16 * 1024 * 1024 }).catch((e) => {
     throw new Error(`setup's workflow step failed: ${String(e.stderr || e.message).trim().split("\n").at(-1).slice(0, 200)}`);
   });
-  const file = join(tree, PATH);
-  writeFileSync(file, repinWorkflow(readFileSync(file, "utf8"), sha, label));
+  // Every workflow: a scenario's own (its `fresh` files) may run Pendulum's action too.
+  const dir = join(tree, ".github", "workflows");
+  for (const name of readdirSync(dir)) writeFileSync(join(dir, name), repinWorkflow(readFileSync(join(dir, name), "utf8"), sha, label));
 }

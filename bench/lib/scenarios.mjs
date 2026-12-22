@@ -14,6 +14,8 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
+import { runGithubFails } from "./github-fails.mjs";
+import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
@@ -3024,6 +3026,34 @@ export const SCENARIOS = [
       return c.pass(`#${n} Blocked with its merge kept on ${keptRef(n)}; the show gave ${c.evidence.show.hunks} doubted hunk(s), the accept pushed ${kept.sha.slice(0, 7)} and deleted the ref; PR #${pr.number} merged`);
     },
   },
+  {
+    name: "harness-start",
+    issues: "#1602 (#1593, #1536)",
+    minutes: 30,
+    proves: "Claude Code, Codex and Copilot, each started once on a runner through Pendulum's own launch code, get what Pendulum gives them: every hand-off variable with a directory they can read, the root and a nested instruction file, and the repository's skill",
+    cost: "one model call per harness",
+    changes: "runs its own workflow (bench/harness-start/), one job per harness; no Objective",
+    fresh: { files: (read) => startFiles(read) },
+    covers: ["action.yml", ...["agent", "checkout", "claude-runner", "codex-roles", "codex-runner", "context", "copilot-runner", "egress", "handoff", "harness", "proc"].map((m) => `plugin/scripts/lib/${m}.mjs`)],
+    bases: [],
+    steps: ["open a plain issue and dispatch bench/harness-start/'s workflow", "on each harness's runner: Pendulum's work stage installs the harness; its launch code starts it once with a prompt that only reports what it was given", "compare each hand-off variable Pendulum made with what the agent's shell had, and the random words in its files with what the agent was told"],
+    objectives: () => [],
+    run: (c) => runHarnessStart(c),
+  },
+  {
+    name: "github-fails",
+    issues: "#1602 (#1592, #1603)",
+    minutes: 30,
+    proves: "the dispatcher goes on rightly when GitHub fails one call at a bad moment: a merged PR's issue close refused, an outage Block written while its stage holds the lease, a restart, and a stop whose PR draft gets a 502",
+    cost: "no model and no stage",
+    changes: "turns its repository's Pendulum workflow off and runs the pinned commit's dispatcher here, as the operator's gh login, over the issues, PRs and records it writes",
+    fresh: { queue: false },
+    covers: [...STATE, ...["github", "relaunch", "stop"].map((m) => `plugin/scripts/lib/${m}.mjs`)],
+    bases: [],
+    steps: ["turn the Pendulum workflow off", "a merged PR whose issue close is refused, first not sent, then sent and its answer lost", "an outage Block under its stage's live lease, then the lease released", "a restart", "a stop whose PR's draft gets one 502", "after each: the issue, its PR and its records on GitHub, and what the ticks started"],
+    objectives: () => [],
+    run: (c) => runGithubFails(c, { sha: c.pin, check: CHECK }),
+  },
 ];
 
 /**
@@ -3536,6 +3566,7 @@ async function preflight(s, c) {
   if (pin) {
     const bySha = /^[0-9a-f]{40}$/.test(pin);
     const tag = bySha ? ((await ghApi("repos/clockgrove/pendulum/tags?per_page=100").catch(() => [])) ?? []).find((x) => x.commit?.sha === pin)?.name : null;
+    c.pin = pin;
     facts.pin = `clockgrove/pendulum@${bySha ? pin.slice(0, 8) : pin}${tag ? ` (${tag})` : ""}`;
   } else problems.push(`${WORKFLOW} on main pins no Pendulum release`);
   c.login = (await ghApi("user")).login;
@@ -3647,7 +3678,7 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
       const ev = c.evidence;
       const mergedAt = ev.pr ? await c.pull(ev.pr).then((p) => p.merged_at, () => null) : null;
       if (ev.usd === undefined && ev.issue && verdict.ok) ev.usd = await c.finishUsd(ev.issue, { cleanup: true }).catch(() => null);
-      const facts = [ev.issues ? `issues ${ev.issues.map((n) => `#${n}`).join(", ")}` : ev.issue && `issue #${ev.issue}`, ev.prs ? `PRs ${ev.prs.map((n) => `#${n}`).join(", ")}` : ev.pr && `PR #${ev.pr}`, mergedAt && `merged ${mergedAt}`, `$${ev.usd ?? "?"} (finish card)`].filter(Boolean).join(", ");
+      const facts = [ev.issues ? `issues ${ev.issues.map((n) => `#${n}`).join(", ")}` : ev.issue && `issue #${ev.issue}`, ev.prs ? `PRs ${ev.prs.map((n) => `#${n}`).join(", ")}` : ev.pr && `PR #${ev.pr}`, mergedAt && `merged ${mergedAt}`, `$${ev.usd ?? "?"}${ev.issue ? " (finish card)" : ""}`].filter(Boolean).join(", ");
       process.stdout.write(`${word} ${s.name}: ${verdict.what}; ${facts}${swept.length ? `; swept ${swept.join(", ")}` : ""}\n`);
       writeOut(out, { scenario: s.name, issues: s.issues, repo, second, pin: pre.facts.pin ?? null, verdict: word.toLowerCase().replace(" ", "-"), what: verdict.what, evidence: { ...ev, mergedAt }, swept, startedAt: c.startedAt, finishedAt: new Date().toISOString() });
       process.exit(verdict.ok ? EXIT.pass : word === "NOT EXERCISED" ? EXIT.notExercised : EXIT.fail);
