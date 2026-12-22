@@ -54,7 +54,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, untrackedNote } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
@@ -7068,7 +7068,7 @@ function filedWhole(i, types, cmd) {
  * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B]` (#918): one issue, with its native
  * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
  * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
- * its URL. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
+ * its URL, and says on stderr when Pendulum will not track it (untrackedNote). Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
  */
 async function fileIssueCommand(flags) {
   let body;
@@ -7094,6 +7094,8 @@ async function fileIssueCommand(flags) {
     return 1;
   }
   process.stdout.write(`${i.html_url}\n`);
+  const note = untrackedNote(i.number, i.labels);
+  if (note) process.stderr.write(`pendulum file-issue: ${note}\n`);
   return 0;
 }
 

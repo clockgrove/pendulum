@@ -4,6 +4,9 @@
 // holds, so a filing that drops either is refused or named, never left to drift. `pendulum file-issue`, `pendulum
 // file-plan` and `pendulum status` decide by them.
 
+import { DRAFT_LABEL } from "./activation.mjs";
+import { DEFAULTS } from "./inputs.mjs";
+
 /** The priority labels: exactly one on every issue. */
 export const PRIORITIES = ["P0", "P1", "P2"];
 
@@ -38,5 +41,8 @@ export function metaProblems({ type = null, labels = [] }, types) {
   const out = priorities.length === 1 ? [] : [`exactly one priority label (${PRIORITIES.join(", ")}), not ${priorities.length ? priorities.join(" and ") : "none"}`];
   return [...out, ...typeProblems(type, types)];
 }
+
+/** What a filing says when the issue it made carries no Objective label (`labels`, as GitHub holds them), or null: nothing else shows that Pendulum does not follow it. */
+export const untrackedNote = (issue, labels) => (labelNames(labels).includes(DEFAULTS.objective_label) ? null : `#${issue} is not tracked by Pendulum: it has no ${DEFAULTS.objective_label} label. To track it as a draft, give it a ## Goal and ## Acceptance, then add ${DRAFT_LABEL} and ${DEFAULTS.objective_label}`);
 
 export const metaOf = (issue) => ({ type: typeof issue?.type?.name === "string" ? issue.type.name : null, labels: issue?.labels || [] });

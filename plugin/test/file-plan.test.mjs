@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { untrackedNote } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -222,4 +223,12 @@ test("#1463: file-plan --check shows the plan's waves by blockedBy alone, its wi
   assert.deepEqual(planProblems({ ...plan, objectives: [...plan.objectives, { ...o("f"), blockedBy: "a" }] }).map((p) => [p.key, p.kind]), [["f", "blocker"]]);
   assert.deepEqual(shape, { waves: [["a", "b"], ["c", "d"], ["e"]], depth: 3, widest: { wave: 1, size: 2 }, chain: ["b", "d", "e"] });
   assert.deepEqual(planShapeLines(shape), ["waves: 3, the widest wave 1 with 2 Objective(s)", "  wave 1: a, b", "  wave 2: c, d", "  wave 3: e", "longest chain: b → d → e"]);
+});
+
+test("#1597: a filed issue without the Objective label is named untracked, by the labels GitHub holds; a draft and a started Objective are not", () => {
+  const held = (...names) => names.map((name) => ({ name }));
+  assert.ok(untrackedNote(7, held("P1"))?.includes("#7"));
+  assert.ok(untrackedNote(7, held("P1", "pendulum:draft")));
+  assert.equal(untrackedNote(7, held("P1", "pendulum:objective", "pendulum:draft")), null);
+  assert.equal(untrackedNote(7, held("P1", "pendulum:objective")), null);
 });
