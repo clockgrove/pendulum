@@ -579,6 +579,9 @@ test("finish card (#589): the Done pass writes the card before the state label c
   assert.deepEqual(await tidy({ ...actions, labels: [] }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   // Its finish on record (not due), a card left behind on the board: no card, nothing to record. A failed move stops nothing.
   assert.deepEqual(await tidy({ ...loop, labels: [], due: false }, { "card-move": refused(502) }), { result: { done: true, finished: false }, steps: ["label", "card-move", "stop"] });
+  // A label GitHub fails for now: no finish is recorded, and the next tick tidies it. One it refuses: the tidy goes on.
+  assert.deepEqual(await tidy(actions, { card: "posted", label: refused(502) }), { result: { done: false, finished: true, owed: true }, steps: ["book", "card", "label"] });
+  assert.deepEqual(await tidy(actions, { card: "posted", label: refused(403) }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   // Not listed as closed: tidied, no card.
   assert.deepEqual((await tidy({ ...actions, closed: null })).steps, ["label", "card-move", "stop"]);
 });

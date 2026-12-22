@@ -1416,12 +1416,12 @@ export async function writeCovered(cover, { held = 0, write, note = log }) {
 /**
  * What a review stage's merge pass that threw `e` leaves to the dispatcher's next pass: "follow", the PR merged and
  * something after it failed (#1592: `e.merged`, act.mjs afterMerge; else `{read: "pr"}` shows it, another pass's merge);
- * "merge", GitHub or the network failing for now (transientError) once the mergeable head is on record (`recorded`), or
- * at that read, so the next pass reads the PR again. Null: the merge itself failed, and the stage Blocks.
+ * "merge", GitHub or the network failing for now (transientError), or at that read, so the next pass reads the PR
+ * again. Null: the merge itself failed, and the stage Blocks. The reviewed head is on record before the pass (an exit
+ * step of its own), so no failure here is that record's.
  */
-export function* mergeLeft(e, recorded) {
+export function* mergeLeft(e) {
   if (e.merged) return "follow";
-  if (!recorded) return null;
   if (transientError(e)) return "merge";
   try {
     return (yield { read: "pr" }).merged ? "follow" : null;
@@ -1429,6 +1429,13 @@ export function* mergeLeft(e, recorded) {
     return transientError(unread) ? "merge" : null;
   }
 }
+
+/**
+ * A delivery's PR marked ready (`mark(pr)`, github.mjs markReady), an exit step (session.mjs exitStep): one GitHub
+ * refuses Blocks. A delivery recorded on a draft PR would wait for a person's ready mark (reconcile.mjs inReview) with
+ * no word to them. Returns the PR as it stands.
+ */
+export const readied = async (decision, pr, mark) => (await exitStep(decision, `PR #${pr.number} could not be marked ready`, () => mark(pr))) ?? pr;
 
 /**
  * The most review passes in a row on answers the gate held (coverAfter): the answer rounds' bound (session.mjs
@@ -3822,9 +3829,9 @@ async function main() {
     let stoppedAtMerge = null;
     // The exit this stage's end already applied (its delivery's record, or the Block its merge ended in).
     let ended = null;
+    // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
+    if (decision.exit === "delivered" && !decision.rerun && !conflict) pr = await readied(decision, pr, (p) => markReady(repo, p, token));
     if (decision.exit === "delivered" && !decision.rerun && !conflict) {
-      // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
-      pr = await markReady(repo, pr, token).catch((e) => (log(`ready: ${e.message.slice(0, 120)}`), pr));
       // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
       // split part that leaves work for the next says `Refs #N` and closes nothing).
       const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
@@ -3835,10 +3842,10 @@ async function main() {
         // The head Pendulum validated and pushed is the one it merges; nothing armed rides a later push.
         // The merge closes the issue, which is no stop of a merged Objective: the watch ends here.
         watch?.stop();
-        let recorded = false;
+        await exitStep(decision, "the reviewed head could not be recorded", () => recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token));
+      }
+      if (inputs.autoMerge && decision.exit === "delivered") {
         try {
-          await recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token);
-          recorded = true;
           // The stage ends as every pass does (act.mjs endStage): its delivery is recorded, the facts are read again and
           // reconciled, and the next action is done under the lease this stage still holds. That action is the merge
           // when the facts say so; what the merge call answers is reconciled too (a wait, a branch update, the review
@@ -3866,7 +3873,7 @@ async function main() {
           log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
           const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
           // The PR stays delivered, and the dispatcher's pass (ticked as this stage ends) goes on from it: mergeLeft.
-          const left = await drive(mergeLeft(e, recorded), () => getPr(repo, pr.number, token));
+          const left = await drive(mergeLeft(e), () => getPr(repo, pr.number, token));
           if (left === "merge") log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
           else if (left === "follow") log(`PR #${pr.number} merged; what follows its merge failed (${code}), and the dispatcher does it on its next tick`);
           else {
@@ -3875,7 +3882,7 @@ async function main() {
             ended = null;
           }
         }
-      } else log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
+      } else if (!inputs.autoMerge) log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
     }
     if (stoppedAtMerge) {
       await dropLabel();

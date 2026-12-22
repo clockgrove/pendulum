@@ -1,5 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
@@ -571,4 +572,31 @@ test("#1502: a closed issue wakes only the open Objectives it blocks in other re
   const items = [blocked("clockgrove/text", 7, "open", ["pendulum:objective"]), blocked("Clockgrove/Engine", 8, "open", ["pendulum:objective"]), blocked("clockgrove/text", 9, "closed", ["pendulum:objective"]), blocked("clockgrove/text", 10, "open", ["bug"])];
   assert.deepEqual(crossWakes(items, { here: "clockgrove/engine", objectiveLabel: "pendulum:objective" }), [{ repo: "clockgrove/text", issue: 7 }]);
   assert.deepEqual(tickScope("repository_dispatch", { action: WAKE_EVENT, client_payload: { issue: 7 } }, { listed: [] }), { issues: [7] });
+});
+
+test("a tick's write GitHub fails under the lease is owed to the next tick, and the tick goes on", async () => {
+  const { leasedWrite } = await import("../scripts/dispatch.mjs");
+  const retries = [];
+  const io = { retry: (what) => retries.push(what), note: () => {} };
+  assert.equal(await leasedWrite(7, "resume", () => Promise.reject(Object.assign(new Error("Validation Failed"), { status: 422 })), io), null);
+  assert.equal(await leasedWrite(7, "resume", async () => ({ held: { holder: "run:1", action: "work" } }), io), null);
+  assert.equal(retries.length, 2);
+  assert.equal(await leasedWrite(7, "resume", async () => ({ result: false }), io), false);
+  assert.equal(retries.length, 2);
+});
+
+test("a refused restart's label comes off only once its Block is on record", async () => {
+  const { refusedRestartBlock, refusedRestartSteps } = await import("../scripts/dispatch.mjs");
+  const run = async (block, blocked = false) => {
+    const asked = [];
+    const done = await drive(refusedRestartSteps(7, { blocked, note: () => {} }), (s) => (asked.push(s.write), s.write === "block" ? block() : null));
+    return { done, asked };
+  };
+  assert.deepEqual(await run(async () => ({})), { done: true, asked: ["block", "unlabel"] });
+  assert.deepEqual(await run(() => Promise.reject(Object.assign(new Error("x"), { status: 502 }))), { done: false, asked: ["block"] });
+  // The label still on at a later tick, with this restart's Block the newest record: only the label, no second record.
+  const asked = "2026-12-03T12:00:00Z";
+  const record = (more) => ({ kind: "blocked", stage: "restart", at: "2026-12-03T12:00:05Z", ...more });
+  assert.deepEqual([record({}), record({ at: "2026-12-03T11:00:00Z" }), record({ stage: "work" }), undefined].map((r) => refusedRestartBlock(r, asked)), [true, false, false, false]);
+  assert.deepEqual(await run(async () => ({}), true), { done: true, asked: ["unlabel"] });
 });
