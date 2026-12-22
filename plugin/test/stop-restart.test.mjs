@@ -14,13 +14,13 @@ const plan = { id: 31, user: ME, html_url: "https://github.com/acme/app/issues/7
 const facts = (issue = {}) => ({ now: Date.parse("2026-12-15T12:00:00Z"), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false, ...issue }, lease: null, exits: [{ kind: "blocked", stage: "review", at: AT, cause: "work" }], ledger: null, pr: { number: 9, state: "open", draft: true, head: "a".repeat(40), base: "clean", review: false, mergedAt: null }, holder: "local:host:1", go: null, maxParts: 6, pauseMs: 86_400_000, read: { comments: [plan] } });
 
 /** Drive haltSteps, answering each step from `answers`; returns the result and the steps made. */
-function run(kind, answers, { check = false } = {}) {
+function run(kind, answers, { check = false, sha = null, app = 42 } = {}) {
   const made = [];
-  const steps = haltSteps(kind, 7, { repo: "acme/app", check, readBack: { tries: 2, pauseMs: 1 } });
+  const steps = haltSteps(kind, 7, { repo: "acme/app", check, sha, readBack: { tries: 2, pauseMs: 1 } });
   let r = steps.next();
   while (!r.done) {
     made.push(r.value);
-    r = steps.next(r.value.read === "app" ? 42 : r.value.read === "user" ? ME : answers(r.value));
+    r = steps.next(r.value.read === "app" ? app : r.value.read === "user" ? ME : answers(r.value));
   }
   return { result: r.value, made };
 }
@@ -59,10 +59,10 @@ test("restart names its PR, branch and plan comment before its one write, and a 
 
 test("start takes Draft off only for a draft whose text people who can push vouch for, and names the blocker it then waits on", () => {
   const draft = (issue = {}) => ({ ...facts({ draft: true, ...issue }), exits: [], pr: null, read: { comments: [] } });
-  const trusted = { ok: true, people: [["author", "pendulum-dev"]] };
-  const start = (trust, { first = draft(), check = false } = {}) => {
+  const trusted = { ok: true, people: [["author", "pendulum-dev"]], sha: "s1" };
+  const start = (trust, { first = draft(), pulls = [], blockers = [{ number: 3, state: "open", repo: "acme/app" }], ...how } = {}) => {
     let reads = 0;
-    return run("start", (s) => (s.read === "facts" ? { url: "u", counted: { total_blocked_by: 1 }, facts: reads++ ? draft({ draft: false }) : first } : s.read === "permission" ? true : s.read === "trust" ? trust : s.read === "blockers" ? [{ number: 3, state: "open", repo: "acme/app" }] : undefined), { check });
+    return run("start", (s) => (s.read === "facts" ? { url: "u", counted: { total_blocked_by: 1 }, facts: reads++ ? draft({ draft: false }) : first } : s.read === "permission" ? true : s.read === "trust" ? trust : s.read === "blockers" ? blockers : s.read === "pulls" ? pulls : s.read === "head" ? null : undefined), how);
   };
   const wrote = (r) => r.made.filter((s) => s.write).length;
 
@@ -75,4 +75,18 @@ test("start takes Draft off only for a draft whose text people who can push vouc
   assert.deepEqual([stranger.result.refused.code, stranger.result.exit, wrote(stranger)], ["trust", 1, 0]);
   const ran = start(trusted, { first: facts({ draft: true }) });
   assert.deepEqual([ran.result.refused.code, ran.result.next.map((x) => x.command), wrote(ran)], ["ran", ["pendulum resume 7 --repo acme/app"], 0], "one a stage has run on is resumed");
+
+  const off = start(trusted, { first: facts() });
+  assert.deepEqual([off.result.outcome, off.result.to.state, off.result.next.map((x) => x.command), wrote(off)], ["already", "Blocked", ["pendulum wait 7 --repo acme/app"], 0], "Draft off: its state as it is");
+
+  const noApp = start(trusted, { app: null, check: true });
+  assert.deepEqual([noApp.result.outcome, typeof noApp.result.runsUnread, started.result.runsUnread], ["checked", "string", null]);
+  const seen = start(trusted, { app: null, pulls: [{ number: 9, state: "closed" }] });
+  assert.deepEqual([seen.result.refused.code, seen.result.next[0].command, wrote(seen)], ["ran", "pendulum resume 7 --repo acme/app", 0], "its PR shows it ran, with no App id");
+
+  const unread = start(trusted, { blockers: null }).result;
+  assert.deepEqual([unread.blockers, typeof unread.blockersUnread, started.result.blockersUnread], [null, "string", null]);
+
+  const changed = start(trusted, { sha: "s0" });
+  assert.deepEqual([changed.result.refused.code, wrote(changed), start(trusted, { sha: "s1" }).result.outcome], ["changed", 0, "started"]);
 });

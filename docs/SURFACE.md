@@ -169,7 +169,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 ```
 pendulum run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
 pendulum resume <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
-pendulum start <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--json] [--app ID]
+pendulum start <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--sha SHA] [--json] [--app ID]
 pendulum stop <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
 pendulum restart <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--json] [--app ID]
 pendulum serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS] [--verbose]

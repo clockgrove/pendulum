@@ -183,24 +183,24 @@ const to = (f) => {
 };
 
 /**
- * What an Objective with facts `f` shows once its go counts, as steps: `{to, blockers}`. The dispatcher starts a Queued
+ * What an Objective with facts `f` shows once its go counts, as steps: `{to, blockers, blockersUnread}`. The dispatcher starts a Queued
  * one only once every Blocked-by dependency has closed, and draws it Waiting until then (#1449), so the result says so,
  * by the same rule and from the same reads (`{read: "blockers"}`, unless `counted`, its `issue_dependencies_summary`,
- * counts none).
+ * counts none). Relations that could not be read are never none: `blockers` is null and `blockersUnread` says why.
  */
 export function* shownSteps(f, counted, repo) {
   const d = reconcile(f);
   if (d.state !== "Queued") return { to: to(f) };
   const issue = { issue_dependencies_summary: counted };
   if (!noBlockersCounted(issue)) {
-    // Relations that did not answer a list are unknown, never none: the result then names no wait.
     let relations;
+    let why = "GitHub answered no list";
     try {
       relations = yield { read: "blockers" };
-    } catch {
-      relations = null;
+    } catch (e) {
+      why = String(e?.message || e).slice(0, 200);
     }
-    if (!Array.isArray(relations)) return { to: to(f) };
+    if (!Array.isArray(relations)) return { to: to(f), blockersUnread: why };
     issue.blockedBy = relations;
   }
   const open = openBlockersOf(issue, repo);
@@ -217,16 +217,16 @@ export function* shownSteps(f, counted, repo) {
  * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses, nothing written: `token` when GitHub
  * refused the token (the facts and permission reads throw that refusal, labelTrust's `refusals`), else `unread`
  * (unreadRefusal, with `tokenFrom`); one after the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
- * exit, refused, from, lost, writes, go, to, blockers, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
+ * exit, refused, from, lost, writes, go, to, blockers, blockersUnread, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
  * stage is not lost); `to` is the state it shows after the go, as the dispatcher draws it (reconcile.mjs shownState):
  * Waiting, never Queued, with an open Blocked-by dependency. `blockers` is what a Queued one waits on (`{open,
  * unseen}`: logic.mjs openBlockersOf's names and its count of blockers whose state was not read; `{open: [], unseen:
- * 0}` with none, when it stays Queued), and null when it is not Queued or its relations could not be read; `outcome` is resumed, already, refused,
+ * 0}` with none, when it stays Queued), and null when it is not Queued or its relations could not be read, which `blockersUnread` then says why; `outcome` is resumed, already, refused,
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
 export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK, tokenFrom = null }) {
-  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, blockers: null, route: null, error: null, next: [] };
+  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, blockers: null, blockersUnread: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: RESUME_EXIT[outcome] };
     // Draft added and its removal not written: the Objective is stopped now, as a person's stop leaves it.
@@ -358,6 +358,9 @@ export function waitsText(b) {
   return `Waiting on ${list.join(", ")}, ${one ? "its open Blocked-by dependency" : "its open Blocked-by dependencies"}: it starts by itself once ${one ? "that closes" : "they close"}`;
 }
 
+/** What the line says when an Objective's Blocked-by dependencies could not be read (`blockersUnread`), else "". */
+export const unreadBlockersText = (r) => (r.blockersUnread ? ` Its Blocked-by dependencies could not be read (${r.blockersUnread}), and nothing starts while they cannot: \`pendulum doctor\`'s \`issue dependencies\` row names the fix.` : "");
+
 /** resumeObjective's result as the lines a person reads: what happened, from what to what (a wait on an open Blocked-by dependency by its number), and the next command. */
 export function resumeText(r) {
   const next = r.next.map((x) => `${x.command} (${x.why})`).join("; ");
@@ -365,9 +368,9 @@ export function resumeText(r) {
   const toText = !r.to ? "" : r.to.state === "Waiting" && r.blockers ? waitsText(r.blockers) : `${r.to.state}, ${r.to.action}`;
   switch (r.outcome) {
     case "resumed":
-      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and ${r.lost.paused ? "its paused stage waits for the serve that paused it" : "the lost-stage rule takes its lost stage"} (${r.lost.why})` : ""}.${then}\n`;
+      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and ${r.lost.paused ? "its paused stage waits for the serve that paused it" : "the lost-stage rule takes its lost stage"} (${r.lost.why})` : ""}.${unreadBlockersText(r)}${then}\n`;
     case "already":
-      return `#${r.issue} was resumed already (a person's go at ${r.go}): ${toText}; nothing written.${then}\n`;
+      return `#${r.issue} was resumed already (a person's go at ${r.go}): ${toText}; nothing written.${unreadBlockersText(r)}${then}\n`;
     case "refused":
       return `#${r.issue} not resumed, nothing written: ${r.refused.reason} (${r.refused.code}).${then}\n`;
     case "unconfirmed":
