@@ -46,7 +46,7 @@ It refuses an issue lacking either and creates missing labels; never use `gh iss
 Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels` and show it. Closed: say so and stop. As the user asked:
 
 - **Refine it:** as Write the issue, keeping the text that still fits; save it back on a yes ([reference.md](reference.md), Refine a draft). A started one (`pendulum:objective`, no `pendulum:draft`) Blocks on a non-wording edit after its plan: say so first.
-- **Start it:** remove Draft after the trust check ([reference.md](reference.md), Start a draft). One that ran before and stopped goes on with pendulum-resume, and pendulum-restart only when the user asks to start over.
+- **Start it:** `pendulum start <issue> --check`, show it, and on a yes start it ([reference.md](reference.md#start-a-draft)). One that ran before and stopped goes on with pendulum-resume, and pendulum-restart only when the user asks to start over.
 
 ## After
 

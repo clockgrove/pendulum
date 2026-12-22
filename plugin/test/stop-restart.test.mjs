@@ -1,4 +1,4 @@
-// `pendulum stop` and `pendulum restart` (lib/stop-restart.mjs): their steps driven with GitHub's data as plain values,
+// `pendulum start`, `pendulum stop` and `pendulum restart` (lib/stop-restart.mjs): their steps driven with GitHub's data as plain values,
 // so the refusals that write nothing, the restart's discards said before its write, and the read back are what these test.
 import "./temp.mjs";
 import assert from "node:assert/strict";
@@ -55,4 +55,24 @@ test("restart names its PR, branch and plan comment before its one write, and a 
   const refused = run("restart", (s) => (s.read === "facts" ? { url: "u", facts: facts() } : s.read === "permission" ? false : undefined));
   assert.deepEqual([refused.result.outcome, refused.result.exit, refused.result.refused.code, refused.result.discards], ["refused", 1, "push", null]);
   assert.equal(refused.made.some((s) => s.write || "show" in s), false, "nothing written");
+});
+
+test("start takes Draft off only for a draft whose text people who can push vouch for, and names the blocker it then waits on", () => {
+  const draft = (issue = {}) => ({ ...facts({ draft: true, ...issue }), exits: [], pr: null, read: { comments: [] } });
+  const trusted = { ok: true, people: [["author", "pendulum-dev"]] };
+  const start = (trust, { first = draft(), check = false } = {}) => {
+    let reads = 0;
+    return run("start", (s) => (s.read === "facts" ? { url: "u", counted: { total_blocked_by: 1 }, facts: reads++ ? draft({ draft: false }) : first } : s.read === "permission" ? true : s.read === "trust" ? trust : s.read === "blockers" ? [{ number: 3, state: "open", repo: "acme/app" }] : undefined), { check });
+  };
+  const wrote = (r) => r.made.filter((s) => s.write).length;
+
+  const started = start(trusted);
+  assert.deepEqual([started.result.outcome, started.result.exit, started.result.writes], ["started", 0, [{ op: "remove", label: "pendulum:draft" }]]);
+  assert.deepEqual([started.result.to.state, started.result.blockers.open, started.result.people], ["Waiting", ["#3"], [{ role: "author", login: "pendulum-dev" }]]);
+  assert.deepEqual([start(trusted, { check: true }).result.outcome, wrote(start(trusted, { check: true }))], ["checked", 0]);
+
+  const stranger = start({ ok: false, role: "author", reason: "its author cannot push" });
+  assert.deepEqual([stranger.result.refused.code, stranger.result.exit, wrote(stranger)], ["trust", 1, 0]);
+  const ran = start(trusted, { first: facts({ draft: true }) });
+  assert.deepEqual([ran.result.refused.code, ran.result.next.map((x) => x.command), wrote(ran)], ["ran", ["pendulum resume 7 --repo acme/app"], 0], "one a stage has run on is resumed");
 });
