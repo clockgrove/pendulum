@@ -6,7 +6,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
@@ -511,6 +511,80 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
   // A key one side deleted and the other changed is a clash too: unrecorded, it does not go through.
   const deleted = { mine: '{\n  "k": 2\n}\n', theirs: "{\n}\n", merged: "{}\n" };
   assert.ok((await run("settled", { runs: false, base: '{\n  "k": 1\n}\n', texts: deleted, keys: [] })).why);
+});
+
+test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
+  const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
+  // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
+  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true }) => {
+    const r = repos();
+    r.put(r.work, "lib", "lib\n");
+    r.run(r.work, "commit", "-q", "-m", "base");
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    r.run(r.other, "pull", "-q", "origin", "main");
+    r.put(r.work, "seq/6", texts.branch ?? body(6, "branch"));
+    r.run(r.work, "commit", "-q", "-m", "c1");
+    r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+    r.put(r.other, "seq/6", texts.main ?? body(6, "main"));
+    r.run(r.other, "commit", "-q", "-m", "main");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    const box = await open(r);
+    const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+    assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+    const write = (list) => {
+      for (const [f, text] of Object.entries(list)) {
+        mkdirSync(join(r.work, f, ".."), { recursive: true });
+        writeFileSync(join(r.work, f), text);
+      }
+    };
+    write({ "seq/6": body(6, "main"), ...at });
+    const files = (list) => list && JSON.stringify({ files: list });
+    let answers = files(named);
+    const [briefs, places] = [[], []];
+    const again = async (brief) => {
+      briefs.push(brief);
+      answers = files(corrected);
+      write(Object.fromEntries((corrected ?? []).filter((f) => at[f]).map((f) => [f, at[f]])));
+      return true;
+    };
+    // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
+    const judge = async (item) => {
+      const about = ["place", "need"].find((k) => item[k]);
+      if (about) return { kept: yes.includes(about), lost: !yes.includes(about), why: about };
+      if (item.choice) return { kept: true, verdict: "settled" };
+      places.push(item.placed);
+      const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
+      return { kept, lost: !kept, why: "judged" };
+    };
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
+    return { r, box, why, briefs, places };
+  };
+  const { r, box, why, briefs, places } = await run({ at: { "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
+  assert.deepEqual([why, briefs.length, briefs[0].includes("`seq/7`"), places.at(-1)], ["", 1, true, "seq/7"]);
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(["6", "7"].map((n) => r.run(r.origin, "show", `pendulum/1:seq/${n}`)), [body(6, "main").trim(), body(7, "branch").trim()]);
+  assert.deepEqual((await box.settledKeys()).map((x) => [x.file, x.from]), [["seq/7", "seq/6"]]);
+  assert.ok((await run({ at: { "seq/7": body(7, "branch") } })).why, "in the merge at neither path");
+  // An exact copy that takes no effect where it is stands for nothing.
+  assert.ok((await run({ at: { "seq/6.orig": body(6, "branch") }, named: ["seq/6.orig"], yes: [] })).why);
+  // Nor does one beside a file that is neither side's: its keys still have to be accounted for.
+  const [branch, main, mixed] = ["b", "m", "neither"].map((v) => `${JSON.stringify({ k: v }, null, 2)}\n`);
+  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"] })).box.errorCause, CLASH_CAUSE);
+  // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
+  const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
+  for (const yes of [["place"], ["place", "need"]]) {
+    const t = await run({ at: files, named: Object.keys(files), corrected: ["seq/7"], yes });
+    assert.deepEqual([t.why, t.briefs.length], ["", 2 - yes.length], "the pass is told of a file the merge goes without");
+    assert.equal(await t.box.push(), true, t.box.error);
+    assert.equal(t.r.run(t.r.origin, "show", "pendulum/1:lib"), yes.length > 1 ? "edited" : "lib");
+    assert.deepEqual((await t.box.settledKeys()).map((x) => [x.file, !!x.guarded]), [...(yes.length > 1 ? [["lib", false]] : []), ["seq/7", false], [".github/x", true]]);
+  }
+  // Named again to no avail, no answer from the pass, or no model to say yes: the merge stops.
+  const named = ["seq/7", "lib"];
+  for (const [corrected, model] of [[named, true], [null, true], [named, false]]) {
+    const t = await run({ at: files, named, corrected, yes: ["place"], model });
+    assert.deepEqual([!!t.why, t.briefs.length], [true, model ? 1 : 0]);
+  }
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
