@@ -822,7 +822,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     if (typed && typedInput(item) === null) return { kept: false, lost: false, why: "too much to ask the decision model about" };
     const verdictOf = typed ? (x, by, floor) => typedVerdict(x, by, floor, typed.stands) : keptVerdict;
     // The verdict that passes a hunk not kept, which takes two sure answers: `superseded` (#1426) or `moot`; null for a kept question.
-    const two = item.cite ? "superseded" : item.main ? "moot" : null;
+    const two = typed ? null : item.cite ? "superseded" : item.main ? "moot" : null;
     const which = typed ? typed.which(item) : `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
     let { a, who } = await askOf(ask, item, signal, call);
     // #1457: a call that ran out of its own time is no judgement and no outage: asked once more, and one that times out
@@ -870,7 +870,8 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
       return { [two]: false, why: `${both}${s.b.verdict === two ? `, under ${s.otherFloor}` : ""}`, said: both };
     }
     const first = verdictOf(a, who, floor);
-    if (!first.unsure) return first;
+    // A question whose one wrong yes loses a file (`alone`) takes no second word for a first that was not sure.
+    if (!first.unsure || typed?.alone) return first;
     const other = secondOpinion();
     const s = other ? await askSecond(other, "was unsure") : null;
     if (!s) return first;
@@ -906,11 +907,11 @@ const SECOND_MARGIN_MS = 5_000;
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
 
-/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, and how a log line names it. */
+/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, whether an unsure answer is final (`alone`), and how a log line names it. */
 const TYPED = {
   choice: { question: KEY_QUESTION, parts: choiceParts, stands: ["settled", "decided"], which: (i) => `${i.keys.length} key(s)` },
   place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], which: (i) => `at ${i.placed}` },
-  blend: { question: BLEND_QUESTION, parts: blendParts, stands: ["combined"], which: () => "one file of two" },
+  blend: { question: BLEND_QUESTION, parts: blendParts, stands: ["combined"], alone: true, which: () => "one file of two" },
   need: { question: NEED_QUESTION, parts: needParts, stands: ["needed"], which: () => "carried" },
 };
 const typedOf = (item) => TYPED[Object.keys(TYPED).find((k) => item[k])] ?? null;

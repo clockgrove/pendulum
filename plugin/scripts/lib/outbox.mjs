@@ -27,7 +27,7 @@ import { addedUses, localPath, namesActions } from "./uses.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn, typedInput } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { bothSet, clashingKeys, jsonMerge, keepsBoth, sameValue } from "./json-merge.mjs";
+import { bothSet, clashingKeys, jsonMerge, keepsBoth, keepsEach, sameValue } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -2167,7 +2167,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * refused}, each a list of {path, why}. One stands (`combined`, `why` the pass's reason) only on the judge's sure answer
    * that one file made of both is right there (carried-file.mjs BLEND_QUESTION), asked once on the whole file: that it
    * holds every line of both, which the check on content reads, does not say so. `reasons`: a Map of a path to the pass's
-   * reason. With no `judge`, one whose keys Pendulum reads is left to the check of its keys (box.clashes).
+   * reason. With no `judge`, or
+   * past the size of a question, one whose keys Pendulum reads and that holds every key either side brings stands too,
+   * its clashing keys left to their own check (box.clashes).
    */
   box.blended = async ({ draft, head, judge = null, intent = null, reasons = new Map() }) => {
     const out = { combined: [], refused: [] };
@@ -2180,15 +2182,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const [merged, branch, main] = [await entryText(now), await entryText(st[2]), await entryText(st[3])];
       const reason = reasons.get(path) ?? "";
       if (!judge) {
-        if (!clashingKeys({ base: "", ours: branch, theirs: main, merged })) out.refused.push({ path, why: NO_MODEL });
+        if (!keepsEach({ ours: branch, theirs: main, merged })) out.refused.push({ path, why: NO_MODEL });
         continue;
       }
       const around = await aroundOf(draft, head, path, [path], [path]);
-      let item = { blend: true, path, merged, branch, main, reason, ...around, intent };
-      // Both files whole are most of the question; past its size, how each differs from the merge's says the same.
-      if (typedInput(item) === null) {
-        const from = async (e) => (await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", e.split(" ")[1], now.split(" ")[1]], { maxBytes: JUDGE_PATH_MAX_BYTES })).stdout;
-        item = { ...item, diffs: true, branch: await from(st[2]), main: await from(st[3]) };
+      // Each side's file whole, or how the merge's differs from it, which says the same: whichever is smaller.
+      const shorter = async (e, whole) => {
+        const d = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", e.split(" ")[1], now.split(" ")[1]], { maxBytes: JUDGE_PATH_MAX_BYTES });
+        const diff = d.code === 0 && !d.truncated && whole !== null && Buffer.byteLength(d.stdout) < Buffer.byteLength(whole);
+        return { text: diff ? d.stdout : whole, diff };
+      };
+      const [b, m] = [await shorter(st[2], branch), await shorter(st[3], main)];
+      const item = { blend: true, path, merged, branch: b.text, main: m.text, diffs: { branch: b.diff, main: m.diff }, reason, ...around, intent };
+      if (typedInput(item) === null && keepsEach({ ours: branch, theirs: main, merged })) {
+        out.combined.push({ path, why: reason });
+        continue;
       }
       const a = await askOnce(`blend\0${path}\0${now}\0${reason}\0${around.changed}\0${around.own}`, () => judge(item, { call: calls.take }));
       if (a.kept) out.combined.push({ path, why: reason });

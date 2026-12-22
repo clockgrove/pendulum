@@ -14,7 +14,7 @@ import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
 import { parsePrText, prTextOf } from "../scripts/lib/handoff.mjs";
-import { keptInput } from "../scripts/lib/kept.mjs";
+import { keptInput, openKeptCheck } from "../scripts/lib/kept.mjs";
 import { accountFor, choicesOf } from "../scripts/lib/key-choice.mjs";
 import { clashQuestion, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
@@ -516,7 +516,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
 test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
   const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
   // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
-  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true, after = {} }) => {
+  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true, after = {}, decider = null }) => {
     const r = repos();
     r.put(r.work, "lib", "lib\n");
     r.run(r.work, "commit", "-q", "-m", "base");
@@ -557,7 +557,7 @@ test("#1576: a file both sides added at one path is moved by the pass that names
       const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
       return { kept, lost: !kept, why: "judged" };
     };
-    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: decider ? openKeptCheck({ inputs: {}, decider: decider("first"), second: decider("second") }).judge : model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
     return { r, box, why, briefs, places };
   };
   const { r, box, why, briefs, places } = await run({ at: { "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
@@ -578,6 +578,20 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   assert.ok((await run({ at: { "seq/6": blend } })).why);
   const one = await run({ at: { "seq/6": blend }, yes: ["blend"] });
   assert.deepEqual([one.why, one.briefs.length], ["", 0]);
+  // As the check reads the model's answer: a sure one stands, and an unsure one takes no second opinion.
+  for (const sure of [true, false]) {
+    const said = await run({ at: { "seq/6": blend }, decider: (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) }) });
+    assert.equal(!said.why, sure);
+  }
+  // Too large to ask about: it stands where Pendulum reads that it holds every key of both, and not where one is gone.
+  const big = (side) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${side}${i}`, "x".repeat(20)]));
+  const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
+  const large = { branch: json(big("b")), main: json(big("m")) };
+  const { b0, ...less } = { ...big("m"), ...big("b") };
+  for (const [v, stands] of [[{ b0, ...less }, true], [less, false]]) {
+    const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
+    assert.equal(!(await run({ texts: large, at: { "seq/6": json(v) }, decider: yes })).why, stands);
+  }
   // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
   const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
   for (const yes of [["place"], ["place", "need"]]) {

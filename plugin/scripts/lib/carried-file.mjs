@@ -79,12 +79,12 @@ export const needParts = ({ path, diff, conflicts, resolution = "", moved = [], 
   ...goal(intent),
 ];
 
-/** BLEND_QUESTION's input, in the same shape: `path`, `merged` the merge's file there, `branch` and `main` each side's (`diffs`: as its difference to the merge's), `reason` the pass's, and `beside`, `mentions`, `changed` and `own` as placeParts has them. */
-export const blendParts = ({ path, merged, branch, main, diffs = false, reason = "", beside = [], mentions = "", changed = "", own = "", intent = null }) => [
+/** BLEND_QUESTION's input, in the same shape: `path`, `merged` the merge's file there, `branch` and `main` each side's (whole, or as its difference to the merge's where `diffs` {branch, main} says so), `reason` the pass's, and `beside`, `mentions`, `changed` and `own` as placeParts has them. */
+export const blendParts = ({ path, merged, branch, main, diffs = {}, reason = "", beside = [], mentions = "", changed = "", own = "", intent = null }) => [
   ["The path both sides added a file at:", path],
   ["The merge's file there:", merged],
-  [diffs ? "What the merge's file changes from the branch's:" : "The branch's file:", branch],
-  [diffs ? "What the merge's file changes from the default branch's:" : "The default branch's file:", main],
+  [diffs.branch ? "What the merge's file changes from the branch's:" : "The branch's file:", branch],
+  [diffs.main ? "What the merge's file changes from the default branch's:" : "The default branch's file:", main],
   ...(reason ? [["The agent's reason:", reason]] : []),
   ["What Pendulum merged of both sides itself, against the default branch:", own, true],
   ["What else the agent changed from git's own merge:", changed, true],
