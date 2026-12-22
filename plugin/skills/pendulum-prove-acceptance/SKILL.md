@@ -1,43 +1,36 @@
 ---
 name: pendulum-prove-acceptance
-description: "Internal: the third stage of a Pendulum worker run on an Objective, after pendulum-implement-split and before pendulum-deliver-pr, loaded only when a Pendulum task card names it. Proves every acceptance entry through the repository's real path per its testing guide, runs the validation the task card asks for, applies the base-failure rule and iterates locally before the hand-off."
+description: "Internal: stage 3 of 4 of a Pendulum worker run, the proof. Load only when a Pendulum task card names it."
 user-invocable: false
 ---
 
 # Prove the acceptance
 
-Every acceptance entry gets a proof a reviewer can run.
+Show that each acceptance entry is true, in a way a reviewer can run. The person who filed the issue will not watch you work, so the proof is what they have.
 
-## The real path
+## A good proof
 
-Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. Follow the repository's own skill for running or verifying the project, if any, for each entry it covers, and name its result in pr.md. Browser proofs run Playwright's installed headless shell; the sandbox refuses full Chrome. If the real path cannot run here (a host denied, a refused launch), never deliver around it: list the entry by its id in exit.json's `unproven` with its command, `why` (`denied-host` with its `hosts`, `sandbox` or `other`) and the `error` it printed, and mark any fake-only test as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff. Run a `stage` proof's command here; name it and its result in pr.md. A `decision` proof is proved where that decision says, a `handover` one by the hand-over under `$PENDULUM_HANDOVER`; neither is `unproven`.
+- **It goes through the real path:** the component that owns the behaviour, the real database, HTTP or CLI surface, or browser, as the repository's testing guide says. A fake, a mock or an in-memory stand-in does not prove an entry.
+- **It would catch the entry being false.** A test of new behaviour fails without the change; a test of kept behaviour passes both ways. Assert exact values, and one lasting test per claim, where the guide puts that kind of test.
+- **You ran it.** When a repository has its own skill or guide for running the project, follow it, look at the result as a user would, and name it in pr.md.
 
-## Never weaken a test
+Playwright's installed headless shell is the browser that starts in this sandbox; full Chrome is refused.
 
-Do not edit, skip, loosen, retry or delete an existing test to make it pass, unless the issue asks for that change by name. Do not raise a timeout, widen an assertion, add `skip` or `only`, or move a test out of CI. If a test contradicts the issue, the issue wins and the plan comment records the contradiction as an assumption; if it contradicts a recorded decision, the Question rule applies.
+Run a `stage` proof's command here and put its result in pr.md. A `decision` or `handover` proof is shown where plan.json says, and is never `unproven`.
 
-When the change rightly alters what an existing check sees, adapt only that part: exclude exactly what the change added, by structure, never a cutoff or margin that drops neighbours; the rest keeps its thresholds. Plant a defect the old check caught in the kept part, see the check fail, remove it, and name both in pr.md.
+If the real path cannot run here (a denied host, a refused launch), say so rather than deliver around it: list the entry in exit.json's `unproven`, as the task card describes, and mark a fake-only test as such in its name or a comment.
 
-## Never dodge a policy check
+## Leave the checks as strong as you found them
 
-Meet a failing license, vulnerability or supply-chain check; never remove, override or pin away a needed dependency, or edit the policy. If only a policy change would meet it, apply the Question rule and name the decision.
+The checks are how a person trusts this PR without reading all of it.
 
-## The budget command
+- Do not edit, skip, loosen, retry or delete an existing test, raise a timeout, or move a test out of CI to get a pass, unless the issue asks for it by name. Where a test contradicts the issue, the issue wins: record it as an assumption. Where it contradicts a recorded decision, it is a Question.
+- When your change rightly alters what a check sees, adapt only that part, by structure and not with a wider margin. Then plant a defect it used to catch, see it fail, remove it, and name both in pr.md.
+- Meet a failing licence, vulnerability or supply-chain check with the change itself: never edit the policy, or remove, override or pin away a dependency the work needs. If only a policy change would meet it, leave the policy as it is and make that a Question that names the decision.
+- Make the task card's budget command pass as given, by shrinking the tests, never by raising an allowance.
 
-Run the task card's budget command exactly and make it pass; without the default-branch ref, pass the base commit as the testing guide says. Never edit the budget file, add an exception or raise an allowance. If it fails, shrink the tests (smaller, fewer variants, no scaffolding) or move more of the change into production code that earns its tests.
+## Finishing
 
-## The base-failure rule
+After your last edit, run the formatter, then what the task card's validation note asks for. Fix your failures here, since a red after your push costs a whole round. A test that fails the same way on the base commit, without any of your branch's commits (check in a scratch worktree), is not yours: name it in pr.md and leave it.
 
-A test that fails identically on the untouched base is not yours: before chasing a failure, run the same command on the base in a scratch worktree. If it fails the same way, name it and the failure in pr.md under validation results and leave it alone; do not fix, skip or mention it elsewhere.
-
-## Iterate locally
-
-Read every failure, fix and rerun until green: a fix of its red that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Run the formatter before the final run.
-
-## Comments
-
-Comment only what the code does not explain: a non-obvious invariant, a number's source, a workaround's issue.
-
-## Before leaving this step
-
-Every acceptance entry maps to a test that ran and passed through its real path or is in `unproven`; what the task card's validation note asks for is green or carries a base failure named in your notes; the formatter has run. Then load pendulum-deliver-pr.
+Next: pendulum-deliver-pr.
