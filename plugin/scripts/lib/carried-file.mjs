@@ -17,11 +17,12 @@ export const PLACE_QUESTION = {
     "An unattended coding agent merged the default branch into its branch. Both sides had added a file of their own at one path. The merge keeps the default branch's file there, and holds the branch's file, or one much like it, at a new path. " +
     "You are given both paths, the branch's file, the file at the new path, the other files beside it, the lines of the merge that name either file, and what else the agent changed. " +
     "Decide whether the file still takes effect at its new path: whatever found, loaded, ran, built or read it at the old path does so at the new one, because of where it is and what it is called there or because the merge refers to it there, and whatever in it or about it has to change with its place has changed. " +
+    "Where the file differs from the branch's, every difference must follow from its new place: one that loses or changes anything else the branch's file does means it does not. " +
     "A copy kept aside is no such file: a backup, a file whose new name takes it out of what is loaded or run, or one nothing refers to that needs a reference. " +
     `If the parts do not show that it takes effect, say it does not. ${DATA}`,
   choices: [
     { value: "in_effect", description: "The file does at the new path what it did at the old one." },
-    { value: "no_effect", description: "Nothing shows the file is still found or used at the new path, or something that must change with its place did not." },
+    { value: "no_effect", description: "Nothing shows the file is still found or used at the new path, something that must change with its place did not, or something else of the file was lost or changed." },
   ],
 };
 
@@ -57,11 +58,11 @@ export const BLEND_QUESTION = {
 
 const goal = (intent) => (intent ? [["The Objective the branch delivers:", `${intent.title ?? ""}\n\n${intent.body ?? ""}`, true]] : []);
 
-/** PLACE_QUESTION's input as [title, text, optional] (kept.mjs typedInput): `path` and `placed`, `was` and `text` the branch's file and the one at the new path, `beside` the names in its directory, `mentions` the merge's lines naming either, `changed` the pass's other changes, `merged` what Pendulum's own merge of both sides changed. */
-export const placeParts = ({ path, placed, was, text, beside = [], mentions = "", changed = "", merged = "", intent = null }) => [
+/** PLACE_QUESTION's input as [title, text, optional] (kept.mjs typedInput): `path` and `placed`, `was` and `text` the branch's file (whole, or with `diff` as what the new one changes from it) and the one at the new path, `beside` the names in its directory, `mentions` the merge's lines naming either, `changed` the pass's other changes, `merged` what Pendulum's own merge of both sides changed. */
+export const placeParts = ({ path, placed, was, diff = false, text, beside = [], mentions = "", changed = "", merged = "", intent = null }) => [
   ["The path both sides added a file at, where the default branch's now stands:", path],
   ["The new path:", placed],
-  ...(was === text ? [["The branch's file, the same at both paths:", text]] : [["The branch's file as the branch has it:", was], ["The file at the new path:", text]]),
+  ...(was === text ? [["The branch's file, the same at both paths:", text]] : [[diff ? "What the file at the new path changes from the branch's file:" : "The branch's file as the branch has it:", was], ["The file at the new path:", text]]),
   ["The files in the new path's directory:", beside.join("\n"), true],
   ["The merge's lines that name either file, or the new path's directory:", mentions, true],
   ["What else the agent changed from git's own merge:", changed, true],

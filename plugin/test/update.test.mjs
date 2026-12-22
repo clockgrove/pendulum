@@ -588,8 +588,11 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
   const large = { branch: json(big("b")), main: json(big("m")) };
   const { b0, ...less } = { ...big("m"), ...big("b") };
+  const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
+  // The branch's large file moved and changed in one line is asked about as its difference, and stands on that answer.
+  const long = (n) => `number ${n}\n${"a line of the branch's\n".repeat(2000)}`;
+  assert.equal((await run({ texts: { branch: long(6) }, at: { "seq/7": long(7) }, named: ["seq/7"], decider: yes })).why, "");
   for (const [v, stands] of [[{ b0, ...less }, true], [less, false]]) {
-    const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
     assert.equal(!(await run({ texts: large, at: { "seq/6": json(v) }, decider: yes })).why, stands);
   }
   // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.

@@ -1373,6 +1373,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, or lacks lines ${who} moved from there, and ${other} changed none of them`, stood(h) ? h.restore : h.restore.filter(moved))).join(", ");
       }
       const unjudged = [];
+      // #1576: a file moved to a path of its own was compared whole with the branch's when its place was accepted
+      // (box.placements), so a hunk of it too large for a question of its own is judged already.
+      if (placedAt) for (const h of hunks.filter((x) => x.over)) h.held = true;
       for (const h of hunks.filter((x) => x.over && !x.held)) {
         const a = removedOf(h.raw).length ? null : await afterText();
         if (a === null || !linesHeld(addedOf(h.raw), a, text)) unjudged.push(h);
@@ -2156,10 +2159,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
   };
 
+  /** The file of entry `e` for a question that holds the file of entry `to` whole: {text, diff}, whole or as how `to` differs from it (`diff` true), which says the same: whichever is smaller. */
+  const shorter = async (e, to) => {
+    const whole = await entryText(e);
+    const d = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", e.split(" ")[1], to.split(" ")[1]], { maxBytes: JUDGE_PATH_MAX_BYTES });
+    const diff = d.code === 0 && !d.truncated && whole !== null && d.stdout !== "" && Buffer.byteLength(d.stdout) < Buffer.byteLength(whole);
+    return { text: diff ? d.stdout : whole, diff };
+  };
+
   /** What PLACE_QUESTION is asked on (carried-file.mjs placeParts): the branch's file `from` at the new place `to` of the merge `head`. */
   const placeItem = async (draft, head, from, to, intent) => {
     const { own, ...around } = await aroundOf(draft, head, to.path, [from.path, to.path], [from.path, to.path]);
-    return { place: true, path: from.path, placed: to.path, was: await entryText(from.entry), text: await entryText(to.entry), ...around, merged: own, intent };
+    const was = await shorter(from.entry, to.entry);
+    return { place: true, path: from.path, placed: to.path, was: was.text, diff: was.diff, text: await entryText(to.entry), ...around, merged: own, intent };
   };
 
   /**
@@ -2186,13 +2198,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         continue;
       }
       const around = await aroundOf(draft, head, path, [path], [path]);
-      // Each side's file whole, or how the merge's differs from it, which says the same: whichever is smaller.
-      const shorter = async (e, whole) => {
-        const d = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", e.split(" ")[1], now.split(" ")[1]], { maxBytes: JUDGE_PATH_MAX_BYTES });
-        const diff = d.code === 0 && !d.truncated && whole !== null && Buffer.byteLength(d.stdout) < Buffer.byteLength(whole);
-        return { text: diff ? d.stdout : whole, diff };
-      };
-      const [b, m] = [await shorter(st[2], branch), await shorter(st[3], main)];
+      const [b, m] = [await shorter(st[2], now), await shorter(st[3], now)];
       const item = { blend: true, path, merged, branch: b.text, main: m.text, diffs: { branch: b.diff, main: m.diff }, reason, ...around, intent };
       if (typedInput(item) === null && keepsEach({ ours: branch, theirs: main, merged })) {
         out.combined.push({ path, why: reason });
