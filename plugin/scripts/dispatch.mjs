@@ -480,6 +480,23 @@ export function* startSteps(n, events, { label, issue }) {
 }
 
 /**
+ * A restart of Objective `n` GitHub refused (its branch stays), as steps: `{write: "block"}`, the Block that names the
+ * fix, then `{write: "unlabel"}`, the restart label off, so the person re-applies it once fixed. The label is what a tick
+ * reads the restart from, so it comes off only once the Block is on record. Returns whether both were written; one
+ * GitHub failed leaves the label on, and the next tick restarts again.
+ */
+export function* refusedRestartSteps(n, note = log) {
+  try {
+    yield { write: "block" };
+    yield { write: "unlabel" };
+    return true;
+  } catch (e) {
+    note(`  #${n}: its refused restart could not be written (${String(e?.message || e).slice(0, 120)}); the next tick does it`);
+    return false;
+  }
+}
+
+/**
  * One write of a tick on Objective `n`, made under its lease (`take`: reconcile.mjs withLease around the write). What
  * the write returned; or null, with a `retry` named, when it is the next tick's: another pass holds the lease, who holds
  * it could not be read, or GitHub failed the lease or the write (`action`, said with the failure). The one place a tick
@@ -651,9 +668,10 @@ function* stopClosedPrSteps() {
  * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), book (the
  * closing merge's claim on the plan ledger, act.mjs bookClosingMerge, whenever its finish is due), card (its
  * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
- * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
+ * stop (stop.mjs applyStop, answered with its failures), label (its state label off) and card-move (its card to Done). `local`: this dispatcher is a
  * local loop's; `asPerson`: it acts under a person's login; `now`: the tick's clock; `note`: where its lines go (the log).
- * Returns {done, finished}: whether it was tidied, and whether its finish card was posted or updated.
+ * Returns {done, finished, owed}: whether it was tidied, whether its finish card was posted or updated, and `owed`, true
+ * when the stop or the label failed: nothing records its finish, so the next tick tidies it again.
  *
  * The finish card (finish-card.mjs) is written at its first tidy for every Objective Pendulum ran whose finish is
  * not on record yet (`due`: it has exit records and the newest is not `finished`, read from its records, never from a
@@ -720,15 +738,23 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
       return { done: false, finished };
     }
   }
-  yield { write: "label" };
+  // Closing the issue stops its Objective: a PR it left open goes back to a draft without the review label, so the merge
+  // queue never merges it (a merged PR is no longer open; a split part's leaves the issue open). Before the state label
+  // comes off: that label and a finish not yet on record are what list it at the next tick, which does again a step
+  // GitHub failed here (`owed`: its finish is not recorded).
+  try {
+    const unstopped = yield { write: "stop" };
+    if (unstopped?.length) return { done: false, finished, owed: true };
+    yield { write: "label" };
+  } catch (e) {
+    note(`  #${number}: its tidy: ${String(e?.message || e).slice(0, 120)}; the next tick does it`);
+    return { done: false, finished, owed: true };
+  }
   try {
     yield { write: "card-move" };
   } catch {
     // The board is a view: a failed move leaves it for the next tick's.
   }
-  // Closing the issue stops its Objective: a PR it left open goes back to a draft without the review label, so the merge
-  // queue never merges it (a merged PR is no longer open; a split part's leaves the issue open).
-  yield { write: "stop" };
   return { done: true, finished };
 }
 
@@ -1169,9 +1195,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           restarting[n] = "Blocked: its restart could not delete its branch";
           log(`  #${n}: ${e.message}`);
           const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-          await applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart" }, opts).catch((x) => log(`  #${n}: the Block could not be written (${String(x?.message || x).slice(0, 120)})`));
-          await removeLabel(repo, n, RESTART_LABEL, opts).catch(() => {});
-          issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
+          // Its notice is keyed by the restart asked for (the label's event), so a tick that meets the refusal again
+          // with the label still on rewrites that notice.
+          const told = await drive(refusedRestartSteps(n), (s) => (s.write === "block" ? applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart", key: ev?.at ? `restart:${Date.parse(ev.at)}` : null }, opts) : removeLabel(repo, n, RESTART_LABEL, opts)));
+          if (told) issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
+          else retry(`#${n}'s restart`);
           await reread(issue);
           continue;
         }
@@ -2619,7 +2647,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // Pendulum's on it) or was closed unmerged (updates.mjs).
         if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
-        if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => issue && finishedSeen.add(closeKey(repo, issue))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
+        if (r.owed) retry(`#${number}'s tidy`);
+        if (due && (r.finished || r.done) && !r.owed) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => issue && finishedSeen.add(closeKey(repo, issue))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
         if (r.done) done.push(number);
         if (r.done && (due || labels.length)) closed.push(number);
       }
@@ -2699,11 +2728,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           seen.add(issue.number);
           // A Running one's stop time is read only for it.
           const off = label === "pendulum:running" ? await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined) : null;
+          // A tidy with a step GitHub failed leaves the state label on (stop.mjs stopSteps): the next tick lists it again.
           const when = stopDue(label, off, Date.now());
           if (when === "retry") retry(`#${issue.number}'s stop time`);
           if (when !== "tidy") continue;
-          await applyStop(repo, issue.number, { project }, opts);
-          stopped.push(issue.number);
+          await applyStop(repo, issue.number, { project }, opts).then((failed) => (failed.length ? retry(`#${issue.number}'s stop`) : stopped.push(issue.number)));
         }
       }
       if (stopped.length) log(`stopped (the label removed, or made a draft), left a draft PR and Queued: ${stopped.map((n) => `#${n}`).join(", ")}`);

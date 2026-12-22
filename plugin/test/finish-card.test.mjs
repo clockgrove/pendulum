@@ -559,28 +559,31 @@ const LOCAL = ["pendulum:objective", "pendulum:local", ...STATE];
 
 test("finish card (#589): the Done pass writes the card before the state label comes off, by the Objective's own route; a passing failure keeps the label for a later tick", async () => {
   const actions = { number: 3, labels: STATE, due: true, closed: closedIssue(3), local: false, asPerson: false };
-  assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "stop", "label", "card-move"] });
   assert.deepEqual((await tidy(actions, { card: "updated" })).result, { done: true, finished: true });
-  for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["book", "card", "label", "card-move", "stop"] }, String(card));
+  for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["book", "card", "stop", "label", "card-move"] }, String(card));
   // Under a person's login (a local loop): the card, then the Done record, then the label. A Done record that fails keeps
   // the label for the next tick.
   const loop = { number: 3, labels: STATE, due: true, closed: closedIssue(3, LOCAL), local: true, asPerson: true };
-  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["book", "card", "done-record", "stop", "label", "card-move"]);
   assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["book", "card", "done-record"] });
   // A card met by a passing failure within FINISH_RETRY_MS of the close: the label waits, the open PR is stopped now.
   for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "card", "open-pr", "stop-pr"] });
   // The closing merge's booking on the plan ledger comes first; one a passing failure meets, or records it could not
   // read this tick (bookClosingMerge's `retry`), waits for a later tick too; any other failure goes on to the card.
   for (const book of [refused(502), Object.assign(new Error("records unread"), { retry: true })]) assert.deepEqual(await tidy(actions, { book, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "open-pr", "stop-pr"] }, book.message);
-  assert.deepEqual((await tidy(actions, { book: new Error("no"), card: "posted" })).steps, ["book", "card", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy(actions, { book: new Error("no"), card: "posted" })).steps, ["book", "card", "stop", "label", "card-move"]);
   // Past the window, the tidy goes on without it.
-  assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["book", "card", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["book", "card", "stop", "label", "card-move"]);
   // H4: the review stage's own merge left no state label, and its finish is not on record: the card is still written.
-  assert.deepEqual(await tidy({ ...actions, labels: [] }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...actions, labels: [] }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "stop", "label", "card-move"] });
   // Its finish on record (not due), a card left behind on the board: no card, nothing to record. A failed move stops nothing.
-  assert.deepEqual(await tidy({ ...loop, labels: [], due: false }, { "card-move": refused(502) }), { result: { done: true, finished: false }, steps: ["label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...loop, labels: [], due: false }, { "card-move": refused(502) }), { result: { done: true, finished: false }, steps: ["stop", "label", "card-move"] });
+  // A stop GitHub failed in part, or a label it refused: the label and the unrecorded finish list it at the next tick.
+  assert.deepEqual(await tidy(actions, { card: "posted", stop: ["PR #80 to draft: HTTP 502"] }), { result: { done: false, finished: true, owed: true }, steps: ["book", "card", "stop"] });
+  assert.deepEqual((await tidy(actions, { card: "posted", label: refused(403) })).result, { done: false, finished: true, owed: true });
   // Not listed as closed: tidied, no card.
-  assert.deepEqual((await tidy({ ...actions, closed: null })).steps, ["label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...actions, closed: null })).steps, ["stop", "label", "card-move"]);
 });
 
 test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's close, before the loop's, leaves its label, so the loop's Done pass still posts its card", async () => {
@@ -590,12 +593,12 @@ test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's c
   // A person closed it by hand with its PR still open: the Action leaves its label for the loop, but stops its PR at once.
   assert.deepEqual((await tidy(action, { "open-pr": pr80 })).steps, ["open-pr", "stop-pr"]);
   // The loop's later tick posts the card, then tidies.
-  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "done-record", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "done-record", "stop", "label", "card-move"] });
   // Past the window (its route not running), or with no card due (its finish on record), the Action tidies it as before.
-  assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "label", "card-move", "stop"]);
-  assert.deepEqual((await tidy({ ...action, labels: [], due: false })).steps, ["label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "stop", "label", "card-move"]);
+  assert.deepEqual((await tidy({ ...action, labels: [], due: false })).steps, ["stop", "label", "card-move"]);
   // An Objective of the Action's own on a local loop: the loop tidies it and posts no card.
-  assert.deepEqual((await tidy({ ...action, closed: closedIssue(3), local: true, asPerson: true, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "done-record", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...action, closed: closedIssue(3), local: true, asPerson: true, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "done-record", "stop", "label", "card-move"]);
 });
 
 test("finish card (#589 S4): a closed Objective's open PR is stopped while its label waits for the card, on either route, and a stopped one is left alone", async () => {

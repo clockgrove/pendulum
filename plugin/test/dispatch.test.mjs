@@ -1,5 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
@@ -582,4 +583,15 @@ test("a tick's write GitHub fails under the lease is owed to the next tick, and 
   assert.equal(retries.length, 2);
   assert.equal(await leasedWrite(7, "resume", async () => ({ result: false }), io), false);
   assert.equal(retries.length, 2);
+});
+
+test("a refused restart's label comes off only once its Block is on record", async () => {
+  const { refusedRestartSteps } = await import("../scripts/dispatch.mjs");
+  const run = async (block) => {
+    const asked = [];
+    const done = await drive(refusedRestartSteps(7, () => {}), (s) => (asked.push(s.write), s.write === "block" ? block() : null));
+    return { done, asked };
+  };
+  assert.deepEqual(await run(async () => ({})), { done: true, asked: ["block", "unlabel"] });
+  assert.deepEqual(await run(() => Promise.reject(Object.assign(new Error("x"), { status: 502 }))), { done: false, asked: ["block"] });
 });

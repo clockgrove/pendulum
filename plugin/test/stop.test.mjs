@@ -63,10 +63,11 @@ test("applyStop: the open PR leaves the merge queue and goes back to a draft wit
   assert.deepEqual(closed.asked.map(show), ["pr 7", "queue 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review-trigger", "drop-kept 7"], "a closed issue: only its PR and its kept merge");
   const none = await stop(8, { closed: true });
   assert.deepEqual(none.asked.map(show), ["pr 8", "drop-kept 8"], "no PR: only a kept merge to delete");
-  // Each step is tried whatever the one before did; a PR given is not looked up, one not queued is not dequeued, and
-  // its node id is read only when not given.
+  // Each step on the PR is tried whatever the one before did; a PR given is not looked up, one not queued is not
+  // dequeued, and its node id is read only when not given. With one failed the state label stays, which is how the
+  // stopped pass finds the Objective at the next tick.
   const failed = await stop(7, { pr: { number: 70 } }, { queue: [{ state: "QUEUED" }], pull: { node_id: "PR_70" }, draft: refusal(502) });
-  assert.deepEqual(failed.asked.map(show), ["queue 70", "pull 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review-trigger", "state 7", "card 7"]);
+  assert.deepEqual(failed.asked.map(show), ["queue 70", "pull 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review-trigger"]);
   assert.deepEqual(failed.value, ["PR #70 to draft: HTTP 502"]);
   const idle = await stop(7, { pr: { number: 70, node_id: "PR_70" }, closed: true }, { queue: null });
   assert.deepEqual(idle.asked.map(show), ["queue 70", "draft 70", "unlabel 70 pendulum:review-trigger", "drop-kept 7"]);
