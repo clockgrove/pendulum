@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
+import { PENDULUM_AGENT_KEYS, agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
 import { readAgentFiles } from "./handoff.mjs";
 import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./claude-local-probe.mjs";
 import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
@@ -85,15 +85,15 @@ export { PENDULUM_CONTROL_KEYS };
 
 
 /**
- * Pendulum's internal names that do reach children, on purpose: the hand-off and the task card's (PENDULUM_IN, PENDULUM_OUT, PENDULUM_HANDOVER, PENDULUM_LFS, PENDULUM_CI,
- * PENDULUM_ISSUE, PENDULUM_BRANCH); what Pendulum's own helpers in a child read (the git guard's PENDULUM_GIT_DIR and
- * PENDULUM_GIT_ID, pendulum-db's PENDULUM_DB_*, the install check, the probes', Codex's gateway session header, a process's
- * run tag); and the sandbox plumbing Pendulum's own code reads from the env it hands down (runHarness and checkout.mjs
+ * Pendulum's internal names that do reach children, on purpose: the hand-off names (proc.mjs PENDULUM_AGENT_KEYS), the only ones here that
+ * every process of a runner's agent gets; what Pendulum's own helpers in a child read (the git guard's PENDULUM_GIT_DIR and
+ * PENDULUM_GIT_ID, pendulum-db's PENDULUM_DB_*, the probes', Codex's gateway session header, a process's run tag), which a launch on a
+ * runner that needs one names itself (proc.mjs asAgent `extra`); and the sandbox plumbing Pendulum's own code reads from the env it hands down (runHarness and checkout.mjs
  * pick the sandbox from it: PENDULUM_LOCAL*, PENDULUM_PLUGIN_ROOT, PENDULUM_PRIVATE_DIR, PENDULUM_USAGE_DIR,
  * PENDULUM_STAGE_SANDBOX). None is a setting a workflow may set (inputs.mjs WORKFLOW_SETTINGS); every PENDULUM_* name
- * Pendulum reads is a setting, a secret, one of these or a PENDULUM_CONTROL_KEYS one (test/inputs.test.mjs).
+ * Pendulum reads is a setting, a secret, one of these or a PENDULUM_CONTROL_KEYS one.
  */
-export const PENDULUM_CHILD_KEYS = ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER", "PENDULUM_LFS", "PENDULUM_CI", "PENDULUM_ISSUE", "PENDULUM_BRANCH", "PENDULUM_GIT_DIR", "PENDULUM_GIT_ID", "PENDULUM_DB_WRAP", "PENDULUM_DB_NAME", "PENDULUM_DB_USER", "PENDULUM_INSTALL_CHECK", "PENDULUM_COPILOT_PROBE", "PENDULUM_CLAUDE_PROBE", "PENDULUM_PROBE_DECOY", "PENDULUM_PROBE_MARKER", "PENDULUM_PROBE_SCRIPT", "PENDULUM_GATEWAY_SESSION", "PENDULUM_RUN_TAG", "PENDULUM_SHELL_SECRETS", "PENDULUM_LFS_PIN", "PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "PENDULUM_LOCAL_SANDBOX", "PENDULUM_LOCAL_SRT", "PENDULUM_LOCAL_SRT_GIT", "PENDULUM_LOCAL_SRT_HARNESS", "PENDULUM_PLUGIN_ROOT", "PENDULUM_PRIVATE_DIR", "PENDULUM_USAGE_DIR", "PENDULUM_STAGE_SANDBOX"];
+export const PENDULUM_CHILD_KEYS = [...PENDULUM_AGENT_KEYS, "PENDULUM_GIT_DIR", "PENDULUM_GIT_ID", "PENDULUM_DB_NAME", "PENDULUM_DB_USER", "PENDULUM_COPILOT_PROBE", "PENDULUM_CLAUDE_PROBE", "PENDULUM_PROBE_DECOY", "PENDULUM_PROBE_MARKER", "PENDULUM_PROBE_SCRIPT", "PENDULUM_GATEWAY_SESSION", "PENDULUM_RUN_TAG", "PENDULUM_SHELL_SECRETS", "PENDULUM_LFS_PIN", "PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "PENDULUM_LOCAL_SANDBOX", "PENDULUM_LOCAL_SRT", "PENDULUM_LOCAL_SRT_GIT", "PENDULUM_LOCAL_SRT_HARNESS", "PENDULUM_PLUGIN_ROOT", "PENDULUM_PRIVATE_DIR", "PENDULUM_USAGE_DIR", "PENDULUM_STAGE_SANDBOX"];
 
 /**
  * Env for a non-harness child (and the harness itself, before its own credential is added): the

@@ -329,6 +329,12 @@ export const SKIP_SMUDGE_ENV = Object.freeze({ GIT_LFS_SKIP_SMUDGE: "1" });
  */
 export const noSmudge = (inner) => ["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), ...inner];
 
+/** What Pendulum's git in the agent's checkout runs with: no replace ref, which the agent can write, is followed, and git asks no one. */
+export const AGENT_GIT_VARS = Object.freeze({ GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" });
+
+/** `inner` (a command as argv, run through backend.mjs sandbox.git) under AGENT_GIT_VARS, in argv for noSmudge's reason. */
+export const agentGitCommand = (inner) => ["env", ...Object.entries(AGENT_GIT_VARS).map(([k, v]) => `${k}=${v}`), ...inner];
+
 /**
  * Pendulum's own host-side git sees the real history: refs/replace and .git/info/grafts, which sandboxed code can write,
  * are ignored (the graft file is pointed at a path that cannot exist).
