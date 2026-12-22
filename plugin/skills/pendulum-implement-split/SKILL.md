@@ -1,6 +1,6 @@
 ---
 name: pendulum-implement-split
-description: "Internal: the second stage of a Pendulum worker run, loaded only when a Pendulum task card names it. Implements the plan's lowest open part, with implementer sub-agents where they help, and leaves one integrated, validated tree."
+description: "Internal: stage 2 of 4 of a Pendulum worker run, the build. Load only when a Pendulum task card names it."
 user-invocable: false
 ---
 
@@ -17,17 +17,18 @@ You may write the code yourself or hand items to the job's `implementer` sub-age
 
 A small change you already understand is usually quicker to make yourself.
 
-An implementer sees only its brief: give it the item, the files it owns, the consumers and design-note answers that matter, the entries it serves, and one focused command that proves it. Read its diff before you accept it. If it fails twice, the item is wrong: re-scope it in the plan. Its model is pinned in its definition, a protected path, so pass none and do not edit it. Where the harness does not know the type, start an untyped sub-agent with that definition's instructions (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml`, `.github/agents/implementer.agent.md`). Collect every report before you integrate.
+An implementer sees only its brief: give it the item, the files it owns, the consumers and design-note answers that matter, the entries it serves, and one focused command that proves it. Read its diff before you accept it. If it fails again after you clarified the brief, the item is wrong: re-scope it in the plan. Its definition, a protected path, sets its model where there is one to set, so pass none and do not edit it. Where the harness does not know the type, start an untyped sub-agent with that definition's instructions (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml`, `.github/agents/implementer.agent.md`). Collect every report before you integrate. Claude Code runs implementers in the background: end your turn, and each report wakes you.
 
 ## What the change should be
 
 - Use the official SDK or a maintained library for a protocol, file format, codec or provider's API, because hand-written ones miss cases. Write it by hand only when none fits, and say why under Assumptions.
 - Leave out scaffolding: temporary tests, debug output, answered TODOs.
+- Comment code only where it cannot explain itself.
 - Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
 - Commit as you go on `pendulum/<issue>`, naming the checklist item.
 
 ## Parts
 
-Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix what the design note records against them. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json, within `max_parts`.
+Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix each `Finding:` line in the design note, in this part's code and theirs. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json, within `max_parts`.
 
 Next: pendulum-prove-acceptance.

@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "cdaf29b48759839502c8b27dd94ffe5899be906c678b8f609b9d66b91c644651",
+      "sha256": "d23d2175dd71a0f63c253e269d67860c61f00dd432a88c2fc8478bd828a3ce30",
       "lines": 44,
-      "words": 586,
+      "words": 556,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -48,9 +48,9 @@
       "words": 567
     },
     "pendulum-implement-split": {
-      "sha256": "e1e93121d7cf4940960773786221751512790d499ba15ca8dce823b9efadf6b8",
-      "lines": 34,
-      "words": 396,
+      "sha256": "11301bfbc1ce64588a57a5e8b161af9ec0a9be38045090e5b9d6743aa5ac1325",
+      "lines": 35,
+      "words": 420,
       "files": {
         "agents/openai.yaml": {
           "sha256": "c74f2fc74862dce1f78001b7a84f6a40282786637751cff4227eff3f31a81d28",
@@ -72,9 +72,9 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "67fc17544aa414025e0ce4426a4460798f5f75180c9dab05aa480c53fd2e7370",
+      "sha256": "895873cd25dd98f8ae1fa79e99e79ed73a050e1b7bcac421b4775d94df0ff498",
       "lines": 45,
-      "words": 530,
+      "words": 536,
       "files": {
         "agents/openai.yaml": {
           "sha256": "bf47446976d64f9b856f82a1c3c3084eaad0e221b331aac987398a6fbd7e9aa0",
@@ -84,9 +84,9 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "5e2d92448d48660ca19548934085ed7aef8e56275986104bf3a2934699707bcb",
-      "lines": 39,
-      "words": 508,
+      "sha256": "4f638fda3660cd752b169416c8246fb3771b402d8ff9db516b9d25dee6128cf0",
+      "lines": 37,
+      "words": 450,
       "files": {
         "agents/openai.yaml": {
           "sha256": "1547cc657528cab6dd0ccfc3ec669c9bdb22d5ca1e2bd716f9577cd8cf049136",
@@ -162,9 +162,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "81b445fbd4973dbd78a4eff0eef61b41606273fd8a482e125698980ff0d66cdb",
+          "sha256": "fd9d1f66fa070ac795e12fcff517120c4cd24247092dca47fe836b3ef35f78fa",
           "lines": 91,
-          "words": 2480
+          "words": 2458
         }
       }
     },

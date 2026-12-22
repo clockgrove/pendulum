@@ -1,6 +1,6 @@
 ---
 name: pendulum-objective-plan
-description: "Internal: the first stage of a Pendulum worker run, loaded only when a Pendulum task card names it. Reads the Objective's issue, writes the plan before any code, records every assumption and applies the Question rule."
+description: "Internal: stage 1 of 4 of a Pendulum worker run, the plan. Load only when a Pendulum task card names it."
 user-invocable: false
 ---
 
@@ -17,7 +17,7 @@ Write `$PENDULUM_OUT/plan.md` and `plan.json` (the task card gives its format), 
 1. **Goal**, in two or three sentences of your own. Where it and the issue differ, the issue wins.
 2. **Checklist.** Items with an id (`i1`), each serving an acceptance entry and listing in plan.json the files it changes.
 3. **Assumptions.** Each default, reading, library or name you chose that the issue leaves open, numbered, so a person can overrule it.
-4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them, since a missed consumer is the commonest way a correct change breaks something. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
+4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them and list each one you change in its item's `files`, since a missed consumer is the commonest way a correct change breaks something. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
 
 A mechanism an entry needs and the repository lacks is part of this Objective: plan it as an item, and never fake it.
 
@@ -25,11 +25,11 @@ A mechanism an entry needs and the repository lacks is part of this Objective: p
 
 One PR is the default. Give an item a later `part` only when its change belongs to another package or adopter, or its proof needs another runner (an engine, device or live service); size and budget are no reason.
 
-## Choose or ask
+## Choose or ask (the Question rule)
 
 No one is there to answer, so choose the simplest reading that meets every entry and decision, and record it under Assumptions.
 
-Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. An addition that leaves every existing use working is an assumption, never a Question.
+Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. An addition that leaves every existing use working, or a choice that is easy to undo, is an assumption, never a Question.
 
 ## Needs from outside
 

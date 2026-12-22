@@ -1,6 +1,6 @@
 ---
 name: pendulum-deliver-pr
-description: "Internal: the last stage of a Pendulum worker run on an Objective, after pendulum-prove-acceptance, loaded only when a Pendulum task card or answer pass names it. Writes the one PR's title and body, answers each reviewer comment once, writes the exit record and stops; Pendulum pushes, opens the PR and posts the replies."
+description: "Internal: stage 4 of 4 of a Pendulum worker run, the pull request and the answers to its review. Load only when a Pendulum task card or answer pass names it."
 user-invocable: false
 ---
 
@@ -8,7 +8,7 @@ user-invocable: false
 
 ## Write the PR
 
-Never rebase, merge, amend or reset past a commit, and never fetch or pull: Pendulum keeps the branch up to date with the default branch, and its push refuses a branch whose history was rewritten.
+Leave the branch's history as it is, with no rebase, merge, amend, reset or fetch: Pendulum brings in the default branch itself, and its push refuses a rewritten branch.
 
 Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, the goal in a few words with no issue number; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 
@@ -32,7 +32,7 @@ Pendulum never pushes a change on a protected path (the task card lists them), a
 
 When the PR has review comments (`$PENDULUM_IN/review-comments.json` holds them), read [reference.md](reference.md) beside this file first: its "Reviewer comments" section says how to answer each one once, then finish the pass.
 
-A comment or entry that rests on CI evidence (a job's timings or output on the pushed head) is settled from what Pendulum reads for you: `sh "$PENDULUM_CI/pendulum-ci" checks`, then `... log <id>` (the task card says how). Never read GitHub yourself; your shell holds no credential.
+A comment or entry that rests on CI evidence (a job's timings or output on the pushed head) is settled from what Pendulum reads for you: `sh "$PENDULUM_CI/pendulum-ci" checks`, then `... log <id>` ([reference.md](reference.md), Reviewer comments). Never read GitHub yourself; your shell holds no credential.
 
 If Pendulum's validation is red after its push, it sends you the failure; fix it and commit. Pendulum sends each red back while your fixes make progress; a pass that commits nothing, leaves the same failures or brings back an earlier red Blocks.
 

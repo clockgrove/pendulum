@@ -1,6 +1,6 @@
 ---
 name: pendulum-prove-acceptance
-description: "Internal: the third stage of a Pendulum worker run on an Objective, after pendulum-implement-split and before pendulum-deliver-pr, loaded only when a Pendulum task card names it. Proves every acceptance entry through the repository's real path per its testing guide, runs the validation the task card asks for, applies the base-failure rule and iterates locally before the hand-off."
+description: "Internal: stage 3 of 4 of a Pendulum worker run, the proof. Load only when a Pendulum task card names it."
 user-invocable: false
 ---
 
@@ -31,8 +31,6 @@ The checks are how a person trusts this PR without reading all of it.
 
 ## Finishing
 
-Fix your failures here, since a red after your push costs a whole round. A pass that commits nothing, or brings back the same failure, Blocks the Objective. A test that fails the same way on the starting commit (check in a scratch worktree) is not yours: name it in pr.md and leave it.
-
-Comment code only where it cannot explain itself.
+Fix your failures here, since a red after your push costs a whole round. A test that fails the same way on the starting commit (check in a scratch worktree) is not yours: name it in pr.md and leave it.
 
 Next: pendulum-deliver-pr.
