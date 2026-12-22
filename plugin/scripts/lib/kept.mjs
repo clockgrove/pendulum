@@ -672,11 +672,12 @@ const spans = (ns) => runsOf(ns).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`
  * of the hunk stands on no exact line, and `intent` ({title, body}, the Objective) follows when given.
  * #1498: `decisions`, the maintainers' decisions (session.mjs objectiveDecisions), go with a moot question, which then
  * weighs them (mootQuestion `decided`).
+ * #1576: `placed`, the path the merge has this side's file at, when both sides added one at `path`.
  * #1458: `keys` (json-merge.mjs bothSet, this side's value as `ours`): the keys of a JSON file both sides set to
  * different values, one a line after the hunks, each with this side's value, the other side's and the merge's, and
  * `settled` for one whose value the check of the conflict pass's choice accepted (#1571, KEY_QUESTION).
  */
-export function keptInput({ path, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0, keys = [], decisions = [] }, tag = randomBytes(8).toString("hex")) {
+export function keptInput({ path, placed = null, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0, keys = [], decisions = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text, empty) => block(tag, title, text, empty);
   const other = side === "main" ? "The branch's" : "The default branch's";
   const them = side === "main" ? "the branch" : "the default branch";
@@ -714,7 +715,8 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
           ...(decisions.length ? data("The maintainers' decisions on this Objective, oldest first:", decisionsSection(decisions)) : []),
           ...(elsewhere === null ? [`Other files were not checked for the lines ${them} removed here: they may stand in one.`, ""] : []),
         ];
-  return redactSecrets([...data("File:", path), ...parts, ...context, ...theirs, ...whole].join("\n").trimEnd());
+  const at = placed ? data(`Both sides added a file at that path; the merge has the ${mine}'s, the file judged here, at:`, placed) : [];
+  return redactSecrets([...data("File:", path), ...at, ...parts, ...context, ...theirs, ...whole].join("\n").trimEnd());
 }
 
 /**

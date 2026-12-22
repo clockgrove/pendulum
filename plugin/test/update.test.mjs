@@ -488,6 +488,46 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
   assert.deepEqual([!!capped.why, exit.exit, exit.cause], [true, "blocked", decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true } }).cause]);
 });
 
+test("#1576: a file both sides added at one path is moved by the pass that names it, judged at its new path by content; unnamed it stays out, the corrective pass is told, and work in neither place stops the merge", async () => {
+  const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
+  const run = async (corrected) => {
+    const r = repos();
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    r.run(r.other, "pull", "-q", "origin", "main");
+    r.put(r.work, "seq/6", body(6, "branch"));
+    r.run(r.work, "commit", "-q", "-m", "c1");
+    r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+    r.put(r.other, "seq/6", body(6, "main"));
+    r.run(r.other, "commit", "-q", "-m", "main");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    const box = await open(r);
+    const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+    assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+    writeFileSync(join(r.work, "seq/6"), body(6, "main"));
+    writeFileSync(join(r.work, "seq/7"), body(7, "branch"));
+    let answers = null;
+    const [briefs, places] = [[], []];
+    const again = async (brief) => {
+      briefs.push(brief);
+      answers = corrected;
+      return true;
+    };
+    // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
+    const judge = async (item) => {
+      places.push(item.placed);
+      const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
+      return { kept, lost: !kept, why: "judged" };
+    };
+    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, answers: { clear: async () => (answers = null), read: () => answers } });
+    return { r, box, why, briefs, places };
+  };
+  const { r, box, why, briefs, places } = await run(JSON.stringify({ files: ["seq/7"] }));
+  assert.deepEqual([why, briefs.length, briefs[0].includes("`seq/7`"), places.at(-1)], ["", 1, true, "seq/7"]);
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(["6", "7"].map((n) => r.run(r.origin, "show", `pendulum/1:seq/${n}`)), [body(6, "main").trim(), body(7, "branch").trim()]);
+  assert.ok((await run(null)).why, "in the merge at neither path");
+});
+
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
   const r = repos();
   r.put(r.work, "doc.txt", "a\nb\nc\n");
