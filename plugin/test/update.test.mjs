@@ -579,9 +579,10 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   const one = await run({ at: { "seq/6": blend }, yes: ["blend"] });
   assert.deepEqual([one.why, one.briefs.length], ["", 0]);
   // As the check reads the model's answer: a sure one stands, and an unsure one takes no second opinion.
+  const unsureFirst = (sure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) });
   for (const sure of [true, false]) {
-    const said = await run({ at: { "seq/6": blend }, decider: (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) }) });
-    assert.equal(!said.why, sure);
+    assert.equal(!(await run({ at: { "seq/6": blend }, decider: unsureFirst(sure) })).why, sure);
+    assert.equal(!(await run({ at: { "seq/7": body(7, "branch") }, named: ["seq/7"], decider: unsureFirst(sure) })).why, sure, "a file at a new path");
   }
   // Too large to ask about: it stands where Pendulum reads that it holds every key of both, and not where one is gone.
   const big = (side) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${side}${i}`, "x".repeat(20)]));

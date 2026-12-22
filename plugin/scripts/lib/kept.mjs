@@ -910,7 +910,7 @@ const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "numbe
 /** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, whether an unsure answer is final (`alone`), and how a log line names it. */
 const TYPED = {
   choice: { question: KEY_QUESTION, parts: choiceParts, stands: ["settled", "decided"], which: (i) => `${i.keys.length} key(s)` },
-  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], which: (i) => `at ${i.placed}` },
+  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], alone: true, which: (i) => `at ${i.placed}` },
   blend: { question: BLEND_QUESTION, parts: blendParts, stands: ["combined"], alone: true, which: () => "one file of two" },
   need: { question: NEED_QUESTION, parts: needParts, stands: ["needed"], which: () => "carried" },
 };
