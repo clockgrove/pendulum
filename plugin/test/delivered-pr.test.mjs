@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RETRY, markReady, ownHeadPrs } from "../scripts/lib/github.mjs";
+import { RETRY, createAgain, draftLanded, markReady, ownHeadPrs } from "../scripts/lib/github.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,4 +37,12 @@ test("#1375: a lookup by branch takes only PRs whose head is in the repository i
   const listed = [pr(12, { id: 2, full_name: "acme/app" }), pr(11, null), pr(10, { id: 1, full_name: "Acme/App" })];
   assert.deepEqual(ownHeadPrs(listed).map((p) => p.number), [10]);
   assert.deepEqual(ownHeadPrs(null), []);
+});
+
+test("a ready mark or a draft GitHub fails for now is sent again, unless the PR read again already stands as wanted", async () => {
+  const down = Object.assign(new Error("bad gateway"), { status: 502 });
+  const again = (draft, pr) => createAgain(draftLanded(draft, async () => pr))(down);
+  assert.deepEqual(await again(false, { draft: false }), { value: true }, "the mark landed: the call ends");
+  assert.equal(await again(false, { draft: true }), true, "it did not: sent again");
+  assert.equal(await createAgain(draftLanded(true, () => Promise.reject(down)))(down), false, "the PR unread: the call gives up");
 });

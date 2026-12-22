@@ -1720,13 +1720,20 @@ export async function prDiff(repo, pr, opts, { diffOf = null } = {}) {
   return { text: filesDiff(files), source: "files", historyError, unlisted: Math.max(0, (Number(pr.changed_files) || 0) - files.length), unpatched: unpatchedFiles(files) };
 }
 
-/** Convert to draft or mark ready: GraphQL is the only API for it. */
+/**
+ * Convert to draft or mark ready: GraphQL is the only API for it. It sets an end state, so one GitHub fails for now (a
+ * 5xx, a cut connection) is sent again within the call unless the PR, read again, already stands as wanted (`landed`,
+ * createAgain).
+ */
 export async function setDraft(repo, number, draft, opts) {
   const pr = await getPr(repo, number, opts);
   if (!!pr.draft === !!draft) return;
   const mutation = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
-  await graphql(`mutation($id: ID!) { ${mutation}(input: {pullRequestId: $id}) { pullRequest { isDraft } } }`, { id: pr.node_id }, opts);
+  await graphql(`mutation($id: ID!) { ${mutation}(input: {pullRequestId: $id}) { pullRequest { isDraft } } }`, { id: pr.node_id }, { ...opts, landed: draftLanded(draft, () => getPr(repo, number, opts)) });
 }
+
+/** setDraft's `landed`: whether the PR, read again (`read`), stands as wanted (`draft`); null sends the mutation again. */
+export const draftLanded = (draft, read) => async () => (!!(await read()).draft === !!draft ? true : null);
 
 /**
  * Mark the PR ready for review (delivered) and return it as it now stands, `draft: false`: a Block later in the same exit
