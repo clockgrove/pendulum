@@ -27,11 +27,33 @@ export const agentUser = () => AGENT;
 const inAgentHome = (cwd) => !!AGENT && !!cwd && (cwd === AGENT.home || String(cwd).startsWith(`${AGENT.home}/`));
 
 /**
+ * Pendulum's hand-off names: the PENDULUM_* names every process it starts for the agent may get, on every route
+ * (harness.mjs PENDULUM_CHILD_KEYS takes them from here, and AGENT_ENV on a runner). The stage's directories
+ * (handoff.mjs handoffDirs), its issue and branch, the database wrap's mark and the install check's script
+ * (checkout.mjs installCheck). None carries a credential.
+ */
+export const PENDULUM_AGENT_KEYS = ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER", "PENDULUM_LFS", "PENDULUM_CI", "PENDULUM_ISSUE", "PENDULUM_BRANCH", "PENDULUM_DB_WRAP", "PENDULUM_INSTALL_CHECK"];
+
+/**
  * The variables an agent process may see: the toolchain's and the locale's, the repository's own (what `setup` wrote,
- * agent.mjs allowAgentEnv), Pendulum's hand-off names, and `extra` (the harness's model credential). Never a token, a
+ * agent.mjs allowAgentEnv), PENDULUM_AGENT_KEYS and two settings, and `extra` (the harness's model credential). Never a token, a
  * runner credential or anything else from the job's env.
  */
-const AGENT_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|COLORTERM|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|npm_config_[a-z_]+|COREPACK_[A-Z_]+|JAVA_HOME[A-Z0-9_]*|GOROOT[A-Z0-9_]*|GOPATH|CARGO_HOME|RUSTUP_HOME|PYTHONPATH|PIPX_[A-Z_]+|GIT_OPTIONAL_LOCKS|CHROME[A-Z_]*|CHROMEWEBDRIVER|EDGEWEBDRIVER|GECKOWEBDRIVER|SELENIUM_JAR_PATH|ANDROID_[A-Z_]+|DOTNET_[A-Z_]+|GITHUB_(ACTIONS|REPOSITORY|REPOSITORY_OWNER|REF|REF_NAME|SHA|SERVER_URL|API_URL|GRAPHQL_URL|EVENT_NAME|RUN_ID|RUN_NUMBER|JOB|WORKFLOW)|RUNNER_(OS|ARCH|NAME|ENVIRONMENT)|ImageOS|ImageVersion|PENDULUM_(IN|OUT|HANDOVER|LFS|CI|ISSUE|BRANCH|COMPACTION_WINDOW|DB_WRAP|LOCAL_DB))$/;
+const AGENT_ENV = new RegExp(`^(LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|COLORTERM|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|npm_config_[a-z_]+|COREPACK_[A-Z_]+|JAVA_HOME[A-Z0-9_]*|GOROOT[A-Z0-9_]*|GOPATH|CARGO_HOME|RUSTUP_HOME|PYTHONPATH|PIPX_[A-Z_]+|GIT_OPTIONAL_LOCKS|CHROME[A-Z_]*|CHROMEWEBDRIVER|EDGEWEBDRIVER|GECKOWEBDRIVER|SELENIUM_JAR_PATH|ANDROID_[A-Z_]+|DOTNET_[A-Z_]+|GITHUB_(ACTIONS|REPOSITORY|REPOSITORY_OWNER|REF|REF_NAME|SHA|SERVER_URL|API_URL|GRAPHQL_URL|EVENT_NAME|RUN_ID|RUN_NUMBER|JOB|WORKFLOW)|RUNNER_(OS|ARCH|NAME|ENVIRONMENT)|ImageOS|ImageVersion|${PENDULUM_AGENT_KEYS.join("|")}|PENDULUM_(COMPACTION_WINDOW|LOCAL_DB))$`);
+
+/** Whether a process that runs as the agent gets variable `k` (asAgent); `extra`: the names its launch adds. */
+const reachesAgent = (k, extra = []) => AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k) || k in (AGENT.store || {});
+
+/**
+ * `vars`, the variables Pendulum itself hands a process it starts for the agent, returned as they are once each set one is
+ * known to arrive. asAgent leaves out a name it does not know, as it must for the job's env, and the process would read
+ * it as empty: for a name Pendulum hands over that is a fault, thrown here with the names in `dropped`.
+ */
+export function handed(vars) {
+  const dropped = AGENT ? Object.keys(vars).filter((k) => vars[k] !== undefined && vars[k] !== null && !reachesAgent(k)) : [];
+  if (dropped.length) throw Object.assign(new Error(`Pendulum hands ${dropped.join(", ")} to a process of the agent's, whose environment leaves it out (proc.mjs PENDULUM_AGENT_KEYS)`), { dropped });
+  return vars;
+}
 
 /**
  * On Actions, Pendulum's own commands run by absolute path with a fixed PATH: the runner image leaves directories that
@@ -102,7 +124,7 @@ export function asAgent(cmd, args, env = {}, extra = [], cwd = null, { confined 
   // The package managers' stores in the agent's home (agent.mjs STORE_DIRS), unless the env names its own.
   const store = AGENT.store || {};
   env = { ...store, ...env };
-  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k) || k in store));
+  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && reachesAgent(k, extra));
   const out = Object.fromEntries(keys.map((k) => [k, String(env[k])]));
   const egress = confined ? AGENT.egress || {} : null;
   if (AGENT.launcher === "namespace") return [...asAgentInNamespace(cmd, args, env, keys, cwd, egress), out];

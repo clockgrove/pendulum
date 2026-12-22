@@ -8,7 +8,7 @@ import { putFiles, readAgentTree } from "./handoff.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentUser, exec } from "./proc.mjs";
+import { agentUser, exec, handed } from "./proc.mjs";
 import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
@@ -436,12 +436,12 @@ export async function stageChanges(checkout, start, env = process.env) {
  * clean default-branch tree Pendulum made, never on branch code; Pendulum's credentials are in its memory alone by then
  * (lib/sealed-env.mjs), in no environment /proc shows that uid. `started`: whether the command started in its sandbox
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
- * nothing marks it.
+ * nothing marks it. A name in `extraEnv` that the agent's environment would leave out is an error (proc.mjs handed).
  */
 export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
-  const childEnv = scrubbedEnv(env, extraEnv);
+  const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
   const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
   const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group ? { group } : {}) });
@@ -1415,10 +1415,14 @@ process.stdout.write("\n" + JSON.stringify({ missing }) + "\n");
 process.exit(missing.length ? 3 : 0);
 `;
 
+/** INSTALL_CHECK's command for `mode` (`check` or `clear`), and the variable that carries it there. */
+export const installCheck = (mode) => ({ command: `node -e "$PENDULUM_INSTALL_CHECK" ${mode}`, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK } });
+
 /** installDeps's install check: exit 3 means the install left paths missing, any other failure means no check ran. */
 async function installGaps(checkout, opts) {
   if (!existsSync(join(checkout, "node_modules"))) return [];
-  const r = await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" check', { ...opts, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, echo: false });
+  const { command, extraEnv } = installCheck("check");
+  const r = await sh(checkout, command, { ...opts, extraEnv, echo: false });
   if (r.code !== 3) return [];
   try {
     return JSON.parse(r.output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1)).missing.map(String);
@@ -1595,6 +1599,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const since = OUTAGE.now();
   const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
   let last = first;
+  const clear = installCheck("clear");
   let cleared = { ok: true };
   let repairs = 0;
   // The pauses keep Objectives that started together from retrying in lockstep (a registry fetch each made at once).
@@ -1610,7 +1615,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
       }
     }
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
-    cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
+    cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, clear.command, { env, extraEnv: clear.extraEnv, timeoutMs: left(), echo: false }) : { ok: true };
     last = await attempt();
     repairs += 1;
     if (last.ok) return { ok: true, repaired: true, first: what(first), repairs };

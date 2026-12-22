@@ -552,6 +552,22 @@ export function storeFiles(pkg, lock) {
   };
 }
 
+/** What install-repair's install prints as it ends, before `partial` or `whole`. */
+const REPAIR_MARK = "bench-install:";
+
+/**
+ * install-repair's install command: `npm ci`, which leaves is-number without its package.json (a package broken on
+ * purpose, exit 0) unless it starts on a node_modules that is there and empty, as only Pendulum's clean reinstall leaves it.
+ */
+const REPAIR_INSTALL = `import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+
+const cleared = existsSync("node_modules") && readdirSync("node_modules").length === 0;
+execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "inherit" });
+if (!cleared) rmSync("node_modules/is-number/package.json");
+console.log("${REPAIR_MARK}", cleared ? "whole" : "partial");
+`;
+
 /**
  * The pass kinds (pass-figures.mjs passLabel) of a review stage's two passes' calls: the first pass's (review.mjs) and
  * the foundation pass's (foundationReview), each with its retry and its fallback (handoff.mjs). Not the finding check's
@@ -788,6 +804,39 @@ export const SCENARIOS = [
       const read = saved.filter((x) => Date.parse(x.last_accessed_at) > Date.parse(x.created_at));
       if (!read.length) return c.fail(`${saved[0].key} was saved but never restored after (the review job's restore)`);
       return c.pass(`${read[0].key} (${Math.round(read[0].size_in_bytes / 1024)} KiB) saved by the work job and restored after`);
+    },
+  },
+  {
+    name: "install-repair",
+    issues: "#1601",
+    minutes: 50,
+    proves: "on a runner Pendulum's install check finds a package the install left broken with exit 0, clears node_modules and installs again, and the Objective goes on to merge",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "starts with a pinned dev dependency in package.json and its package-lock.json, and an install command that breaks it on a first run (its `fresh`)",
+    fresh: {
+      env: { PENDULUM_INSTALL: "node tools/bench-install.mjs" },
+      files: (read) => {
+        const store = storeFiles(read("package.json"), read("package-lock.json"));
+        return { "package.json": store.pkg, "package-lock.json": store.lock, "tools/bench-install.mjs": REPAIR_INSTALL };
+      },
+    },
+    covers: ["plugin/scripts/lib/checkout.mjs", "plugin/scripts/lib/proc.mjs"],
+    bases: ["digitFourthSum"],
+    steps: ["file the Objective; wait for it to end", "assert merged, and that its work job's log shows the install ending partial, then whole: the second run started on the emptied node_modules"],
+    objectives: ([fn]) => [mathObjective(fn, "the sum of the fourth powers of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(3)\` returns 81, \`${fn}(12)\` returns 17 and \`${fn}(-102)\` returns 17 (the sign is ignored).`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      const [work] = await c.ranJobs((j) => j.name === `work (${f.number})`, { all: true });
+      if (!work) return c.fail(`#${f.number} ended ${end} with no work job`);
+      const ends = [...(await jobLog(c.repo, work.id)).matchAll(new RegExp(`${REPAIR_MARK} (partial|whole)`, "g"))].map((m) => m[1]);
+      c.evidence.installs = { job: work.html_url, ends };
+      if (ends[0] !== "partial") return c.notExercised(`${work.name}'s install left nothing broken (${ends.join(", ") || "it did not run"})`);
+      if (ends[1] !== "whole") return c.fail(`${work.name}'s install left a broken package and no clean reinstall followed (${ends.join(", ")})`);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${f.number} ended ${end}${pr ? "" : " with no PR"}`);
+      return c.pass(`${work.name}'s install left is-number broken; Pendulum cleared node_modules, installed again and merged`);
     },
   },
   {

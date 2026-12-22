@@ -27,7 +27,7 @@ import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedEr
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, bodyFindings, capReached, clashAsked, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
-import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
+import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
@@ -2358,9 +2358,9 @@ async function main() {
   requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
   lfsAsked = lfsRoute && requests?.has(lfsRoute) ? lfsRoute : null;
   ciAsked = requests?.has(ciRoute) ? ciRoute : null;
-  const harnessEnv = { ...childBase, ...cred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
+  const harnessEnv = { ...childBase, ...cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
   // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
-  const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
+  const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
   // The decision calls from here run on the harness env (decisionStage).
   decisionEnv = harnessEnv;
   // The drift advisory (lib/drift.mjs) on the answer and fix passes: advice only.

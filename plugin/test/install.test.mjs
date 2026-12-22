@@ -1,11 +1,15 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { installDeps, installIntact, repairEnd } from "../scripts/lib/checkout.mjs";
+import { BACKENDS } from "../scripts/lib/backend.mjs";
+import { installCheck, installDeps, installIntact, repairEnd, sh } from "../scripts/lib/checkout.mjs";
 import { installEnd } from "../scripts/lib/continue.mjs";
+import { scrubbedEnv } from "../scripts/lib/harness.mjs";
+import { setAgent, sudoEnv } from "../scripts/lib/proc.mjs";
 
 // A checkout whose package.json needs `typescript` (bin tsc). `install` is a shell script standing in for the package
 // manager: the first run leaves the package's bin out (an interrupted or partial install), later runs per `heals`.
@@ -125,4 +129,36 @@ test("#909: an install started beside the reviewer and never needed is stopped a
   const installed = lazyInstall(async (s) => ((signal = s), { ok: true }), { beside: true });
   installed.stop();
   assert.equal(signal.aborted, true);
+});
+
+const asRunnerAgent = async (fn) => {
+  setAgent({ user: "pendulum-agent", home: "/nonexistent/agent", tmp: "/nonexistent/agent/tmp", allow: new Set(), launcher: "namespace" });
+  try {
+    return await fn();
+  } finally {
+    setAgent(null);
+  }
+};
+
+test("#1601: in the environment a runner's agent gets, the install check finds a broken package and its clear empties node_modules", async () => {
+  const f = fixture({ heals: false });
+  spawnSync("bash", ["-c", f.command], { cwd: f.checkout });
+  // The runner's own launch line and the environment its sudo starts with; only sudo and the namespace are left out.
+  const run = (mode) =>
+    asRunnerAgent(() => {
+      const { command, extraEnv } = installCheck(mode);
+      const env = scrubbedEnv(f.env, extraEnv);
+      const [, args] = BACKENDS.actions.sandbox.command(["bash", "-c", command], env);
+      return spawnSync("bash", args.slice(args.lastIndexOf("bash") + 1), { cwd: f.checkout, env: { ...sudoEnv(args, env), PATH: process.env.PATH }, encoding: "utf8" });
+    });
+  const checked = await run("check");
+  assert.equal(checked.status, 3, checked.stderr);
+  assert.deepEqual(JSON.parse(checked.stdout), { missing: ["node_modules/typescript/bin/tsc"] });
+  assert.equal((await run("clear")).status, 0);
+  assert.equal(existsSync(join(f.checkout, "node_modules", "typescript")), false);
+});
+
+test("#1601: a name Pendulum hands a command that a runner's agent would not get stops the command before it starts", async () => {
+  const e = await asRunnerAgent(() => sh("/nonexistent/agent/repo", "true", { extraEnv: { PENDULUM_UNLISTED: "1", GITHUB_SHA: "a" }, reap: false }).then(() => null, (x) => x));
+  assert.deepEqual(e?.dropped, ["PENDULUM_UNLISTED"]);
 });
