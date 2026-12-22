@@ -42,10 +42,19 @@ export function metaProblems({ type = null, labels = [] }, types) {
   return [...out, ...typeProblems(type, types)];
 }
 
+/** The label names a repeated `--labels A,B` flag gives. */
+export const labelsGiven = (flag) => (flag ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+
+/** Whether `labels` make an issue an Objective. */
+export const isObjective = (labels) => labels.includes(DEFAULTS.objective_label);
+
+/** Why a filing's flags contradict each other, or null: `untracked` opts out of the label `labels` ask for (#1597). */
+export const untrackedClash = (untracked, labels) => (untracked && isObjective(labels) ? `--untracked files an issue Pendulum does not follow: leave ${DEFAULTS.objective_label} out of --labels, or --untracked` : null);
+
 /**
  * The labels `pendulum file-issue` files with (#1597): in a repository Pendulum runs on (`runsHere`), an issue asked for
  * without the Objective label is made a draft Objective, so Pendulum follows it, unless the filer said `untracked`.
  */
-export const filedLabels = (labels, { runsHere, untracked = false }) => (runsHere && !untracked && !labels.includes(DEFAULTS.objective_label) ? [...new Set([...labels, DEFAULTS.objective_label, DRAFT_LABEL])] : labels);
+export const filedLabels = (labels, { runsHere, untracked = false }) => (runsHere && !untracked && !isObjective(labels) ? [...new Set([...labels, DEFAULTS.objective_label, DRAFT_LABEL])] : labels);
 
 export const metaOf = (issue) => ({ type: typeof issue?.type?.name === "string" ? issue.type.name : null, labels: issue?.labels || [] });

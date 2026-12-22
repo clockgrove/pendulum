@@ -54,7 +54,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, filedLabels } from "./lib/issue-meta.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
@@ -741,7 +741,7 @@ export const COMMANDS = {
   "file-issue": {
     args: [],
     flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, untracked: "bool" },
-    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
+    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : untrackedClash(f.untracked === true, labelsGiven(f.labels))),
     about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow); prints its URL (#918)",
   },
   "file-plan": {
@@ -7081,13 +7081,13 @@ async function fileIssueCommand(flags) {
   }
   const { repo, opts } = sessionClone(flags);
   const types = await ownerIssueTypes(repo, opts);
-  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...(flags.labels ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean)])];
+  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...labelsGiven(flags.labels)])];
   const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
   if (problems.length) {
     process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
     return 1;
   }
-  const runsHere = flags.untracked ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
+  const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
   const filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
   const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
   try {

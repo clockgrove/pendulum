@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
-import { filedLabels } from "../scripts/lib/issue-meta.mjs";
+import { filedLabels, labelsGiven, untrackedClash } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -230,4 +230,7 @@ test("#1597: an issue filed where Pendulum runs is a draft Objective unless the 
   assert.deepEqual(filedLabels(["P1"], { runsHere: true }), draft);
   assert.deepEqual(filedLabels(["P1", "pendulum:draft"], { runsHere: true }).toSorted(), draft.toSorted());
   for (const [labels, at] of [[["P1"], { runsHere: true, untracked: true }], [["P1"], { runsHere: false }], [["P1", "pendulum:objective"], { runsHere: true }]]) assert.equal(filedLabels(labels, at), labels);
+  assert.ok(untrackedClash(true, labelsGiven(["bug, pendulum:objective"])));
+  assert.equal(untrackedClash(true, labelsGiven(["bug"])), null);
+  assert.equal(untrackedClash(false, ["pendulum:objective"]), null);
 });
