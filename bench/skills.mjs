@@ -211,6 +211,9 @@ function frontmatter(text) {
   }
 }
 
+/** Whether a page runs a `pendulum` command: named in a code span, or on a line of a fenced block. */
+const runsPendulum = (text) => /`pendulum [a-z]/.test(text) || [...text.matchAll(/^\s*```.*\n([\s\S]*?)^\s*```/gm)].some(([, block]) => /(?:^|[;&|(]\s*)[ \t]*(?:\$ )?pendulum [a-z]/m.test(block));
+
 /**
  * Every break of how the plugin's skills are shown and loaded, as `{skill, why}`:
  * - an internal skill (INTERNAL_SKILLS) is out of Claude Code's `/` menu (`user-invocable: false`) but still loaded by
@@ -249,7 +252,7 @@ export function skillRules(pluginDir) {
     const files = [file, ...skillFiles(join(dir, skill)).map((f) => join(dir, skill, f))];
     if (files.some((f) => /(?:<plugin root>|\$\{CLAUDE_PLUGIN_ROOT\})\//.test(readFileSync(f, "utf8").replaceAll(PLUGIN_ROOT_SENTENCE, ""))) && !text.includes(PLUGIN_ROOT_SENTENCE)) {
       flag("a skill that names a plugin path says how to find the plugin, in the shared sentence (PLUGIN_ROOT_SENTENCE), in its SKILL.md");
-    } else if (!INTERNAL_SKILLS.includes(skill) && /`pendulum [a-z]/.test(text) && !text.includes(PLUGIN_ROOT_SENTENCE)) {
+    } else if (!INTERNAL_SKILLS.includes(skill) && runsPendulum(text) && !text.includes(PLUGIN_ROOT_SENTENCE)) {
       flag("a skill that runs a `pendulum` command says how to find it off PATH, in the shared sentence (PLUGIN_ROOT_SENTENCE)");
     }
   }
