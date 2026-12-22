@@ -472,7 +472,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
     const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
     const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
     if (!why) assert.equal(await box.push(), true, box.error);
-    return { r, why, box, briefs, settled: await box.settledKeys() };
+    return { r, why, box, briefs, settled: (await box.settledKeys()).filter((k) => k.key) };
   };
   const { why, briefs, settled } = await run("settled");
   assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
@@ -516,7 +516,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
 test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
   const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
   // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
-  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true }) => {
+  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true, after = {} }) => {
     const r = repos();
     r.put(r.work, "lib", "lib\n");
     r.run(r.work, "commit", "-q", "-m", "base");
@@ -545,11 +545,12 @@ test("#1576: a file both sides added at one path is moved by the pass that names
       briefs.push(brief);
       answers = files(corrected);
       write(Object.fromEntries((corrected ?? []).filter((f) => at[f]).map((f) => [f, at[f]])));
+      write(after);
       return true;
     };
     // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
     const judge = async (item) => {
-      const about = ["place", "need"].find((k) => item[k]);
+      const about = ["place", "need", "blend"].find((k) => item[k]);
       if (about) return { kept: yes.includes(about), lost: !yes.includes(about), why: about };
       if (item.choice) return { kept: true, verdict: "settled" };
       places.push(item.placed);
@@ -569,7 +570,14 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   assert.ok((await run({ at: { "seq/6.orig": body(6, "branch") }, named: ["seq/6.orig"], yes: [] })).why);
   // Nor does one beside a file that is neither side's: its keys still have to be accounted for.
   const [branch, main, mixed] = ["b", "m", "neither"].map((v) => `${JSON.stringify({ k: v }, null, 2)}\n`);
-  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"] })).box.errorCause, CLASH_CAUSE);
+  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"], yes: ["place", "need", "blend"] })).box.errorCause, CLASH_CAUSE);
+  // One file that holds every line of both stands for two only on a sure answer: the pass is told once, and moves one or stops.
+  const blend = body(6, "main") + body(6, "branch");
+  const sent = await run({ at: { "seq/6": blend, "seq/7": body(7, "branch") }, after: { "seq/6": body(6, "main"), "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
+  assert.deepEqual([sent.why, sent.briefs.length, (await sent.box.push()) && sent.r.run(sent.r.origin, "show", "pendulum/1:seq/6")], ["", 1, body(6, "main").trim()]);
+  assert.ok((await run({ at: { "seq/6": blend } })).why);
+  const one = await run({ at: { "seq/6": blend }, yes: ["blend"] });
+  assert.deepEqual([one.why, one.briefs.length], ["", 0]);
   // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
   const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
   for (const yes of [["place"], ["place", "need"]]) {

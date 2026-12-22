@@ -150,7 +150,7 @@ export const ANSWERS_FILE = "conflict.json";
  * #1576: how a pass moves a file and says so, in every brief: Pendulum takes no other file than the conflicted ones and
  * those the pass names (filesOf, outbox.mjs carriedOf).
  */
-const MOVE_RULE = `Where each side added a file of its own at one path and the merge needs both, keep the default branch's there and write the branch's at a new path, the next free one where the repository numbers or orders them; carry into it whatever has to change with its place, and update what refers to it. Name every file you add, move or change beside the listed ones in \`$PENDULUM_OUT/${ANSWERS_FILE}\`, as "files": ["<path from the repository's root>"] in its one JSON object: the merge takes those the resolution needs, and nothing else you change.`;
+const MOVE_RULE = `Where each side added a different file at one path, there are two ways out, and a blend of the two is right in only one. Where each is an item of its own (one of a series, or applied, run or read once as a unit), keep the default branch's file there exactly as it is and write the branch's, whole, at a new path, the next free one where the repository numbers or orders them; carry into it whatever has to change with its place, and update what refers to it. Only where the project can have just one file at that path, combine them there, keeping all that both bring. Say which you chose and why, as "both": [{"path": "<the path>", "chose": "moved" | "combined", "why": "<one sentence>"}] in \`$PENDULUM_OUT/${ANSWERS_FILE}\`. Name every file you add, move or change beside the listed ones in \`$PENDULUM_OUT/${ANSWERS_FILE}\`, as "files": ["<path from the repository's root>"] in its one JSON object: the merge takes those the resolution needs, and nothing else you change.`;
 
 /** #1576: the files a pass named as part of its resolution in ANSWERS_FILE (`answers`, its text), as strings; [] for none or another shape. */
 export function filesOf(answers) {
@@ -160,6 +160,23 @@ export function filesOf(answers) {
   } catch {
     return [];
   }
+}
+
+/** The pass's reason for each path both sides added a file at (`both` in ANSWERS_FILE's text), a Map; empty for none or another shape. */
+function reasonsOf(answers) {
+  if (!isAnswer(answers)) return new Map();
+  const { both } = JSON.parse(answers);
+  return new Map((Array.isArray(both) ? both : []).filter((b) => typeof b?.path === "string" && typeof b.why === "string").map((b) => [b.path, `${b.chose === "moved" || b.chose === "combined" ? `${b.chose}: ` : ""}${b.why.trim()}`]));
+}
+
+/** Why a merge does not stand that has one file, neither side's, where both added their own (outbox.mjs blended `refused`). */
+const blendSaid = (blend) => `the merge has one file that is neither side's at ${blend.map((x) => `${JSON.stringify(x.path)} (${x.why})`).join(", ")}, where each side added its own, and nothing surely shows that one file is right there`;
+
+/** The one corrective pass on the paths `blend` (blendSaid): both files as each side has them, and the two ways out. */
+export function blendBrief({ branch, defaultBranch, draft, blend, decisions = [] }) {
+  const decided = decisionsSection(decisions, undefined, { reviewer: true });
+  const list = blend.map((x) => `- ${JSON.stringify(x.path)}: the branch's is ${command(["show", `${draft.from}:${x.path}`])}, the default branch's ${command(["show", `${draft.onto}:${x.path}`])}`).join("\n");
+  return `You resolved the conflicts of Pendulum's merge of origin/${defaultBranch} (${draft.onto}) into ${branch}, and left one file, neither side's, at ${blend.length > 1 ? "each path" : "the path"} below, where each side had added a file of its own. Nothing surely showed that one file is right there:\n\n${list}\n\nDecide again. ${MOVE_RULE} Where another file of the merge lists or refers to both, both must be there.${leftOutSaid(draft)} Lose neither side's work, and leave everything else as it is. ${choiceRule(ANSWERS_FILE)} Pendulum builds the merge commit from the conflicted files and those you name as your working tree has them: you need not commit. Never fetch or pull. Then stop. Do not ask questions.${decided ? `\n\n${decided}` : ""}`;
 }
 
 /** #1576: whether ANSWERS_FILE's text is an answer at all: one JSON object. */
@@ -370,6 +387,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   // #1571: every pass's records of the keys it chose a value for, the newest first; #1576: every other file one named.
   let records = [];
   let files = [];
+  let reasons = new Map();
   // The files a build dropped (`draft.dropped`) that the pass since was told of: it answers for each.
   let told = new Set();
   const tell = async (brief) => {
@@ -385,6 +403,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   const build = async () => {
     const text = answers?.read() ?? null;
     const named = filesOf(text);
+    reasons = new Map([...reasons, ...reasonsOf(text)]);
     records = [...choicesOf(text, draft.conflicts), ...records];
     files = [...new Set([...files.filter((p) => !told.has(p)), ...named])];
     const asked = told;
@@ -476,10 +495,23 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       return clashQuestion({ open: theirs.length ? theirs : all, branch, defaultBranch });
     }
   };
-  // The exact check, then the keys' values, then the check on content.
+  // The exact check, then one file made of two, then the keys' values, then the check on content.
+  // The paths where one file, neither side's, stands for two both sides added, with no sure word that it may (outbox.mjs
+  // blended), and those where it does. Read only where both sides added a file at a conflicted path.
+  let [blend, combined] = [[], []];
+  const twoFiles = draft.conflicts.some((p) => ((st) => !!st && !st[1] && !!st[2] && !!st[3])(draft.stages?.get(p)));
+  const blends = async () => {
+    if (!twoFiles) return "";
+    await asking(async () => {
+      ({ refused: blend, combined } = await outbox.blended({ draft, head: built.sha, judge, intent: goal, reasons }));
+      return blend.length ? blendSaid(blend) : "";
+    });
+    return blend.length ? blendSaid(blend) : "";
+  };
   const look = async () => {
     asks = doubted = false;
-    left = exact() || (await choices());
+    blend = [];
+    left = exact() || (await blends()) || (await choices());
     if (left) return;
     left = await check();
     doubted = !!left;
@@ -539,13 +571,13 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   // #1576: so does a merge that holds but goes without a file the pass named.
   const dropped = left ? [] : (draft.dropped ?? []);
   if (dropped.length) left = droppedSaid(dropped);
-  if ((lost.length || dropped.length) && again) {
-    log(`conflict check: ${left}; one corrective pass on ${lost.length ? named(lost) : conflictFiles(dropped.map((x) => x.path))}`);
+  if ((lost.length || dropped.length || (blend.length && judge)) && again) {
+    log(`conflict check: ${left}; one corrective pass on ${lost.length ? named(lost) : conflictFiles((blend.length ? blend : dropped).map((x) => x.path))}`);
     // An earlier pass's answers never speak for this one: with the file not cleared, no claim is read.
     const cleared = answers ? await Promise.resolve(answers.clear()).then(() => true, (e) => (log(`conflict check: ${ANSWERS_FILE} could not be cleared: ${String(e?.message || e).slice(0, 120)}`), false)) : false;
     // #1520: with the other side's hunks over the same lines, which the check after the pass judges as it does the named ones.
     const keep = outbox.rebaseKeep || [];
-    if (await tell(lost.length ? correctiveBrief({ branch, defaultBranch, draft, lost, restored, keep, regenerate: regenerate?.command ?? "", decisions, settled }) : droppedFilesBrief({ branch, defaultBranch, draft, decisions }))) {
+    if (await tell(lost.length ? correctiveBrief({ branch, defaultBranch, draft, lost, restored, keep, regenerate: regenerate?.command ?? "", decisions, settled }) : blend.length ? blendBrief({ branch, defaultBranch, draft, blend, decisions }) : droppedFilesBrief({ branch, defaultBranch, draft, decisions }))) {
       claims = cleared && lost.length ? supersededClaims(answers.read(), correctiveItems(lost, restored, keep)) : [];
       if (claims.length) log(`conflict check: the corrective pass answered that the default branch requires otherwise for ${claims.map((c) => `hunk ${c.at} of ${c.path} (${c.cite.path}:${c.cite.line})`).join(", ")}`);
       built = await build();
@@ -576,14 +608,14 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   }
   // #1571: what the merge settled goes into the merge itself, before it is pushed.
   // #1576: with every other file it carries, and the protected ones it goes without.
-  if (!left && (settled.length || draft.carried?.length || draft.guarded?.length)) {
+  if (!left && (settled.length || draft.carried?.length || draft.guarded?.length || combined.length)) {
     const from = new Map([...(await outbox.placements({ draft, head: built.sha, judge, intent: goal })).accepted].map(([p, x]) => [x.path, p]));
     const carried = (draft.carried ?? []).map((file) => ({ file, ...(from.has(file) ? { from: from.get(file) } : {}) }));
-    const next = await outbox.settle({ draft, head: built.sha, record: { keys: settled.map(settledFact), files: [...carried, ...(draft.guarded ?? []).map((file) => ({ file, guarded: true }))] } });
+    const next = await outbox.settle({ draft, head: built.sha, record: { keys: settled.map(settledFact), files: [...carried, ...combined.map((x) => ({ file: x.path, combined: true, ...(x.why ? { why: x.why } : {}) })), ...(draft.guarded ?? []).map((file) => ({ file, guarded: true }))] } });
     if (next.problem) left = next.problem;
     else {
       built = next;
-      log(`conflict check: the merge records ${[...settled.map(keyId), ...carried.map((x) => x.file)].join(", ") || "the protected files it goes without"}, listed under the PR's Assumptions`);
+      log(`conflict check: the merge records ${[...settled.map(keyId), ...carried.map((x) => x.file), ...combined.map((x) => x.path)].join(", ") || "the protected files it goes without"}, listed under the PR's Assumptions`);
     }
   }
   if (!left && regenerate?.check && draft.generated.length) left = await regenerate.check(draft.generated);
@@ -594,7 +626,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   // Objective clone. The Block says where. `generated`: the paths the regeneration check would have run on had the
   // content check passed, which the accept refuses.
   const onGitHub = !!from && from === (outbox.expected?.() || "");
-  const aside = doubted && onGitHub && Number.isInteger(issue) ? { issue, from, onto, paths: outbox.rebaseDoubted || [], generated: regenerate?.check ? draft.generated : [] } : null;
+  const aside = (doubted || blend.length) && onGitHub && Number.isInteger(issue) ? { issue, from, onto, paths: blend.length ? blend.map((x) => ({ path: x.path, side: "branch", hunks: [] })) : outbox.rebaseDoubted || [], generated: regenerate?.check ? draft.generated : [] } : null;
   const kept = await Promise.resolve(outbox.setAside?.(built.sha || "", aside, Number.isInteger(issue) ? issue : null)).catch(() => null);
   const clone = issue ? `the Objective's local clone (\`.pendulum/${issue}/repo\`)` : "the Objective's local clone";
   const where = kept?.ref ? `\`${kept.ref}\` on GitHub` : `the branch \`${kept?.name}\` of ${clone}`;
