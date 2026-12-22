@@ -69,5 +69,6 @@ export async function runHarnessStart(c) {
   c.evidence.usd = read.reduce((sum, [, r]) => sum + (r.facts?.usd ?? 0), 0).toFixed(2);
   const said = read.map(([h, r]) => `${h}: ${r.notExercised ? `not exercised, ${r.notExercised}` : r.missing.length ? `did not get ${r.missing.join(", ")}` : `got ${Object.keys(r.facts.handed).join(", ")}, the root and nested instruction files and the skill`}`).join("; ");
   if (read.some(([, r]) => r.missing?.length)) return c.fail(said);
-  return read.some(([, r]) => r.notExercised) ? c.notExercised(said) : c.pass(said);
+  const off = read.filter(([, r]) => r.notExercised).map(([h]) => h);
+  return off.length ? c.notExercised(`${off.join(", ")} did not run its start; ${said}`) : c.pass(said);
 }
