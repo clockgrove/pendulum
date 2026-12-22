@@ -33,7 +33,9 @@ export function failingOnce(send, { pick, when, status }) {
 async function pluginModules(sha) {
   const at = await pluginAt(ROOT, sha);
   const load = (path) => import(pathToFileURL(join(at.plugin, "scripts", path)));
-  const [{ dispatch }, { resolveInputs }, records, { applyExit }, { writeLedger }, { revise }] = await Promise.all(["dispatch.mjs", ...["inputs", "reconcile", "session", "handoff", "ledger"].map((m) => `lib/${m}.mjs`)].map(load));
+  const [{ dispatch }, { logTo, resolveInputs }, records, { applyExit }, { writeLedger }, { revise }] = await Promise.all(["dispatch.mjs", ...["inputs", "reconcile", "session", "handoff", "ledger"].map((m) => `lib/${m}.mjs`)].map(load));
+  // This process's stdout is its verdict's.
+  logTo(process.stderr);
   return { remove: at.remove, dispatch, resolveInputs, records, applyExit, writeLedger, revise };
 }
 

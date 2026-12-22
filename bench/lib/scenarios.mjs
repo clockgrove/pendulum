@@ -3686,7 +3686,7 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
   setDeadline(c.deadline, `past its ${s.minutes}-minute bound`);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish({ ok: false, what: `stopped by ${sig}` }));
   for (const event of ["uncaughtException", "unhandledRejection"]) process.on(event, (e) => finish({ ok: false, what: `crashed: ${String(e?.message || e).slice(0, 200)}` }));
-  log(`started; Objectives add ${c.names.join(", ")}; pinned ${pre.facts.pin}`);
+  log(`started${c.names.length ? `; Objectives add ${c.names.join(", ")}` : ""}; pinned ${pre.facts.pin}`);
   let verdict;
   try {
     verdict = await s.run(c);

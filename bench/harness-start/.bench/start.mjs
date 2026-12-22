@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 const plugin = resolve(process.argv[2]);
 const lib = (name) => import(pathToFileURL(join(plugin, "scripts", "lib", `${name}.mjs`)));
-const [{ resolveInputs }, { repoOf }, { privateTmp }, { openAccess }, harness, { installPlugin }, { pinRunnerGit }, { handoffDirs, readAgentFiles }, { harnessActivity }] = await Promise.all(["inputs", "github", "fsafe", "session", "harness", "checkout", "claude-runner", "handoff", "logic"].map(lib));
+const [{ resolveInputs }, { repoOf }, { privateTmp }, { openAccess }, harness, { installPlugin }, { pinRunnerGit }, { handoffDirs, layHandover, readAgentFiles }, { harnessActivity }] = await Promise.all(["inputs", "github", "fsafe", "session", "harness", "checkout", "claude-runner", "handoff", "logic"].map(lib));
 
 const COMMAND = "node .bench/see.mjs";
 // Safety caps on one start that should take a minute and cents.
@@ -46,7 +46,19 @@ else {
     await installPlugin(checkout, plugin, { harness: inputs.harness, env: base });
     const cred = await harness.credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
     const dirs = await handoffDirs(base);
+    // A stage lays it at its first render (handoff.mjs prepareHandover), before its harness starts.
+    await layHandover(dirs.handover, { files: {} }, base);
+    // The tool calls that ended, less Claude Code's own that carries the answer, which looks at nothing.
     const activity = harnessActivity();
+    let tools = 0;
+    const count = (line) => {
+      if (activity.feed(line)) tools += 1;
+      let event = null;
+      try {
+        event = JSON.parse(line);
+      } catch {}
+      if (event?.type === "assistant") tools -= event.message.content.filter((part) => part.type === "tool_use" && part.name === "StructuredOutput").length;
+    };
     const rec = await harness.runHarness({
       harness: inputs.harness,
       model: inputs.subagentModel,
@@ -57,11 +69,10 @@ else {
       cwd: checkout,
       env: { ...base, ...cred.env, ...dirs.env },
       label: "start",
-      // Claude Code answers a schema through a tool of its own, which looks at nothing.
-      onLine: (l) => l.includes('"StructuredOutput"') || activity.feed(l),
+      onLine: count,
     });
     const { files } = await readAgentFiles(checkout, ["seen.json"], base);
-    say({ ...facts, handed: dirs.env, seen: files["seen.json"] ? JSON.parse(files["seen.json"]) : null, answer: rec.structured ?? null, tools: activity.snapshot().toolCalls, usd: rec.usd ?? null, ok: rec.ok === true, refused: rec.refusal || rec.busy ? String(rec.error ?? "refused").slice(0, 200) : null, error: rec.ok ? null : String(rec.error ?? "no result").slice(0, 200) });
+    say({ ...facts, handed: dirs.env, seen: files["seen.json"] ? JSON.parse(files["seen.json"]) : null, answer: rec.structured ?? null, tools, usd: rec.usd ?? null, ok: rec.ok === true, refused: rec.refusal || rec.busy ? String(rec.error ?? "refused").slice(0, 200) : null, error: rec.ok ? null : String(rec.error ?? "no result").slice(0, 200) });
   } catch (e) {
     say({ ...facts, error: String(e?.message || e).slice(0, 300) });
   } finally {
