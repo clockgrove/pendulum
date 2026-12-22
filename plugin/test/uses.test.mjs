@@ -9,6 +9,8 @@ test("uses: a pin that does not exist, or whose version comment is another commi
   const made = "d6db90192f5e208c9b784f9cd2596a8cfb79d72e";
   const real = "d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e";
   const steps = "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n";
+  const job = (lines) => `jobs:\n  a:\n    steps:\n${lines}`;
+  assert.deepEqual(addedUses([{ path: ".github/workflows/x.yml", before: job("      - uses: a/b@v1\n"), after: job("      - run: make\n      - uses: a/b@v1\n") }]).refs, [], "a step added ahead of an untouched reference");
   const { refs } = addedUses([{ path: ".github/workflows/pages.yml", before: steps, after: `${steps}      - uses: actions/deploy-pages@${made} # v4.0.5\n      - uses: docker://alpine:3\n` }]);
   assert.deepEqual(refs.map((r) => [r.uses, r.version]), [[`actions/deploy-pages@${made}`, "v4.0.5"]]);
   const verdict = (commit, tag) => Object.keys(referenceVerdict(refs[0], { commit, tag, tree: null }));
