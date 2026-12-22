@@ -81,13 +81,28 @@ export function keepsBoth(texts) {
  * A key only one side changed, or both set alike, is none; objects are read key by key. [] when there is none or a
  * text does not parse (keepsBoth's reading). What a question about the file is shown, which decides nothing.
  */
-export function bothSet(texts) {
+export const bothSet = (texts) => clashing(valuesOf(texts)).map(({ base, ...k }) => k);
+
+/**
+ * #1571: the keys of a JSON file whose value a merge had to choose: bothSet's, each with the base's value (`base`, left
+ * out when it had none), but for one whose value in the merge holds both sides' change (holdsBoth: entries both sides
+ * appended to one list). Null when a text does not parse, so that no key could be read.
+ */
+export function clashingKeys(texts) {
   const v = valuesOf(texts);
+  return v && clashing(v).filter((k) => !holdsBoth(...["base", "ours", "theirs", "merged"].map((n) => at(k, n))));
+}
+
+/** Whether two parsed JSON values are the same. */
+export const sameValue = (a, b) => isDeepStrictEqual(a, b);
+
+/** bothSet's keys of the sides' values `v` (valuesOf; null: none), each with the base's value. */
+function clashing(v) {
   const out = [];
   const walk = (key, base, ours, theirs, merged) => {
     if (ours === ABSENT || theirs === ABSENT || same(ours, theirs) || same(base, ours) || same(base, theirs)) return;
     if ((base === ABSENT || isObject(base)) && isObject(ours) && isObject(theirs)) for (const k of new Set([...Object.keys(ours), ...Object.keys(theirs)])) walk([...key, k], at(base, k), at(ours, k), at(theirs, k), at(merged, k));
-    else out.push({ key, ours, theirs, ...(merged === ABSENT ? {} : { merged }) });
+    else out.push({ key, ...(base === ABSENT ? {} : { base }), ours, theirs, ...(merged === ABSENT ? {} : { merged }) });
   };
   if (v) walk([], v.base, v.ours, v.theirs, v.merged);
   return out;

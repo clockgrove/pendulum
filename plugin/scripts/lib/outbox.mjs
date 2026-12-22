@@ -26,7 +26,7 @@ import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { bothSet, jsonMerge, keepsBoth } from "./json-merge.mjs";
+import { bothSet, clashingKeys, jsonMerge, keepsBoth, sameValue } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -840,9 +840,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * `box.rebaseNote`. `box.rebaseKeep` (#1520): with `box.rebaseLost`, the other side's hunks whose base lines meet one of
    * its hunks', {path, side, at, of, header, text, base}, which the corrective pass keeps while it restores them.
    * `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
-   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`).
+   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`). `settled` (#1571): the keys
+   * whose value in `head` the check of the pass's choices accepted, which a question about their file says.
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [] }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [], settled = [] }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
@@ -867,7 +868,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const st = draft.stages.get(p) ?? {};
           return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
         }));
-        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions, settled }));
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
@@ -896,6 +897,41 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.rebaseDoubted = failed.flatMap((r) => r.doubted);
     box.rebaseRestore = failed.flatMap((r) => r.restore);
     return failed.map((r) => r.why).join("; ");
+  };
+
+  /**
+   * #1571: the keys the merge `head` of `draft` had to choose a value for: {found: each {path, key, base, ours (the
+   * branch's), theirs, merged} (json-merge.mjs clashingKeys), read: the conflicted paths whose keys could be read, files:
+   * each conflicted path's text in the merge, changed: {branch, main} the paths each side changed from their merge base,
+   * calls: a count of model calls (judgeCalls) for the questions about them}.
+   */
+  box.clashes = async ({ draft, head }) => {
+    const [found, read, files] = [[], [], new Map()];
+    const body = async (e) => (e ? textBlob(e.split(" ")[1]) : "");
+    for (const p of draft.conflicts) {
+      const st = draft.stages.get(p) ?? {};
+      const now = await treeEntry(head, p);
+      if (!now) continue;
+      const merged = await body(now);
+      if (merged !== null) files.set(p, merged);
+      const keys = clashingKeys({ base: await body(st[1]), ours: await body(st[2]), theirs: await body(st[3]), merged });
+      if (!keys) continue;
+      read.push(p);
+      found.push(...keys.map((k) => ({ path: p, ...k })));
+    }
+    const side = async (tip, other) => (await must(["diff", "--name-only", "--no-renames", "-z", `${other}...${tip}`])).split("\0").filter(Boolean);
+    return { found, read, files, changed: { branch: await side(draft.from, draft.onto), main: await side(draft.onto, draft.from) }, calls: judgeCalls() };
+  };
+
+  // #1571: the keys each merge of the stage settled: {sha, onto, keys}.
+  const settledIn = [];
+  /** The merge `sha`, taken for the branch, settled `keys` (key-choice.mjs) merging the default branch at `onto`. */
+  box.settle = ({ sha, onto, keys }) => settledIn.push({ sha, onto, keys });
+  /** Every key settled in a merge the branch on GitHub holds, each with `onto`: one whose merge no push took is no fact about the PR. */
+  box.settledKeys = async () => {
+    const out = [];
+    for (const { sha, onto, keys } of settledIn) if (expected && (await git(["merge-base", "--is-ancestor", sha, expected])).code === 0) out.push(...keys.map((k) => ({ ...k, onto })));
+    return out;
   };
 
   /**
@@ -932,7 +968,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
    * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [] }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [], settled: choices = [] }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -1109,7 +1145,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // #1458: the keys of a JSON file both sides set to different values (json-merge.mjs bothSet), with each side's value
       // and the result's: said in every question about the path, so a value the result took from the other side reads as
       // the choice it is. Left out when a hunk's question would not fit with them.
-      let keys = text !== null && oid(otherEntry) ? bothSet({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text }) : [];
+      let keys = text !== null && oid(otherEntry) ? bothSet({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text }).map((k) => (choices.some((c) => c.path === p && sameValue(c.key, k.key)) ? { ...k, settled: true } : k)) : [];
       const item = (hs, rest = []) => ({ path: p, side, of, keys, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })), rest: rest.map(({ at, text, view, missing }) => ({ at, text, view, missing })) });
       // What every question about the path holds besides its hunks (the path, and the file whole when it is given whole),
       // and what one hunk adds to it, asked about or beside a hunk asked alone (kept.mjs hunkPart, contextPart).
