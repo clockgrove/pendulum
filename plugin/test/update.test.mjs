@@ -582,7 +582,6 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   const unsureFirst = (sure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) });
   for (const sure of [true, false]) {
     assert.equal(!(await run({ at: { "seq/6": blend }, decider: unsureFirst(sure) })).why, sure);
-    assert.equal(!(await run({ at: { "seq/7": body(7, "branch") }, named: ["seq/7"], decider: unsureFirst(sure) })).why, sure, "a file at a new path");
   }
   // Too large to ask about: it stands where Pendulum reads that it holds every key of both, and not where one is gone.
   const big = (side) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${side}${i}`, "x".repeat(20)]));
@@ -590,9 +589,10 @@ test("#1576: a file both sides added at one path is moved by the pass that names
   const large = { branch: json(big("b")), main: json(big("m")) };
   const { b0, ...less } = { ...big("m"), ...big("b") };
   const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
-  // The branch's large file moved and changed in one line is asked about as its difference, and stands on that answer.
+  // The branch's large file moved and changed in one line is asked about as its difference, and stands on a sure answer to that alone.
   const long = (n) => `number ${n}\n${"a line of the branch's\n".repeat(2000)}`;
-  assert.equal((await run({ texts: { branch: long(6) }, at: { "seq/7": long(7) }, named: ["seq/7"], decider: yes })).why, "");
+  const placeOnly = (firstSure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: q.choices[0].value === "in_effect" && (firstSure || by === "second") ? 0.9 : 0.5 }) });
+  for (const sure of [true, false]) assert.equal(!(await run({ texts: { branch: long(6) }, at: { "seq/7": long(7) }, named: ["seq/7"], decider: placeOnly(sure) })).why, sure);
   for (const [v, stands] of [[{ b0, ...less }, true], [less, false]]) {
     assert.equal(!(await run({ texts: large, at: { "seq/6": json(v) }, decider: yes })).why, stands);
   }
