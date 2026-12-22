@@ -32,6 +32,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, handledReply, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
+import { agentGitCommand } from "./lfs.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
 import { exec } from "./proc.mjs";
 import { simpleCommand } from "./shell.mjs";
@@ -446,8 +447,8 @@ export const failedTail = (output) =>
 
 /** git in the checkout `cwd`, through the stage's sandbox (backend.mjs) on `env` scrubbed: `{code, stdout, stderr}`, never throws. */
 function checkoutGit(cwd, env) {
-  const gitEnv = { ...scrubbedEnv(env), GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
-  return (args) => exec(...backend(gitEnv).sandbox.git(["git", "-C", cwd, ...args], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  const gitEnv = scrubbedEnv(env);
+  return (args) => exec(...backend(gitEnv).sandbox.git(agentGitCommand(["git", "-C", cwd, ...args]), gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
 }
 
 /**

@@ -43,7 +43,7 @@ import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
 import { ranWith, stageEfforts } from "./lib/choice.mjs";
-import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
+import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
@@ -1025,7 +1025,7 @@ async function main() {
     await finish("blocked", opened.blocked);
     return;
   }
-  const harnessEnv = { ...childBase, ...cred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl, ...packShellSecrets(shellSecrets) };
+  const harnessEnv = { ...childBase, ...cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl, ...packShellSecrets(shellSecrets) };
   // The decision calls' env from here on: the harness's own (decisionStage, above).
   decisionEnv = harnessEnv;
   // The drift advisory (lib/drift.mjs): a line on the progress comment, never an action.

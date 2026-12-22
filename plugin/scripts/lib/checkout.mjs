@@ -8,7 +8,7 @@ import { putFiles, readAgentTree } from "./handoff.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentUser, exec } from "./proc.mjs";
+import { agentUser, exec, handed } from "./proc.mjs";
 import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
@@ -436,12 +436,12 @@ export async function stageChanges(checkout, start, env = process.env) {
  * clean default-branch tree Pendulum made, never on branch code; Pendulum's credentials are in its memory alone by then
  * (lib/sealed-env.mjs), in no environment /proc shows that uid. `started`: whether the command started in its sandbox
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
- * nothing marks it.
+ * nothing marks it. A name in `extraEnv` that the agent's environment would leave out is an error (proc.mjs handed).
  */
 export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
-  const childEnv = scrubbedEnv(env, extraEnv);
+  const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
   const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
   const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group ? { group } : {}) });
@@ -1341,15 +1341,23 @@ export function stageRegeneration({ command, outbox, at = () => outbox.base, aft
 // link resolves, its package.json is there, each bin it declares exists and its node_modules/.bin entry still reaches a
 // file (shimGone: a run of the package manager in another tree that linked this node_modules rewrites the shims to name
 // that tree, and once it is gone `install` on an up-to-date lockfile leaves them so). A dependency not linked at all is skipped
-// (hoisted or filtered), and so are local packages (resolved outside node_modules: a workspace's bins may be build
+// (hoisted or filtered), and so are a package whose node_modules git tracks files in (`tracked`: a fixture, or an
+// install committed whole; no package manager's to make), local packages (resolved outside node_modules: a workspace's bins may be build
 // output) and packages with install scripts (their files may come from the scripts Pendulum skips). Exit 3 with the
-// missing paths as JSON on the last line, 0 when nothing is missing. `clear`: each node_modules directory emptied,
+// missing paths as JSON on the last line, 0 when nothing is missing. A bin missing from a package with a `prepare` script,
+// which builds it when the package comes from git, is listed apart (`prepared`), with the record of what the package
+// manager installed (`lock`) for installGaps to tell where it came from. `clear`: each node_modules directory git tracks nothing in emptied,
 // the package caches Pendulum keeps in the clone (pnpm's store, Bun's cache) kept, nothing followed through a link.
 const INSTALL_CHECK = String.raw`
 const fs = require("fs"), path = require("path");
+const { execFileSync } = require("child_process");
 const mode = process.argv[1], root = process.cwd();
 const keep = [process.env.pnpm_config_store_dir, process.env.npm_config_store_dir, process.env.BUN_INSTALL_CACHE_DIR].filter(Boolean).map((p) => path.resolve(root, p));
 const dirs = [], mods = [];
+// What git tracks, submodules' too. A git that cannot say ends the script: nothing is cleared.
+const files = fs.existsSync(path.join(root, ".git")) ? execFileSync("git", ["ls-files", "-z", "--recurse-submodules"], { encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean) : null;
+// A directory below the root with a .git of its own is another checkout (a linked worktree, a clone), not this one's, unless it is a submodule.
+const other = (d) => files && fs.existsSync(path.join(d, ".git")) && !files.some((f) => path.join(root, f).startsWith(d + path.sep));
 const walk = (d) => {
   let es;
   try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
@@ -1357,19 +1365,34 @@ const walk = (d) => {
   for (const e of es) {
     if (!e.isDirectory() || e.name === ".git") continue;
     if (e.name === "node_modules") { mods.push(path.join(d, e.name)); continue; }
-    walk(path.join(d, e.name));
+    if (!other(path.join(d, e.name))) walk(path.join(d, e.name));
   }
 };
 walk(root);
+// The node_modules directories git tracks files in.
+const tracked = new Set();
+for (const f of files || []) {
+  const at = f.split("/"), i = at.indexOf("node_modules");
+  if (i >= 0) tracked.add(path.join(root, ...at.slice(0, i + 1)));
+}
 if (mode === "clear") {
-  for (const m of mods) for (const e of fs.readdirSync(m)) {
+  for (const m of mods.filter((m) => !tracked.has(m))) for (const e of fs.readdirSync(m)) {
     const p = path.join(m, e);
     if (keep.some((k) => k === p || k.startsWith(p + path.sep))) continue;
     fs.rmSync(p, { recursive: true, force: true });
   }
   process.exit(0);
 }
-const missing = [];
+const missing = [], prepared = [];
+// What the package manager recorded of the install that made d's node_modules, in d or the workspace root above it.
+const lockOf = (d) => {
+  for (let at = d; ; at = path.dirname(at)) {
+    for (const file of [".package-lock.json", ".pnpm/lock.yaml"]) {
+      try { return { file, text: fs.readFileSync(path.join(at, "node_modules", file), "utf8"), dir: path.relative(at, d) }; } catch {}
+    }
+    if (at === root) return null;
+  }
+};
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 // A bin's entry in node_modules/.bin whose target is gone: a link, or a shim file's cmd-shim-target (the field pnpm's
 // shims carry), naming no file. Excused only where the file lies in one of this checkout's own node_modules folders
@@ -1387,7 +1410,7 @@ const shimGone = (f, own) => {
   return !fs.existsSync(t) && !(mods.some((m) => within(t, m)) && !own.some((d) => within(t, d)));
 };
 const LOCAL = /^(workspace|link|file|portal):/;
-for (const d of dirs) {
+for (const d of dirs.filter((d) => !tracked.has(path.join(d, "node_modules")))) {
   const pkg = read(path.join(d, "package.json")) || {};
   const optional = pkg.optionalDependencies || {};
   const deps = { ...(pkg.devDependencies || {}), ...(pkg.dependencies || {}) };
@@ -1405,23 +1428,61 @@ for (const d of dirs) {
     const bins = typeof dep.bin === "string" ? [[String(dep.name || name).split("/").pop(), dep.bin]] : Object.entries(dep.bin || {});
     for (const [bin, b] of bins) {
       if (typeof b !== "string") continue;
-      if (!fs.existsSync(path.join(at, b))) { missing.push(path.relative(root, path.join(at, b))); continue; }
+      if (!fs.existsSync(path.join(at, b))) {
+        const file = path.relative(root, path.join(at, b));
+        if (s.prepare) prepared.push({ file, name, lock: lockOf(d) });
+        else missing.push(file);
+        continue;
+      }
       const shim = path.join(d, "node_modules", ".bin", bin);
       if (shimGone(shim, [at, real])) missing.push(path.relative(root, shim));
     }
   }
 }
-process.stdout.write("\n" + JSON.stringify({ missing }) + "\n");
-process.exit(missing.length ? 3 : 0);
+process.stdout.write("\n" + JSON.stringify({ missing, prepared }) + "\n");
+process.exit(missing.length || prepared.length ? 3 : 0);
 `;
 
-/** installDeps's install check: exit 3 means the install left paths missing, any other failure means no check ran. */
+/** The protocols npm records a git dependency's source under (npm-package-arg's git URLs). */
+const GIT_PROTOCOLS = new Set(["git:", "git+ssh:", "git+https:", "git+http:", "git+file:", "git+rsync:", "git+ftp:"]);
+
+/**
+ * Whether the install's own record (INSTALL_CHECK's `lock`: npm's node_modules/.package-lock.json or pnpm's
+ * node_modules/.pnpm/lock.yaml, with the importing package's `dir`) shows dependency `name` came as a published tarball,
+ * which ships what its `prepare` built: an integrity hash, and no git source. From git, `prepare` builds it at install,
+ * which --ignore-scripts skips. No such record, or none it can read (another package manager's), shows nothing: false.
+ */
+export function published(name, lock) {
+  try {
+    if (lock.file === ".package-lock.json") {
+      const e = JSON.parse(lock.text).packages[[lock.dir, "node_modules", name].filter(Boolean).join("/")];
+      return !!e.integrity && !GIT_PROTOCOLS.has(new URL(e.resolved).protocol);
+    }
+    const { importers, packages } = parseYaml(lock.text, { typed: true });
+    const from = importers[lock.dir || "."];
+    const version = (from.dependencies?.[name] ?? from.devDependencies[name]).version.split("(")[0];
+    const { resolution: r } = packages[`${name}@${version}`] ?? packages[version];
+    return !!r.integrity && r.type !== "git" && r.gitHosted !== true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * INSTALL_CHECK's command for `mode` (`check` or `clear`), and the variable that carries it there. The command itself asks
+ * whether there is a node_modules: on a runner the checkout is in the agent's home, which Pendulum's own user cannot read.
+ */
+export const installCheck = (mode) => ({ command: `[ ! -d node_modules ] || node -e "$PENDULUM_INSTALL_CHECK" ${mode}`, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK } });
+
+/** installDeps's install check: exit 3 means the install left paths missing, any other failure means no check ran, which the log says. */
 async function installGaps(checkout, opts) {
-  if (!existsSync(join(checkout, "node_modules"))) return [];
-  const r = await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" check', { ...opts, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, echo: false });
+  const { command, extraEnv } = installCheck("check");
+  const r = await sh(checkout, command, { ...opts, extraEnv, echo: false });
+  if (!r.ok && r.code !== 3) log(`install: the check of what it left did not run (${r.timedOut ? "timed out" : `exit ${r.code}`})`);
   if (r.code !== 3) return [];
   try {
-    return JSON.parse(r.output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1)).missing.map(String);
+    const { missing, prepared } = JSON.parse(r.output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1));
+    return [...missing, ...prepared.filter((p) => published(p.name, p.lock)).map((p) => p.file)].map(String);
   } catch {
     return [];
   }
@@ -1595,6 +1656,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const since = OUTAGE.now();
   const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
   let last = first;
+  const clear = installCheck("clear");
   let cleared = { ok: true };
   let repairs = 0;
   // The pauses keep Objectives that started together from retrying in lockstep (a registry fetch each made at once).
@@ -1610,7 +1672,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
       }
     }
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
-    cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
+    cleared = await sh(checkout, clear.command, { env, extraEnv: clear.extraEnv, timeoutMs: left(), echo: false });
     last = await attempt();
     repairs += 1;
     if (last.ok) return { ok: true, repaired: true, first: what(first), repairs };
