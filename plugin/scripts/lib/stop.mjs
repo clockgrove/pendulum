@@ -662,17 +662,28 @@ export function* restartSteps(issue, { repo, at, by = null, project = undefined 
     yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
   }
   if (head) {
+    // Gone already (404), or kept: a ruleset answers 422, a token that may not delete it 403. Any other failure is thrown.
+    let forbidden = false;
     try {
       yield { write: "delete-branch", issue };
     } catch (e) {
-      if (![404, 422].includes(e.status)) throw e;
+      forbidden = permissionRefused(e);
+      if (![404, 422].includes(e.status) && !forbidden) throw e;
     }
     if (yield* headNow()) {
       // Nothing was discarded: the record is retired (its marker renamed), so no reader takes it for a restart and drops
       // the plan, the exit records or the decisions from before it.
       const id = record?.id ?? comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c))?.id;
-      if (id) yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` };
-      throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (a ruleset that protects it refuses its deletion)`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
+      // A record that cannot be withdrawn still hides them: said, with the label left on, so nothing starts from an
+      // Objective that reads as new, and the next tick tries again.
+      if (id) {
+        try {
+          yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` };
+        } catch (e) {
+          throw new Error(`the restart could not delete \`pendulum/${issue}\`, and its record could not be withdrawn (${String(e?.message || e).slice(0, 120)}): the plan and the exit records from before it stay hidden while that record stands, \`${RESTART_LABEL}\` stays on so nothing starts, and the next tick tries again`);
+        }
+      }
+      throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (${forbidden ? "Pendulum's token may not delete it" : "a ruleset that protects it refuses its deletion"})`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
     }
   }
   // Its kept conflict merge (keptRef) is the discarded work's too; one that stays is overwritten by the next pass's.

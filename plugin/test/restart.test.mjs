@@ -159,3 +159,16 @@ test("a stage that missed the restart's label learns of it from a record newer t
     setSelf(null);
   }
 });
+
+test("a branch delete GitHub refuses the token (403) is a refused restart too, and a record that cannot be withdrawn is no refusal: the label stays", async () => {
+  const forbidden = await restart({ "delete-branch": refusal(403), head: { object: { sha: HEAD7 } } });
+  assert.equal(forbidden.error?.code, "restart-refused");
+  assert.deepEqual(forbidden.asked.filter((s) => s.write === "edit").map((s) => s.id), [100], "its record withdrawn");
+  // A rate limit's 403 is not a refusal: thrown as it is, for the next tick.
+  const limited = await restart({ "delete-branch": Object.assign(refusal(403), { rateLimited: true }), head: { object: { sha: HEAD7 } } });
+  assert.deepEqual([limited.error?.status, limited.error?.code], [403, undefined]);
+  // The withdrawal refused: no RestartRefused, so the dispatcher writes no Block and leaves the restart label on.
+  const stuck = await restart({ "delete-branch": refusal(422), head: { object: { sha: HEAD7 } }, edit: refusal(502) });
+  assert.deepEqual([stuck.error instanceof Error, stuck.error?.code], [true, undefined]);
+  assert.ok(!stuck.asked.some((s) => s.label === RESTART_LABEL));
+});
