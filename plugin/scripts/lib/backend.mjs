@@ -6,7 +6,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GitRefusal, NO_SRT_LINE, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
-import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
+import { SANDBOX_START, agentUser, asAgent, exec, handed, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
@@ -79,8 +79,15 @@ const ACTIONS = {
       const [cmd, args] = asAgent(inner[0], inner.slice(1), env, [], null, { confined: true });
       return [cmd, args];
     },
-    /** Pendulum's git work on the agent's checkout (branch prep, Git LFS, the default branch handed over): as the agent too, confined the same. */
-    git: (inner, env = process.env) => ACTIONS.sandbox.command(inner, env),
+    /**
+     * Pendulum's git work on the agent's checkout (branch prep, Git LFS, the default branch handed over): as the agent too,
+     * confined the same. A variable of git's (its GIT_ namespace) in `env` that the job did not set is Pendulum's own, so one the agent's
+     * environment would leave out is an error (proc.mjs handed); one git needs there goes in `inner` (lfs.mjs agentGitCommand).
+     */
+    git: (inner, env = process.env) => {
+      handed(Object.fromEntries(Object.entries(env).filter(([k, v]) => k.split("_")[0] === "GIT" && v !== process.env[k])));
+      return ACTIONS.sandbox.command(inner, env);
+    },
     /**
      * The fix line of a Block of the repository's own commands (session.mjs applyExit) when Pendulum's proxy refused
      * hosts to them in this stage (egress.mjs refusedHosts): the hosts to allow (logic.mjs deniedHostsFix), else null.

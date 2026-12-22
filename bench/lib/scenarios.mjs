@@ -552,7 +552,7 @@ export function storeFiles(pkg, lock) {
   };
 }
 
-/** What install-repair's install prints as it ends, before `partial` or `whole`. */
+/** What install-repair's install prints as it ends, before `partial` or `whole`: on stderr, the only output of an install the job log shows. */
 const REPAIR_MARK = "bench-install:";
 
 /**
@@ -565,7 +565,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 const cleared = existsSync("node_modules") && readdirSync("node_modules").length === 0;
 execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "inherit" });
 if (!cleared) rmSync("node_modules/is-number/package.json");
-console.log("${REPAIR_MARK}", cleared ? "whole" : "partial");
+console.error("${REPAIR_MARK}", cleared ? "whole" : "partial");
 `;
 
 /**

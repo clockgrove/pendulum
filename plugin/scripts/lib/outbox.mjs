@@ -15,7 +15,7 @@ import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowReg
 import { holdIfStopped } from "./stop.mjs";
 import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, launchMarked, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -510,9 +510,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return r.stdout.trim();
   };
   // A git command as the agent, in its checkout and its sandbox.
-  // Replace refs and grafts are ignored there too, so the bundle carries the real history.
-  const agentGitEnv = { ...agentEnv, GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
-  const agent = (args) => backend(agentGitEnv).sandbox.git(["git", "-C", checkout, ...args], agentGitEnv);
+  // Replace refs are ignored there too (lfs.mjs agentGitCommand), so the bundle carries the commits as they are.
+  const boxed = (inner) => backend(agentEnv).sandbox.git(agentGitCommand(inner), agentEnv);
+  const agent = (args) => boxed(["git", "-C", checkout, ...args]);
 
   await must(["init", "-q", "--bare"]);
   if (seed && existsSync(join(seed, "objects")) && !existsSync(join(seed, "shallow"))) writeFileSync(join(mirror, "objects", "info", "alternates"), `${join(seed, "objects")}\n`);
@@ -620,19 +620,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * mirror already has (GitHub's, or an earlier bundle's) needs no bundle; any other arrives in one.
    */
   const take = async () => {
-    const said = (await exec(...agent(["rev-parse", "--verify", "HEAD^{commit}"]), { env: agentGitEnv })).stdout.trim();
+    const said = (await exec(...agent(["rev-parse", "--verify", "HEAD^{commit}"]), { env: agentEnv })).stdout.trim();
     if (!SHA.test(said)) throw new Error("the checkout has no commit at HEAD");
     let head = said;
     if ((await git(["cat-file", "-e", `${said}^{commit}`])).code !== 0) {
       const file = join(scratch, `${Date.now()}.bundle`);
       const nots = [expected, base].filter(Boolean);
       const [cmd, args] = agent(["bundle", "create", "-", "HEAD", ...(nots.length ? ["--not", ...nots] : [])]);
-      let r = await pipeToFile(cmd, args, { env: agentGitEnv, file, cap: 4 * 1024 ** 3 });
+      let r = await pipeToFile(cmd, args, { env: agentEnv, file, cap: 4 * 1024 ** 3 });
       if (r.code !== 0 && !r.over) {
         // The checkout lacks a commit named in --not (a rewritten branch): the whole history then.
         rmSync(file, { force: true });
         const [c2, a2] = agent(["bundle", "create", "-", "HEAD"]);
-        r = await pipeToFile(c2, a2, { env: agentGitEnv, file, cap: 4 * 1024 ** 3 });
+        r = await pipeToFile(c2, a2, { env: agentEnv, file, cap: 4 * 1024 ** 3 });
       }
       if (r.over) throw new Error("the branch's bundle is over 4 GB");
       if (r.code !== 0) throw commandFailed("the agent could not bundle its branch", r);
@@ -655,22 +655,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       await must(["update-ref", `refs/pendulum/${name}`, sha]);
       refs.push(`refs/pendulum/${name}`);
     }
-    const known = (await exec(...agent(["rev-parse", "--verify", "-q", `refs/remotes/origin/${defaultBranch}^{commit}`]), { env: agentGitEnv })).stdout.trim();
+    const known = (await exec(...agent(["rev-parse", "--verify", "-q", `refs/remotes/origin/${defaultBranch}^{commit}`]), { env: agentEnv })).stdout.trim();
     const nots = SHA.test(known) && (await git(["cat-file", "-e", `${known}^{commit}`])).code === 0 ? ["--not", known] : [];
     let bundle = await git(["bundle", "create", "-q", "-", ...refs, ...nots], { encoding: "buffer", maxBytes: 4 * 1024 ** 3 });
     // Nothing new since what the checkout has: an empty bundle is refused, so the refs alone go over.
     if (bundle.code !== 0) bundle = await git(["bundle", "create", "-q", "-", ...refs], { encoding: "buffer", maxBytes: 4 * 1024 ** 3 });
     if (bundle.code !== 0) throw new Error(`the mirror could not bundle ${refs.join(", ")}`);
     const script = 'f="$(mktemp)" && cat > "$f" && git -C "$1" fetch -q --no-tags --update-head-ok "$f" "+refs/remotes/origin/*:refs/remotes/origin/*" "+refs/pendulum/*:refs/pendulum/*"; rc=$?; rm -f "$f"; exit $rc';
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout], agentGitEnv), { env: agentGitEnv, input: bundle.stdout });
+    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout]), { env: agentEnv, input: bundle.stdout });
     if (r.code !== 0) throw commandFailed("the checkout could not take the default branch", r);
     return base;
   };
 
   /** A git command in the agent's checkout, in its sandbox (sandbox.git): what Pendulum needs done there, done as the agent. */
-  box.agentGit = (args, opts = {}) => exec(...agent(args), { env: agentGitEnv, ...opts });
+  box.agentGit = (args, opts = {}) => exec(...agent(args), { env: agentEnv, ...opts });
   // One that moves HEAD or writes the working tree: no Git LFS smudge (lfs.mjs noSmudge); the media comes by lfsHandOver.
-  const agentMove = (inner) => exec(...backend(agentGitEnv).sandbox.git(noSmudge(inner), agentGitEnv), { env: agentGitEnv });
+  const agentMove = (inner) => exec(...boxed(noSmudge(inner)), { env: agentEnv });
 
   /**
    * With `sandboxed` (an agent's clone, whose sandbox keeps the read-only paths unwritable: the worker's and the
@@ -680,7 +680,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * tree and before Pendulum moves the checkout itself. Null without it. Resolves {restored, unstaged}; rejects when git
    * fails, never throws.
    */
-  box.restoreReadOnly = sandboxed ? async () => restoreToHead(checkout, (inner, o = {}) => exec(...backend(agentGitEnv).sandbox.git(inner, agentGitEnv), { env: agentGitEnv, ...o }), { cwd: restoreCwd(checkout, agentGitEnv), srt }) : null;
+  box.restoreReadOnly = sandboxed ? async () => restoreToHead(checkout, (inner, o = {}) => exec(...boxed(inner), { env: agentEnv, ...o }), { cwd: restoreCwd(checkout, agentEnv), srt }) : null;
 
   /**
    * Put the agent's checkout on the Objective's branch at `ref` (a ref feed handed over), exactly as that commit has it.
@@ -705,7 +705,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    */
   box.inProgress = async () => {
     const script = 'cd "$1" || exit 3; for p in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do f="$(git rev-parse --git-path "$p")" || exit 3; if [ -e "$f" ]; then echo "$p"; fi; done';
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout], agentGitEnv), { env: agentGitEnv }).catch(() => ({ code: null, stdout: "" }));
+    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout]), { env: agentEnv }).catch(() => ({ code: null, stdout: "" }));
     if (r.code !== 0) return { ops: [], code: r.code ?? "none" };
     const ops = { "rebase-merge": "rebase", "rebase-apply": "rebase", MERGE_HEAD: "merge", CHERRY_PICK_HEAD: "cherry-pick", REVERT_HEAD: "revert" };
     return { ops: [...new Set(String(r.stdout).split("\n").map((l) => ops[l.trim()]).filter(Boolean))] };
@@ -1825,7 +1825,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const rewrittenRefusal = async (head, agentHead) => {
     const pushed = expected.slice(0, 7);
     const script = 'cd "$1" || exit 1; git reflog show --format="%H %h %gd: %gs" HEAD | while read -r h line; do if git merge-base --is-ancestor "$2" "$h" 2>/dev/null; then echo +; break; fi; printf -- "-%s\\n" "$line"; done';
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, expected], agentGitEnv), { env: agentGitEnv }).catch(() => ({ code: null, stdout: "" }));
+    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout, expected]), { env: agentEnv }).catch(() => ({ code: null, stdout: "" }));
     const lines = String(r.stdout || "").split("\n");
     // The agent wrote the commit subjects in them: a held secret's value never goes out in the Block.
     const entries = redactSecrets(lines.filter((l) => l.startsWith("-")).map((l) => l.slice(1)).reverse());
@@ -2070,7 +2070,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const carriedOf = async (draft, files) => {
     if (!draft.conflicts.length) return { carried: [], guarded: [], leftOut: [] };
     const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git ls-files -z --others --exclude-standard';
-    const others = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, draft.sha], agentGitEnv), { env: agentGitEnv });
+    const others = await exec(...boxed(["sh", "-c", script, "sh", checkout, draft.sha]), { env: agentEnv });
     if (others.code !== 0) return { problem: `Pendulum could not read the files the conflict pass added: ${gitError(others.stderr) || `exit ${others.code}`}` };
     const own = new Set([...draft.conflicts, ...draft.generated, ...(draft.relock ?? []).map((r) => r.path)]);
     // A nested repository is listed as its directory, with a slash after it: no file.
@@ -2083,7 +2083,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // A protected file the pass named and did change, kept from one build of the merge to the next, whose checkout puts it back.
     const guarded = new Set(draft.guarded ?? []);
     for (const p of refused) {
-      const now = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", 'cd "$1" && exec git hash-object -- "$2"', "sh", checkout, p], agentGitEnv), { env: agentGitEnv });
+      const now = await exec(...boxed(["sh", "-c", 'cd "$1" && exec git hash-object -- "$2"', "sh", checkout, p]), { env: agentEnv });
       if (now.code !== 0 || String(now.stdout).trim() !== (await treeEntry(draft.sha, p))?.split(" ")[1]) guarded.add(p);
     }
     return { carried, guarded: [...guarded].sort(), leftOut: added.filter((p) => !carried.includes(p) && !refused.has(p)) };
@@ -2241,7 +2241,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const { name, email } = box.author;
     const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git update-index --add --remove -z --stdin; t="$(git write-tree)"; git -c user.name="$3" -c user.email="$4" commit-tree "$t" -p "$5" -p "$6" -m "$7"';
     const message = `Merge ${defaultBranch} into ${branch}`;
-    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, base, name, email, draft.from, draft.onto, message], agentGitEnv), { env: agentGitEnv, input: paths.map((p) => `${p}\0`).join("") });
+    const built = await exec(...boxed(["sh", "-c", script, "sh", checkout, base, name, email, draft.from, draft.onto, message]), { env: agentEnv, input: paths.map((p) => `${p}\0`).join("") });
     const sha = built.code === 0 ? String(built.stdout).trim() : "";
     return sha ? { sha } : { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
   };
@@ -2540,7 +2540,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   let checkoutObjects = null;
   const objectsDir = async (timeoutMs) => {
     if (checkoutObjects) return checkoutObjects;
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["git", "-C", checkout, "rev-parse", "--absolute-git-dir"], agentGitEnv), { env: agentGitEnv, timeoutMs });
+    const r = await exec(...boxed(["git", "-C", checkout, "rev-parse", "--absolute-git-dir"]), { env: agentEnv, timeoutMs });
     const d = String(r.stdout || "").trim();
     if (r.code === 0 && isAbsolute(d)) checkoutObjects = join(d, "lfs", "objects");
     return checkoutObjects;
@@ -2550,7 +2550,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const checkoutStore = async (timeoutMs) => {
     const d = await objectsDir(timeoutMs);
     if (!d) return new Map();
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", '[ -d "$1" ] || exit 0; cd "$1" && find . -type f -exec wc -c {} +', "sh", d], agentGitEnv), { env: agentGitEnv, timeoutMs });
+    const r = await exec(...boxed(["sh", "-c", '[ -d "$1" ] || exit 0; cd "$1" && find . -type f -exec wc -c {} +', "sh", d]), { env: agentEnv, timeoutMs });
     const sizes = new Map();
     if (r.code !== 0) return sizes;
     for (const l of String(r.stdout).split("\n")) {
@@ -2639,9 +2639,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const shipFrom = async (root, list, { ms, over, signal = null }) => {
     // The checkout's store, made as the agent; the objects unpacked into it as the agent by Pendulum's own unpacker
     // (untar.mjs: GNU tar cannot make nested directories in the agent's unit on Ubuntu 26.04, #102).
-    const wrap = (inner) => backend(agentGitEnv).sandbox.git(inner, agentGitEnv);
+    const wrap = boxed;
     const objects = over() ? null : await objectsDir(ms());
-    const dest = objects ? await exec(...wrap(["mkdir", "-p", objects]), { env: agentGitEnv, timeoutMs: ms() }) : { code: 1 };
+    const dest = objects ? await exec(...wrap(["mkdir", "-p", objects]), { env: agentEnv, timeoutMs: ms() }) : { code: 1 };
     if (dest.code !== 0 || dest.timedOut || !isAbsolute(objects) || over()) return false;
     const tar = spawn("tar", ["-C", root, "--null", "-T", "-", "-cf", "-"], { stdio: ["pipe", "pipe", "ignore"] });
     const packed = new Promise((done) => {
@@ -2652,7 +2652,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     tar.stdout.on("error", () => {});
     tar.stdin.end(`${list.join("\0")}\0`);
     try {
-      const put = await untarAsAgent(tar.stdout, objects, { env: agentGitEnv, wrap, timeoutMs: ms() ?? 0, signal });
+      const put = await untarAsAgent(tar.stdout, objects, { env: agentEnv, wrap, timeoutMs: ms() ?? 0, signal });
       return put.code === 0 && !put.timedOut && !put.stopped && (await packed) === 0;
     } finally {
       if (tar.exitCode === null && tar.signalCode === null) tar.kill("SIGKILL");
@@ -2881,7 +2881,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       asked.bytes += bytes;
       if (got.warning) return { outcome: "refused", reason: got.warning, ...counts, downloadBytes: got.downloadBytes, warning: got.warning };
       // Checked out here, one request at a time (oneAtATime), so no two checkouts contend for the index.
-      const co = await exec(...backend(agentGitEnv).sandbox.git([process.execPath, "-e", LFS_ASKED_CHECKOUT, checkout, ...patterns], agentGitEnv), { env: agentGitEnv, timeoutMs: ms(), signal }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
+      const co = await exec(...boxed([process.execPath, "-e", LFS_ASKED_CHECKOUT, checkout, ...patterns]), { env: agentEnv, timeoutMs: ms(), signal }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
       if (co.code !== 0) {
         log(`Git LFS request: the checkout failed (${co.timedOut ? "out of time" : co.stopped ? "stopped" : `exit ${co.code}`}): ${String(co.stderr || "").trim().split("\n").slice(-2).join(" | ").slice(0, 300)}`);
         return refused(co.stopped ? STOPPED : co.timedOut ? NO_CHECKOUT : "the files arrived but git lfs checkout or git's index update failed in the checkout", { ...counts, downloadBytes: got.downloadBytes });
@@ -3661,7 +3661,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const added = local ? await lfsAdded(head) : null;
       if (added && added.bytes > localMediaCapMb() * 1024 * 1024) return refuse(`the branch's Git LFS media is ${(added.bytes / 1024 / 1024).toFixed(1)} MB (${added.objects.length} object(s)), over the local limit of ${localMediaCapMb()} MB (PENDULUM_LOCAL_MEDIA_MAX_MB)`, { lfs: true });
       if (!(await lfsVersion())) return refuse("the branch carries Git LFS media and git-lfs is not installed here", { lfs: true });
-      const gd = (await exec(...agent(["rev-parse", "--absolute-git-dir"]), { env: agentGitEnv })).stdout.trim();
+      const gd = (await exec(...agent(["rev-parse", "--absolute-git-dir"]), { env: agentEnv })).stdout.trim();
       const bad = [];
       for (const o of media.objects) if (!(await copyObject(o, gd))) bad.push(o.oid.slice(0, 12));
       if (bad.length) return refuse(`Git LFS objects missing from the checkout's store, or not matching their pointers: ${bad.slice(0, 5).join(", ")}`, { lfs: true });

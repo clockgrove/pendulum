@@ -927,3 +927,18 @@ test("#1376: a local command without srt's settings fails closed; only a --here 
     runHere(false);
   }
 });
+
+test("#1601: on a runner Pendulum's git in the agent's checkout gets its variables in its own command, and one left to the environment is an error", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { setAgent, sudoEnv } = await import("../scripts/lib/proc.mjs");
+  const { agentGitCommand } = await import("../scripts/lib/lfs.mjs");
+  setAgent({ user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set(), launcher: "namespace" });
+  try {
+    const env = { PATH: process.env.PATH };
+    const [, args] = BACKENDS.actions.sandbox.git(agentGitCommand(["sh", "-c", 'echo "$GIT_NO_REPLACE_OBJECTS $GIT_TERMINAL_PROMPT"']), env);
+    assert.equal(spawnSync("env", args.slice(args.lastIndexOf("env") + 1), { env: { ...sudoEnv(args, env), PATH: env.PATH }, encoding: "utf8" }).stdout, "1 0\n");
+    assert.throws(() => BACKENDS.actions.sandbox.git(["git", "status"], { ...env, GIT_NO_REPLACE_OBJECTS: "1" }), (e) => (assert.deepEqual(e.dropped, ["GIT_NO_REPLACE_OBJECTS"]), true));
+  } finally {
+    setAgent(null);
+  }
+});

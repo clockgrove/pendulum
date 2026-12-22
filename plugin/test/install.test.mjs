@@ -1,12 +1,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
-import { installCheck, installDeps, installIntact, repairEnd, sh } from "../scripts/lib/checkout.mjs";
+import { installCheck, installDeps, installIntact, published, repairEnd, sh } from "../scripts/lib/checkout.mjs";
 import { installEnd } from "../scripts/lib/continue.mjs";
 import { scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { setAgent, sudoEnv } from "../scripts/lib/proc.mjs";
@@ -153,7 +153,7 @@ test("#1601: in the environment a runner's agent gets, the install check finds a
     });
   const checked = await run("check");
   assert.equal(checked.status, 3, checked.stderr);
-  assert.deepEqual(JSON.parse(checked.stdout), { missing: ["node_modules/typescript/bin/tsc"] });
+  assert.deepEqual(JSON.parse(checked.stdout).missing, ["node_modules/typescript/bin/tsc"]);
   assert.equal((await run("clear")).status, 0);
   assert.equal(existsSync(join(f.checkout, "node_modules", "typescript")), false);
 });
@@ -161,4 +161,48 @@ test("#1601: in the environment a runner's agent gets, the install check finds a
 test("#1601: a name Pendulum hands a command that a runner's agent would not get stops the command before it starts", async () => {
   const e = await asRunnerAgent(() => sh("/nonexistent/agent/repo", "true", { extraEnv: { PENDULUM_UNLISTED: "1", GITHUB_SHA: "a" }, reap: false }).then(() => null, (x) => x));
   assert.deepEqual(e?.dropped, ["PENDULUM_UNLISTED"]);
+});
+
+test("#1601: the check and the clear run where only the sandbox can read the install, as in a runner's agent home", async () => {
+  const f = fixture({ heals: true });
+  // The checkout as Pendulum's own user sees it holds nothing; the sandbox (srt's place taken) starts in the real one.
+  const seen = join(f.checkout, "..", "seen");
+  const bin = join(f.checkout, "..", "bin");
+  for (const d of [seen, bin]) mkdirSync(d);
+  writeFileSync(join(bin, "srt"), `#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\ncd ${f.checkout} && exec "$@"\n`, { mode: 0o755 });
+  const srt = join(f.checkout, "..", ".sandbox", "srt.json");
+  const env = { ...f.env, PATH: `${bin}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT: srt, PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs: [], clone: seen }) };
+  const r = await installDeps(seen, f.command, { env });
+  assert.deepEqual([r.ok, r.repaired, readFileSync(f.runs, "utf8")], [true, true, "run\nrun\n"]);
+});
+
+test("#1601: a node_modules git tracks files in is neither judged nor emptied", async () => {
+  const f = fixture({ heals: true });
+  const app = join(f.checkout, "test", "fixtures", "app");
+  const kept = join(app, "node_modules", "foo", "package.json");
+  mkdirSync(join(kept, ".."), { recursive: true });
+  writeFileSync(join(app, "package.json"), JSON.stringify({ dependencies: { foo: "1.0.0" } }));
+  writeFileSync(kept, JSON.stringify({ name: "foo", bin: "gone.js" }));
+  const git = (...a) => assert.equal(spawnSync("git", ["-C", f.checkout, ...a]).status, 0);
+  git("init", "-q");
+  git("add", "-f", "test");
+  // The install's own gap clears and reinstalls; the fixture's never made one.
+  const r = await installDeps(f.checkout, f.command, { env: f.env });
+  assert.deepEqual([r.ok, r.repairs, existsSync(kept)], [true, 1, true]);
+});
+
+test("#1601: a bin a git dependency's skipped prepare would build is no gap; the same bin missing from a published tarball is", async () => {
+  const checkout = mkdtempSync(join(tmpdir(), "install-"));
+  const lock = (resolved, integrity) => writeFileSync(join(checkout, "node_modules", ".package-lock.json"), JSON.stringify({ packages: { "node_modules/tool": { version: "1.0.0", resolved, integrity } } }));
+  mkdirSync(join(checkout, "node_modules", "tool"), { recursive: true });
+  writeFileSync(join(checkout, "package.json"), JSON.stringify({ dependencies: { tool: "github:o/tool" } }));
+  writeFileSync(join(checkout, "node_modules", "tool", "package.json"), JSON.stringify({ name: "tool", bin: "dist/cli.js", scripts: { prepare: "node build.js" } }));
+  lock("git+ssh://git@github.com/o/tool.git#a80ee0d831a8ee69f1fad5b4673491847975eb26");
+  assert.equal((await installDeps(checkout, "true", { env: process.env })).ok, true);
+  lock("https://registry.npmjs.org/tool/-/tool-1.0.0.tgz", "sha512-x");
+  assert.deepEqual((await installDeps(checkout, "true", { env: process.env, once: true })).missing, ["node_modules/tool/dist/cli.js"]);
+  // pnpm's record: a git host's tarball carries an integrity too, and says it is git's.
+  const pnpm = (version, resolution) => ({ file: ".pnpm/lock.yaml", dir: "packages/a", text: JSON.stringify({ importers: { "packages/a": { devDependencies: { tool: { version } } } }, packages: { [`tool@${version.split("(")[0]}`]: { resolution } } }) });
+  assert.equal(published("tool", pnpm("https://codeload.github.com/o/tool/tar.gz/a80ee0d8", { gitHosted: true, integrity: "sha512-x" })), false);
+  assert.equal(published("tool", pnpm("1.0.0(peer@2.0.0)", { integrity: "sha512-x" })), true);
 });
