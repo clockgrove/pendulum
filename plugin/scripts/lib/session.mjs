@@ -59,6 +59,7 @@ import {
   queueCheckTimeout,
   requestReviewers,
   rest,
+  contentHeld,
   restSpent,
   setDraft,
   notDone,
@@ -84,7 +85,7 @@ import { OPENROUTER } from "./adapters/openrouter.mjs";
 import { CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
-import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
+import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, handoverPosted, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
@@ -1258,12 +1259,14 @@ export const GITHUB_COMMENT_MAX = 65_536;
  * it lists the issue's comments to find its own) and resolves to the comment (its id, when it was made); `post(body)`
  * posts it as a new comment (a card moved below a newer one, #1018), resolving to the comment; `patch(id, body)` writes
  * comment `id` by that id alone (#911), resolving to it; `remove(id)` deletes comment `id`, and `removeNow(id)` at once;
- * `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is stopping) and returns restSync's
+ * `held()` is until when GitHub's limit on new content holds a create (github.mjs contentHeld), or null; `write` and
+ * `post` with `wait` false throw it at once; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is stopping) and returns restSync's
  * answer.
  */
 export const progressWriter = (repo, issue, key, { token }) => ({
-  write: async (body) => upsertComment(repo, issue, key, body, { token }),
-  post: (body) => rest(`repos/${repo.full}/issues/${issue}/comments`, { method: "POST", body: { body: `${key}\n${body}` }, token }),
+  write: async (body, { wait = true } = {}) => upsertComment(repo, issue, key, body, { token, holdWait: wait }),
+  post: (body) => rest(`repos/${repo.full}/issues/${issue}/comments`, { method: "POST", body: { body: `${key}\n${body}` }, token, holdWait: false }),
+  held: () => contentHeld(`repos/${repo.full}/issues/${issue}/comments`, token),
   remove: (id) => rest(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }),
   removeNow: (id) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }, { ms: STOP_WRITE_MS }),
   spent: () => restSpent(`repos/${repo.full}/issues/${issue}/comments`, token),
@@ -1502,10 +1505,31 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (r.ok && withRebase) rebaseShown = true;
     if (more && (r.ok || r.sent)) live.commit?.();
   };
+  // GitHub takes no new comment now (#1585): the card not posted yet goes up once, as it then stands, when that lifts and
+  // after the writes that decide state (contentHeld). Said once.
+  let lift = null;
+  let liftSaid = false;
+  const afterLift = (until) => {
+    if (!liftSaid) log(`progress: GitHub takes no new comment until ${logTime(until)}; this stage's card goes up after that`);
+    liftSaid = true;
+    clearTimeout(lift);
+    lift = setTimeout(() => {
+      lift = null;
+      if (commentId === null) queued();
+    }, Math.max(0, until - Date.now()) + OUTAGE.quotaJitterMs);
+    lift.unref?.();
+    arm();
+    return false;
+  };
   const write = async () => {
+    const heldUntil = out.held?.() ?? null;
+    // The stage's last write waits for the lift instead: its card carries the stage's spend.
+    if (heldUntil !== null && commentId === null && ended === null) return afterLift(heldUntil);
     // A newer comment of Pendulum's on the issue (#1018): the card is posted again below it, then the one above deleted.
     // Not while the core quota is spent: a post has no GraphQL route here, an edit has (github.mjs commentEditRoute).
-    const moving = moveDue && commentId !== null && !out.spent?.() ? commentId : null;
+    const moving = moveDue && commentId !== null && !out.spent?.() && heldUntil === null ? commentId : null;
+    // A first post lands below every comment made before it: no move is due for those.
+    if (commentId === null) moveDue = false;
     if (moving !== null) {
       moveDue = false;
       moved = true;
@@ -1519,7 +1543,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     lastWrite = Date.now();
     due = false;
     // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
-    const send = () => (moving !== null ? out.post(body) : commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
+    const edit = () => out.patch(commentId, body);
+    const send = () => (moving !== null ? out.post(body).catch((e) => (e?.heldUntil && out.patch ? ((moveDue = true), edit()) : Promise.reject(e))) : commentId !== null && out.patch ? edit().catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body, { wait: ended !== null }));
     const sentAt = Date.now();
     const wrote = await (body === landed && commentId !== null && moving === null ? Promise.resolve(commentId) : send()).then(
       (got) => {
@@ -1529,7 +1554,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
         // Held: an earlier write failed, or an outage or a spent quota this process met spans the wait; a slow answer is no hold.
         const h = Date.now() - from >= HELD_MS ? heldDuring(from, Date.now()) : null;
         if (Date.now() - from >= HELD_MS && (failed || h)) {
-          held.push({ from, to: Date.now(), why: h?.code === RATE_LIMIT_SPENT ? `${h.quota === "core" ? "REST" : h.quota} quota spent` : h ? "GitHub unreachable" : null });
+          held.push({ from, to: Date.now(), why: h?.code === RATE_LIMIT_SPENT ? (h.quota === SECONDARY ? "GitHub's secondary rate limit" : `${h.quota === "core" ? "REST" : h.quota} quota spent`) : h ? "GitHub unreachable" : null });
           // The card says so at once, not at the next step.
           queued();
         }
@@ -1545,6 +1570,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
         return true;
       },
       (e) => {
+        if (e?.heldUntil && commentId === null) return afterLift(e.heldUntil);
         log(`progress: ${e.message.slice(0, 120)}`);
         // A move that did not land is asked again at the next write.
         if (moving !== null) moveDue = true;
@@ -4449,9 +4475,12 @@ async function afterReset(lost, deadlineAt) {
 
 /** What ends a stage off the local route on an outage: its reason, and its External cause (logic.mjs BLOCK_CAUSES). */
 const outageBlock = (lost) =>
-  Number.isFinite(lost.resetAt)
-    ? { reason: `${outageReason(lost)}, past the stage's deadline. Resume to run it again after the reset.`, cause: "provider-quota" }
-    : { reason: `${outageReason(lost)}; ${serverDown(lost.code) ? "the stage ended on it" : lost.answered ? `the stage ended on it, ${lost.host} answering a probe (${lost.said})` : "the stage waited for the network until its time ran out"}. ${RELAUNCH_NOTE}`, cause: "outage" };
+  Number.isFinite(lost.resetAt) && [CONTENT, SECONDARY].includes(lost.quota)
+    ? // GitHub lifts it by itself: the dispatcher runs the stage again, no person needed.
+      { reason: `${outageReason(lost)}, past the stage's deadline. ${RELAUNCH_NOTE}`, cause: "outage" }
+    : Number.isFinite(lost.resetAt)
+      ? { reason: `${outageReason(lost)}, past the stage's deadline. Resume to run it again after the reset.`, cause: "provider-quota" }
+      : { reason: `${outageReason(lost)}; ${serverDown(lost.code) ? "the stage ended on it" : lost.answered ? `the stage ended on it, ${lost.host} answering a probe (${lost.said})` : "the stage waited for the network until its time ran out"}. ${RELAUNCH_NOTE}`, cause: "outage" };
 
 /**
  * A stage this machine's network ended (network.mjs: a NetworkDown past the stage's wait, or a bare connect-level

@@ -6,8 +6,13 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotaHold, restQuota } from "../scripts/dispatch.mjs";
-import { LIMIT_WAIT_MS, RETRY, answerError, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { contentHold, nextHold } from "../scripts/lib/content-hold.mjs";
+import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { holdsDir } from "../scripts/lib/holds.mjs";
+import { processRecord } from "../scripts/lib/proc.mjs";
 import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
 
 const ORIGIN = "https://api.github.test";
@@ -257,7 +262,7 @@ test("#20: GitHub's rate limit past the client's retries is its quota's outage (
       throw limited();
     }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => assert.fail("answered"), (x) => x);
     assert.equal(unreachable(e), true, "the outage the stage's catch reads, never a crash");
-    assert.deepEqual({ code: e.code, origin: e.origin, since: e.since, resetAt: e.resetAt, key: e.key, endpoint: e.endpoint }, { code: RATE_LIMIT_SPENT, origin: ORIGIN, since: START, resetAt: START + 120_000, key: CORE, endpoint: what });
+    assert.deepEqual({ code: e.code, origin: e.origin, since: e.since, resetAt: e.resetAt, key: e.key, endpoint: e.endpoint }, { code: RATE_LIMIT_SPENT, origin: ORIGIN, since: START, resetAt: START + 120_000, key: secondaryKey(CORE), endpoint: what });
     // Locally the stage ends paused until the reset, writing nothing to GitHub; the serve resumes it after.
     const ends = [];
     const blocks = [];
@@ -299,7 +304,7 @@ test("#20: a rate limit whose stated wait is already past waits GitHub's minute 
   });
 });
 
-test("#20: off the local route GitHub's rate limit past the retries waits for its reset, then Blocks as provider-quota", async () => {
+test("#20: off the local route GitHub's rate limit past the retries waits for its reset, then Blocks as an outage the dispatcher relaunches", async () => {
   await clocks(async ({ release, now }) => {
     const e = await withRetry("GET repos/o/r/pulls/35/comments", async () => {
       throw answerError("GET repos/o/r/pulls/35/comments", 403, new Headers({ "retry-after": "120" }), "{}");
@@ -310,7 +315,7 @@ test("#20: off the local route GitHub's rate limit past the retries waits for it
     while ((await release()) !== null);
     await exit;
     assert.equal(blocks.length, 1);
-    assert.equal(blocks[0].cause, "provider-quota");
+    assert.equal(blocks[0].cause, "outage");
     assert.ok(blocks[0].at >= e.resetAt, "written after the reset, not into the limit");
     assert.equal(ends[0][0], "blocked");
   });
@@ -345,4 +350,57 @@ test("#20: a Block's record goes before its draft; a Question's refused record t
   w = writes(refused);
   await assert.rejects(questionWrites({ pr: { number: 35, draft: true }, ...w }));
   assert.deepEqual(w.done, [], "a PR that was a draft already stays one");
+});
+
+test("a limit on creating content is one hold for the account: a refusal met together never lengthens it, one after it doubles it, and one process at a time tries past it", () => {
+  const first = nextHold(null, { sentAt: START, now: START + 1000 });
+  assert.equal(first.until, START + 61_000, "GitHub's documented minute");
+  assert.deepEqual(nextHold(first, { sentAt: START, now: START + 2000 }), first);
+  assert.equal(nextHold(first, { sentAt: first.until, now: first.until }).until, first.until + 120_000);
+  assert.equal(nextHold(first, { askedMs: 5000, sentAt: first.until, now: first.until }).until, first.until + 5000, "the time GitHub gives stands");
+  const [a, b] = [contentHold(ORIGIN, "one"), contentHold(ORIGIN, "one")];
+  const hold = a.refused(START, null, START + 1000);
+  assert.deepEqual(b.read(hold.until), hold, "read by every process of the account");
+  assert.equal(a.take(hold), true);
+  assert.equal(b.take(hold), false);
+  a.landed(hold, hold.until);
+  assert.equal(b.read(hold.until), null);
+});
+
+test("a create behind that limit: outside a stage it keeps one bound, a turn left by a gone process is free, and a failed cleanup never fails a create that landed", async () => {
+  const what = "POST repos/o/r/issues/7/comments";
+  const dir = holdsDir();
+  const turnFile = () => join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  await clocks(async ({ release, now }) => {
+    waitOutages();
+    const create = (attempt) => withRetry(what, attempt, createAgain(null), { origin: ORIGIN, quota: CORE, gate: contentGate(what, `${ORIGIN}/repos/o/r/issues/7/comments`, "two", CORE, true) });
+    let sent = 0;
+    const refused = create(async () => {
+      sent += 1;
+      throw answerError(what, 403, new Headers({ "retry-after": "60" }), "{}");
+    }).then(() => null, (e) => e);
+    while ((await release()) !== null);
+    assert.equal(unreachable(await refused), true);
+    assert.equal(sent, 2);
+    assert.ok(now() - START <= RETRY.maxWaitMs, `${now() - START}`);
+    resetNetwork();
+
+    const store = contentHold(ORIGIN, "two");
+    for (const left of [JSON.stringify({ ...processRecord(), start: "1" }), ""]) {
+      const hold = store.refused(now(), 1, now());
+      assert.equal(store.take(hold), true);
+      writeFileSync(turnFile(), left);
+      assert.equal(store.take(hold), true, `a leftover turn: ${left}`);
+      store.leave(hold);
+    }
+    store.refused(now(), 1, now() - 1);
+    const landed = create(async () => {
+      const turn = turnFile();
+      rmSync(turn);
+      mkdirSync(turn);
+      return { id: 9 };
+    });
+    while ((await release()) !== null);
+    assert.deepEqual(await landed, { id: 9 });
+  });
 });

@@ -35,7 +35,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
+import { OUTAGE, causeCode, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
@@ -3658,7 +3658,7 @@ export class Local {
     (this.offline ??= new Map()).set(issue, { since: serverDown(o.code) ? server.since : since, stage: result?.stage || "work", origin: o.origin ?? null, host: o.host || "the network", code: o.code || "no answer", ...(o.endpoint ? { endpoint: o.endpoint } : {}), ...(Number.isFinite(reset) ? { reset } : {}), ...(server ? { server } : {}), ...(answered ? { answered } : {}) });
     this.lapsed?.delete(issue);
     const what = Number.isFinite(reset)
-      ? `GitHub's ${o.quota || "core"} API rate limit on ${o.host || "GitHub"} is spent until ${whenText(reset)}; the lease stays and this loop resumes it after the reset`
+      ? `${limitText(o.quota || "core", o.host || "GitHub", whenText(reset))}; the lease stays and this loop resumes it after the reset`
       : serverDown(o.code)
         ? `${lostText(o.host || "GitHub", o.code, o.endpoint)} since ${whenText(server.since)}; the lease stays and this loop resumes it in ${minutesText(serverWait(server.pauses))} (pause ${server.pauses})${isGithubOrigin(o.origin) ? ", going by GitHub's status page" : ""}`
         : answered

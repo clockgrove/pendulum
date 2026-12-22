@@ -281,9 +281,9 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
-A spent quota (REST, GraphQL or search) pauses, never crashes.
-A stage waits out a reset within 15 minutes in place; a later one ends it `paused`, and `serve` resumes it after the reset.
-`serve` itself starts nothing until a quota its own reads spent resets.
+A spent quota pauses, never crashes: a stage waits up to 15 minutes in place, else ends `paused` until the reset.
+`serve` starts nothing until a quota its reads spent resets.
+When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.
 
 ### A harness's usage limit
 
