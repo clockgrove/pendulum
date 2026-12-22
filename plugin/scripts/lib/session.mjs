@@ -3538,11 +3538,12 @@ export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1
 
 /**
  * The branch's own line from `from` to `head` (first parents), split at each merge of the default branch (`base`, its head
- * now) on it (#1588): `{spans, resolved, brought}`. `spans` are the `[from, to]` pairs of commits between those merges. `resolved`
+ * now) on it (#1588): `{spans, resolved}`. `spans` are the `[from, to]` pairs of commits between those merges. `resolved`
  * are the files a merge commit holds otherwise than git alone merges its two parents, or could not merge: the resolution,
  * read from the trees, so neither who made the merge nor what its message says is trusted. A merge of anything the
- * default branch does not hold is an ordinary commit of its span, everything it brought in counted as written; `brought`
- * are the files such merges changed. Null when `from` is not on that line (a rebase) or git cannot tell.
+ * default branch does not hold is an ordinary commit of its span, everything it brought in counted as written. Null when
+ * `from` is not on that line (a rebase), when such a merge brought default branch commits in with it (what was resolved off
+ * the line does not show on it), or when git cannot tell.
  */
 async function branchLine(mgit, { base, from, head }) {
   const l = await mgit(["rev-list", "--first-parent", "--reverse", "--parents", `${from}..${head}`]);
@@ -3551,14 +3552,12 @@ async function branchLine(mgit, { base, from, head }) {
   if (commits[0]?.[1] !== from) return null;
   const spans = [];
   const resolved = new Set();
-  const brought = new Set();
   let at = from;
   for (const [sha, ours, theirs, ...more] of commits) {
     if (!theirs) continue;
     if (more.length || (await mgit(["merge-base", "--is-ancestor", theirs, base])).code !== 0) {
-      const changed = await treePaths(mgit, ours, sha);
-      if (!changed) return null;
-      for (const p of changed) brought.add(p);
+      const [was, now] = [await mgit(["merge-base", base, ours]), await mgit(["merge-base", base, sha])];
+      if (was.code !== 0 || now.code !== 0 || String(was.stdout) !== String(now.stdout)) return null;
       continue;
     }
     const mb = await mgit(["merge-base", theirs, ours]);
@@ -3571,7 +3570,7 @@ async function branchLine(mgit, { base, from, head }) {
     at = sha;
   }
   if (at !== head) spans.push([at, head]);
-  return { spans, resolved: [...resolved], brought };
+  return { spans, resolved: [...resolved] };
 }
 
 /**
@@ -3579,8 +3578,7 @@ async function branchLine(mgit, { base, from, head }) {
  * merges of the default branch in between were resolved (#1588): `{diff, files: [{path, binary?}], resolved}`, `files`
  * git's own count (a file it counts as binary, its numstat `-`, is marked `binary`). With a resolution on the branch's own
  * line (branchLine), or a replay that conflicts, `diff` is what the commits between the merges wrote and `resolved` the
- * files those merges resolved, with the conflicted files another merge brought in (a side branch that merged the default
- * branch resolved them there); otherwise it is head against the replay (replayOnto). Where that line cannot be read and
+ * files those merges resolved; otherwise it is head against the replay (replayOnto). Where that line cannot be read and
  * the replay conflicts, the conflicted files cannot be told apart: they are `resolved`, and `diff` holds every other file.
  * `{why}` when it cannot be told at all.
  */
@@ -3593,8 +3591,7 @@ export async function writtenSince(mgit, { base, from, head, maxBytes = 16 * 102
   const line = await branchLine(mgit, { base, from, head });
   const byLine = line && (r.conflicted || line.resolved.length);
   const spans = byLine ? line.spans : [[r.conflicted?.tree ?? r.tree, head]];
-  const conflicts = r.conflicted?.paths ?? [];
-  const resolved = byLine ? [...new Set([...line.resolved, ...conflicts.filter((p) => line.brought.has(p))])] : conflicts;
+  const resolved = byLine ? line.resolved : (r.conflicted?.paths ?? []);
   const paths = byLine ? [] : resolved.map((p) => `:(exclude,literal)${p}`);
   let diff = "";
   const files = [];

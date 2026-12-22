@@ -983,20 +983,22 @@ test("#1588: a merge commit is trusted by its trees alone: what neither parent h
     r.run("checkout", "-q", "pendulum/7");
     r.run("merge", "-q", "--no-ff", "-m", "Merge main into pendulum/7", "side");
     assert.deepEqual(await gate(r.push()), [false, [], ["never reviewed"]]);
-    // A side branch that resolved a conflict with the default branch: the file it resolved is reviewed.
-    r.run("reset", "-q", "--hard", r.reviewed);
-    r.mainMoves("app.txt", "one\ntwo from main\nthree\n");
-    r.run("checkout", "-q", "-B", "side");
-    try {
-      r.run("merge", "-q", "--no-ff", "main");
-    } catch {
-      // the conflict
+    // A side branch that resolved a conflict with the default branch, by a new line or by dropping the default branch's: the
+    // file is reviewed.
+    const main = r.mainMoves("app.txt", "one\ntwo from main\nthree\n");
+    for (const two of ["two resolved aside", "two reviewed"]) {
+      r.run("checkout", "-q", "-B", "side", r.reviewed);
+      try {
+        r.run("merge", "-q", "--no-ff", main);
+      } catch {
+        // the conflict
+      }
+      r.put("app.txt", `one\n${two}\nthree\n`);
+      r.run("commit", "-q", "--no-edit");
+      r.run("checkout", "-q", "-B", "pendulum/7", r.reviewed);
+      r.run("merge", "-q", "--no-ff", "--no-edit", "side");
+      assert.deepEqual((await gate(r.push())).slice(0, 2), [true, ["app.txt"]], two);
     }
-    r.put("app.txt", "one\ntwo resolved aside\nthree\n");
-    r.run("commit", "-q", "--no-edit");
-    r.run("checkout", "-q", "pendulum/7");
-    r.run("merge", "-q", "--no-ff", "--no-edit", "side");
-    assert.deepEqual((await gate(r.push())).slice(0, 2), [true, ["app.txt"]]);
   } finally {
     rmSync(r.root, { recursive: true, force: true });
   }
