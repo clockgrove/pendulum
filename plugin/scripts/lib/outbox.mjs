@@ -23,6 +23,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
+import { addedUses, localPath, namesActions } from "./uses.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
@@ -4360,6 +4361,24 @@ async function placeOutcomes(run, treeId, outcomes) {
   return "";
 }
 
+/**
+ * The `uses:` references a checked hand-over adds or changes (uses.mjs addedUses), from its files as `kept` has them and
+ * as the tree it was checked against has them: each local one with what tree `result` holds at its path (`tree`:
+ * "file", a directory's names, or null).
+ */
+async function referencesIn({ run, entry, treeId }, { result, kept }) {
+  const paths = Object.keys(kept).filter((f) => kept[f] && namesActions(f));
+  const was = Object.fromEntries(await Promise.all(paths.map(async (f) => [f, (await entry(f, { treeish: treeId }))?.split(" ")[1] || null])));
+  const bytes = (await blobBytes(run, [...new Set(Object.values(was).filter(Boolean))])) ?? {};
+  const { refs, unread } = addedUses(paths.map((f) => ({ path: f, before: bytes[was[f]]?.toString("utf8") ?? null, after: kept[f].bytes.toString("utf8") })));
+  const at = async (path) => {
+    const names = await run(["ls-tree", "-z", "--name-only", `${result}:${path}`]);
+    if (names.code === 0) return names.stdout.split("\0").filter(Boolean);
+    return (await entry(path, { treeish: result })) ? "file" : null;
+  };
+  return { refs: await Promise.all(refs.map(async (r) => (localPath(r.uses) === null ? r : { ...r, tree: await at(localPath(r.uses)) }))), unread };
+}
+
 export async function checkHandover(git, { patch, tree, index, against, protectedList, keep = false }) {
   const text = String(patch ?? "");
   const before = patchTextProblem(text);
@@ -4389,7 +4408,7 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     const bare = { at: join(dir, "no-index") };
     const raw = await run(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", treeId, result], bare);
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
-    if (entries && !entries.length) return { ok: true, patch: "", files: [], tree: result, ...(keep ? { kept: {} } : {}) };
+    if (entries && !entries.length) return { ok: true, patch: "", files: [], tree: result, ...(keep ? { kept: {}, references: { refs: [], unread: [] } } : {}) };
     const problem = entriesProblem(entries, protectedList);
     if (problem) return { ok: false, problem };
     const files = entries.map((e) => e.path);
@@ -4406,7 +4425,7 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     const bytes = await blobBytes(run, [...new Set(Object.values(now).filter(Boolean).map((e) => e.split(" ")[1]))]);
     if (!bytes) return { ok: false, problem: "could not be read back from git" };
     const kept = Object.fromEntries(files.map((f) => [f, now[f] ? { mode: now[f].split(" ")[0], bytes: bytes[now[f].split(" ")[1]] } : null]));
-    return { ok: true, patch, files, tree: result, kept };
+    return { ok: true, patch, files, tree: result, kept, references: await referencesIn(scratch, { result, kept }) };
   } finally {
     scratch.done();
   }

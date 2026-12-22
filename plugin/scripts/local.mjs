@@ -73,14 +73,15 @@ import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from ".
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
-import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
-import { landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
+import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
+import { firstRuns, firstRunsText, landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
+import { referenceReader } from "./lib/uses.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
@@ -6702,13 +6703,14 @@ async function deliverOn(issue, flags, card) {
     const checker = handoverChecker(read, outbox, () => null, async () => {
       const t = await read();
       return typeof t === "string" && t ? t : null;
-    });
+    }, undefined, referenceReader(repo, opts));
     // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
     // repository's validation commands in a scratch clone of this clone's HEAD with it laid over (checkout.mjs
     // scratchRun). A red of its own is the session's to fix, as a plan fault is: nothing else is delivered.
     handover = await checker.now({ hold: true });
     if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
     const h = checker.held() ? await checker.toValidate() : null;
+    if (h?.faults.length) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over's \`uses:\` references do not all resolve:\n${h.faults.map((f) => `- ${f}`).join("\n")}\nfix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
     if (h) {
       const commands = inputs.validationRun;
       // This route runs commands without a sandbox: a hand-over is run only when this clone's working tree holds exactly
@@ -7168,8 +7170,9 @@ async function handoverForPerson(issue, flags) {
     const labels = carried ? await getIssue(repo, issue, opts).then((i) => (i.labels || []).map((l) => l?.name ?? l), () => []) : [];
     const label = carried ? await removeLabel(repo, issue, HANDOVER_LABEL, opts).then(() => true, () => false) : false;
     const end = pushedOnto({ issue, repoFull: repo.full, onto: r.onto, commit: r.commit, pr: order.pr, carried, unread: !pr, blocked: labels.some((l) => STATE_LABELS[l] === "Blocked"), label, show, echoed });
-    if (flags.json) emit({ event: "pushed", issue, pr: order.pr, head: r.commit, at: new Date(githubNow()).toISOString(), onto: r.onto, label, ...end });
-    else log(`#${issue}: ${end.reason}${end.next.map((n) => `\n  ${n.why}: ${n.command}`).join("")}`);
+    const runs = await firstRuns(repo, addedWorkflows(trusted.patch), r.commit, opts);
+    if (flags.json) emit({ event: "pushed", issue, pr: order.pr, head: r.commit, at: new Date(githubNow()).toISOString(), onto: r.onto, label, ...(runs.length ? { firstRuns: runs } : {}), ...end });
+    else log(`#${issue}: ${end.reason}${firstRunsText(runs, r.commit)}${end.next.map((n) => `\n  ${n.why}: ${n.command}`).join("")}`);
     return end.exit;
   }
   let opened = null;

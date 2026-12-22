@@ -71,6 +71,7 @@ import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
+import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { hostQuestion, plannedHosts } from "./lib/plan-hosts.mjs";
@@ -1588,7 +1589,7 @@ async function main() {
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
   // only once validated with its change applied (#1105): every publish holds back one not yet validated.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token));
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
   const handoverNow = () => handover.now({ hold: true });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";

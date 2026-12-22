@@ -12,6 +12,7 @@
 // the same comment; the issue's prose never does: a path named in passing is no need.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
 import { createHash } from "node:crypto";
+import { dirname, extname } from "node:path/posix";
 import { WORKFLOWS_DIR, lastRecord, marker, protectedTouched, recordLine } from "./logic.mjs";
 import { keyedLines } from "./one-repo.mjs";
 
@@ -135,6 +136,16 @@ export function patchFiles(patch) {
   return out;
 }
 
+/** Whether `path` is a workflow file GitHub runs: YAML directly under .github/workflows/. */
+export const workflowFile = (path) => `${dirname(path)}/` === WORKFLOWS_DIR && [".yml", ".yaml"].includes(extname(path));
+
+/** The workflows a patch in git's own form adds: a regular file's `new file mode` line right under its `diff --git` line. */
+export function addedWorkflows(patch) {
+  const lines = String(patch ?? "").split("\n");
+  const added = [...FILE_MODES].map((m) => `new file mode ${m}`);
+  return patchFiles(patch).filter((f) => workflowFile(f) && added.includes(lines[lines.indexOf(`diff --git a/${f} b/${f}`) + 1]));
+}
+
 const list = (paths) => paths.map((p) => `\`${p}\``).join(", ");
 /** Why a person applies it: every protected path, and GitHub's own refusal when a path is under .github/workflows/. */
 const why = (paths) =>
@@ -196,9 +207,10 @@ export const patchId = (patch) => createHash("sha256").update(String(patch ?? ""
 /**
  * A validation record (#1105) for `patch`, as a stage made it: `head`, the branch head the patch was applied to (null
  * when none was validated); `passed`, the validation commands that passed with it applied; `skipped`, why none ran;
- * `note`, what of it the run did not cover (#1369: a setup it changes that runs as the runner).
+ * `note`, what of it the run did not cover (#1369: a setup it changes that runs as the runner); `unchecked`, its `uses:`
+ * references that could not be looked up ([{uses, why}], uses.mjs, #1580).
  */
-export const handoverValidated = (patch, { head = null, passed = [], skipped = null, note = null }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}) });
+export const handoverValidated = (patch, { head = null, passed = [], skipped = null, note = null, unchecked = [] }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}), ...(unchecked.length ? { unchecked } : {}) });
 
 /** The validation record Pendulum's comment text carries for `patch` (handoverValidated), or null: none, or one made for another patch. */
 export function validationOf(text, patch) {
@@ -206,11 +218,15 @@ export function validationOf(text, patch) {
   return v && v.patch === patchId(patch) && Array.isArray(v.passed) ? v : null;
 }
 
+/** `text` as one plain line of Pendulum's comment: a line end, a control or format character, a backtick, `<` or `>` is a `?`. */
+export const plainText = (text) => String(text ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`<>]/gu, "?");
+
 /** The validation line of a hand-over comment: the commands that passed with it applied and on which head, or why none ran. */
 function validationText(v) {
-  if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.`;
+  const unchecked = v.unchecked?.length ? ` **Not checked:** ${v.unchecked.map((u) => `\`${plainText(u.uses)}\` (${plainText(u.why)})`).join("; ")}: see that each exists before you push it.` : "";
+  if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.${unchecked}`;
   const cmds = v.passed.map((c) => `\`${String(c).split("`").join("'")}\``).join(", ");
-  return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.${v.note ? ` Not covered: ${v.note}.` : ""}`;
+  return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.${v.note ? ` Not covered: ${v.note}.` : ""}${unchecked}`;
 }
 
 /**
