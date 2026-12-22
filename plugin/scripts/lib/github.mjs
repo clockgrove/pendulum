@@ -448,12 +448,13 @@ const LANDED = Symbol("landed");
  *
  * GitHub's secondary limits (#1585): a create one refuses (`gate`, contentGate) waits with every other create of the
  * account and goes again, no try either; any other core request a stage meets one on (limitBound) waits it out in place
- * (nextHold) rather than end the stage. Every other process keeps the bound.
+ * (nextHold) rather than end the stage, unless `patient` is false (a lease's renewal, whose time would go stale). Every
+ * other process keeps the bound.
  *
  * `signal` (the caller's AbortSignal) ends the call: its wait for the network or a reset throws the signal's reason, and a
  * request it ended is thrown as it failed, with no retry.
  */
-export async function withRetry(what, attempt, again, { deadlineAt = Infinity, noRateWait = false, origin = null, quota = null, signal = null, gate = null } = {}) {
+export async function withRetry(what, attempt, again, { deadlineAt = Infinity, noRateWait = false, origin = null, quota = null, signal = null, gate = null, patient = true } = {}) {
   // The bound starts again after a wait for the network: the time the host was unreachable is no retry's.
   const bound = () => Math.min(RETRY.now() + RETRY.maxWaitMs, Number.isFinite(deadlineAt) ? deadlineAt : Infinity);
   let end = bound();
@@ -477,7 +478,8 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     const spent = quota ? spentOn(quota) : null;
     if (spent) throw spent;
     // Last before the request: what throws in between would keep the account's turn (contentGate).
-    if (gate && (await gate.enter({ deadlineAt, signal, end }))) end = bound();
+    // Its wait is the call's own bound too, never a new one, except in a stage, which waits to its deadline (limitBound).
+    if (gate && (await gate.enter({ deadlineAt, signal, end })) && limitBound() !== null) end = bound();
     const sentAt = OUTAGE.now();
     try {
       const answer = await attempt(n, reached);
@@ -512,7 +514,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
       n -= 1;
       continue;
     }
-    const patience = !noRateWait && !gate && quotaResourceOf(quota) === "core" && githubLimit(e) ? limitBound(limited?.since) : null;
+    const patience = patient && !noRateWait && !gate && quotaResourceOf(quota) === "core" && githubLimit(e) ? limitBound(limited?.since) : null;
     if (patience !== null) {
       metLimit(e, quota);
       const now = OUTAGE.now();
@@ -682,7 +684,7 @@ let waitingCreates = 0;
  * sent. `landed()` ends the hold, `leave()` the turn alone. `failed(e, sentAt)` records a refusal and returns whether to
  * go again (through `enter`). `wait` false: the refusal or the hold is thrown at once, with `heldUntil`.
  */
-function contentGate(what, url, token, quota, wait) {
+export function contentGate(what, url, token, quota, wait) {
   const origin = new URL(url).origin;
   let turn = null;
   const of = () => contentHold(origin, tokenOf(token));
@@ -697,9 +699,9 @@ function contentGate(what, url, token, quota, wait) {
       let waited = false;
       try {
         for (;;) {
-          const hold = store.read();
-          if (!hold) return waited;
           const now = OUTAGE.now();
+          const hold = store.read(now);
+          if (!hold) return waited;
           const mine = hold.until <= now && store.take(hold);
           if (mine) {
             turn = { store, hold };
@@ -733,7 +735,7 @@ function contentGate(what, url, token, quota, wait) {
       }
     },
     landed() {
-      turn?.store.landed(turn.hold);
+      turn?.store.landed(turn.hold, OUTAGE.now());
       turn = null;
     },
     leave() {
@@ -760,17 +762,20 @@ function contentGate(what, url, token, quota, wait) {
  */
 export function contentHeld(path, token) {
   const store = contentHold(new URL(API()).origin, tokenOf(token));
-  const hold = store.read();
-  if (!hold) return null;
   const now = OUTAGE.now();
+  const hold = store.read(now);
+  if (!hold) return null;
   return hold.until > now ? hold.until : waitingCreates > 0 || store.busy(hold) ? now + WRITE_GAP_MS : null;
 }
 
-/** Wait out a hold on creating content, as a create would (contentGate `enter`), sending nothing. */
-export async function contentOpen(path, { token, deadlineAt = Infinity, signal = null } = {}) {
+/** The bound (ms) of one call's waits outside a stage, for a caller that waits (contentOpen) and calls again within it. */
+export const callEnd = () => RETRY.now() + RETRY.maxWaitMs;
+
+/** Wait out a hold on creating content, as a create would (contentGate `enter`), sending nothing; until `end` (callEnd) at most outside a stage. */
+export async function contentOpen(path, { token, deadlineAt = Infinity, signal = null } = {}, end = callEnd()) {
   const url = `${API()}/${path}`;
   const gate = contentGate(`POST ${path}`, url, token, quotaKey(url, tokenOf(token)), true);
-  await gate.enter({ deadlineAt, signal, end: RETRY.now() + RETRY.maxWaitMs });
+  await gate.enter({ deadlineAt, signal, end: Math.min(end, deadlineAt) });
   gate.leave();
 }
 
@@ -938,7 +943,8 @@ export function readGitHubClock(date) {
  * `cache` (a Map, kept by the caller across calls; in a stage, the stage's by default: readsFor) makes each GET page a
  * conditional read: the page's last ETag goes as If-None-Match, and GitHub's 304 for an unchanged page, which its rate
  * limit does not count, answers with the page kept.
- * `holdWait` false: a create GitHub's limit on new content holds (contentGate) is thrown at once, with `heldUntil`.
+ * `holdWait` false: a create GitHub's limit on new content holds (contentGate) is thrown at once, with `heldUntil`, and
+ * any other call keeps the retry bound on a secondary limit in a stage too.
  * `signal` (an AbortSignal) ends the call: a request in flight, or its wait for the network, and no retry follows.
  * `stopSignal` ends it as `signal` does, but never a write GitHub may already have: a write in flight gets its answer
  * (no retry follows), and one not sent yet is not sent. `onLink(link)` is given each page's Link header (null without
@@ -1091,7 +1097,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const pages = [];
   for (;;) {
     const what = `${method} ${String(path).split("?")[0]}`;
-    const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended, gate }));
+    const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended, gate, patient: holdWait }));
     // A create the caller's `landed` found: its value is the answer.
     if (LANDED in res) {
       if (method === "POST") commentPosted(path, res[LANDED]);

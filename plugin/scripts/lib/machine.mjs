@@ -182,7 +182,7 @@ const alive = (pid) => {
  * Whether a slot's holder is gone: proc.mjs sameProcess; where that cannot tell (no boot id), whether its pid runs at all
  * and, when both start times read, whether that pid started when the record says.
  */
-const holderGone = (rec) => {
+export const holderGone = (rec) => {
   const same = sameProcess(rec);
   if (same !== null) return !same;
   const pid = Number(rec?.pid);

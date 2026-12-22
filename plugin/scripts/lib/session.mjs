@@ -1528,6 +1528,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // A newer comment of Pendulum's on the issue (#1018): the card is posted again below it, then the one above deleted.
     // Not while the core quota is spent: a post has no GraphQL route here, an edit has (github.mjs commentEditRoute).
     const moving = moveDue && commentId !== null && !out.spent?.() && heldUntil === null ? commentId : null;
+    // A first post lands below every comment made before it: no move is due for those.
+    if (commentId === null) moveDue = false;
     if (moving !== null) {
       moveDue = false;
       moved = true;
