@@ -465,7 +465,7 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
 export function firstRuns(repo, added, sha, opts) {
   return Promise.all(added.map(async (workflow) => {
     try {
-      const run = (await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflow.split("/").at(-1))}/runs?head_sha=${sha}`, { ...opts, noRateWait: true }))?.workflow_runs?.at(-1);
+      const run = (await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflow.split("/").at(-1))}/runs?head_sha=${sha}`, { ...opts, noRateWait: true, deadlineAt: Date.now() }))?.workflow_runs?.at(-1);
       return { workflow, run: run ? { url: run.html_url, status: run.status, conclusion: run.conclusion ?? null } : null };
     } catch (e) {
       return { workflow, run: null, ...(e?.status === 404 ? {} : { unread: true }) };

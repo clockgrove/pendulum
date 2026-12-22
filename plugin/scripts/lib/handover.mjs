@@ -218,9 +218,12 @@ export function validationOf(text, patch) {
   return v && v.patch === patchId(patch) && Array.isArray(v.passed) ? v : null;
 }
 
+/** `text` as one plain line of Pendulum's comment: a line end, a control or format character, a backtick, `<` or `>` is a `?`. */
+export const plainText = (text) => String(text ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`<>]/gu, "?");
+
 /** The validation line of a hand-over comment: the commands that passed with it applied and on which head, or why none ran. */
 function validationText(v) {
-  const unchecked = v.unchecked?.length ? ` **Not checked:** ${v.unchecked.map((u) => `\`${u.uses}\` (${u.why})`).join("; ")}: see that each exists before you push it.` : "";
+  const unchecked = v.unchecked?.length ? ` **Not checked:** ${v.unchecked.map((u) => `\`${plainText(u.uses)}\` (${plainText(u.why)})`).join("; ")}: see that each exists before you push it.` : "";
   if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.${unchecked}`;
   const cmds = v.passed.map((c) => `\`${String(c).split("`").join("'")}\``).join(", ");
   return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.${v.note ? ` Not covered: ${v.note}.` : ""}${unchecked}`;
