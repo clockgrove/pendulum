@@ -90,7 +90,9 @@ export const bothSet = (texts) => clashing(valuesOf(texts)).map(({ base, ...k })
  */
 export function clashingKeys(texts) {
   const v = valuesOf(texts);
-  return v && clashing(v).filter((k) => !holdsBoth(...["base", "ours", "theirs", "merged"].map((n) => at(k, n))));
+  // Either side's appended entries may come first.
+  const held = (k, order) => holdsBoth(...order.map((n) => at(k, n)));
+  return v && clashing(v).filter((k) => !held(k, ["base", "ours", "theirs", "merged"]) && !held(k, ["base", "theirs", "ours", "merged"]));
 }
 
 /** Whether two parsed JSON values are the same. */

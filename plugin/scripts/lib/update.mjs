@@ -90,12 +90,15 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
 /** A key as a sentence names it: its file, its names from the top, and both sides' values, each one JSON string of repository text. */
 const keyNamed = ({ path, key, ours, theirs }, { branch, defaultBranch }) => `in ${JSON.stringify(path)}, key ${JSON.stringify(key.length > 1 ? key : key[0] ?? "")}: ${branch} has ${JSON.stringify(ours ?? null)}, \`${defaultBranch}\` has ${JSON.stringify(theirs ?? null)}`;
 
+/** The keys `open` as a Block or a Question lists them, each with why it is not settled (`said`). */
+const clashNamed = ({ open, ...sides }) => open.map((c) => `${keyNamed(c, sides)} (${c.said})`).join("; ");
+
 /**
  * #1498: the Question the keys `open` (key-choice.mjs accountFor, unsettled) ask: each file, key and both values, why
  * Pendulum did not settle it (`said`), and which to keep.
  */
 export function clashQuestion({ open, branch, defaultBranch }) {
-  const each = open.map((c) => `${keyNamed(c, { branch, defaultBranch })} (${c.said})`).join("; ");
+  const each = clashNamed({ open, branch, defaultBranch });
   return `merging \`${defaultBranch}\` into ${branch}, both sides give ${open.length > 1 ? "keys" : "a key"} different values Pendulum could not settle: ${each}. Which value should the merge keep${open.length > 1 ? " for each" : ""}? Answer in a comment; the next conflict pass keeps the value it names. Nothing of this merge was pushed`;
 }
 
@@ -273,8 +276,8 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  *   branch's side of; `regenerate.command` is the repository's command, which the passes' briefs name.
  * #1571: before any check on content, and again after the corrective pass, every key both sides gave different values
  * (outbox.mjs clashes) is held to the choice the pass recorded in `answers` (key-choice.mjs accountFor, unsettled). One
- * not recorded, or whose value drops something a side ran, gets one more pass (choiceBrief), once in all; what then
- * does not stand refuses the merge with cause CLASH_CAUSE and the Question naming it (clashQuestion), which every route
+ * not recorded, or whose value drops something a side ran, gets one more pass (choiceBrief), once in all; with none to
+ * run the merge is refused as unresolved, so a cap stays the stage's reason. What then does not stand refuses the merge with cause CLASH_CAUSE and the Question naming it (clashQuestion), which every route
  * asks (logic.mjs clashAsked, #1498). What stands goes to outbox.mjs settle, for the PR's Assumptions.
  * `decisions`: the stage's maintainer decisions, which a re-pass, the check's moot question and the corrective pass are
  * all given, so a hunk left out on the owner's answer is settled, not lost.
@@ -376,6 +379,9 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
           if (why) return why;
           continue;
         }
+        // No pass could run (a cap, a refusal, a death or the deadline): that is what stopped the stage, never a person's
+        // answer missing, so it is no Question, and the cap is the reason a route's Block gives first.
+        return `the conflict pass left ${clashNamed({ open: all, branch, defaultBranch })}, and no pass could run to settle ${all.length > 1 ? "them" : "it"}`;
       }
       asks = true;
       // Only what is a person's to say, where anything is: the next pass settles the rest.

@@ -440,7 +440,7 @@ test("#1498: a key the conflict pass asks about ends the stage as a Question nam
 test("#1571: keys both sides set differently are settled by the conflict pass, each accounted for and listed under the PR's Assumptions; one a sure answer calls a contract asks", async () => {
   const manifest = (name, script) => `${JSON.stringify({ name, scripts: { check: script } }, null, 2)}\n`;
   const [mine, theirs, both] = ["run a", "run b", "run a b"];
-  const run = async (verdict) => {
+  const run = async (verdict, runs = true) => {
     const r = repos();
     r.run(r.work, "push", "-q", "origin", "HEAD:main");
     r.run(r.other, "pull", "-q", "origin", "main");
@@ -460,6 +460,7 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
     const briefs = [];
     const again = async (brief) => {
       briefs.push(brief);
+      if (!runs) return false;
       recorded = JSON.stringify({ keys: [{ path: "m.json", key: ["scripts", "check"], value: both, why: "it runs both" }] });
       return true;
     };
@@ -481,6 +482,10 @@ test("#1571: keys both sides set differently are settled by the conflict pass, e
   const asked = await run("contract");
   assert.ok(asked.why);
   assert.deepEqual([asked.box.errorCause, asked.settled], [CLASH_CAUSE, []]);
+  // The pass hit its cap before it recorded a key: the stage Blocks on the cap, and asks nobody.
+  const capped = await run("settled", false);
+  const exit = decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true }, unresolved: capped.why, unresolvedCause: capped.box.errorCause });
+  assert.deepEqual([!!capped.why, exit.exit, exit.cause], [true, "blocked", decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true } }).cause]);
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {

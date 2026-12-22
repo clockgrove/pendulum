@@ -13,7 +13,7 @@ export const keyId = ({ path, key }) => JSON.stringify([path, key]);
 
 /** What a brief says of recording a key's choice, one shape for every pass (choicesOf reads it). */
 export const recordRule = (file) =>
-  `Record every such key in \`$PENDULUM_OUT/${file}\`, one JSON object: {"keys": [{"path": "<file>", "key": ["<each name from the top of the file down to the key>"], "ours": <this branch's value>, "theirs": <the default branch's value>, "value": <the value the file has now; leave it out if the key is gone>, "why": "<one sentence: what the key is for and why this value>"}]}, with "decision": "<its key>" on an entry whose value a maintainer decision below names. Name the innermost key whose values differ, never the object around it. Pendulum compares each entry with the file and lists it under the PR's Assumptions.`;
+  `Record every such key in \`$PENDULUM_OUT/${file}\`, one JSON object: {"keys": [{"path": "<file>", "key": ["<each name from the top of the file down to the key>"], "ours": <this branch's value>, "theirs": <the default branch's value>, "value": <the value the file has now; leave it out if the key is gone>, "why": "<one sentence: what the key is for and why this value>"}]}, with "decision": "<its key>" on an entry whose value a maintainer decision below names. Name the innermost key whose values differ, never the object around it; a list is one value, needing an entry only when the merge does not simply hold every entry of both, and a file that is one list has the key []. Pendulum compares each entry with the file and lists it under the PR's Assumptions.`;
 
 /** The rule for settling such a key, in every brief that asks for one. */
 export const SETTLE_RULE =
@@ -28,7 +28,7 @@ export const choiceRule = (file) => `${SETTLE_RULE} ${recordRule(file)}${ASK_RUL
 /**
  * The choices a pass recorded (`answers`, the file's text) for files among `paths`: each {path, key, ours, theirs, why,
  * decision, ask} and `value` when the entry has one; `ask` only when it names a test of the Question rule and what it
- * meets. A `key` given as one string is that one name. Anything else (no file, no JSON, another shape) records none.
+ * meets. A `key` given as one string is that one name, an empty list the whole file's value. Anything else (no file, no JSON, another shape) records none.
  */
 export function choicesOf(answers, paths) {
   let v = null;
@@ -37,9 +37,9 @@ export function choicesOf(answers, paths) {
   } catch {
     return [];
   }
-  const names = (k) => (typeof k === "string" ? [k] : Array.isArray(k) && k.every((x) => typeof x === "string") ? k : []);
+  const names = (k) => (typeof k === "string" ? [k] : Array.isArray(k) && k.every((x) => typeof x === "string") ? k : null);
   return (Array.isArray(v?.keys) ? v.keys : [])
-    .filter((c) => paths.includes(c?.path) && names(c.key).length)
+    .filter((c) => paths.includes(c?.path) && names(c.key))
     .map((c) => ({
       path: c.path,
       key: names(c.key),
