@@ -13,7 +13,7 @@ import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
-import { mergeLeft, questionStands, readyMark } from "../scripts/review.mjs";
+import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
@@ -934,16 +934,25 @@ test("a refused close of a merged Objective's issue is done when the issue is cl
   assert.throws(() => close(refused, "open"), (e) => e === refused);
   assert.throws(() => close(down, "closed"), (e) => e === down);
   const left = (e, merged) => {
-    const steps = mergeLeft(e, true);
+    const steps = mergeLeft(e);
     const first = steps.next();
     return first.done ? first.value : steps.next({ merged }).value;
   };
   assert.deepEqual([left(refused, true), left(refused, false), left(down, false)], ["follow", null, "merge"]);
-  const unread = mergeLeft(refused, true);
+  const unread = mergeLeft(refused);
   unread.next();
   assert.equal(unread.throw(down).value, "merge");
   const after = await afterMerge(() => Promise.reject(Object.assign(new Error("x"), { status: 422 }))).catch((e) => e);
-  assert.deepEqual(mergeLeft(after, true).next(), { value: "follow", done: true });
+  assert.deepEqual(mergeLeft(after).next(), { value: "follow", done: true });
+});
+
+test("a delivery whose PR GitHub will not mark ready Blocks, and one it marks stays delivered", async () => {
+  const draft = { number: 40, draft: true };
+  const refused = { exit: "delivered" };
+  assert.equal(await readied(refused, draft, () => Promise.reject(Object.assign(new Error("x"), { status: 403 }))), draft);
+  assert.deepEqual([refused.exit, refused.cause], ["blocked", "pendulum"]);
+  const marked = { exit: "delivered" };
+  assert.deepEqual([(await readied(marked, draft, async (p) => ({ ...p, draft: false }))).draft, marked.exit], [false, "delivered"]);
 });
 
 test("a Block whose notice never reached the issue is found by a later pass until one is there, and by none after", () => {
