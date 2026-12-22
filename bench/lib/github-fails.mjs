@@ -10,6 +10,9 @@ import { pluginAt, setupEnv } from "./render.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+/** The longest a merged Objective's tidy may take to come round: past any lag of GitHub's lists seen, short of the bound. */
+const TIDY_MS = 3 * 60_000;
+
 /**
  * `send` (a fetch) with its first call `pick(method, url, body)` chooses failed with HTTP `status`: "before", the call is
  * never sent; "after", it is sent and its answer lost, once GitHub took it (one GitHub refused is GitHub's to answer).
@@ -97,11 +100,16 @@ export async function runGithubFails(c, { sha, check }) {
       const open = await tick({ ...close, when: "before" });
       const stateThen = (await c.issue(n)).state;
       const closed = await tick({ ...close, when: "after" });
-      const last = await tick();
+      // Its tidy is the next tick's, or a later one's where GitHub's list of closed issues lags the close.
+      const started = [...open.started, ...closed.started];
+      await c.waitFor(`#${n} finished`, async () => {
+        started.push(...(await tick()).started);
+        return (await lastExit(n)) === "finished";
+      }, { every: 5_000, until: Date.now() + TIDY_MS, soft: true });
       return [
         ["a refused close leaves the issue to the next tick", stateThen === "OPEN" && (await c.issue(n)).state === "CLOSED"],
         ["a refusal that finds the issue closed owes nothing", !closed.deadlines.some((d) => d.kind === "retry")],
-        ["nothing starts", none([open, closed, last].flatMap((r) => r.started.filter((x) => x === n)))],
+        ["nothing starts", !started.includes(n)],
         ["no Blocked notice", (await c.blockMarks(n)) === 0],
         ["it ends finished, with no state label", (await lastExit(n)) === "finished" && none(await stateLabels(n))],
       ];
@@ -141,10 +149,13 @@ export async function runGithubFails(c, { sha, check }) {
       const { n, pr } = await delivered("A stopped note");
       await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:draft");
       const first = await tick({ what: `PR #${pr.number}'s draft`, status: 502, when: "before", pick: (method, url, body) => url.endsWith("/graphql") && body.includes("convertPullRequestToDraft") });
+      const drafted = (await c.pull(pr.number)).draft;
+      // The state label is how a later tick finds a stop still to finish.
+      const owed = (await stateLabels(n)).length > 0;
       const second = await tick();
       return [
-        ["its PR is a draft", (await c.pull(pr.number)).draft === true],
-        ["its state label is off", none(await stateLabels(n))],
+        ["the tick drafts its PR, or leaves the state label that brings the next one back", drafted || owed],
+        ["its PR ends a draft, its state label off", (await c.pull(pr.number)).draft === true && none(await stateLabels(n))],
         ["nothing starts", ![...first.started, ...second.started].includes(n)],
       ];
     },
