@@ -48,7 +48,7 @@ When the work must follow another Objective `<N>`, record the GitHub issue depen
 1. Create the issue with both `pendulum:objective` and `pendulum:draft`.
 2. Add the dependency: `gh api -X POST repos/OWNER/NAME/issues/<new>/dependencies/blocked_by -F issue_id=$(gh api repos/OWNER/NAME/issues/<N> --jq .id)`.
 3. Check it: `gh api repos/OWNER/NAME/issues/<new>/dependencies/blocked_by --jq '.[].number'` prints `<N>`. If not, stop and say so.
-4. To start it, follow Start a draft. Keep both labels while the user wants it held.
+4. To start it, follow Start a draft.
 
 For a plan of many Objectives (a PRD broken down), write it as the JSON `pendulum file-plan` takes (`pendulum file-plan --help`); for long bodies give each entry a `bodyFile` (a Markdown file next to the plan, with `## Goal` and `## Acceptance`, and no zone line) in place of its goal, acceptance, context and files. Run `pendulum file-plan <plan.json> --check` (writes nothing) and fix each problem it names by file, line and section until it passes. It also prints the plan's waves, each in plan order (the start order when priorities are equal), and its longest chain: check that each edge on that chain is an input the later Objective's work consumes. Show the user the plan, and on a yes run `pendulum file-plan <plan.json>`, then `--release` when they want it started; with `--json`, each result's `next` holds the exact command.
 
@@ -72,20 +72,12 @@ Then offer the next step: keep working on it, leave it as a draft, or start it (
 
 ## Start a draft
 
-`pendulum:objective` stays on the issue as its identity. Removing `pendulum:draft` queues it for the dispatcher. Confirm before releasing the hold because processing spends model budget.
+`pendulum start <issue>` takes `pendulum:draft` off, which queues the Objective for its route's dispatcher; `pendulum:objective` stays on as its identity.
 
-**Check the issue.** An Objective without Draft has started already: pendulum-status shows where it stands, and pendulum-resume moves a Blocked one or a Question. A draft or unlabelled issue without a goal or acceptance entries needs refinement first (SKILL.md). When Draft was applied to stop work, wait for the old stage to exit and the PR to leave the merge queue before removing it.
-
-Read open dependencies with `gh api --paginate repos/OWNER/NAME/issues/<issue>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'`. Where they cannot be read, nothing starts: say so, and that doctor's `issue dependencies` row names the fix. An open one holds the Objective in the queue until it closes: name it, and leave the link.
-
-**Check trust.** Pendulum acts on an issue only when its author, its last editor once the body was edited, and whoever made the latest rename once the title was renamed, is a person who can push to the repository or a maintainer the workflow names (`PENDULUM_NOTIFY` or `PENDULUM_MAINTAINERS` in `.github/workflows/pendulum.yml`, as `login#id`). Otherwise the run Blocks before any model reads the text, so check first:
-
-1. `gh api graphql -f query='query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt author{__typename login} editor{__typename login} title timelineItems(itemTypes:[RENAMED_TITLE_EVENT],last:1){nodes{...on RenamedTitleEvent{actor{__typename login} currentTitle}}}}}}' -f o=OWNER -f n=NAME -F i=<issue>`. The body was edited when `lastEditedAt` or `editor` is set; then the editor counts too, and an editor that reads as null (a deleted account) fails. The title was renamed when `timelineItems` has a node; then its actor counts too, and one that reads as null, or a `currentTitle` other than `title`, fails.
-2. Each one counted must have `__typename` `User`: an App or bot never vouches.
-3. For each login, `gh api repos/OWNER/NAME/collaborators/<login>/permission --jq '.permission + " " + .role_name'` must show `admin`, `maintain` or `write`, or the login is one of the workflow's maintainers.
-
-When a check fails, or a login cannot be read, do not start it. Say who and why: an author who fails means a person who can push files it again as a new issue; a last editor who fails means a person who can push reads the body and saves it, becoming its last editor; a renamer who fails means a person who can push reads the title and changes it (the same title records no rename).
-
-**Ask.** Show the issue, labels, dependencies and people the trust check read. Explain that removing Draft queues the Objective for its configured dispatcher, subject to dependency and capacity checks. Confirm the start if the user has not already approved this exact issue and its start.
-
-**Start it.** For an unlabelled issue or a draft missing `pendulum:objective`, add `pendulum:draft` if absent and verify it before adding `pendulum:objective`. Verify both labels before starting. Apply any approved route or dependency updates while Draft is on. Run `gh issue edit <issue> --repo OWNER/NAME --remove-label pendulum:draft`. Print its URL and observed state as described in SKILL.md.
+1. **Make it whole.** A draft without a goal or acceptance entries needs refining first (SKILL.md). An ordinary issue, or a draft missing `pendulum:objective`: with a yes, add `pendulum:draft` first and check that it shows, then `pendulum:objective`, so nothing picks it up in between. Add any agreed route, model or host label and dependency now, while Draft holds it.
+2. **Check.** Run `pendulum start <issue> --repo OWNER/NAME --check --json`, which writes nothing. `people` are those who vouch for its text: Pendulum acts on an issue only when its author, its last editor and whoever last changed its title can each push, or are maintainers the workflow names. `sha` names that text. `to` is the state it will show, and `blockers` the open issues it then waits for. With `blockersUnread` set they could not be read, and nothing starts while they cannot: say so, and that doctor's `issue dependencies` row names the fix. With `runsUnread` set, an earlier run could not be ruled out: say so, and offer the `--app` check `next` names.
+3. **Ask.** Show the issue, its labels, `people` and `blockers`, and say that starting spends model budget. Wait for a yes, unless the user has already approved starting this exact issue.
+4. **Start.** Run `pendulum start <issue> --repo OWNER/NAME --sha <sha> --json`, with the `sha` of the check the user said yes to, and relay the result:
+   - `started` (exit 0), or `already` when Draft was off: `to` is its state now. Blocked or a Question goes on with pendulum-resume. Waiting is held by `blockers` and starts by itself once they close. For a local Objective, `next` names `pendulum serve` when none runs on this machine.
+   - `refused` (exit 1): nothing was written. Relay `refused.reason`, `refused.fix` and `next`. `trust`: someone who wrote the text cannot push, and the fix says who acts. `ran`: a stage has worked this draft, so pendulum-resume lets it go on. `changed`: the text is no longer the one shown, so check and ask again. Never take the label off by hand to get around a refusal: every stage checks trust again and Blocks.
+   - `unconfirmed` or `failed` (exit 2): run the same command again.

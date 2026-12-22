@@ -702,6 +702,7 @@ const WHERE = { repo: { value: "OWNER/NAME" }, checkout: { value: "CLONE" } };
 export const COMMANDS = {
   run: { args: ["issue"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `one Objective, from the stage its state calls for (with --wait, to merged, waiting out a network pause as serve does); exits 0 delivered (with --wait, merged), ${PAUSED_EXIT} paused and resumable (its last line names the command), 1 otherwise` },
   resume: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `a stopped Objective (Blocked, a Question, In review, waiting, paused or made a draft) back to its work stage, from its branch and PR: \`pendulum:draft\` added if absent, then removed, as the person this token is; Pendulum's App id from --app, else as serve reads it; refused with nothing written when a stage still holds it, its stage was lost with Draft off (with Draft on, Draft is only removed and the lost-stage rule takes it), a restart is pending, its Blocked notice says only a restart gets past it, its PR is in the merge queue, this person cannot push, or off the local route no App id is known; --json for ${RESUME_SCHEMA}, the log on stderr; exits 0 once the go counts, 1 refused, 2 written but not yet counted` },
+  start: { args: ["issue"], flags: { ...WHERE, check: "bool", sha: { value: "SHA" }, json: "bool", app: { value: "ID", number: true } }, about: `start a draft Objective, as the person this token is: \`pendulum:draft\` removed once the issue's author, last editor and latest title renamer are each seen to be able to push (or a maintainer the workflow names); names them and the open issues it then waits on (--check: names them with the text's \`sha\` and writes nothing; --sha: refused when the text is no longer that one); refused with nothing written when that check fails, the issue is closed or no Objective, it is a draft a stage has run on (pendulum resume lets it go on) or still holds it, or this person cannot push; --json for ${HALT_SCHEMA.start}, the log on stderr; exits 0 once Draft is off (or was already), 1 refused, 2 written but not yet shown` },
   stop: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `put an Objective on hold, as the person this token is: \`pendulum:draft\` applied, its labels, branch and PR kept (the PR out of the merge queue and a draft), and a running stage ends within two minutes; prints the state it left and the way back (pendulum resume); refused with nothing written, as resume is, when the issue is closed or no Objective, a restart is pending, this person cannot push, or off the local route no App id is known; --json for ${HALT_SCHEMA.stop}, the log on stderr; exits 0 once Draft shows (or was on already), 1 refused, 2 written but not yet shown` },
   restart: { args: ["issue"], flags: { ...WHERE, check: "bool", json: "bool", app: { value: "ID", number: true } }, about: `start an Objective over from its issue's current text, as the person this token is: names what it discards (its open PR, out of the merge queue and closed; the pendulum/<issue> branch at its head, with the command that keeps its commits; its plan comment) before it writes (--check: names them and writes nothing), then applies \`pendulum:restart\`, which the dispatcher acts on once no stage runs (with Draft on, once Draft is removed); refused with nothing written as stop is; --json for ${HALT_SCHEMA.restart}, the log on stderr; exits 0 once the label shows, 1 refused, 2 written but not yet shown` },
   serve: { args: [], flags: { ...WHERE, once: "bool", all: "bool", interval: { value: "SECONDS", number: true }, verbose: "bool" }, about: "a loop: the dispatcher's rules every --interval seconds (30); --verbose also names every setting left at Pendulum's defaults" },
@@ -7543,7 +7544,7 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
 }
 
 /**
- * Where `pendulum resume`, `stop` and `restart` act and as whom: the repository (--repo, else the clone's origin; with
+ * Where `pendulum start`, `resume`, `stop` and `restart` act and as whom: the repository (--repo, else the clone's origin; with
  * --repo they run outside a clone too), the clone (null when none, or one of another repository), the person's token
  * (the local token, else the gh login), the repository's settings as the dispatcher and serve read them (repoSettings,
  * #1312; a read that fails is said on the log), the bounded read of Pendulum's App id (app-id.mjs primePendulumApp) and
@@ -7587,7 +7588,7 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 }
 
 /**
- * `pendulum stop <issue>` and `pendulum restart <issue>` (`kind`): lib/stop-restart.mjs haltObjective on Objective
+ * `pendulum start <issue>`, `pendulum stop <issue>` and `pendulum restart <issue>` (`kind`): lib/stop-restart.mjs haltObjective on Objective
  * `issue` (objectiveCommandContext). A restart's discards are said before its write (with --check, nothing is written):
  * on stdout, or with --json on the log (stderr) and in the result. The result on stdout, as JSON with --json, else its
  * lines. Returns its exit code.
@@ -7595,7 +7596,7 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
   const c = await objectiveCommandContext(flags, env);
   const show = (d) => (flags.json ? log(discardsText(issue, d).trimEnd()) : out(discardsText(issue, d)));
-  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, show });
+  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, show });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : haltText(r));
   return r.exit;
 }
@@ -7771,7 +7772,7 @@ async function main() {
     process.exitCode = await resumeObjectiveCommand(Number(arg), flags);
     return;
   }
-  if (cmd === "stop" || cmd === "restart") {
+  if (cmd === "start" || cmd === "stop" || cmd === "restart") {
     process.exitCode = await haltObjectiveCommand(cmd, Number(arg), flags);
     return;
   }

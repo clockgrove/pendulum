@@ -169,6 +169,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 ```
 pendulum run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
 pendulum resume <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
+pendulum start <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--sha SHA] [--json] [--app ID]
 pendulum stop <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
 pendulum restart <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--json] [--app ID]
 pendulum serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS] [--verbose]
@@ -228,6 +229,7 @@ Each `--json` output names its schema and major version in `schema`; within 1.x 
 | `pendulum-report/2` | `pendulum report --json` |
 | `pendulum-restart/1` | `pendulum restart --json` |
 | `pendulum-resume/1` | `pendulum resume --json` |
+| `pendulum-start/1` | `pendulum start --json` |
 | `pendulum-status/1` | `pendulum status --json` |
 | `pendulum-stop/1` | `pendulum stop --json` |
 

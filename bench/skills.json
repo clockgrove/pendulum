@@ -31,14 +31,14 @@
       }
     },
     "pendulum-file": {
-      "sha256": "2b2278bba17bf211e5c69bee5eaa3bc7f7e2dffc99f7ddf5e6c37c1038e2da5f",
+      "sha256": "905803119469370ae5a24647e6ab0730bf3a8188d6ffd41fbaaf1b3f51f1290d",
       "lines": 54,
-      "words": 697,
+      "words": 700,
       "files": {
         "reference.md": {
-          "sha256": "a033f7cf03fb03328667e3e6a1ae8b5da70f527ac657db34b42d36ef9b1af696",
-          "lines": 92,
-          "words": 2132
+          "sha256": "740977c5f62e57f5c96d65a4a4b98cd8af96e644aaa8f4198a1c952da42e89e5",
+          "lines": 84,
+          "words": 2002
         }
       }
     },
@@ -123,7 +123,7 @@
       }
     },
     "pendulum-restart": {
-      "sha256": "9a2dcfd19a0e8ca6e96f3965e86b5386b0956e63f138aad86d1d9abe5cda9321",
+      "sha256": "dbb35eed48b359ba5a340206e5aa5e7bfb38842f04b1780a88dad61e84ec1166",
       "lines": 37,
       "words": 563
     },
@@ -133,9 +133,9 @@
       "words": 599,
       "files": {
         "reference.md": {
-          "sha256": "6b4e74f1f604d241ca37b636500a330f75623fc289455d3d254657bdc6fb34fd",
+          "sha256": "b026499cba95f60a310bc29a8d02405513c681a1456d3c7b5a9afa1c91712221",
           "lines": 31,
-          "words": 908
+          "words": 929
         }
       }
     },
@@ -174,9 +174,9 @@
       "words": 692,
       "files": {
         "reference.md": {
-          "sha256": "5a1f4a6af15a5dc0fd103c614c60fa798972b56333d7e6099ef7e03763939b2a",
+          "sha256": "d02bd69690b28fb1a89e26e2f315d77c00bfcba931901552753f0aa805ffbc69",
           "lines": 19,
-          "words": 411
+          "words": 422
         }
       }
     },

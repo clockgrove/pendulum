@@ -2,7 +2,7 @@
 
 ## In-session readiness
 
-Check that the issue is open, carries `pendulum:objective`, and has neither `pendulum:draft` nor an [open dependency](../pendulum-file/reference.md#start-a-draft). `pendulum issue` and `pendulum deliver` refuse one started by someone who cannot push. For a draft or an issue that is no Objective, say so; pendulum-file starts it if the user wants that.
+Check that the issue is open, carries `pendulum:objective`, and has neither `pendulum:draft` nor an open dependency (`pendulum status --json`: its row's `state` is not Draft or Waiting). `pendulum issue` and `pendulum deliver` refuse one started by someone who cannot push. For a draft or an issue that is no Objective, say so; pendulum-file starts it if the user wants that.
 
 Working it here does not reserve it: a running `pendulum serve`, or an active Action, can pick up the same issue at its next tick, and two workers would then push one branch. Look with `pendulum status --json`: when a stage works it or is paused on it, follow that one. When a loop or the Action can take it during this session, leave it to them.
 

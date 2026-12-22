@@ -33,4 +33,4 @@ On a yes, run `pendulum restart <issue> --repo OWNER/NAME --json`. It names the 
 - `refused` (exit 1): nothing was written; relay `refused.reason`.
 - `unconfirmed` or `failed` (exit 2): run the same command again, as `next` says.
 
-If Draft is on, the restart waits for its removal, which `next` names: remove it only on the user's yes to running it now. The restart label comes off after the dispatcher restarts it.
+If Draft is on, the restart waits for its removal: `next` names `pendulum start`, run only on the user's yes to running it now. The restart label comes off after the dispatcher restarts it.
