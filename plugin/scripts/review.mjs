@@ -2302,6 +2302,8 @@ async function main() {
     for (const v of Object.values(reviewerCred.env)) mask(v);
     setStageBilling(reviewerCred.billing, inputs.reviewerHarness);
   }
+  // #1571: what the branch's merges settled, for the reviewer: a stage that ended between its push and the PR's write left it to this one.
+  pr = await settledOnPr(repo, pr, { issue, settled: await outbox.settledKeys() }, token);
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });

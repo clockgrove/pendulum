@@ -20,6 +20,7 @@
 import { randomBytes } from "node:crypto";
 import { openDecider, openSecondOpinion } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
+import { NEED_QUESTION, PLACE_QUESTION, needParts, placeParts } from "./carried-file.mjs";
 import { KEY_QUESTION, choiceParts } from "./key-choice.mjs";
 import { decisionsSection } from "./logic.mjs";
 import { holdsChange } from "./sentences.mjs";
@@ -745,12 +746,12 @@ export function supersededInput({ path, hunks = [], of = hunks.length, cite, ont
 }
 
 /**
- * #1571: what KEY_QUESTION is given (key-choice.mjs choiceParts `item`), its optional parts only while the whole stays
+ * What a typed question (`typedOf`) is given of `item`, its optional parts only while the whole stays
  * within `max` bytes; null when what it cannot go without is over that.
  */
-export function choiceInput(item, max = CHOICE_MAX_BYTES, tag = randomBytes(8).toString("hex")) {
+export function typedInput(item, max = CHOICE_MAX_BYTES, tag = randomBytes(8).toString("hex")) {
   let out = "";
-  for (const [title, text, optional = false] of choiceParts(item)) {
+  for (const [title, text, optional = false] of typedOf(item).parts(item)) {
     const next = `${out}${block(tag, title, text).join("\n")}\n`;
     if (Buffer.byteLength(next) <= max) out = next;
     else if (!optional) return null;
@@ -773,7 +774,8 @@ const CHOICE_MAX_BYTES = 64 * 1024;
  * An item with `cite` (#1426) asks SUPERSEDED_QUESTION about its one hunk and resolves {superseded, why, said} on two
  * sure answers from two deciders, never on one: with no second opinion to ask it is not superseded.
  * An item with `choice` (#1571) asks KEY_QUESTION about a file's keys and resolves as a kept question does, `kept` for a
- * sure `settled` and `lost` for a sure answer that is not, its label in `verdict` (choiceVerdict).
+ * sure `settled` or `decided` and `lost` for a sure answer that is not, its label in `verdict` (typedVerdict); one
+ * with `place` or `need` (#1576) asks carried-file.mjs's question about a file the pass named, and resolves the same way.
  * A KEPT_QUESTION (or KEY_QUESTION) the gateway's decision model answered unsure is asked once more of the stage's own harness
  * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
  * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
@@ -803,7 +805,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   const askOf = async (asker, item, signal, call) => {
     let a;
     try {
-      a = await asker.decide(item.choice ? choiceInput(item) : item.cite ? supersededInput(item) : keptInput(item), item.choice ? KEY_QUESTION : item.cite ? SUPERSEDED_QUESTION : item.main ? mootQuestion(item.side, !!item.same?.length, !!item.gone, !!item.decisions?.length) : KEPT_QUESTION, { signal, call });
+      a = await asker.decide(typedOf(item) ? typedInput(item) : item.cite ? supersededInput(item) : keptInput(item), typedOf(item) ? typedOf(item).question : item.cite ? SUPERSEDED_QUESTION : item.main ? mootQuestion(item.side, !!item.same?.length, !!item.gone, !!item.decisions?.length) : KEPT_QUESTION, { signal, call });
     } catch (e) {
       a = { verdict: null, confidence: null, error: "vendor", thrown: String(e?.message || e).slice(0, 160) };
     }
@@ -816,11 +818,12 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   // `call()`, the check's count of model calls (outbox.mjs judgeCalls), which every call the decider makes asks first
   // (decider.mjs). null: the count refused the question's first call, so it was not asked.
   const judge = async (item, { signal = null, endsAt = Infinity, call = null } = {}) => {
-    if (item.choice && choiceInput(item) === null) return { kept: false, lost: false, why: "too much to ask the decision model about" };
-    const verdictOf = item.choice ? choiceVerdict : keptVerdict;
+    const typed = typedOf(item);
+    if (typed && typedInput(item) === null) return { kept: false, lost: false, why: "too much to ask the decision model about" };
+    const verdictOf = typed ? (x, by, floor) => typedVerdict(x, by, floor, typed.stands) : keptVerdict;
     // The verdict that passes a hunk not kept, which takes two sure answers: `superseded` (#1426) or `moot`; null for a kept question.
     const two = item.cite ? "superseded" : item.main ? "moot" : null;
-    const which = item.choice ? `${item.keys.length} key(s)` : `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
+    const which = typed ? typed.which(item) : `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
     let { a, who } = await askOf(ask, item, signal, call);
     // #1457: a call that ran out of its own time is no judgement and no outage: asked once more, and one that times out
     // again is kept for the check's end (`timedOut()`), which Blocks on it as Pendulum's, never as a change not kept.
@@ -903,11 +906,19 @@ const SECOND_MARGIN_MS = 5_000;
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
 
-/** #1571: openKeptCheck's reading of one KEY_QUESTION answer, in keptVerdict's shape, with the label in `verdict`: only a sure `settled` is `kept`. */
-export function choiceVerdict(a, who, floor) {
+/** The questions asked of titled parts (typedInput), by the field an item carries: the question, its parts, the answers that let what it asks about stand, and how a log line names it. */
+const TYPED = {
+  choice: { question: KEY_QUESTION, parts: choiceParts, stands: ["settled", "decided"], which: (i) => `${i.keys.length} key(s)` },
+  place: { question: PLACE_QUESTION, parts: placeParts, stands: ["in_effect"], which: (i) => `at ${i.placed}` },
+  need: { question: NEED_QUESTION, parts: needParts, stands: ["needed"], which: () => "carried" },
+};
+const typedOf = (item) => TYPED[Object.keys(TYPED).find((k) => item[k])] ?? null;
+
+/** #1571: openKeptCheck's reading of one typed question's answer, in keptVerdict's shape, with the label in `verdict`: only a sure answer among `stands` is `kept`. */
+export function typedVerdict(a, who, floor, stands) {
   const sure = !!a.verdict && typeof a.confidence === "number" && a.confidence >= floor;
   const why = `the decision model (${who}) said ${saidOf(a)}${a.verdict && !sure ? `, under ${floor}` : ""}`;
-  if (sure) return { kept: a.verdict === "settled", lost: a.verdict !== "settled", verdict: a.verdict, why };
+  if (sure) return { kept: stands.includes(a.verdict), lost: !stands.includes(a.verdict), verdict: a.verdict, why };
   return { kept: false, lost: false, ...(a.verdict || a.error === "no_answer" ? { unsure: true } : {}), why };
 }
 

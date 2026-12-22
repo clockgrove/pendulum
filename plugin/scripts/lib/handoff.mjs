@@ -11,14 +11,14 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { acceptanceEntries, clip, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { codeSpan } from "./card-kit.mjs";
 import { keyId } from "./key-choice.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planFilesAt, planFilesLine, planFilesOf, planHomeIn, planIn, planJsonFiles, planRefusal } from "./ledger.mjs";
-import { commandFailed, log, redactSecrets } from "./inputs.mjs";
+import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
 import { unwrapMarkdown } from "./unwrap.mjs";
@@ -1136,28 +1136,48 @@ export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = n
 }
 
 /** The marker line of one settled key (#1571): the key's own, so a later merge's choice for it takes the line's place. */
-const settledMark = (issue, k) => marker(issue, "settled-key", createHash("sha256").update(keyId(k)).digest("hex").slice(0, 16));
+const settledMark = (issue, k) => marker(issue, k.file ? "carried-file" : "settled-key", createHash("sha256").update(k.file ?? keyId(k)).digest("hex").slice(0, 16));
 
-/** One settled key as the PR's Assumptions list it: what both sides had, what the merge has, and why. One line, sanitised. */
-function settledLine({ path, key, ours, theirs, why, decided = null, onto = "", ...k }) {
-  const value = (v) => codeSpan(clip(JSON.stringify(v ?? null), 300));
-  const has = Object.hasOwn(k, "merged") ? `keeps ${value(k.merged)}` : "has no such key";
-  const text = `${codeSpan(key.join(" > "))} in ${codeSpan(path)}: the branch had ${value(ours)}, the default branch ${value(theirs)}; Pendulum's merge of the default branch${onto ? ` at ${onto.slice(0, 7)}` : ""} ${has}${decided ? ", as a maintainer decided" : ""}. ${clip(why, 600)}`;
-  return `- ${sanitize(redactSecrets(text)).replace(/\s+/g, " ").trim()}`;
+/** #1576: one file a conflicted merge took beside the conflicted ones, or went without as protected, as the PR lists it. */
+function carriedLine({ file, from = null, guarded = false, onto = "" }) {
+  const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
+  const said = guarded
+    ? `the conflict pass wanted to change this protected file, which its agent never does. ${merge} goes without that change, which is a person's to make`
+    : typeof from === "string"
+      ? `${merge} has the branch's file here. Both sides added one at ${codeSpan(from)}, where the default branch's stands`
+      : `had no conflict, and ${merge} changes it as part of the resolution`;
+  return `- ${sanitize(`${codeSpan(file)}: ${said}.`).replace(/\s+/g, " ").trim()}`;
+}
+
+/** Harness text as plain words in a line of Pendulum's: no HTML, and nothing Markdown would render (an image, a link). */
+const inert = (s) => String(s).replace(/[\\`*_[\]!~|<>]/g, "\\$&");
+
+/**
+ * One settled key (key-choice.mjs settledFact) as the PR's Assumptions list it: what both sides had, what the merge
+ * has, and why. A `claimed` key's values are the pass's word, so it says only that. One line, sanitised.
+ */
+function settledLine({ path, key, why, decided = false, claimed = false, onto = "", ...k }) {
+  const value = (n, none) => (typeof k[n] === "string" ? codeSpan(k[n]) : none);
+  const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
+  const said = claimed
+    ? `the conflict pass reports that both sides set it differently and that it chose the value in ${merge}. Pendulum cannot read this file's keys, so see the file for the values`
+    : `the branch had ${value("ours", "no such key")}, the default branch ${value("theirs", "no such key")}; ${merge} has ${value("merged", "no such key")}`;
+  const name = key.length ? codeSpan(key.join(" > ")) : "The whole value";
+  return `- ${sanitize(`${name} in ${codeSpan(path)}: ${said}${decided ? ", as a maintainer decided" : ""}. The pass's reason: ${inert(why)}`).replace(/\s+/g, " ").trim()}`;
 }
 
 /**
  * #1571: `body` with the keys conflicted merges settled at the end of its `## Assumptions` section (added when it has
- * none): the lines `kept` (the PR's body so far) lists under Pendulum's markers, then `settled`, one line a key, the
- * newest choice of a key in its place. A copy of such a line in the harness's text goes, as Pendulum's own is written.
+ * none): the lines `kept` (the PR's body so far) lists under Pendulum's markers, then `settled`, one line a key or
+ * carried file (#1576), the newest in its place. A copy of such a line in the harness's text goes, as Pendulum's own is written.
  */
 export function withSettled(body, issue, settled = [], kept = "") {
-  const prefix = marker(issue, "settled-key", "x").split("x -->")[0];
+  const prefixes = ["settled-key", "carried-file"].map((kind) => marker(issue, kind, "x").split("x -->")[0]);
   const lines = String(kept ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
-  const all = new Map(lines.flatMap((l, i) => (l.startsWith(prefix) && lines[i + 1] ? [[l, lines[i + 1]]] : [])));
-  for (const k of settled) all.set(settledMark(issue, k), settledLine(k));
+  const all = new Map(lines.flatMap((l, i) => (prefixes.some((p) => l.startsWith(p)) && lines[i + 1] ? [[l, lines[i + 1]]] : [])));
+  for (const k of settled) all.set(settledMark(issue, k), k.file ? carriedLine(k) : settledLine(k));
   if (!all.size) return body;
-  const forms = [prefix, prefix.replace("<!--", "&lt;!--")];
+  const forms = prefixes.flatMap((p) => [p, p.replace("<!--", "&lt;!--")]);
   const own = (l) => forms.some((f) => l !== undefined && l.startsWith(f));
   const text = String(body ?? "").split("\n").filter((l, i, a) => !own(l) && !own(a[i - 1]));
   const at = text.findIndex((l) => l.trimEnd() === ASSUMPTIONS);
