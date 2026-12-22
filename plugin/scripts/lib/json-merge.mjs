@@ -81,13 +81,31 @@ export function keepsBoth(texts) {
  * A key only one side changed, or both set alike, is none; objects are read key by key. [] when there is none or a
  * text does not parse (keepsBoth's reading). What a question about the file is shown, which decides nothing.
  */
-export function bothSet(texts) {
+export const bothSet = (texts) => clashing(valuesOf(texts)).filter((k) => Object.hasOwn(k, "ours") && Object.hasOwn(k, "theirs")).map(({ base, ...k }) => k);
+
+/**
+ * #1571: the keys of a JSON file whose value a merge had to choose: bothSet's, and those one side
+ * deleted and the other changed (`ours` or `theirs` left out), each with the base's value (`base`, left out when it had
+ * none), but for one whose value in the merge holds both sides' change (holdsBoth: entries both sides
+ * appended to one list). Null when a text does not parse, so that no key could be read.
+ */
+export function clashingKeys(texts) {
   const v = valuesOf(texts);
+  // Either side's appended entries may come first.
+  const held = (k, order) => holdsBoth(...order.map((n) => at(k, n)));
+  return v && clashing(v).filter((k) => !held(k, ["base", "ours", "theirs", "merged"]) && !held(k, ["base", "theirs", "ours", "merged"]));
+}
+
+/** Whether two parsed JSON values are the same. */
+export const sameValue = (a, b) => isDeepStrictEqual(a, b);
+
+/** clashingKeys' keys of the sides' values `v` (valuesOf; null: none), before what the merge holds is read. */
+function clashing(v) {
   const out = [];
   const walk = (key, base, ours, theirs, merged) => {
-    if (ours === ABSENT || theirs === ABSENT || same(ours, theirs) || same(base, ours) || same(base, theirs)) return;
+    if (same(ours, theirs) || same(base, ours) || same(base, theirs)) return;
     if ((base === ABSENT || isObject(base)) && isObject(ours) && isObject(theirs)) for (const k of new Set([...Object.keys(ours), ...Object.keys(theirs)])) walk([...key, k], at(base, k), at(ours, k), at(theirs, k), at(merged, k));
-    else out.push({ key, ours, theirs, ...(merged === ABSENT ? {} : { merged }) });
+    else out.push({ key, ...(base === ABSENT ? {} : { base }), ...(ours === ABSENT ? {} : { ours }), ...(theirs === ABSENT ? {} : { theirs }), ...(merged === ABSENT ? {} : { merged }) });
   };
   if (v) walk([], v.base, v.ours, v.theirs, v.merged);
   return out;

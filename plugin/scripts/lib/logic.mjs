@@ -1334,7 +1334,7 @@ export function clip(text, max = REASON_MAX) {
  */
 /**
  * #1498: the cause updateGuard (update.mjs) refuses a conflict pass's merge with when the only thing left open is a
- * clash the pass recorded (one key, two values): not a Block's cause, but the mark that the stage asks (clashAsked).
+ * clash (one key, two values) Pendulum does not settle (#1571): not a Block's cause, but the mark that the stage asks (clashAsked).
  */
 export const CLASH_CAUSE = "clash";
 
@@ -1866,7 +1866,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
   if (lfsPlain.length) return { exit: "blocked", reason: `committed as plain git blobs though .gitattributes routes them to Git LFS: ${lfsPlain.slice(0, 5).join(", ")}`, cause: "work" };
-  // #1498: a conflict left open only by the clashes its pass recorded is the owner's to answer, on any route.
+  // #1498: a conflict left open only by clashes Pendulum does not settle is the owner's to answer, on any route.
   const clash = clashAsked(unresolved, unresolvedCause) ?? clashAsked(pushRejected, pushCause);
   if (clash) return clash;
   // Pendulum refused or GitHub rejected a push (outbox.mjs): what GitHub holds is not what was checked. Always Blocked.

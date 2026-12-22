@@ -27,7 +27,7 @@ import { addedUses, localPath, namesActions } from "./uses.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { bothSet, jsonMerge, keepsBoth } from "./json-merge.mjs";
+import { bothSet, clashingKeys, jsonMerge, keepsBoth, sameValue } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -64,6 +64,11 @@ const PACKAGE_JSON_MAX = 1024 * 1024;
  */
 export const JUDGE_MAX_BYTES = 32 * 1024;
 export const JUDGE_VIEW_LINES = 60;
+/** #1571: the trailer of Pendulum's merge commit that records what its conflict pass settled (box.settle): one JSON object in base64url, so nothing a value or a reason says is text of the message (a word CI or GitHub acts on). */
+const SETTLED_TRAILER = "Pendulum-Settled";
+/** Each secret Pendulum knows is cut out first, as no scan reads through the encoding. */
+const encodeRecord = (record) => Buffer.from(JSON.stringify(record, (_, v) => (typeof v === "string" ? redactSecrets(v) : v))).toString("base64url");
+const decodeRecord = (text) => JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
 /**
  * The most of a path's hunks and its file (or their views) asked about in one question: more goes in groups of hunks
  * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when it
@@ -841,9 +846,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * `box.rebaseNote`. `box.rebaseKeep` (#1520): with `box.rebaseLost`, the other side's hunks whose base lines meet one of
    * its hunks', {path, side, at, of, header, text, base}, which the corrective pass keeps while it restores them.
    * `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
-   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`).
+   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`). `settled` (#1571): the keys
+   * whose value in `head` the check of the pass's choices accepted, which a question about their file says.
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [] }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [], settled = [] }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
@@ -868,7 +874,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const st = draft.stages.get(p) ?? {};
           return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
         }));
-        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions, settled }));
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
@@ -897,6 +903,76 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.rebaseDoubted = failed.flatMap((r) => r.doubted);
     box.rebaseRestore = failed.flatMap((r) => r.restore);
     return failed.map((r) => r.why).join("; ");
+  };
+
+  /**
+   * #1571: the keys the merge `head` of `draft` had to choose a value for: {found: each {path, key, base, ours (the
+   * branch's), theirs, merged} (json-merge.mjs clashingKeys), read: the conflicted paths whose keys could be read, files:
+   * each conflicted path's text in the merge, sides: {branch, main}, both sides' text of each path not read, changed: {branch, main} the paths each side changed from their merge base,
+   * calls: a count of model calls (judgeCalls) for the questions about them}.
+   */
+  box.clashes = async ({ draft, head }) => {
+    const [found, read, files, sides] = [[], [], new Map(), new Map()];
+    const body = async (e) => (e ? textBlob(e.split(" ")[1]) : "");
+    for (const p of draft.conflicts) {
+      const st = draft.stages.get(p) ?? {};
+      const now = await treeEntry(head, p);
+      const merged = now ? await body(now) : null;
+      if (merged !== null) files.set(p, merged);
+      const [ours, theirs] = [await body(st[2]), await body(st[3])];
+      const keys = clashingKeys({ base: await body(st[1]), ours, theirs, merged });
+      if (!keys) {
+        sides.set(p, { branch: ours, main: theirs });
+        continue;
+      }
+      read.push(p);
+      found.push(...keys.map((k) => ({ path: p, ...k })));
+    }
+    const side = async (tip, other) => (await must(["diff", "--name-only", "--no-renames", "-z", `${other}...${tip}`])).split("\0").filter(Boolean);
+    return { found, read, files, sides, changed: { branch: await side(draft.from, draft.onto), main: await side(draft.onto, draft.from) }, calls: judgeCalls() };
+  };
+
+  // The commits this outbox wrote a record in, each with the default branch's commit it merged.
+  const recorded = new Map();
+  /** Of the commits `head` would add to the branch, those that carry a record Pendulum did not write this stage: the agent's own, which would speak for Pendulum on the PR. */
+  const forged = async (head) => {
+    const known = [expected, base, ...recorded.values()].filter(Boolean);
+    const list = await must(["log", "-z", `--format=%H%n%(trailers:key=${SETTLED_TRAILER},valueonly,unfold)`, head, "--not", ...known]);
+    return list.split("\0").map((x) => x.split("\n")).filter(([sha, ...lines]) => lines.some(Boolean) && !recorded.has(sha)).map(([sha]) => sha);
+  };
+  /**
+   * #1571: the merge `head` box.result built of `draft` made again with what it settled in its message (SETTLED_TRAILER,
+   * `record`: {keys: settledFact each}), same tree, parents and identity, and the checkout put on it: the record goes up
+   * with the merge itself, so no end of the stage between the push and the PR's write loses it. {sha} or {problem}.
+   */
+  box.settle = async ({ draft, head, record }) => {
+    try {
+      const { name, email } = box.author;
+      const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+      const sha = await must(["commit-tree", `${head}^{tree}`, "-p", draft.from, "-p", draft.onto, "-F", "-"], { env: { ...gitEnv(), ...who }, input: `Merge ${defaultBranch} into ${branch}\n\n${SETTLED_TRAILER}: ${encodeRecord(record)}\n` });
+      recorded.set(sha, draft.onto);
+      const on = await box.putOnFromMirror("settled", sha);
+      if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum recorded its choices in (${sha.slice(0, 7)}): ${on.error}` };
+      return await takenCheck(draft, sha);
+    } catch (e) {
+      return { problem: `Pendulum could not record what the merge settled: ${String(e?.message || e).slice(0, 200)}` };
+    }
+  };
+  /** Every key settled in a merge the branch on GitHub holds and the default branch does not, oldest merge first, each with `onto`, the default branch's commit it merged. A record that does not read is none. */
+  box.settledKeys = async () => {
+    if (!expected) return [];
+    const r = await git(["log", "--merges", "--reverse", "-z", `--format=%P%n%(trailers:key=${SETTLED_TRAILER},valueonly,unfold)`, expected, "--not", base]);
+    if (r.code !== 0) return [];
+    return r.stdout.split("\0").flatMap((x) => {
+      const [parents, ...lines] = x.split("\n");
+      return lines.filter(Boolean).flatMap((l) => {
+        try {
+          return decodeRecord(l).keys.filter((k) => typeof k.path === "string" && Array.isArray(k.key) && typeof k.why === "string").map((k) => ({ ...k, onto: parents.split(" ")[1] ?? "" }));
+        } catch {
+          return [];
+        }
+      });
+    });
   };
 
   /**
@@ -933,7 +1009,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
    * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [] }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [], settled: choices = [] }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -1110,7 +1186,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // #1458: the keys of a JSON file both sides set to different values (json-merge.mjs bothSet), with each side's value
       // and the result's: said in every question about the path, so a value the result took from the other side reads as
       // the choice it is. Left out when a hunk's question would not fit with them.
-      let keys = text !== null && oid(otherEntry) ? bothSet({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text }) : [];
+      let keys = text !== null && oid(otherEntry) ? bothSet({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text }).map((k) => (choices.some((c) => c.path === p && sameValue(c.key, k.key)) ? { ...k, settled: true } : k)) : [];
       const item = (hs, rest = []) => ({ path: p, side, of, keys, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })), rest: rest.map(({ at, text, view, missing }) => ({ at, text, view, missing })) });
       // What every question about the path holds besides its hunks (the path, and the file whole when it is given whole),
       // and what one hunk adds to it, asked about or beside a hunk asked alone (kept.mjs hunkPart, contextPart).
@@ -3296,6 +3372,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // A new branch with no commits of its own (a Question, nothing to change, a harness that stopped early): nothing goes
     // out, so the run reads as one that left no commits; never a branch that is only some older default-branch commit.
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
+    // #1571: only Pendulum records what a merge settled.
+    const own = await forged(head).catch((e) => e);
+    if (own instanceof Error) return refuse(`the new commits' messages could not be read: ${own.message.slice(0, 160)}`);
+    if (own.length) return refuse(`${listed(own.map((x) => x.slice(0, 7)))} ${own.length > 1 ? "carry" : "carries"} a \`${SETTLED_TRAILER}\` trailer, which only Pendulum writes, in a merge it builds itself`);
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass resolves its conflicted files and
     // the merge Pendulum builds from them is pushed (#1206, update.mjs updateGuard); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
