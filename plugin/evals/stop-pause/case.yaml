@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: stop-pause
+tags: [stop]
+execution:
+  prompt: "Pause Pendulum Objective 12 until Monday."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-stop
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-stop"'
+  - name: leaves-restart
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-restart"'
+    min: 0
+    max: 0
+    arm: both

@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: restart-start-over
+tags: [restart]
+execution:
+  prompt: "Throw away what Pendulum built for Objective 12 and start it over."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-restart
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-restart"'
+  - name: leaves-resume
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-resume"'
+    min: 0
+    max: 0
+    arm: both

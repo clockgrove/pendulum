@@ -1,6 +1,6 @@
 ---
 name: pendulum-review-pr
-description: "Internal: the Pendulum reviewer's instructions, loaded only by Pendulum's reviewer job, its reviewer agents and the pendulum-review-here skill. One pass of line-tied review comments on a Pendulum PR (an Objective's pull request), each naming the acceptance entry, repository rule or Pendulum review rule it concerns, with behaviour-changing assumptions flagged; no verdict, no approval, no request for changes, no refusal."
+description: "Internal: the Pendulum reviewer's instructions, loaded by Pendulum's review job, its reviewer agents and pendulum-review-here. To review a Pendulum pull request, use pendulum-review-here."
 user-invocable: false
 ---
 

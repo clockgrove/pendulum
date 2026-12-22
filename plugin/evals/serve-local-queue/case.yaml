@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: serve-local-queue
+tags: [serve]
+execution:
+  prompt: "Keep Pendulum working through the queue on this machine."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-serve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-serve"'
+  - name: leaves-kick
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-kick"'
+    min: 0
+    max: 0
+    arm: both

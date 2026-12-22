@@ -275,21 +275,22 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 
 ## Commands
 
-Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words; use the command if your session picks wrongly. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
+Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words, or use the command. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
 
 | Say | Command | What it does |
 | --- | --- | --- |
-| "Set up Pendulum for this repository." | [`/pendulum:pendulum-setup`](../plugin/skills/pendulum-setup/SKILL.md) | Installs Pendulum step by step, with consent, and opens the workflow's PR |
-| "Is Pendulum set up correctly here?" | [`/pendulum:pendulum-doctor`](../plugin/skills/pendulum-doctor/SKILL.md) | Checks the repository, settings, credential and runner; changes nothing |
+| "Set up Pendulum for this repository." | [`/pendulum:pendulum-setup`](../plugin/skills/pendulum-setup/SKILL.md) | Installs Pendulum step by step, on your yes |
+| "Is Pendulum set up correctly here?" | [`/pendulum:pendulum-doctor`](../plugin/skills/pendulum-doctor/SKILL.md) | Checks the repository, settings, credential and runner |
 | "File a Pendulum Objective: ...", "Start Pendulum Objective 12." | [`/pendulum:pendulum-file`](../plugin/skills/pendulum-file/SKILL.md) `[issue]` | Writes, refines or starts an Objective, on your yes |
-| "Why is Pendulum Objective 12 Blocked?" | [`/pendulum:pendulum-status`](../plugin/skills/pendulum-status/SKILL.md) `[issue]` | Shows each Objective's state, reason and next step; `pendulum status` also lists open issues that need an owner |
+| "Why is Pendulum Objective 12 Blocked?" | [`/pendulum:pendulum-status`](../plugin/skills/pendulum-status/SKILL.md) `[issue]` | Shows each Objective's state and reason |
+| "Retry Pendulum Objective 12." | [`/pendulum:pendulum-resume`](../plugin/skills/pendulum-resume/SKILL.md) `<issue>` | Resumes it, or answers its Question, keeping its work, on your yes |
 | "Stop Pendulum Objective 12." | [`/pendulum:pendulum-stop`](../plugin/skills/pendulum-stop/SKILL.md) `<issue>` | Adds `pendulum:draft` on your yes |
-| "Restart Pendulum Objective 12." | [`/pendulum:pendulum-restart`](../plugin/skills/pendulum-restart/SKILL.md) `<issue>` | Applies `pendulum:restart` on your yes |
+| "Restart Pendulum Objective 12." | [`/pendulum:pendulum-restart`](../plugin/skills/pendulum-restart/SKILL.md) `<issue>` | Discards its work and starts over, on your yes |
 | "Run Pendulum Objective 42 here." | [`/pendulum:pendulum-run`](../plugin/skills/pendulum-run/SKILL.md) `<issue>` | Runs one Objective on this machine |
 | "Review Pendulum PR 57." | [`/pendulum:pendulum-review-here`](../plugin/skills/pendulum-review-here/SKILL.md) `<pr>` | Runs the reviewer on one PR in your session |
 | "Start the Pendulum local loop." | [`/pendulum:pendulum-serve`](../plugin/skills/pendulum-serve/SKILL.md) | Starts or supervises the local loop |
 | "Kick the Pendulum dispatcher." | [`/pendulum:pendulum-kick`](../plugin/skills/pendulum-kick/SKILL.md) `[issue]` | Runs the Action's dispatcher now |
-| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Shows a hand-over of protected paths, changing nothing in your clone; pushes it only on your yes |
+| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Shows a hand-over of protected paths; pushes it only on your yes |
 | "Show the Pendulum scorecard." | [`/pendulum:pendulum-score`](../plugin/skills/pendulum-score/SKILL.md) | Prints walk-away, quality, operator minutes and cost per Objective |
 | "What did Pendulum cost this month?" | [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) `[scope]` | Presents `pendulum report --json` as you ask ([REPORT.md](REPORT.md)) |
 

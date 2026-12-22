@@ -4,7 +4,7 @@ Write these only when the user asks for them: what to try, which model, effort o
 
 ## Who writes them
 
-A named decision model writes them: the model the user names, else Fable 5.2 (`claude-fable-5-2`). You, the session, run every `pendulum report` the proposals read first (with `--rates` when ratios are wanted, below). Then, where this harness can start a sub-agent on that model, give it the report JSON and this page, and relay its proposals as it wrote them; the sub-agent runs nothing. Where it cannot, or that model is not on this login, write them yourself and name your own model as the writer. Never name a model that did not write them.
+A named decision model writes them: the model the user names, else the one this harness's `reviewer` agent definition pins (`<plugin root>/agents/source.json`, the `reviewer`'s `models`), else this session's own. You, the session, run every `pendulum report` the proposals read first (with `--rates` when ratios are wanted, below). Then, where this harness can start a sub-agent on that model, give it the report JSON and this page, and relay its proposals as it wrote them; the sub-agent runs nothing. Where it cannot, or that model is not on this login, write them yourself and name your own model as the writer. Never name a model that did not write them.
 
 ## What they read
 

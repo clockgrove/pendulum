@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: report-one-objective-cost
+tags: [report]
+execution:
+  prompt: "What did Pendulum Objective 12 cost?"
+  allowed_tools: [Skill]
+graders:
+  - name: loads-report
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-report"'
+  - name: leaves-score
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-score"'
+    min: 0
+    max: 0
+    arm: both

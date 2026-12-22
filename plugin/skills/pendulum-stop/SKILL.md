@@ -1,11 +1,13 @@
 ---
 name: pendulum-stop
-description: "Stop one Pendulum Objective on the user's yes with `pendulum stop`, which applies pendulum:draft. Keep its Objective label, branch and pull request. Use when asked to stop, hold or halt an Objective. Not for starting over from its current text (pendulum-restart)."
+description: "Pause one Pendulum Objective on the user's yes, keeping its branch and pull request so it can go on later. Use when the user asks to stop, pause, hold, halt or cancel an Objective. Not for starting it over (pendulum-restart) or letting it go on (pendulum-resume)."
 ---
 
-# /pendulum:pendulum-stop <issue>
+# Stop an Objective
 
 `pendulum stop <issue>` applies `pendulum:draft` to stop the Objective on its current route, keeping `pendulum:objective`, its branch and its pull request. Confirm first because a running stage ends without finishing its work.
+
+`<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
 ## Check the issue
 
@@ -30,6 +32,6 @@ On a yes, run `pendulum stop <issue> --repo OWNER/NAME --json` and relay its res
 - `refused` (exit 1): nothing was written; say `refused.reason`. It refuses when this person cannot push, a restart is pending, or the issue is closed or no Objective. With code `app`, `next` names the App id fix.
 - `unconfirmed` or `failed` (exit 2): the label may be on but is not read back yet; run the same command again, as `next` says.
 
-When `stage` names a running stage, follow the stop until that stage exits. Once it has stopped and the user wants it queued again, resume it (pendulum-status, Resume).
+When `stage` names a running stage, follow the stop until that stage exits. Once it has stopped and the user wants it to go on, use pendulum-resume.
 
 To stop every Objective at once instead, the user disables the workflow (`gh workflow disable pendulum.yml`) and cancels its runs in the Actions tab; with the cloud sandbox, also the Objectives' sandboxes in the Vercel project, since a stage running there is no Actions run; in local mode, `pendulum serve` stops with Ctrl-C.

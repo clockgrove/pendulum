@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: kick-the-action
+tags: [kick]
+execution:
+  prompt: "Trigger Pendulum's GitHub Action now, I don't want to wait for the next tick."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-kick
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-kick"'
+  - name: leaves-serve
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-serve"'
+    min: 0
+    max: 0
+    arm: both

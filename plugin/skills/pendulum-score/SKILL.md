@@ -1,9 +1,9 @@
 ---
 name: pendulum-score
-description: "Build or print the Pendulum scorecard: one row per Objective with the four job-one numbers (walk-away, solution quality, operator minutes, dollars per merged Objective), read from the issue, the PR, the job log and the uploaded usage artifact; its reference says how each is measured, its unit and basis per harness. Use when the user asks for the scorecard, the cost of an Objective, whether an Objective walked away clean, or how Pendulum runs are scored. Not for what an Objective is doing now or why it is Blocked (pendulum-status)."
+description: "Build Pendulum's scorecard: per Objective, whether it merged with no human action, how good the solution is, operator minutes and dollars. Use when the user asks for the scorecard, whether Objectives walked away clean, or how Pendulum's runs are scored. Not for what Objectives cost (pendulum-report) or their state now (pendulum-status)."
 ---
 
-# /pendulum:pendulum-score
+# Pendulum scorecard
 
 The scorecard script, `<pendulum clone>/bench/score.mjs`, is not part of the plugin: it runs from a clone of Pendulum's repository (`git clone https://github.com/clockgrove/pendulum`, Node 24 or newer). Without one, write the row by hand (Write the row).
 
@@ -16,7 +16,7 @@ Read [reference.md](reference.md) first: it defines the four numbers, their unit
 - **Job log.** The runs that uploaded this issue's usage artifacts (`gh api repos/{owner}/{repo}/actions/artifacts?name=pendulum-usage-<issue>`, and `-review`; each carries its `workflow_run.id`), then `gh run view <id> --log` for runner minutes, validation reruns and the exit line. The worker job is named `work (<issue>)`; the review job is `review (pendulum/<issue>)`.
 - **Usage artifact.** `gh run download <id> -n pendulum-usage-<issue>` (and `-n pendulum-usage-<issue>-review` from the review run) into a scratch directory. Every harness uploads `result.json` (normalized); read it. The raw stream, `events.jsonl`, is sealed on a public repository unless `publish_transcripts` is on. Copilot's dollars are its AI credits at `copilot_credit_usd`; an artifact without credits is of unknown cost.
 
-For a run made with `/pendulum:pendulum-run <issue> --here` there is no job log or artifact: take the harness's usage from the session's own output if the user has it, else mark the dollars `unknown` and the runner minutes `n/a`. A local-mode run (`pendulum run`, `pendulum serve`) uploads no artifact either; the scorecard script reads its dollars from the `<!-- pendulum:spend -->` lines in Pendulum's progress comments. An Objective whose stages ran on several routes gets its dollars from both, each stage once: a progress comment whose stage an artifact names (its `progressRun`) counts as that artifact, and a stand-in record (`standIn`, written for a stage whose own process wrote none) gives way to the stage's comment.
+For a run made with the pendulum-run skill's `--here` there is no job log or artifact: take the harness's usage from the session's own output if the user has it, else mark the dollars `unknown` and the runner minutes `n/a`. A local-mode run (`pendulum run`, `pendulum serve`) uploads no artifact either; the scorecard script reads its dollars from the `<!-- pendulum:spend -->` lines in Pendulum's progress comments. An Objective whose stages ran on several routes gets its dollars from both, each stage once: a progress comment whose stage an artifact names (its `progressRun`) counts as that artifact, and a stand-in record (`standIn`, written for a stage whose own process wrote none) gives way to the stage's comment.
 
 ## Write the row
 

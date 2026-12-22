@@ -1,4 +1,6 @@
-# Setup reference
+# pendulum-setup: reference
+
+Workflow settings, Model credentials, The App, Labels and board, Landing the workflow file, The App by hand, Claude on a subscription, Skills in the repository, Several accounts, Cloud sandbox.
 
 ## Workflow settings
 
@@ -32,7 +34,7 @@ A first setup asks only the harness and its credential, the caps and auto-merge 
 | `--runs-on` | the CI's Linux runner | no | The work and review jobs' runner. |
 | `--preset first-run` | none | no | `max_usd` 5, `max_concurrent` 1, `auto_merge` false; `daily_usd` stays at its own value ($100 by default); a flag beside it wins. A `PENDULUM_MAX_CONCURRENT` repository variable, or a lower `PENDULUM_MAX_USD` one, sets its value over the preset: setup warns of one. |
 | `--sandbox vercel` | none | no | The cloud-sandbox jobs instead of runner jobs (Cloud sandbox, below). |
-| `--route local` | none | no | Every Objective runs on a local `pendulum serve`, which takes those without `pendulum:local` too: the workflow keeps `workflow_dispatch` alone of its triggers (`PENDULUM_ROUTE: local`), so Actions starts no runs, and nothing runs while no serve does. A re-render keeps it; `--route=` goes back to the Action. Not with `--sandbox`. |
+| `--route local` | none | no | Every Objective runs on a local `pendulum serve`, which takes those without `pendulum:local` too: the workflow keeps `workflow_dispatch` and closed issues of its triggers (`PENDULUM_ROUTE: local`; a close only wakes other repositories' Objectives), the Action takes no Objective, and nothing runs while no serve does. A re-render keeps it; `--route=` goes back to the Action. Not with `--sandbox`. |
 
 Raising the first-run preset later: a re-render with `--max-usd 25 --max-concurrent 3` (a repository variable may raise `max_concurrent`, never a money cap); auto-merge only by a re-render with `--auto-merge true`.
 
@@ -62,12 +64,13 @@ A re-render on an upgrade lands the same way, on a branch `upgrade-pendulum`, wi
 
 ## The App by hand
 
-When the user declines `--apply app` or it fails:
+When the user declines `--apply app`, it fails, or their browser is on another device:
 
 1. Open `https://github.com/settings/apps/new` (an organization's: `/organizations/<org>/settings/apps/new`). Name it `Pendulum (<repo>)`, uncheck webhooks, and grant exactly the permissions The App names. Projects is under Organization permissions, and a repository a user owns needs none (no App reaches a personal board); the rest are Repository permissions.
 2. Create it, generate a private key, note the App ID.
 3. Install it on this repository only.
-4. The user saves the two secrets: `gh secret set PENDULUM_APP_ID` and `gh secret set PENDULUM_APP_PRIVATE_KEY < path.pem`, the path given as text.
+4. The user saves the two secrets: `gh secret set PENDULUM_APP_ID` and `gh secret set PENDULUM_APP_PRIVATE_KEY < path.pem`, the path given as text. On a phone, GitHub's own secrets page (the repository's Settings, Secrets and variables, Actions) takes both.
+5. The App's id also goes in a variable, so `pendulum status`, `resume` and `stop` know its records: `gh variable set PENDULUM_APP_ID --body <id>`.
 
 ## Claude on a subscription
 
@@ -108,4 +111,4 @@ To remove one, use `--remove-account <name>`; its note names the secrets the job
 
 ## Cloud sandbox
 
-`--sandbox vercel` writes the cloud-sandbox jobs instead ([Cloud sandbox](https://github.com/clockgrove/pendulum/blob/v1.0.0/docs/ADAPTERS.md#cloud-sandbox)). The user saves `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` with `gh secret set`; only the launcher reads them. A stage's session is `timeout_minutes` plus about 16 minutes, up to the plan's cap (24 hours on Pro). Vercel bills the team for active CPU, provisioned memory, creations and snapshot storage; Pendulum books each stage's cost on the issue toward `daily_usd` and `max_usd`.
+`--sandbox vercel` writes the cloud-sandbox jobs instead ([Cloud sandbox](https://github.com/clockgrove/pendulum/blob/v1.2.3/docs/ADAPTERS.md#cloud-sandbox)). The user saves `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` with `gh secret set`; only the launcher reads them. A stage's session is `timeout_minutes` plus about 16 minutes, up to the plan's cap (24 hours on Pro). Vercel bills the team for active CPU, provisioned memory, creations and snapshot storage; Pendulum books each stage's cost on the issue toward `daily_usd` and `max_usd`.

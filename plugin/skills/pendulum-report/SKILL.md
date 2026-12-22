@@ -1,9 +1,9 @@
 ---
 name: pendulum-report
-description: "Report what Pendulum's Objectives cost and how many tokens they used, over a period or a set of Objectives, from `pendulum report --json`: totals by billing kind, runs of unknown cost with their reasons, breakdowns by stage, pass, model, harness and Pendulum version, per-Objective rows, review findings and their outcomes, hot spots and repeated faults, every figure precomputed; presented as a table, chart, page or document as the user asks; on request, model-usage proposals, or one check for each cause of repeated review findings. Use when the user asks what Pendulum cost, where its spend or tokens went, which model to try where, which review findings keep coming back, or for a cost report, chart or dashboard of its runs. Not for one Objective's walk-away scorecard row (pendulum-score) or what is running now (pendulum-status)."
+description: "Report what Pendulum's Objectives cost and the tokens they used, from pendulum report's own figures. Use when the user asks what Pendulum or an Objective cost, where spend or tokens went, which review findings repeat, which model to try, or for a cost table, chart or page. Not for whether Objectives needed a person (pendulum-score) or what is running now (pendulum-status)."
 ---
 
-# /pendulum:pendulum-report [scope]
+# Pendulum cost report
 
 Run the report and present its figures. Its JSON carries every figure precomputed: you only arrange them. Change nothing on GitHub. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 

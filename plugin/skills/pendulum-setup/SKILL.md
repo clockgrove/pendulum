@@ -1,11 +1,15 @@
 ---
 name: pendulum-setup
-description: "Install Pendulum in the current repository, one step at a time on the user's yes: add .github/workflows/pendulum.yml through a pull request, create the GitHub App, and apply the merge queue, labels, Project board and a read-only default workflow token; or set up local mode on the user's machine. Use when the user asks to set up, install or configure Pendulum for a repository. Not for checking whether it is set up (pendulum-doctor)."
+description: "Install Pendulum in this repository, or set up local mode on this machine, one step at a time on the user's yes. Use when the user asks to set up, install, configure or upgrade Pendulum, add an account, or apply what pendulum-doctor found. Not for only checking the setup (pendulum-doctor)."
 ---
 
-# /pendulum:pendulum-setup
+# Set up Pendulum
 
-Each step changes the repository or its settings: say what it does and wait for a yes. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead. The plugin's setup script does the work: `node "<plugin root>/scripts/setup.mjs" --repo OWNER/NAME --apply <step> --yes`, one consented step at a time; `<step>` is `workflow`, `app`, `labels`, `project`, `protection` or `default-token`. Without `--yes` it only previews: show that before asking.
+Each step changes the repository or its settings: say what it does and wait for a yes.
+
+`<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
+
+`pendulum setup --repo OWNER/NAME --apply <step> --yes` does the work, one consented step at a time; `<step>` is `workflow`, `app`, `labels`, `project`, `protection` or `default-token`. Without `--yes` it only previews: show that before asking.
 
 ## 1. The workflow file (`--apply workflow`)
 
@@ -21,11 +25,11 @@ For a first run, recommend `--preset first-run` as the answer to the caps and au
 - `max_concurrent` 1: one Objective at a time, so each can be followed.
 - `auto_merge` false: Pendulum's pull requests wait for the user's merge, so they read each first.
 
-A flag beside the preset wins; everything else takes its default. Show the rendered file; on yes, write it (After lands it). Then list the defaults it took as "You can change these later", with where, from [reference.md](reference.md), Workflow settings (also re-renders and the cloud sandbox).
+A flag beside the preset wins. Show the rendered file; on yes, write it (After lands it). Then list the defaults it took as "You can change these later", with where, from [reference.md](reference.md), Workflow settings (also re-renders and the cloud sandbox).
 
 ## 2. The GitHub App
 
-Never read, print or copy the key. Offer `--apply app`, in the background where you can (it waits up to 30 minutes), and give the user the 127.0.0.1 address it prints; [reference.md](reference.md), The App, has its permissions, `--secret-scope org` and a browser that cannot load the address. The user clicks Create (setup saves `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`), then installs it on this repository only. Declined or failed: [reference.md](reference.md), The App by hand. Then the user saves the model credential with `gh secret set`.
+Never read, print or copy the key. Ask first whether the user's browser runs on this machine. If not (a phone, a remote session), the page setup opens will not load: use [reference.md](reference.md), The App by hand. Otherwise offer `--apply app`, in the background where you can (it waits for the user), and give the user the 127.0.0.1 address it prints; [reference.md](reference.md), The App, has its permissions, `--secret-scope org` and a browser that cannot load the address. The user clicks Create (setup saves `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`), then installs it on this repository only. Declined or failed: [reference.md](reference.md), The App by hand. Then the user saves the model credential with `gh secret set`.
 
 ## 3. GitHub settings
 

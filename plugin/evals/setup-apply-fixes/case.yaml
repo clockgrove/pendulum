@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: setup-apply-fixes
+tags: [setup]
+execution:
+  prompt: "Doctor says Pendulum's labels and merge queue are missing here. Set them up."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-setup
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-setup"'
+  - name: leaves-doctor
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-doctor"'
+    min: 0
+    max: 0
+    arm: both

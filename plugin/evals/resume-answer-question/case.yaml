@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: resume-answer-question
+tags: [resume]
+execution:
+  prompt: "Pendulum asked a question on Objective 12. Tell it to keep the old field name."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-resume
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-resume"'
+  - name: leaves-status
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-status"'
+    min: 0
+    max: 0
+    arm: both

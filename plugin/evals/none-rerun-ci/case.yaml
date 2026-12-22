@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: none-rerun-ci
+tags: [none]
+execution:
+  prompt: "The lint job failed on this branch. Retry it."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-no-pendulum-skill
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-[a-z-]+"'
+    min: 0
+    max: 0
+    arm: both

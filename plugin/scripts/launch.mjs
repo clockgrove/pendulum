@@ -399,7 +399,7 @@ export async function mintTokens(inputs, repo, { read = false } = {}) {
 
 /** Pendulum's plugin as a tarball for the sandbox, and a digest of its files (not the tarball's bytes, which carry times). */
 export function pluginPackage(root = PLUGIN_ROOT) {
-  const tgz = execFileSync("tar", ["czf", "-", "--exclude=./node_modules", "--exclude=./test", "-C", root, "."], { maxBuffer: 64 * 1024 * 1024 });
+  const tgz = execFileSync("tar", ["czf", "-", "--exclude=./node_modules", "--exclude=./test", "--exclude=./evals", "-C", root, "."], { maxBuffer: 64 * 1024 * 1024 });
   return { tgz, digest: pluginDigest(root).slice(0, 16) };
 }
 

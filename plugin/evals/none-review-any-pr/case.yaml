@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: none-review-any-pr
+tags: [none]
+execution:
+  prompt: "Review the diff on my branch for bugs before I open a pull request."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-no-pendulum-skill
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-[a-z-]+"'
+    min: 0
+    max: 0
+    arm: both
