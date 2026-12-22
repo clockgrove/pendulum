@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
-import { startVerdict } from "../scripts/lib/act.mjs";
+import { closeSteps, startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
-import { questionStands, readyMark } from "../scripts/review.mjs";
+import { mergeLeft, questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
@@ -919,4 +919,24 @@ test("#1376: with auto_merge and no required check, the merge pass Blocks as a s
   // No protection (404), or protection closed to the token (403, as the App's): no classic check, so the Block; a rate
   // limit or a transient failure is no fact, and the pass waits.
   assert.deepEqual([{ status: 404 }, { status: 403 }, { status: 403, rateLimited: true }, { status: 502 }].map(classicUnseen), [true, true, false, false]);
+});
+
+test("a refused close of a merged Objective's issue is done when the issue is closed, and no refusal after a merge Blocks the review stage (#1592)", () => {
+  const refused = Object.assign(new Error("x"), { status: 422 });
+  const down = Object.assign(new Error("x"), { status: 502 });
+  const close = (e, state) => {
+    const steps = closeSteps();
+    steps.next();
+    assert.deepEqual(steps.throw(e).value, { read: "issue" });
+    return steps.next({ state });
+  };
+  assert.equal(close(refused, "closed").value, "stood");
+  assert.throws(() => close(refused, "open"), (e) => e === refused);
+  assert.throws(() => close(down, "closed"), (e) => e === down);
+  const left = (e, merged) => {
+    const steps = mergeLeft(e, true);
+    const first = steps.next();
+    return first.done ? first.value : steps.next({ merged }).value;
+  };
+  assert.deepEqual([left(refused, true), left(refused, false), left(down, false)], ["follow", null, "merge"]);
 });
