@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: handover-apply
+tags: [handover]
+execution:
+  prompt: "Pendulum handed over a workflow change on Objective 12. Apply it."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-handover
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-handover"'
+  - name: leaves-file
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-file"'
+    min: 0
+    max: 0
+    arm: both

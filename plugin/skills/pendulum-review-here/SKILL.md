@@ -1,9 +1,9 @@
 ---
 name: pendulum-review-here
-description: "Review one Pendulum Objective's PR of the current repository by number: in this session with the reviewer's skill, posting one comment-only pass of line-tied findings as the user only once they have read it and said yes; or, on their yes, with local mode's sandboxed review stage (`pendulum review <pr> --wait`). Use when the user asks to review a Pendulum PR. Not for answering a review's comments, which the worker does (pendulum-run)."
+description: "Review one Pendulum Objective's pull request by number, in this session or in local mode's sandbox, posting only on the user's yes. Use when the user asks to review a Pendulum PR. Not for other pull requests, or for answering a review's comments, which Pendulum's worker does."
 ---
 
-# /pendulum:pendulum-review-here <pr>
+# Review an Objective's pull request
 
 One reviewer pass on a Pendulum PR, as the Action's review job makes it. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 

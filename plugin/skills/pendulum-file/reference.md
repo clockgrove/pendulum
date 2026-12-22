@@ -39,7 +39,7 @@ To split it:
 3. Show the whole set: titles, bodies, blockers and the order they will run in. Write nothing until the user says yes to the set.
 4. Create every part with both `pendulum:objective` and `pendulum:draft`, add each dependency (Blocking Objectives), then start the ones the user wants started. Never start a part before its dependency is recorded.
 
-**A started Objective found too big.** Narrow it to its first part. Add `pendulum:draft`. Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
+**A started Objective found too big.** Narrow it to its first part. Stop it (`pendulum stop <issue>`). Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
 
 ## Blocking Objectives
 
@@ -54,17 +54,13 @@ For a plan of many Objectives (a PRD broken down), write it as the JSON `pendulu
 
 The dispatcher then starts it only once `<N>` is closed.
 
-## The draft label
-
-When GitHub says `pendulum:draft` does not exist, create it, then run the draft's command again: `gh label create pendulum:draft --repo OWNER/NAME --color D4C5F9 --description "A draft Objective: Pendulum never runs it while this label is on"`.
-
 ## Harness and models
 
 When the user wants another harness or model than the workflow's for this Objective, offer one label per kind: `pendulum:harness:claude`, `codex` or `copilot`; `pendulum:model:<id>` (worker); `pendulum:subagent-model:<id>`; `pendulum:reviewer-model:<id>`; `pendulum:reviewer-harness:claude`, `codex` or `copilot` (the reviewer's calls only; by default Codex on a ChatGPT login, never an API key; a reviewer model label with no reviewer harness label or setting reviews on the work harness, so name both to review on another harness's model). A cheaper worker suits a small, bounded change, the strongest one trust, money or concurrency. Claude Code runs `claude-` models, Codex those in `<plugin root>/scripts/lib/codex-prices.json`; no provider prefix. Label names have length limits (Label limits).
 
 ## Refine a draft
 
-A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.0.0/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`, which stops a running stage (a missing label: The draft label).
+A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.2.3/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `pendulum stop <issue> --repo OWNER/NAME` (the pendulum-stop skill), which ends a running stage.
 
 Refine it as SKILL.md writes an Objective: the title, `## Goal`, `## Acceptance`, `## Context`, and its checks. Change only what you discussed. Then show the whole new title and body, and say what changed. Write nothing to GitHub without a yes; on a no, keep discussing or leave the issue as it is. On a yes:
 
@@ -78,9 +74,9 @@ Then offer the next step: keep working on it, leave it as a draft, or start it (
 
 `pendulum:objective` stays on the issue as its identity. Removing `pendulum:draft` queues it for the dispatcher. Confirm before releasing the hold because processing spends model budget.
 
-**Check the issue.** An Objective without Draft is already released to its configured route. Check dependencies and follow its dispatcher or existing run. Use pendulum-status for a Blocked one or a Question. A draft or unlabelled issue without a goal or acceptance entries needs refinement first (SKILL.md). When Draft was applied to stop work, wait for the old stage to exit and the PR to leave the merge queue before removing it.
+**Check the issue.** An Objective without Draft has started already: pendulum-status shows where it stands, and pendulum-resume moves a Blocked one or a Question. A draft or unlabelled issue without a goal or acceptance entries needs refinement first (SKILL.md). When Draft was applied to stop work, wait for the old stage to exit and the PR to leave the merge queue before removing it.
 
-Read open dependencies with `gh api --paginate repos/OWNER/NAME/issues/<issue>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'`. On a GitHub host without issue dependencies, use the body fallback described under Blocking Objectives. If the read fails, report that readiness is unknown. Report any open dependency as a queue condition and preserve the link.
+Read open dependencies with `gh api --paginate repos/OWNER/NAME/issues/<issue>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'`. Where they cannot be read, nothing starts: say so, and that doctor's `issue dependencies` row names the fix. An open one holds the Objective in the queue until it closes: name it, and leave the link.
 
 **Check trust.** Pendulum acts on an issue only when its author, its last editor once the body was edited, and whoever made the latest rename once the title was renamed, is a person who can push to the repository or a maintainer the workflow names (`PENDULUM_NOTIFY` or `PENDULUM_MAINTAINERS` in `.github/workflows/pendulum.yml`, as `login#id`). Otherwise the run Blocks before any model reads the text, so check first:
 

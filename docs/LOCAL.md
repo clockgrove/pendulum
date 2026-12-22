@@ -65,7 +65,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
 ```sh
 pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
-pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-status)
+pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-resume)
 pendulum stop <issue> [--json]                    # hold it (/pendulum:pendulum-stop)
 pendulum restart <issue> [--check] [--json]       # start over (/pendulum:pendulum-restart)
 pendulum review <pr> [--wait]                     # a review re-run

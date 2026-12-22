@@ -1,13 +1,15 @@
 ---
 name: pendulum-run
-description: "Run one admitted Pendulum Objective by issue number on the user's yes. Use when explicitly asked for a sandboxed local run or in-session --here run. Get a second yes before --here delivery. Not for admitting an issue (pendulum-file) or working the queue (pendulum-serve)."
+description: "Run one Pendulum Objective on this machine by issue number, on the user's yes, in local mode's sandbox. Use when the user asks to run or work one Objective here, now or locally, or in this session with --here. Not for starting a draft (pendulum-file), the whole queue on this machine (pendulum-serve) or GitHub Actions (pendulum-kick)."
 ---
 
-# /pendulum:pendulum-run <issue> [--here]
+# Run one Objective on this machine
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
-Read the issue and its state before exploring source or preparing a branch. Follow an active or paused run through its existing lifecycle. For a draft or unlabelled issue, use pendulum-file when the user wants dispatcher admission.
+"Here", "now" or "locally" in a request means this machine: use the sandboxed default, whose spend is capped. Use `--here`, which is unsandboxed and outside Pendulum's caps, only when the user types it or asks for the work to be done in this session.
+
+Look at the issue's state first. When a stage already works it, follow that run instead of starting a second. Blocked or a Question: pendulum-resume. A draft or no Objective: pendulum-file.
 
 ## Local mode (the default)
 
@@ -15,22 +17,23 @@ Read the issue and its state before exploring source or preparing a branch. Foll
 
 Show the issue's number, title and state (`gh issue view <issue> --json number,title,state,labels`) and what `pendulum run <issue> --wait` does; wait for a yes:
 
-- It is the Action's worker, reviewer and merge on this machine, every command in a sandbox, on this machine's harness login: it works the Objective from the stage its state calls for, reviews the PR, answers the review, and with `auto_merge` on merges the PR once green.
-- It pushes `pendulum/<issue>`, opens the PR and posts on the issue as the user (local mode's token); with a Pendulum App set up for local mode, its @mention notices post as the App.
+- It works the Objective on this machine's harness login, every command in a sandbox: builds it, reviews the PR, answers the review, and with `auto_merge` on merges once green.
+- It pushes `pendulum/<issue>`, opens the PR and posts on the issue as the user (local mode's token).
 - Each stage stops at `max_usd` (doctor's `settings` row) and books its spend on the issue toward `daily_usd`.
 
 ### Run
 
-On a yes, run `pendulum run <issue> --wait` from the repository's clone. It needs local mode set up (the token file, `srt`: the pendulum-setup skill); if it refuses, relay its message, which names the fix. Run it in the background and report its `[#<issue> …]` lines as they come, then the exit and the PR link. Where this harness cannot run a command in the background, give the user the command to run in a terminal of their own, and read its output once they say it has ended. Stopping it pauses the Objective; running it again, or the pendulum-serve skill, resumes it.
+On a yes, run `pendulum run <issue> --wait` from the repository's clone. If it refuses, local mode is not set up: relay its message, which names the fix, and offer pendulum-setup. Run it in the background and report its `[#<issue> …]` lines as they come, then the exit and the PR link. Exit 0 is merged; 75 is paused, and the last line names the command that resumes it; any other exit stopped: relay its last lines. Where this harness has no background commands, the user runs it in their own terminal and pastes the output. Stopping it pauses the Objective; the same command, or `pendulum serve`, takes it up again.
 
 ## In this session (--here)
 
-Work the Objective here, unsandboxed, when the user explicitly selects this route. Start implementation after the preconditions and task-card setup.
+You do the worker's job yourself, in this session.
 
 ### Preconditions
 
-- Verify eligibility and ownership using [In-session readiness](reference.md#in-session-readiness) before preparing a branch.
-- The current directory is a clone of the target repository with its toolchain installed, and either local mode's token or a `gh` login for `pendulum deliver`. When `.github/workflows/pendulum.yml` exists, read its `env:` block: `PENDULUM_VALIDATION`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_MAX_USD`, `PENDULUM_TIMEOUT_MINUTES`, `PENDULUM_CI_CHECKS`. Otherwise ask once for whatever is missing, before the run starts. Say the budget (`PENDULUM_MAX_USD`, else the user's): this session keeps to it itself.
+- The Objective is started and nothing else is working it: [In-session readiness](reference.md#in-session-readiness).
+- The current directory is a clone of the target repository with its toolchain installed, and either local mode's token or a `gh` login for `pendulum deliver`.
+- The validation, protected paths and budget are known: [The repository's settings](reference.md#the-repositorys-settings). Say the budget, since this session keeps to it itself.
 - Never on Pendulum's own repository (`clockgrove/pendulum`); stop and say so.
 
 ### Set up
@@ -43,10 +46,10 @@ The rendered task card is your instructions, `$PENDULUM_IN/issue.md` verbatim th
 
 ### Hand off to Pendulum
 
-Show the commits (`git log --oneline origin/<default branch>..HEAD`), PR title (first line of `$PENDULUM_OUT/pr.md`) and exit record. Explain that `pendulum deliver <issue>` rechecks trust and protected paths, pushes `pendulum/<issue>`, posts the PR and hand-off records, and applies the exit. A delivered PR becomes ready with `pendulum:review-trigger`. The Action reviews it and merges once green if `auto_merge` is on. Ask for a yes.
+Show the commits (`git log --oneline origin/<default branch>..HEAD`), PR title (first line of `$PENDULUM_OUT/pr.md`) and exit record. Say that `pendulum deliver <issue>` checks trust and protected paths again, pushes `pendulum/<issue>`, posts the PR and marks it for the Action's review, which merges it once green if `auto_merge` is on. Ask for a yes.
 
-On a yes, recheck eligibility and ownership, then run `pendulum deliver <issue>` from the clone. When it answers `nothing was delivered`, fix what it names and run it again. Without the workflow, say that the PR waits for the pendulum-review-here skill and a human merge.
+On a yes, check again that nothing else took it, then run `pendulum deliver <issue>` from the clone. When it answers `nothing was delivered`, fix what it names and run it again. Without the workflow, say that the PR waits for the pendulum-review-here skill and a human merge.
 
 ### After
 
-Tell the user in three lines: the PR link and draft state, the validation results, and the usage the harness reported (Claude: `total_cost_usd`; Codex: token totals; Copilot: the usage file).
+Tell the user the PR link and draft state, the validation results, and the usage the harness reported (Claude: `total_cost_usd`; Codex: token totals; Copilot: the usage file).

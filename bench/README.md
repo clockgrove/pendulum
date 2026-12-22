@@ -182,7 +182,9 @@ Probes local mode's sandbox bar on this machine: one probe script under srt (Pen
 
 ## Skills, versioned
 
-`node bench/skills.mjs` records every plugin skill's files (SHA-256, lines, words) in `bench/skills.json`, one entry per skill on lines of its own, so PRs changing different skills do not conflict. Each scorecard row carries the skill-set digest of the entries. A skill change re-records `bench/skills.json` in the same PR; CI runs `node bench/skills.mjs --check`.
+`node bench/skills.mjs` records every plugin skill's files (SHA-256, lines, words) in `bench/skills.json`; each scorecard row carries their digest. A skill change re-records it in the same PR; CI runs `--check`. A release, once the manifests name its version, runs `--pin-links`, which points the skills' doc links at that tag.
+
+`plugin/evals/` holds trigger cases: a request, the skill to load and the one not to. `claude plugin eval plugin --ablation none` runs them on your login.
 
 | Exit | Means |
 | --- | --- |
@@ -192,7 +194,7 @@ Probes local mode's sandbox bar on this machine: one probe script under srt (Pen
 | 5 | a skill breaks a rule of how it is shown and loaded |
 | 6 | the checkout's plugin holds other skills than the pinned set |
 
-An install copies `plugin/` alone, so a skill names plugin files from `<plugin root>/`, bench tools from `<pendulum clone>/`, and docs as links at a release tag. A bare `docs/`, `bench/` or `plugin/…` path is refused. Detail a run looks up rather than follows goes in a reference file beside the SKILL.md.
+An install copies `plugin/` alone, so a skill names plugin files from `<plugin root>/`, bench tools from `<pendulum clone>/`, and docs as links at the plugin's release tag. A bare `docs/`, `bench/` or `plugin/…` path is refused. Detail a run looks up rather than follows goes in a reference file beside the SKILL.md.
 
 ## Score
 

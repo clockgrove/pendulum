@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: restart-wrong-text
+tags: [restart]
+execution:
+  prompt: "I rewrote issue 12. Pendulum built it from the old text, so have it redo the whole thing from scratch."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-restart
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-restart"'
+  - name: leaves-resume
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-resume"'
+    min: 0
+    max: 0
+    arm: both

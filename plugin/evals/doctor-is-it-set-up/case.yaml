@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: doctor-is-it-set-up
+tags: [doctor]
+execution:
+  prompt: "Is Pendulum set up correctly on this repository?"
+  allowed_tools: [Skill]
+graders:
+  - name: loads-doctor
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-doctor"'
+  - name: leaves-setup
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-setup"'
+    min: 0
+    max: 0
+    arm: both

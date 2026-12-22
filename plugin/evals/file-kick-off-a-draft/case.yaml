@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: file-kick-off-a-draft
+tags: [file]
+execution:
+  prompt: "Kick off Pendulum Objective 12, it is still a draft."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-file
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-file"'
+  - name: leaves-kick
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-kick"'
+    min: 0
+    max: 0
+    arm: both

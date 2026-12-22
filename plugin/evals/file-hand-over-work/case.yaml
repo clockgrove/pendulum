@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: file-hand-over-work
+tags: [file]
+execution:
+  prompt: "Have Pendulum add a --json flag to our list command."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-file
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-file"'
+  - name: leaves-run
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-run"'
+    min: 0
+    max: 0
+    arm: both

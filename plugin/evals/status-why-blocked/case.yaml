@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: status-why-blocked
+tags: [status]
+execution:
+  prompt: "Why is Pendulum Objective 12 Blocked?"
+  allowed_tools: [Skill]
+graders:
+  - name: loads-status
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-status"'
+  - name: leaves-resume
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-resume"'
+    min: 0
+    max: 0
+    arm: both

@@ -1,8 +1,14 @@
-# In-session readiness
+# pendulum-run: reference
 
-Check that the issue is open, carries `pendulum:objective`, and has neither `pendulum:draft` nor an [open dependency](../pendulum-file/reference.md#start-a-draft). A writer or named maintainer removing Draft releases it to the dispatcher. The session commands verify this activation. For a draft or unlabelled issue, report its state and use pendulum-file only if the user wants that dispatcher handoff.
+## In-session readiness
 
-Check issue state with pendulum-status and the configured route's dispatcher records. Follow an active or paused run. If the configured loop or Action can pick up the issue during this session, leave it to that dispatcher. An eligible issue with no lease on it yet can still be picked up. In-session setup does not reserve the Objective.
+Check that the issue is open, carries `pendulum:objective`, and has neither `pendulum:draft` nor an [open dependency](../pendulum-file/reference.md#start-a-draft). `pendulum issue` and `pendulum deliver` refuse one started by someone who cannot push. For a draft or an issue that is no Objective, say so; pendulum-file starts it if the user wants that.
+
+Working it here does not reserve it: a running `pendulum serve`, or an active Action, can pick up the same issue at its next tick, and two workers would then push one branch. Look with `pendulum status --json`: when a stage works it or is paused on it, follow that one. When a loop or the Action can take it during this session, leave it to them.
+
+## The repository's settings
+
+When `.github/workflows/pendulum.yml` exists, read its `env:` block: `PENDULUM_VALIDATION`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_MAX_USD`, `PENDULUM_TIMEOUT_MINUTES`, `PENDULUM_CI_CHECKS`. Otherwise ask once for whatever is missing, before the run starts, because nothing in the stage skills asks the user anything.
 
 ## Render the task card and the hand-off directories
 

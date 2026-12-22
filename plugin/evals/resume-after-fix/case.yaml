@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: resume-after-fix
+tags: [resume]
+execution:
+  prompt: "Try Pendulum Objective 12 again, I added the missing secret."
+  allowed_tools: [Skill]
+graders:
+  - name: loads-resume
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-resume"'
+  - name: leaves-restart
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-restart"'
+    min: 0
+    max: 0
+    arm: both

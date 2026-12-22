@@ -31,14 +31,14 @@ import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 export const PLUGIN_ROOT = process.env.PENDULUM_PLUGIN_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /**
- * A digest of the plugin's files under `root` (paths and contents, not times; node_modules and test left out): which
+ * A digest of the plugin's files under `root` (paths and contents, not times; node_modules, test and evals left out): which
  * Pendulum this is. The stage upload's (launch.mjs pluginPackage) and the image's (lib/image.mjs imageMade).
  */
 export function pluginDigest(root = PLUGIN_ROOT) {
   const hash = createHash("sha256");
   const walk = (dir) => {
     for (const name of readdirSync(dir).sort()) {
-      if (name === "node_modules" || name === "test") continue;
+      if (name === "node_modules" || name === "test" || name === "evals") continue;
       const p = join(dir, name);
       const st = statSync(p);
       if (st.isDirectory()) walk(p);
