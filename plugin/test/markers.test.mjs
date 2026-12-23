@@ -48,6 +48,7 @@ const OWNERS = {
   triage: ["lib/triage.mjs"],
   tz: ["lib/clock.mjs", "local.mjs"],
   updated: ["lib/updates.mjs"],
+  waited: ["lib/overlap.mjs"],
   waiting: ["lib/waiting-note.mjs"],
 };
 

@@ -93,7 +93,7 @@ import { blockUnsaid, questionUnsaid, closesWith, exitsOf, lateBlockMark, ledger
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
-import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
+import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
@@ -7368,7 +7368,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, ready: readyAt(reviews, issue), turns, objectiveLabel, tends, kind: "merge", log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, objectiveLabel, tends, kind: "merge", log });
   report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;

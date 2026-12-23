@@ -10,10 +10,10 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -335,8 +335,9 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 
 // ------------------------------------------------------------------ the merge order (#1101)
 //
-// Among Pendulum's PRs, the one that became ready first merges first. Ready is the PR's first review by Pendulum
-// (readyAt): GitHub keeps a submitted review, so a rebase, a fix pass or a review again never moves the PR's place. A PR
+// Among Pendulum's PRs, the one that became ready first merges first. Ready is when the PR was first handed to
+// review (placeAt): GitHub keeps that event, so a rebase, a fix pass or a review again never moves the PR's place, and a
+// PR whose first review ended on a conflict, with nothing posted, has its place too (#1642). A PR
 // waits for a sibling ahead of it in that order only on positive, current evidence that Pendulum drives that sibling
 // (driving: a stage runs on it, Pendulum's own record says it is merging or rebasing it at its current head, or its
 // review is owed), and only when their heads conflict by a trial merge; where the default branch's rules require
@@ -357,10 +358,12 @@ export const WAIT_KINDS = Object.freeze(["rebasewait", "queuewait", "mergewait",
 /**
  * The sibling Objective `issue`'s own overlap note among `comments` says it waits for in the merge order (WAIT_KINDS):
  * `{issue, pr}` (that sibling and its PR), or null. Read before an update the order lets go (act.mjs), it is what the
- * PR waited for until then (updates.mjs).
+ * PR waited for until then (updates.mjs). A rebase let go starts only once a slot is free, maybe ticks later: its
+ * `rebasing` note keeps what it waited for (orderNote's `waited` record), read while the PR's head is still `head` (#1642).
  */
-export const orderWaitOn = (comments, issue) => {
+export const orderWaitOn = (comments, issue, head = null) => {
   const w = overlapOf(comments, issue);
+  if (w?.kind === "rebasing") return head && w.head === head ? lastRecord(w.body, "waited") : null;
   return WAIT_KINDS.includes(w?.kind) && w.on ? { issue: w.on, pr: w.pr ?? null } : null;
 };
 
@@ -399,6 +402,17 @@ const GOING_EXITS = new Set(["delivered", "answered", "followed", "resumed"]);
  */
 export function readyAt(reviews, issue) {
   const times = (reviews || []).filter((r) => (trustedAuthor(r) || isPendulumAppBot(r)) && String(r.body || "").includes(marker(issue, "review"))).map((r) => Date.parse(r.submitted_at)).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
+/**
+ * When Objective `issue`'s PR took its place in the merge order, in ms: the first time its review was asked for (the
+ * review label's first `labeled` event in the PR's timeline `events`), or its first review by Pendulum (readyAt) where
+ * that came first or no label ever asked. Null when neither has happened.
+ */
+export function placeAt(events, reviews, issue) {
+  const asked = (events || []).filter((e) => e?.event === "labeled" && e.label?.name === REVIEW_LABEL).map((e) => Date.parse(e.created_at));
+  const times = [...asked, readyAt(reviews, issue) ?? NaN].filter(Number.isFinite);
   return times.length ? Math.min(...times) : null;
 }
 
@@ -505,7 +519,7 @@ function* updateOfSteps(head, from) {
 /**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
  * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
- * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
+ * issue, pr}` (placeAt of that PR; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
  * earliest first: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
  * the pair of heads), and only for one that conflicts, `{read: "sibling", n}` (issue n as GitHub has it) and `{read:
  * "sibling-comments", n, issue}` (its comments; with a drive note on an older head, updateOfSteps' reads of whether its
@@ -516,7 +530,7 @@ function* updateOfSteps(head, from) {
  * "sibling-queued", pr}`) holds it, `why` "queued": it lands first, and the rebase takes it in. A
  * read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
- * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
+ * throw, for the caller to wait on. A sibling that is a draft or was never handed to review is ahead of nothing.
  */
 export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
@@ -598,14 +612,16 @@ const driveText = (k, prNumber) =>
  * note naming it, of kind `turnwait` or `queuewait` (a queued PR), else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`; with none,
  * `rebasing` (a send-back) or `merging`. Its marker carries the sibling (or the Objective itself), the start, that
  * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
- * (`last`, the newest exit record), else `now`. `{kind, text, old}` to write, or null when the note says it already.
+ * (`last`, the newest exit record), else `now`. A `rebasing` note over a wait at the same head records what the PR
+ * waited for (`waited`, orderWaitOn), and keeps that record while it stands. `{kind, text, old}` to write, or null when the note says it already.
  */
 export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
   const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "queued" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
   const [on, pr] = hold ? [hold.on, hold.pr] : [issue, prNumber];
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
   const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
-  const text = hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber);
+  const waited = k === "rebasing" && old?.head === head ? (WAIT_KINDS.includes(old.kind) && old.on ? { issue: old.on, pr: old.pr } : old.kind === k ? lastRecord(old.body, "waited") : null) : null;
+  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}`;
   return storedOf(old) === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 
@@ -673,7 +689,7 @@ export function* orderSettleSteps({ issue, prNumber, head, how, merging = MERGIN
   yield* writeNote(issue, orderSettleNote({ issue, prNumber, head, how, merging, comments, now }), log);
 }
 
-// Each PR's ready time, across calls of one process: a submitted review stays, so once known it never changes.
+// Each PR's place (placeAt), across calls of one process: GitHub keeps its events and reviews, so once known it never changes.
 const readyCache = new Map();
 
 /**
@@ -696,7 +712,8 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
       case "ready": {
         const key = `${repo.full}#${s.pr}`;
         if (readyCache.has(key)) return readyCache.get(key);
-        const r = readyAt(await listReviews(repo, s.pr, opts), s.issue);
+        const [events, reviews] = await Promise.all([listTimeline(repo, s.pr, opts), listReviews(repo, s.pr, opts)]);
+        const r = placeAt(events, reviews, s.issue);
         if (r !== null) remember(readyCache, key, r);
         return r;
       }
