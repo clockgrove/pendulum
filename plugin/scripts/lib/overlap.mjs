@@ -13,7 +13,7 @@
 import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -358,10 +358,12 @@ export const WAIT_KINDS = Object.freeze(["rebasewait", "queuewait", "mergewait",
 /**
  * The sibling Objective `issue`'s own overlap note among `comments` says it waits for in the merge order (WAIT_KINDS):
  * `{issue, pr}` (that sibling and its PR), or null. Read before an update the order lets go (act.mjs), it is what the
- * PR waited for until then (updates.mjs).
+ * PR waited for until then (updates.mjs). A rebase let go starts only once a slot is free, maybe ticks later: its
+ * `rebasing` note keeps what it waited for (orderNote's `waited` record), read while the PR's head is still `head` (#1642).
  */
-export const orderWaitOn = (comments, issue) => {
+export const orderWaitOn = (comments, issue, head = null) => {
   const w = overlapOf(comments, issue);
+  if (w?.kind === "rebasing") return head && w.head === head ? lastRecord(w.body, "waited") : null;
   return WAIT_KINDS.includes(w?.kind) && w.on ? { issue: w.on, pr: w.pr ?? null } : null;
 };
 
@@ -610,14 +612,16 @@ const driveText = (k, prNumber) =>
  * note naming it, of kind `turnwait` or `queuewait` (a queued PR), else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`; with none,
  * `rebasing` (a send-back) or `merging`. Its marker carries the sibling (or the Objective itself), the start, that
  * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
- * (`last`, the newest exit record), else `now`. `{kind, text, old}` to write, or null when the note says it already.
+ * (`last`, the newest exit record), else `now`. A `rebasing` note over a wait at the same head records what the PR
+ * waited for (`waited`, orderWaitOn), and keeps that record while it stands. `{kind, text, old}` to write, or null when the note says it already.
  */
 export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
   const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "queued" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
   const [on, pr] = hold ? [hold.on, hold.pr] : [issue, prNumber];
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
   const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
-  const text = hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber);
+  const waited = k === "rebasing" && old?.head === head ? (WAIT_KINDS.includes(old.kind) && old.on ? { issue: old.on, pr: old.pr } : old.kind === k ? lastRecord(old.body, "waited") : null) : null;
+  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}`;
   return storedOf(old) === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 

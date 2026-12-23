@@ -8,7 +8,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, gateSteps, orderNote, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { act } from "../scripts/lib/act.mjs";
+import { sentBackAt } from "../scripts/lib/updates.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { baseRefresh, orderWaitOf, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -124,6 +126,21 @@ test("#1642: a PR keeps its place from when it was first handed to review: one w
   });
 });
 
+test("#1642: the dispatcher's send-back writes nothing on the PR as it is decided: it hands back the notice, which goes on the PR as the rebase starts and tells the worker its stage is one", async () => {
+  await asSelf(async () => {
+    const facts = { autoMerge: false, pr: { number: 41, head: SIBLINGS[40].head } };
+    const prData = { ...prFor(40, { mergeable_state: "dirty" }), base: { ref: "main" } };
+    const send = (rebase) => act(null, 40, facts, { action: "send back", state: "In review" }, { prData, rebase, deferNotice: true }, {});
+    // No repository to call: a comment posted here would throw.
+    const { sentBack, notice, sendBack } = await send({ recent: 1, already: false });
+    assert.deepEqual([sentBack, notice.pr, sendBack.n], [true, 41, 2]);
+    assert.equal(sentBackAt([{ user: ME, body: notice.body }], 40, SIBLINGS[40].head), true);
+    // Its notice already names this head (an earlier start that pushed nothing): sent back again, with no second one.
+    const again = await send({ recent: 1, already: true });
+    assert.deepEqual([again.sentBack, "notice" in again], [true, false]);
+  });
+});
+
 test("#1101: a sibling holds only on positive, current evidence that Pendulum drives it; one waiting on the default branch, paused, stopped, unread or at a new head holds nothing", async () => {
   await asSelf(async () => {
     const at40 = (comments, more = {}) => order(50, { open: [40, 50], comments: { 40: comments }, ...more });
@@ -192,6 +209,12 @@ test("#1101: the wait is on the Objective's issue as one overlap note, stamped w
     assert.equal(orderNote({ issue: 50, prNumber: 51, head, hold, kind: "merge", old, now: T("2026-12-12T13:00:00Z") }).kind.split("-")[0], "mergewait");
     // The wait is over (40 no longer open): the note says 50 goes back for its rebase now, once.
     const ended = await stepsOf(gateSteps({ issue: 50, prNumber: 51, head, kind: "rebase" }), (s) => (s.read === "order-comments" ? [note] : s.write === "overlap" ? null : world({ open: [50, 60] })(s)));
+    // The rebase starts once a slot is free, ticks later: what it waited for stays on the note, at that head only.
+    const said = ended.asked.find((s) => s.write === "overlap");
+    const going = { id: 9, user: ME, body: `${overlapMarker(50, said.kind)}\n${said.text}` };
+    const since = overlapOf([going], 50).since;
+    assert.equal(orderNote({ issue: 50, prNumber: 51, head, hold: null, kind: "rebase", old: overlapOf([going], 50), now: since + 60_000 }), null, "a tick later: nothing to write");
+    assert.deepEqual([orderWaitOn([going], 50, head), orderWaitOn([going], 50, sha("9"))], [{ issue: 40, pr: 41 }, null]);
     assert.deepEqual([ended.value, ended.asked.filter((s) => s.write).map((s) => s.kind.split("-").slice(0, 2).join("-"))], [null, ["rebasing-50"]]);
   });
 });

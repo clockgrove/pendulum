@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
@@ -1995,6 +1995,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const waitedOn = new Set();
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
+  // Their notices not on the PR yet, by Objective (act.mjs `deferNotice`): each is posted as its rebase starts (#1642).
+  const notices = {};
   try {
     let liveJobs = null;
     // The fallback bound and the step history, read once for this tick's merge pass (as the queue watch reads them once
@@ -2289,7 +2291,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           queueTimeout = await queueTimeoutMin(repo, opts);
           hungMs = queueHungMs(queueTimeout);
         }
-        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
+        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, deferNotice: true, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
         // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
         // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
         const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
@@ -2302,6 +2304,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (done.updated) updated.push(n);
         if (done.sentBack) sentBack.push(n);
         if (done.sendBack) sendBacks[n] = done.sendBack;
+        if (done.notice) notices[n] = done.notice;
         if (done.held || how === "order-wait") {
           orderHeld.push(n);
           const on = (done.held ?? done.report?.order)?.on;
@@ -2579,6 +2582,19 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
         unlabelled.add(n);
         return;
+      }
+      // A send-back's notice goes on its PR only now that its stage starts, and before it: the worker reads it to know
+      // that its stage is a rebase. One that cannot be posted starts nothing, and the next tick sends the PR back again.
+      if (notices[n]) {
+        try {
+          await prComment(repo, notices[n].pr, notices[n].body, opts);
+        } catch (e) {
+          log(`#${n}: its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)}); not started this tick`);
+          retry(`#${n}'s send back`);
+          unlabelled.add(n);
+          await releaseLease(repo, n, me.holder, opts).catch(() => {});
+          return;
+        }
       }
       await draw(n, "Running");
     });

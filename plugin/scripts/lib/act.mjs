@@ -184,7 +184,8 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
  *    sends it back or Blocks. A sibling ahead in the merge order holds it, as it holds the merge (ordered).
  *  - "send back": the rebase notice on the PR (the work stage it starts is the pass's own to start), unless a sibling
  *    ahead in the merge order conflicts with it (ordered); with `ctx.deferSendBack` nothing is decided or written (a
- *    review stage's end: the dispatcher's next pass sends it back).
+ *    review stage's end: the dispatcher's next pass sends it back). With `ctx.deferNotice` the notice is not posted but
+ *    returned (`notice`, `{pr, body}`): the dispatcher posts it as the stage starts, which may be a later tick (#1642).
  * A hold by the merge order is a wait: `{action: "wait", held}`, `held` the hold (overlap.mjs orderSteps).
  *  - "block": the Block, with its exit record (session.mjs applyExit).
  *  - "ask": the merge pass's Question on the PR (session.mjs conversationSteps "ask"): the PR drafted, its exit record
@@ -202,7 +203,7 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
  * merge call's answer; `applied`, a Block's or a Question's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
  * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is).
  * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
- * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`.
+ * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`, `deferNotice`.
  */
 export async function act(repo, issue, facts, decision, ctx, opts) {
   const { prData = null, notify = "", stage = "dispatch" } = ctx;
@@ -253,12 +254,11 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.deferSendBack) return { ...out, dirty: true };
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
-      if (!ctx.rebase?.already && prData) {
-        // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
-        await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)), opts);
-      }
+      // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
+      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)) } : null;
+      if (notice && !ctx.deferNotice) await prComment(repo, notice.pr, notice.body, opts);
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
-      return { ...out, sentBack: true, sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } };
+      return { ...out, sentBack: true, ...(notice && ctx.deferNotice ? { notice } : {}), sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } };
     }
     case "block": {
       const applied = decision.rebase
@@ -355,7 +355,7 @@ export async function bookClosingMerge(repo, issue, opts) {
  * note in the issue's comments as the pass read them (`facts.read.comments`, before its gate rewrote the note):
  * `{issue, pr}`, or null. What an update waited on (updates.mjs); it decides nothing.
  */
-const waitedFor = (facts, issue) => orderWaitOn(facts.read?.comments ?? null, issue);
+const waitedFor = (facts, issue) => orderWaitOn(facts.read?.comments ?? null, issue, facts.pr?.head ?? null);
 
 /**
  * The merge order before a branch update (`kind` "merge": a sibling ahead that conflicts holds it, and where the default
