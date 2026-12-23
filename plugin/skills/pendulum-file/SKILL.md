@@ -31,7 +31,7 @@ One Objective is one outcome that merges on its own and that one review pass can
 - **Docs beside the code,** not in AGENTS.md ([reference.md](reference.md), Sizing).
 - **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts and blockers: [reference.md](reference.md).
 - **Trust.** Pendulum acts only on an issue whose author and last editor can push or are maintainers the workflow names: unless `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, a maintainer files it.
-- **Nothing private.** No token, key or secret.
+- **Nothing private.** No token, key or secret. No link the repository's readers can't open: write out what it decides instead.
 
 ## Create it
 
@@ -39,9 +39,9 @@ Show it and its labels. On a yes, prefix the body with `pendulum zone` and a bla
 
 `pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft`
 
-It refuses an issue lacking type or priority and creates missing labels; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, and any agreed harness, model or host labels. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft.
+It refuses an issue lacking type or priority; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, and any agreed harness, model or host labels. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft.
 
-## An existing issue (given its number)
+## An existing issue
 
 Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels` and show it. Closed: say so and stop. As the user asked:
 
@@ -50,4 +50,4 @@ Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labe
 
 ## After
 
-Print the issue's URL and state. Starting queues it: say work began only once a progress comment or a run shows it. pendulum-status shows where it stands.
+Print the issue's URL and state. Starting queues it: say work began only once a progress comment or a run shows it.
