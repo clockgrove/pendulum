@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
-import { cutToRoom, rebaseOrder, stopStep } from "../scripts/dispatch.mjs";
+import { cutToRoom, jobMayReview, rebaseOrder, stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
@@ -384,7 +384,7 @@ test("serve: while the loop's harness's usage limit is spent, no new work or rev
   const loop = bareLoop({ harness: "claude", holds, holdOf: (account) => ({ key: account.name, shared: true }) });
   assert.match(loop.limitHold(["pendulum:objective"], 7), /usage limit is spent until /);
   assert.equal(loop.limitHold(["pendulum:objective", "pendulum:harness:codex"], 7), null);
-  assert.match(source("local.mjs"), /const free = pending\.filter\(\(r\) => !this\.limitHold\(r\.labels, r\.issue, r\.updatedAt \?\? null\)\);/);
+  assert.match(source("local.mjs"), /const free = pending\.filter\(\(r\) => !r\.waits && !this\.limitHold\(r\.labels, r\.issue, r\.updatedAt \?\? null\)\);/);
   assert.match(source("dispatch.mjs"), /if \(localHold\) for \(const issue of wanted\) \{\n\s+const why = localHold\(issue\);\n\s+if \(why\) held\[issue\.number\] \?\?= why;/);
 });
 
@@ -484,7 +484,7 @@ test("#1352 serve: one stage per Objective here: a resume whose stage has no rec
 });
 
 /** One tick of a loop on a machine with `room` starts, three reviews due and `owed` rebases the last tick had no start for: the reviews it starts. */
-async function reviewsStarted({ room, owed }) {
+async function reviewsStarted({ room, owed, waits = [] }) {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const started = [];
   const loop = bareLoop({
@@ -505,7 +505,7 @@ async function reviewsStarted({ room, owed }) {
     pausedHere: async () => [],
     async pendingReviews() {
       this.stopping = true;
-      return [1, 2, 3].map((issue) => ({ issue, pr: issue + 10, labels: [] }));
+      return [1, 2, 3].map((issue) => ({ issue, pr: issue + 10, labels: [], waits: waits.includes(issue) }));
     },
     limitHold: () => null,
     startHolds: () => ({}),
@@ -521,6 +521,7 @@ test("#1628 serve: a rebase the last tick had no start for keeps a start from th
   assert.deepEqual(await reviewsStarted({ room: 1, owed: 0 }), [1]);
   assert.deepEqual(await reviewsStarted({ room: 1, owed: 1 }), []);
   assert.deepEqual(await reviewsStarted({ room: 3, owed: 1 }), [1, 2]);
+  assert.deepEqual(await reviewsStarted({ room: 1, owed: 0, waits: [1] }), [2], "a PR that waits for its rebase takes no start");
 });
 
 test("#1628 dispatch: a rebase others wait for starts first, and the rebases a full machine cut are owed", () => {
@@ -538,4 +539,9 @@ test("#1628 serve: a PR owed its review that conflicts with its base is no revie
   assert.equal(reviewAsked(facts)?.action, "start review");
   const now = (mergeable_state) => reviewAsked(facts, { ...pr, mergeable_state })?.action ?? null;
   assert.deepEqual(["dirty", "clean", "behind", "unknown"].map(now), [null, "start review", "start review", "start review"]);
+});
+
+test("#1628 dispatch: the live jobs hold back a conflicting PR's rebase only where an Action's job may review it", () => {
+  const of = (label, mergeable_state) => jobMayReview({ issue: { labels: [{ name: label }] }, pr: { mergeable_state }, reviewing: true });
+  assert.deepEqual([of("pendulum:in-review", "dirty"), of("pendulum:local", "dirty"), of("pendulum:in-review", "clean")], [true, false, false]);
 });

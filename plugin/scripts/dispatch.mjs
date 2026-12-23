@@ -401,6 +401,12 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
   return unread && decision !== "ignore" ? "retry" : null;
 }
 
+/**
+ * Whether an Action's review job may be running on `pr`, a conflicting PR still labelled for its review (`reviewing`), so
+ * the live jobs are read before it is sent back. A local loop's review holds the Objective's lease instead.
+ */
+export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
+
 /** The PRs sent back this tick in the order their rebases start: one a sibling waits for in the merge order (`waitedOn`) first. */
 export const rebaseOrder = (sentBack, waitedOn) => [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n))];
 
@@ -2228,14 +2234,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             relaunchStage[issue.number] = record.stage;
           }
         }
-        // Only a conflicting PR under review needs the live jobs read (once per tick).
+        // Only a conflicting PR an Action's job may review needs the live jobs read (once per tick).
         // A failed read counts as "a review may be running" for every PR this tick: a later tick sends it back.
-        if (reviewing && pr?.mergeable_state === "dirty" && !liveJobs) {
+        const jobs = jobMayReview({ issue, pr, reviewing });
+        if (jobs && !liveJobs) {
           liveJobs = await activePendulumJobs(repo, readToken, { strict: true }).catch((e) => ({ failed: e }));
           if (liveJobs.failed) retry("live jobs");
         }
-        const reviewRunning = !!liveJobs && (!!liveJobs.failed || liveJobs.review.has(issue.number));
-        if (liveJobs?.failed && reviewing && pr?.mergeable_state === "dirty") log(`#${issue.number}: live jobs unreadable (${String(liveJobs.failed.message).slice(0, 80)}); no send-back this tick`);
+        const reviewRunning = jobs && (!!liveJobs.failed || liveJobs.review.has(issue.number));
+        if (jobs && liveJobs.failed) log(`#${issue.number}: live jobs unreadable (${String(liveJobs.failed.message).slice(0, 80)}); no send-back this tick`);
         if (!pr) {
           retry(`PR #${open.number}`);
           continue;

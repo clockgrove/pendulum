@@ -5033,13 +5033,16 @@ export class Local {
         const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts(), ...given });
         if (listed) (this.kept ??= new Map()).set(issue, { ...keptOf(listed, facts.read), checked: listing.at });
         reads.set(issue, { ...facts.read, openPr: pr });
-        if (!reviewAsked(facts)) return;
-        // The listing does not say whether a PR conflicts with its base, and a review of one that does ends at once: read
-        // here, so the dispatcher sends it back or holds it in the merge order, and no start goes to it.
-        const decision = reviewAsked(facts, await getPr(this.repo, pr.number, this.opts));
+        const decision = reviewAsked(facts);
         if (!decision) return;
         const events = facts.events ?? (await timelineOf(this.repo, issue, cached));
-        if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null };
+        if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) {
+          // The listing does not say whether a PR conflicts with its base, and a review of one that does ends at once: read
+          // here, so no start goes to it. This loop still owes it (`waits`: heldHere) while the dispatcher sends it back or
+          // holds it in the merge order. One that cannot be read waits a tick.
+          const now = await getPr(this.repo, pr.number, this.opts).catch(() => null);
+          due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null, waits: !now || !reviewAsked(facts, now) };
+        }
       } catch {
         // A read that failed is no review due: the next tick reads again.
       }
@@ -5912,7 +5915,7 @@ export class Local {
       const pending = (await this.pendingReviews()).filter((r) => !busy.has(r.issue) && !liveStage(this.ws(r.issue)));
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
-      const free = pending.filter((r) => !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
+      const free = pending.filter((r) => !r.waits && !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
       // Each review starts as soon as its slot is taken, as resumes do: never a slot held idle through the dispatch.
       // A rebase the last tick had no start for goes before them: other PRs may wait for it in the merge order.
       const owed = waitLine ? 0 : (this.rebasesOwed ?? 0);
