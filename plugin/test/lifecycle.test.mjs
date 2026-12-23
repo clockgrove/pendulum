@@ -61,8 +61,13 @@ for (const sig of ["SIGTERM"]) {
     const closed = new Promise((r) => stage.on("close", (code, s) => r({ code, s })));
     let record = null;
     try {
-      assert.ok(await until(() => readdirSync(dir).some((f) => GROUP_RECORD.test(f)), 10_000), "the harness started and was recorded");
-      record = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => GROUP_RECORD.test(f))), "utf8"));
+      // The file exists a moment before its text does: wait for the record whole.
+      const recorded = () => {
+        const file = readdirSync(dir).find((f) => GROUP_RECORD.test(f));
+        const text = file ? readFileSync(join(dir, file), "utf8") : "";
+        return text ? (record = JSON.parse(text)) : null;
+      };
+      assert.ok(await until(recorded, 10_000), "the harness started and was recorded");
       assert.equal(record.owner, stage.pid);
       assert.ok(record.start && record.ownerStart, "start times recorded");
       assert.ok(await until(() => alive(-record.pid)), "the harness's group runs");
