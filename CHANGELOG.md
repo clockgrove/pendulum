@@ -2,6 +2,31 @@
 
 Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
 
+## 1.4
+
+### [1.4.0](https://github.com/clockgrove/pendulum/releases/tag/v1.4.0) · 2026-12-23
+
+Conflicts are judged once, as a whole, workers get shorter instructions, and the release check now starts every harness for real.
+
+##### Changed: merge conflicts
+- **One review of the whole merge replaces the hunk-by-hunk check** ([#1595](https://github.com/clockgrove/pendulum/issues/1595)). The conflict pass may change any file the merge needs. Before the push Pendulum checks only exact facts: both sides are in the merge, no conflict marker is left, and nothing protected or secret is in it. The repository's checks then run, and the review reads the resolution as a whole. A lost change is an ordinary finding the worker fixes. On 105 past merges that review raised all 23 known losses in 68 of 69 runs. **What it can miss:** a single changed value inside a block both sides rewrote, where no test covers it.
+- **A correctly renumbered or moved file goes through** ([#1591](https://github.com/clockgrove/pendulum/issues/1591)), and an answered conflict Question is not asked again ([#1608](https://github.com/clockgrove/pendulum/issues/1608)).
+- **`pendulum accept-merge` keeps its name and exits, but no merge is kept any more.** An Objective an older version Blocked with a kept merge resumes with `pendulum resume` and merges again.
+
+##### Changed: the worker
+- **Its instructions state goals and reasons instead of steps** ([#1555](https://github.com/clockgrove/pendulum/issues/1555)), about a quarter shorter. The worker may write code itself, and delegates when that keeps its context small or runs independent work side by side.
+
+##### Fixed
+- **The broken-install check runs on GitHub's runners** ([#1601](https://github.com/clockgrove/pendulum/issues/1601)). It never had. An install left incomplete gets one clean reinstall, and Blocks as setup if it is still incomplete.
+- **One refused write no longer stops the queue for every Objective** ([#1603](https://github.com/clockgrove/pendulum/issues/1603)), a Block keeps its real cause, and a draft or ready mark is sent again when GitHub fails for a moment.
+- **A restart GitHub refuses is told once and changes nothing else** ([#1606](https://github.com/clockgrove/pendulum/issues/1606)), and a Question whose notice was refused is posted by a later tick.
+- **`pendulum status` and `wait` say when a pull request's review label was taken off,** with the command that puts it back.
+- **The broken-install check also reads Yarn 2+ and Bun installs.**
+- **Copilot stages are told of nested `AGENTS.md` files** ([#1609](https://github.com/clockgrove/pendulum/issues/1609)), as Claude Code and Codex are.
+
+##### For maintainers of Pendulum
+- **Two release check scenarios** ([#1602](https://github.com/clockgrove/pendulum/issues/1602)): one starts Claude Code, Codex and Copilot in their real sandbox and asserts what reached them; one makes GitHub fail at a bad moment.
+
 ## 1.3
 
 ### [1.3.1](https://github.com/clockgrove/pendulum/releases/tag/v1.3.1) · 2026-12-22
