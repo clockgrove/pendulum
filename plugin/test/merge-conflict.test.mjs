@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
-import { HOLD_LABEL, PLACEHOLDER_MARKER, REBASE_LIMIT, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
+import { HOLD_LABEL, PLACEHOLDER_MARKER, REBASE_LIMIT, REVIEW_LABEL, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local, followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -641,4 +641,29 @@ test("#910: local --wait wakes on a PR that changed before its first quick read,
   const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf({ updated_at: "2026-11-20T10:00:00Z" }), "pr-quick": prOf({ updated_at: "2026-11-20T10:00:10Z", state: "closed" }) }, { pollMs: 30 * 60_000 });
   assert.equal(r.value, true);
   assert.ok(r.minutes < 1, `followed for ${r.minutes} min`);
+});
+
+test("#1637: a review that ended on a conflict runs again once the conflict is gone, whoever cleared it", async () => {
+  await asSelf(async () => {
+    // The review stage delivered with the PR conflicting, so it recorded no commit; then a person pushed the merge.
+    const review = { kind: "delivered", stage: "review", pr: 12 };
+    const pass = (pr, exits) => mergeOf({}, { pr: prOf({ mergeable: true, ...pr }), recorded: null, ledger: [{ ledger: null, exits }], unlabel: null, label: null });
+    const writes = (r) => r.names.filter((n) => ["unlabel", "label", "merge"].includes(n));
+
+    const owed = await pass({}, [review]);
+    assert.deepEqual([owed.value, writes(owed)], ["re-review", ["unlabel", "label"]]);
+
+    // Not while GitHub has yet to say it merges cleanly, a review is already asked for, or the last stage was no review of this PR.
+    for (const [pr, exits] of [
+      [{ mergeable: null }, [review]],
+      [{ labels: [{ name: REVIEW_LABEL }] }, [review]],
+      [{}, [review, { kind: "delivered", stage: "work", pr: 12 }]],
+      [{}, [{ ...review, pr: 11 }]],
+      [{}, [{ ...review, kind: "waiting" }]],
+      [{}, []],
+    ]) {
+      const r = await pass(pr, exits);
+      assert.deepEqual([r.value, writes(r)], ["not-recorded", []], JSON.stringify([pr, exits]));
+    }
+  });
 });
