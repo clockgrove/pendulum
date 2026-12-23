@@ -4,6 +4,17 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.7](https://github.com/clockgrove/pendulum/releases/tag/v1.4.7) · 2026-12-23
+
+A PR that conflicts before its first review keeps its place in the merge order.
+
+##### Fixed
+- **A PR takes its place in the merge order when it is first handed to review** ([#1642](https://github.com/clockgrove/pendulum/issues/1642)). The place came from its first posted review, so a PR that conflicted before one had no place, and every PR reviewed later went ahead of it.
+- **"Sending it back to the worker to rebase" is posted as the rebase starts** ([#1642](https://github.com/clockgrove/pendulum/issues/1642)). It was posted when the rebase was decided, even with no free slot to start it.
+
+##### Added
+- **Hidden record `waited`** on the merge-order note: which PR a rebase waited for.
+
 ### [1.4.6](https://github.com/clockgrove/pendulum/releases/tag/v1.4.6) · 2026-12-23
 
 A PR whose merge conflict someone else clears now gets the review it is owed.
