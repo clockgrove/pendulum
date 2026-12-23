@@ -10,7 +10,7 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
@@ -335,8 +335,9 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 
 // ------------------------------------------------------------------ the merge order (#1101)
 //
-// Among Pendulum's PRs, the one that became ready first merges first. Ready is the PR's first review by Pendulum
-// (readyAt): GitHub keeps a submitted review, so a rebase, a fix pass or a review again never moves the PR's place. A PR
+// Among Pendulum's PRs, the one that became ready first merges first. Ready is when the PR was first handed to
+// review (placeAt): GitHub keeps that event, so a rebase, a fix pass or a review again never moves the PR's place, and a
+// PR whose first review ended on a conflict, with nothing posted, has its place too (#1642). A PR
 // waits for a sibling ahead of it in that order only on positive, current evidence that Pendulum drives that sibling
 // (driving: a stage runs on it, Pendulum's own record says it is merging or rebasing it at its current head, or its
 // review is owed), and only when their heads conflict by a trial merge; where the default branch's rules require
@@ -399,6 +400,17 @@ const GOING_EXITS = new Set(["delivered", "answered", "followed", "resumed"]);
  */
 export function readyAt(reviews, issue) {
   const times = (reviews || []).filter((r) => (trustedAuthor(r) || isPendulumAppBot(r)) && String(r.body || "").includes(marker(issue, "review"))).map((r) => Date.parse(r.submitted_at)).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
+/**
+ * When Objective `issue`'s PR took its place in the merge order, in ms: the first time its review was asked for (the
+ * review label's first `labeled` event in the PR's timeline `events`), or its first review by Pendulum (readyAt) where
+ * that came first or no label ever asked. Null when neither has happened.
+ */
+export function placeAt(events, reviews, issue) {
+  const asked = (events || []).filter((e) => e?.event === "labeled" && e.label?.name === REVIEW_LABEL).map((e) => Date.parse(e.created_at));
+  const times = [...asked, readyAt(reviews, issue) ?? NaN].filter(Number.isFinite);
   return times.length ? Math.min(...times) : null;
 }
 
@@ -505,7 +517,7 @@ function* updateOfSteps(head, from) {
 /**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
  * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
- * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
+ * issue, pr}` (placeAt of that PR; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
  * earliest first: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
  * the pair of heads), and only for one that conflicts, `{read: "sibling", n}` (issue n as GitHub has it) and `{read:
  * "sibling-comments", n, issue}` (its comments; with a drive note on an older head, updateOfSteps' reads of whether its
@@ -516,7 +528,7 @@ function* updateOfSteps(head, from) {
  * "sibling-queued", pr}`) holds it, `why` "queued": it lands first, and the rebase takes it in. A
  * read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
- * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
+ * throw, for the caller to wait on. A sibling that is a draft or was never handed to review is ahead of nothing.
  */
 export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
@@ -673,7 +685,7 @@ export function* orderSettleSteps({ issue, prNumber, head, how, merging = MERGIN
   yield* writeNote(issue, orderSettleNote({ issue, prNumber, head, how, merging, comments, now }), log);
 }
 
-// Each PR's ready time, across calls of one process: a submitted review stays, so once known it never changes.
+// Each PR's place (placeAt), across calls of one process: GitHub keeps its events and reviews, so once known it never changes.
 const readyCache = new Map();
 
 /**
@@ -696,7 +708,8 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
       case "ready": {
         const key = `${repo.full}#${s.pr}`;
         if (readyCache.has(key)) return readyCache.get(key);
-        const r = readyAt(await listReviews(repo, s.pr, opts), s.issue);
+        const [events, reviews] = await Promise.all([listTimeline(repo, s.pr, opts), listReviews(repo, s.pr, opts)]);
+        const r = placeAt(events, reviews, s.issue);
         if (r !== null) remember(readyCache, key, r);
         return r;
       }

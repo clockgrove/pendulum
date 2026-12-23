@@ -8,7 +8,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { baseRefresh, orderWaitOf, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -104,6 +104,26 @@ test("#1101: the PR ready first goes first: its rebase and merge wait for none o
   });
 });
 
+test("#1642: a PR keeps its place from when it was first handed to review: one whose first review ended on a conflict, with nothing posted, rebases before a conflicting one handed over later and reviewed", async () => {
+  const review = (n, at) => ({ user: ME, body: `${marker(n, "review")}\nPendulum reviewer`, submitted_at: at });
+  const asked = (at, name = "pendulum:review-trigger") => ({ event: "labeled", label: { name }, created_at: at });
+  await asSelf(async () => {
+    // 40 was handed over first and has no review; 50 was handed over an hour later and reviewed.
+    const place = {
+      41: placeAt([asked("2026-12-12T09:00:00Z", "other"), asked("2026-12-12T10:00:00Z")], [], 40),
+      51: placeAt([asked("2026-12-12T11:00:00Z")], [review(50, "2026-12-12T11:20:00Z")], 50),
+    };
+    const w = { open: [40, 50], comments: { 40: [noteOf(40, { kind: "rebasing" })], 50: [noteOf(50)] } };
+    const answers = (s) => (s.read === "ready" ? place[s.pr] : world(w)(s));
+    const rebase = async (n) => holder((await stepsOf(orderSteps({ issue: n, prNumber: SIBLINGS[n].pr, head: SIBLINGS[n].head, kind: "rebase", now: NOW, tends: tendedHere }), answers)).value);
+    assert.deepEqual([await rebase(40), await rebase(50)], [null, [40, "conflict"]]);
+    // Handed over again after its rebase, and reviewed then: the same place.
+    assert.equal(placeAt([asked("2026-12-12T10:00:00Z"), asked("2026-12-12T13:00:00Z")], [review(40, "2026-12-12T13:20:00Z")], 40), T("2026-12-12T10:00:00Z"));
+    // Reviewed with no label ever asked: its first review. Neither: no place.
+    assert.deepEqual([placeAt([], [review(40, SIBLINGS[40].ready)], 40), placeAt([], [], 40)], [T(SIBLINGS[40].ready), null]);
+  });
+});
+
 test("#1101: a sibling holds only on positive, current evidence that Pendulum drives it; one waiting on the default branch, paused, stopped, unread or at a new head holds nothing", async () => {
   await asSelf(async () => {
     const at40 = (comments, more = {}) => order(50, { open: [40, 50], comments: { 40: comments }, ...more });
@@ -128,19 +148,20 @@ test("#1101: a sibling holds only on positive, current evidence that Pendulum dr
 
 test("#1101: the same order with and without a merge queue: the merge pass holds a later conflicting PR, merges the one ready first and says so on its issue, and enqueues nothing past it", async () => {
   // PR #12 of Objective 2 (the merge pass's fixture), reviewed 1 Jan; a sibling's PR #41 reviewed a day before conflicts with it.
+  const placed = (sibling) => (s) => T(s.pr === 12 ? "2026-01-01T00:00:00Z" : sibling);
   const ahead = { issue: 40, pr: prFor(40) };
-  const answers = { "open-prs": [[ahead]], ready: () => T("2025-12-31T00:00:00Z"), sibling: issueFor(40), "sibling-comments": [[noteOf(40)]], trial: { conflict: true, files: ["src/store.mjs"] }, overlap: null };
+  const answers = { "open-prs": [[ahead]], ready: placed("2025-12-31T00:00:00Z"), sibling: issueFor(40), "sibling-comments": [[noteOf(40)]], trial: { conflict: true, files: ["src/store.mjs"] }, overlap: null };
   const noteKind = (r) => r.asked.find((s) => s.write === "overlap")?.kind.split("-")[0];
   await asSelf(async () => {
     for (const queue of [true, false]) {
       const held = await mergeOf({ queue, tends: tendedHere }, answers);
       assert.deepEqual([held.value, held.names.includes("merge"), noteKind(held)], ["order-wait", false, "mergewait"], `queue ${queue}`);
       // The sibling was reviewed after it: PR #12 goes first, and its note says Pendulum is merging it at its head.
-      const first = await mergeOf({ queue, tends: tendedHere }, { ...answers, ready: () => T("2026-01-02T00:00:00Z") });
+      const first = await mergeOf({ queue, tends: tendedHere }, { ...answers, ready: placed("2026-01-02T00:00:00Z") });
       assert.deepEqual([first.value, noteKind(first), first.asked.find((s) => s.write === "overlap").kind.endsWith(`-12-${HEAD}`)], [queue ? "queued" : "merged", "merging", true], `queue ${queue}`);
     }
     // Behind the default branch with no queue and nothing ahead: GitHub's update brings it up to date (#744), its turn kept.
-    const behind = await mergeOf({ queue: false }, { ...answers, pr: prOf({ mergeable_state: "behind" }), ready: () => T("2026-01-02T00:00:00Z"), strict: true });
+    const behind = await mergeOf({ queue: false }, { ...answers, pr: prOf({ mergeable_state: "behind" }), ready: placed("2026-01-02T00:00:00Z"), strict: true });
     assert.equal(behind.value, "behind");
   });
 });
@@ -175,7 +196,7 @@ test("#1101: the wait is on the Objective's issue as one overlap note, stamped w
   });
 });
 
-test("#1101: the merge pass reads its own ready time from the reviews it already read, and asks nothing more when no other PR of Pendulum's is open", async () => {
+test("#1101: the merge pass asks nothing of the merge order's reads past the open PRs when no other PR of Pendulum's is open", async () => {
   await asSelf(async () => {
     const r = await mergeOf({ queue: false });
     assert.equal(r.value, "merged");
