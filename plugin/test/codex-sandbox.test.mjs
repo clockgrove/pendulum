@@ -1,15 +1,16 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SHELL_SECRET_KEYS, codexRunner, codexSandboxCheck, harnessCommand } from "../scripts/lib/harness.mjs";
+import { SHELL_SECRET_KEYS, codexRunner, codexSandboxCheck, harnessCommand, runHarness } from "../scripts/lib/harness.mjs";
 import { captureSession, dropSessions, holdSession, preparePendulumHome, realRoots, runnerLaunch } from "../scripts/lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CODEX_RUNNER_SESSION_ROOT, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, codexRunnerLayout, presentPaths, resetCodexState } from "../scripts/lib/codex-runner.mjs";
 import { CODEX_SESSIONS_MARK, GitRefusal, LOCAL_DOMAINS, bwrapSocketsScript, codexExecutorMasks, codexLocalConfig, codexStageSessions, gitRefusalReason, harnessHomeGuards } from "../scripts/lib/local.mjs";
 import { codexSessionRoot } from "../scripts/lib/codex-threads.mjs";
+import { setActiveRelay } from "../scripts/lib/gateway-relay.mjs";
 import { codexExecutorLaunch } from "../scripts/lib/codex-executor.mjs";
 
 const AGENT = { user: "pendulum-agent", uid: 1002, home: "/home/pendulum-agent", tmp: "/home/pendulum-agent/tmp", allow: new Set() };
@@ -269,4 +270,30 @@ test("Codex's domains take host names only: a loopback name, an IP address or ho
   assert.deepEqual(warn.map((c) => c.status), ["WARN"]);
   assert.match(warn[0].detail, /Codex's[^]*"127\.0\.0\.1:44685", "relay\.localhost"/);
   assert.deepEqual(localDomainChecks({ inputs: { harness: "codex" }, env: { PENDULUM_LOCAL_DOMAINS: "127.0.0.1:1" }, local: false }), []);
+});
+
+test("a local Codex stage with tools of its own: its commands and the relay's start check get one PATH, the relay's shim first (#1624)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pendulum-codex-relay-")));
+  const [bin, clone, shimDir, tools, log] = ["bin", "clone", "shim", "tools", "calls.jsonl"].map((n) => join(dir, n));
+  for (const d of [bin, clone, shimDir, tools]) mkdirSync(d);
+  // A codex that says how it was started; its start check answers as a relay reached.
+  writeFileSync(join(bin, "codex"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, path: process.env.PATH }) + "\\n");
+process.stdout.write(args[0] === "sandbox" ? "ok\\n" : fs.readFileSync(${JSON.stringify(join(import.meta.dirname, "fixtures", "codex-0.167-thread.jsonl"))}, "utf8"));
+`, { mode: 0o755 });
+  const codexPath = `${tools}:${bin}:${process.env.PATH}`;
+  setActiveRelay({ token: "t", shimDir, port: 41234, probeId: "p", url: "http://127.0.0.1:41234", beginPass() {}, endPass: async () => ({ calls: 0, usd: 0, pings: 1 }) });
+  const env = { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir, PENDULUM_SHELL_SECRETS: JSON.stringify({ VERCEL_AI_GATEWAY_API_KEY: "t" }), PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs: [], domains: [], credentials: [], codexPath }) };
+  try {
+    await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "the task", maxUsd: 0, cwd: clone, env, timeoutMs: 60_000, label: "work-1" });
+  } finally {
+    setActiveRelay(null);
+  }
+  const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const probe = calls.find((c) => c.args[0] === "sandbox");
+  const set = calls.find((c) => c.args[0] === "exec").args.find((a) => a.startsWith("shell_environment_policy.set="));
+  assert.equal(probe.path, `${shimDir}:${codexPath}`);
+  assert.equal(set, `shell_environment_policy.set={PATH=${JSON.stringify(probe.path)}}`);
 });

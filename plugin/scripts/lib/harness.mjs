@@ -1755,7 +1755,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     log(`${label}: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap; not starting the run`);
     return { ...noRunUsage(harness, model, { creditUsd }), label, usd: 0, ok: false, budgetExceeded: true, error: "dollar cap reached", basis: `no run: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap`, started: now, ended: now, finalText: "", timedOut: false, exitCode: null, signal: null, idle: false, stdoutTail: "", stderrTail: "" };
   }
-  const localSandbox = backend(env).sandbox.harness(env);
+  const localSandbox = withRelayPath(backend(env).sandbox.harness(env), relay, harness);
   // Claude Code behind the relay's sandbox proxy (#1053): its settings name the bridge's port, the proxy takes the
   // stage's domains, and the commands get the relay's proxied address (Node's fetch reads the proxy variables only with
   // NODE_USE_ENV_PROXY).
@@ -1790,7 +1790,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     // Codex's sandbox before the stage's first relayed pass: a command in it reaches this relay through the shim's
     // forwarder, or the stage Blocks here, before the run (relay-shim.mjs).
     if (harness === "codex" && relay.shimDir && !relay.probed?.codex) {
-      await codexRelayProbe({ relay, runner, local: backend(env).sandbox.harness(env), outer: backend(env).sandbox.outer(env), env });
+      await codexRelayProbe({ relay, runner, local: localSandbox, outer: backend(env).sandbox.outer(env), env });
       relay.probed = { ...relay.probed, codex: true };
     }
   }
@@ -2188,8 +2188,15 @@ export async function workerStateDir({ runner, env = process.env }) {
 }
 
 /**
+ * A local stage's sandbox settings with the relay's bwrap shim first on the PATH Codex's commands get (`codexPath`,
+ * set where the stage has tools of its own): Codex's executor finds `bwrap` on that PATH, not on its own (#1624).
+ */
+const withRelayPath = (local, relay, harness) => (harness === "codex" && local?.codexPath && relay?.shimDir ? { ...local, codexPath: `${relay.shimDir}:${local.codexPath}` } : local);
+
+/**
  * Codex's sandbox reaches the relay (relay-shim.mjs relayProbeCommand), started as the run's is: on a runner as the agent
- * with the run's profile, locally with local mode's and in srt when the harness runs there. Throws GitRefusal "relay".
+ * with the run's profile, locally with local mode's and in srt when the harness runs there, on the PATH its commands get
+ * (withRelayPath). Throws GitRefusal "relay".
  */
 export async function codexRelayProbe({ relay, runner, local, outer, env = process.env, run = exec }) {
   const probe = ["--", "/bin/bash", "-c", relayProbeCommand(relay.port, relay.probeId)];
@@ -2204,7 +2211,7 @@ export async function codexRelayProbe({ relay, runner, local, outer, env = proce
     // config (which local mode's outer sandbox guards) is none of the probe's business.
     const home = join(env.TMPDIR || tmpdir(), `codex-relay-probe-${process.pid}`);
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    const vars = [`PATH=${shimPath}`, `CODEX_HOME=${home}`, ...(env.TMPDIR ? [`TMPDIR=${env.TMPDIR}`] : [])];
+    const vars = [`PATH=${local?.codexPath || shimPath}`, `CODEX_HOME=${home}`, ...(env.TMPDIR ? [`TMPDIR=${env.TMPDIR}`] : [])];
     const [cmd, args] = outer ? ["srt", ["-s", outer, "--", "env", ...vars, ...codex]] : ["/usr/bin/env", [...vars, ...codex]];
     try {
       r = await run(cmd, args, { cwd: local?.clone || process.cwd(), env: scrubbedEnv(env), timeoutMs: 120_000 }).catch((e) => ({ code: null, stdout: "", stderr: e.message }));
