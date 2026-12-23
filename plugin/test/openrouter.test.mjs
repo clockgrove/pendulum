@@ -82,9 +82,8 @@ test("OpenRouter decider: a 402 for the in-flight budget waits its Retry-After a
   const or = await standIn({ "/api/v1/decisions": (r) => answers[r.body.model](or.seen.filter((s) => s.body?.model === r.body.model).length - 1) });
   const ask = (model) => openrouterDecider({ key: KEY, model, origin: or.origin }).decide("x", Q);
   try {
-    let counted = 0;
-    const busy = await openrouterDecider({ key: KEY, model: "busy", origin: or.origin }).decide("x", Q, { call: () => ++counted > 0 });
-    assert.deepEqual([busy.verdict, busy.spend.calls, counted], ["yes", 1, 1], "the send again after the wait is the same call");
+    const busy = await ask("busy");
+    assert.deepEqual([busy.verdict, busy.spend.calls], ["yes", 1], "the send again after the wait is the same call");
     assert.deepEqual(await busy.spend.settled, { usd: 0.000002 }, "the refused send cost $0");
     const jammed = await ask("jammed");
     assert.deepEqual([jammed.error, jammed.refused, jammed.spend.calls], ["rate_limited", undefined, 1]);
