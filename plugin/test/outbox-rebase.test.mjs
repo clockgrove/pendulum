@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonMerge } from "../scripts/lib/json-merge.mjs";
+import { mergesSince } from "../scripts/lib/session.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
 
@@ -95,6 +96,8 @@ test("#1182: a branch holding a merge commit is brought up to date by merging th
   assert.equal(how, "merge", "no conflict, and no rebase");
   assert.equal(await box.push({ sha }), true, box.error);
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", sha).split(" ").slice(1), [from, box.base]);
+  // #1595: the review of the whole branch is told of the merge that resolved a conflict, never of git's own clean one.
+  assert.deepEqual((await mergesSince(box.git, { base: box.base, from: box.base, head: sha })).map((m) => m.merge), [from]);
 });
 
 test("#362: a binary file both sides changed is a person's to resolve, never a conflict pass's", async () => {

@@ -65,7 +65,7 @@ function restart(more = {}) {
   return stepsOf(restartSteps(7, { repo: "acme/app", at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
 }
 
-test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch and its kept conflict merge deleted; the plan and split retired; the labels off, restart last", async () => {
+test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch and its dropped heads deleted; the plan and split retired; the labels off, restart last", async () => {
   const { value, asked } = await restart();
   assert.deepEqual(value, { pr: 70, head: HEAD7, finished: true });
   assert.deepEqual(asked.map(show), ["issue 7", "comments 7", "pr 7", "head 7", "comment 7", "queue 70", "dequeue PR_70", "unlabel 70 pendulum:review-trigger", "delete-branch 7", "head 7", "drop-kept 7", "comment 70", "pull 70", "close 70", "edit 11", "edit 12", "issue 7", "state 7", "card 7", `unlabel 7 ${RESTART_LABEL}`]);

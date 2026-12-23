@@ -1,22 +1,22 @@
 // #1206, #1595: a conflicted update is one Pendulum-owned transaction (update.mjs resolveMerge). Pendulum merges in its
 // mirror and puts the checkout on a draft with git's markers in the conflicted files; a scripted "harness" then does one
-// thing in the checkout; Pendulum builds the merge from the working tree and checks exact facts. Real git throughout
+// thing in the checkout; Pendulum builds the merge from what it chose and checks exact facts. Real git throughout
 // (fixtures/outbox.mjs), Pendulum's own commit hook installed in the checkout, and the default branch also changing a
 // protected path (.github/workflows/ci.yml): the case that made the agent's own merge commit impossible.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { acceptMerge } from "../scripts/lib/accept-merge.mjs";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
-import { configureGit, mergesSince, sinceReview } from "../scripts/lib/session.mjs";
+import { configureGit, mergesSince, reviewScope, sinceReview } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
-import { QUESTION_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
+import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef } from "../scripts/lib/logic.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
-import { droppedRedoBlock, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
-import { resolutionBrief } from "../scripts/review.mjs";
+import { adviceSaid, droppedRedoBlock, exitSince, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
+import { SAFETY_MERGE, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -24,11 +24,13 @@ const RESOLVED = "a\nbranch\nmain\nc\n";
 /**
  * A branch and a default branch that conflict in `files` (each: line 2, "branch" against "main"); the branch also adds
  * added.txt, and the default branch adds a line to other.txt and the workflow file. The checkout is on Pendulum's draft.
+ * `base(r)` adds to the first commit; `before(r)` runs in the checkout before it is put on the draft.
  */
-async function conflicted({ files = ["doc.txt"], outbox = {} } = {}) {
+async function conflicted({ files = ["doc.txt"], outbox = {}, base = () => {}, before = () => {} } = {}) {
   const r = repos();
   for (const f of files) r.put(r.work, f, "a\nb\nc\n");
   r.put(r.work, "other.txt", "x\n");
+  base(r);
   r.run(r.work, "commit", "-q", "-m", "base");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
   r.run(r.other, "pull", "-q", "origin", "main");
@@ -48,6 +50,7 @@ async function conflicted({ files = ["doc.txt"], outbox = {} } = {}) {
   assert.equal(up.sha, null, "the merge conflicts");
   const draft = up.draft;
   assert.deepEqual(draft.conflicts, files);
+  before(r);
   assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
   // The harness's git, with the checkout's own identity and hook.
   const git = (...a) => execFileSync("git", ["-C", r.work, ...a], { encoding: "utf8", env: { ...env, GIT_EDITOR: "true" }, stdio: "pipe" }).trim();
@@ -152,7 +155,7 @@ test("#1595: a file both sides added under one number is renumbered, with the in
   const run = async () => {
     passes += 1;
     writeFileSync(join(r.work, "migrations/0002.sql"), "create table users (id int);\n");
-    writeFileSync(join(r.work, "migrations/0003.sql"), "create table tags (id int);\n");
+    r.put(r.work, "migrations/0003.sql", "create table tags (id int);\n");
     writeFileSync(join(r.work, "migrations/journal.txt"), journal("0001 init", "0002 users", "0003 tags"));
     return { ok: true };
   };
@@ -162,6 +165,99 @@ test("#1595: a file both sides added under one number is renumbered, with the in
   const show = (f) => r.run(r.origin, "show", `pendulum/1:migrations/${f}`);
   assert.deepEqual([show("0002.sql"), show("0003.sql"), `${show("journal.txt")}\n`], ["create table users (id int);", "create table tags (id int);", journal("0001 init", "0002 users", "0003 tags")]);
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", "pendulum/1").split(" ").slice(1), [draft.from, draft.onto]);
+});
+
+test("#1595: the merge holds what the pass chose, its changes to tracked files and the new files it staged, and nothing else the checkout holds; the pass is told once of the new files it left unstaged", async () => {
+  // In the base: a CRLF blob under `eol=lf` and a submodule not checked out, which neither side touches.
+  const t = await conflicted({
+    base: (r) => {
+      r.put(r.work, ".gitattributes", "*.md text eol=lf\n");
+      writeFileSync(join(r.work, "win.md"), "l1\r\nl2\r\n");
+      const blob = r.run(r.work, "hash-object", "-w", "--no-filters", "win.md");
+      r.run(r.work, "update-index", "--add", "--cacheinfo", `100644,${blob},win.md`);
+      r.put(r.work, ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = ../x\n');
+      r.run(r.work, "update-index", "--add", "--cacheinfo", `160000,${r.run(r.work, "rev-parse", "HEAD")},sub`);
+    },
+    // What a setup or an earlier pass left in the checkout.
+    before: (r) => writeFileSync(join(r.work, ".env"), "TOKEN=not-for-the-pr\n"),
+  });
+  const { r } = t;
+  const entry = (rev, f) => r.run(r.origin, "ls-tree", rev, "--", f);
+  const s = await settle(t, async ({ git, resolve }) => {
+    resolve();
+    // Chosen: a new file staged, a tracked file moved with git, another made executable.
+    r.put(r.work, "new.txt", "the merge needs it\n");
+    git("mv", "other.txt", "moved.txt");
+    chmodSync(join(r.work, "added.txt"), 0o755);
+    // Not chosen: test output, a nested clone, an untracked file at a protected path.
+    mkdirSync(join(r.work, "coverage"));
+    writeFileSync(join(r.work, "coverage/lcov.info"), "cov\n");
+    execFileSync("git", ["clone", "-q", r.origin, join(r.work, "scratch-clone")], { env: { ...process.env, ...quiet } });
+    writeFileSync(join(r.work, ".github/extra.yml"), "x\n");
+  });
+  assert.deepEqual([s.why, s.pushed, s.asked], ["", true, 1], t.box.error);
+  const left = [".github/extra.yml", "coverage/lcov.info", "scratch-clone/"];
+  assert.ok(s.briefs[1].includes(adviceSaid({ unstaged: left })), s.briefs[1]);
+  assert.deepEqual(r.run(r.origin, "ls-tree", "-r", "--name-only", s.head).split("\n"), [".gitattributes", ".github/workflows/ci.yml", ".gitmodules", "added.txt", "app.txt", "doc.txt", "moved.txt", "new.txt", "sub", "win.md"]);
+  assert.equal(entry(s.head, "added.txt").split(" ")[0], "100755");
+  assert.deepEqual([entry(s.head, "win.md"), entry(s.head, "sub")], [entry(t.from, "win.md"), entry(t.from, "sub")], "a file neither side nor the pass touched is as it was, bytes and mode");
+});
+
+test("#1595: a reset to one side is said to the pass once, and a separator line left alone stops the push", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ git }) => git("reset", "-q", "--hard", t.from), async ({ git, resolve }) => (git("checkout", "-q", t.draft.sha, "--", "."), resolve()));
+  assert.ok(s.briefs[1].includes(adviceSaid({ oneSided: "branch" })), s.briefs[1]);
+  delivered(t, s);
+  // The opening and closing lines taken out, the line between the sides left in.
+  const u = await conflicted();
+  writeFileSync(join(u.r.work, "doc.txt"), "a\nbranch\n=======\nmain\nc\n");
+  assert.deepEqual((await u.box.result(u.draft)).marked, ["doc.txt"]);
+});
+
+test("#1595: the conflict pass's hand-off is rendered before it runs, and a conflict pass after a work pass leaves that pass's exit record in place", async () => {
+  const t = await conflicted();
+  const order = [];
+  await resolveMerge({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", render: async () => order.push("render"), run: async () => (order.push("pass"), t.resolve(), { ok: true }) });
+  assert.deepEqual(order, ["render", "pass"]);
+  // The work pass's record, written before the conflict pass: read as no Question of the conflict pass's, and never cleared.
+  const out = { at: 1, record: { exit: "blocked", reason: "the work pass's own" } };
+  const kept = await exitSince({ written: async () => out.at, read: async () => out.record });
+  await kept.clear();
+  assert.deepEqual([out.record.exit, await kept.exit()], ["blocked", null]);
+  Object.assign(out, { at: 2, record: { exit: "question", questions: [] } });
+  assert.equal((await kept.exit()).exit, "question", "one written since is the conflict pass's");
+});
+
+test("#1595: a new branch's work, on no branch on GitHub when its catch-up conflict stops the stage, is kept in the clone under a named ref the notice names and the next stage starts from", async () => {
+  const r = repos();
+  r.put(r.work, "doc.txt", "a\nb\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  const box = await open(r);
+  r.put(r.work, "doc.txt", "a\nbranch\nc\n");
+  r.put(r.work, "feature.txt", "hours of work\n");
+  r.run(r.work, "commit", "-q", "-m", "the work");
+  const work = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, "doc.txt", "a\nmain\nc\n");
+  r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.push(), false);
+  const draft = await box.draft({ from: box.head, onto: box.conflict.default });
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  const ref = unpushedRef("pendulum/1", "2026-12-20T08:00:00Z");
+  const ask = { question: "Which value?", test: "contract", existing: "doc.txt's readers" };
+  const why = await resolveMerge({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", run: async () => ({ ok: true }), exit: () => ({ exit: "question", questions: [ask] }), keep: (sha) => box.keepUnpushed(ref, sha) });
+  assert.ok(why.includes(ref) && box.errorCause === QUESTION_CAUSE, why);
+  assert.equal(r.run(r.origin, "for-each-ref", "refs/heads/pendulum"), "", "nothing of it is on GitHub");
+  // The next stage: the checkout put on the default branch and fed again, as a fresh stage's is; the work is still there.
+  assert.equal((await box.putOn("refs/remotes/origin/main")).code, 0);
+  await box.feed({ draft: box.base });
+  assert.equal(await box.unpushed(ref), work);
+  assert.equal((await box.putOn(ref)).code, 0);
+  assert.equal(readFileSync(join(r.work, "feature.txt"), "utf8"), "hours of work\n");
+  assert.equal(await box.unpushed(unpushedRef("pendulum/1", "2026-12-21T09:00:00Z")), null, "work from before a restart is not where a stage starts");
 });
 
 test("#1595: a resolution that drops the default branch's change is pushed, and its review is given the merge, both parents, their base and the resolution against git's own merge", async () => {
@@ -182,6 +278,11 @@ test("#1595: a resolution that drops the default branch's change is pushed, and 
   const since = await sinceReview(t.box.git, { base: t.onto, covered: t.from, head: s.head });
   assert.deepEqual(since.conflicts, ["doc.txt"]);
   assert.ok(since.diff.includes("other.txt") && since.diff.includes("-main's line"), "the diff against git's own merge shows the default branch's line gone");
+  // A first review, with no reviewed head to read from, is told of the merge too, under any review policy.
+  const first = await reviewScope(t.box.git, { reviews: [], comments: [], issue: 1, base: t.onto, head: s.head, maxBytes: 1024 * 1024 });
+  assert.deepEqual([first.first, first.merges], [true, merges]);
+  const prompt = reviewerPrompt({ issue: 1, issueTitle: "t", issueBody: "b", prBody: "p", diff: "", harness: "claude", merges: first.merges, policy: "safety-only" });
+  assert.ok(prompt.includes(resolutionBrief(merges, { reviewed: false })) && prompt.includes(SAFETY_MERGE), prompt);
   // An ordinary commit, or a merge of something else, is no merge under review.
   t.r.put(t.r.work, "answer.txt", "fix\n");
   t.git("commit", "-q", "-m", "answer");
@@ -220,9 +321,10 @@ test("#1595: an Objective an older version Blocked with a kept merge resumes: th
   // Its work stage merges again and pushes; the old ref is not read, moved or needed.
   delivered(t, await settle(t, async ({ resolve }) => resolve()));
   assert.equal(t.r.run(t.r.origin, "rev-parse", "refs/pendulum-kept/1"), old);
-  const refused = acceptMerge(1, { repo: "acme/app", accept: old });
+  const refused = acceptMerge(1, { repo: "acme/app", accept: old, older: old });
   assert.deepEqual([refused.schema, refused.outcome, refused.exit, refused.refused.code, refused.accept, refused.kept, refused.pushed], ["pendulum-accept-merge/1", "refused", 1, "no-kept", old, null, null]);
-  assert.deepEqual(refused.next.map((x) => x.command), ["pendulum resume 1 --repo acme/app"]);
+  assert.deepEqual(refused.next.map((x) => x.command), ["pendulum resume 1 --repo acme/app", "git push origin :refs/pendulum-kept/1"]);
+  assert.deepEqual(acceptMerge(1, { repo: "acme/app" }).next.map((x) => x.command), ["pendulum resume 1 --repo acme/app"]);
 });
 
 test("#1206 T24: a conflict only in a declared generated path runs no pass: the merge takes main's side, and the stage's regeneration check runs on it at whichever update made it", async () => {
@@ -375,8 +477,12 @@ test("#1498: a conflict in the lockfile of an `install: auto` install takes the 
   const up = await box.update({ name: "pendulum", email: "p@p" });
   assert.deepEqual([up.sha, up.draft.conflicts, up.draft.relock.map((x) => x.path)], [null, [], ["package-lock.json"]]);
   assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
+  // #1595: what else the checkout holds, and what else the install might write, is not the merge's.
+  writeFileSync(join(r.work, ".env"), "TOKEN=not-for-the-pr\n");
+  writeFileSync(join(r.work, "app.txt"), "changed by no pass\n");
   assert.equal(await built(box, up.draft), "");
   assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(r.run(r.origin, "diff", "--name-only", "main", "pendulum/1").split("\n"), ["package-lock.json", "package.json"]);
   const root = JSON.parse(r.run(r.origin, "show", "pendulum/1:package-lock.json")).packages[""];
   assert.deepEqual([root.version, root.license], ["1.1.0", "MIT"]);
 });

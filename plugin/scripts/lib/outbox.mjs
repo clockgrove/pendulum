@@ -707,6 +707,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return { head, tree: t.code === 0 ? t.stdout.trim() : "", paths: r.stdout.split("\0").filter(Boolean) };
   };
 
+  /**
+   * #1595: the branch's work `sha`, which is on no branch on GitHub (a new branch whose catch-up conflict stopped the
+   * stage), kept in the Objective's clone under `ref` (logic.mjs unpushedRef), as the agent: where a local route's next
+   * work stage starts (box.unpushed). The ref, or null when the clone could not take it.
+   */
+  box.keepUnpushed = async (ref, sha) => ((await box.agentGit(["update-ref", ref, sha]).catch(() => null))?.code === 0 ? ref : null);
+  /** The commit `ref` (box.keepUnpushed) names in the clone, or null. */
+  box.unpushed = async (ref) => {
+    const r = await box.agentGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => null);
+    return (r?.code === 0 && r.stdout.trim()) || null;
+  };
+
   /** Save only committed source for a fresh validation; all agent reads run inside its sandbox. No push or passing receipt. */
   box.keepInterruptedSource = async (anchor, bundle, inherited = false) => {
     const on = await box.agentGit(["symbolic-ref", "-q", "HEAD"]);
@@ -970,46 +982,100 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * #1206, #1595: the result of a conflict pass on `draft` (box.draft, the checkout put on its commit): the merge commit
-   * Pendulum builds from the checkout's working tree as the pass left it, every file there that git does not ignore (a
-   * missing file is a deletion; the pass may change, add, move or delete any file the merge needs), on a scratch index
-   * as the agent, in its sandbox (git's own filters apply), with parents the draft's `from` and `onto` and Pendulum's
-   * identity, no hook run. Whatever the pass did with git (a commit, a reset, a rebase or merge it started, another
-   * branch) is not read. The checkout is then put on that commit (putOn), the draft's `relock` lockfiles are regenerated
-   * on its tree (relocked, #1498) and the mirror takes it, where it is checked on exact facts only (box.facts).
-   * {sha, marked, guarded, beside}, or {problem} when it cannot be built or read. No model is asked anything here.
+   * Pendulum builds from what the pass chose, as a work pass's commit holds what it chose: the checkout's own index as
+   * putOn left it and the pass staged into it, with every change and deletion of a file it tracks taken from the working
+   * tree (changedTracked). A new file is in the merge only when the pass staged it (`git add`); what else the checkout
+   * holds untracked (a .env, test output, a nested clone) never is. Built as the agent, in its sandbox (git's own
+   * filters apply to the files taken, and to no other), with parents the draft's `from` and `onto` and Pendulum's
+   * identity, no hook run. A draft with no conflicted file had no pass, so nothing of the working tree is taken. The
+   * checkout is then put on that commit (putOn), the draft's `relock` lockfiles are regenerated on its tree and staged
+   * alone (relocked, #1498), and the mirror takes it, where it is checked on exact facts only (box.facts).
+   * {sha, marked, guarded, beside, oneSided, unstaged}, or {problem} when it cannot be built or read. `unstaged`: the
+   * untracked files the pass left that the checkout did not hold when it was put on the draft, which are not in the
+   * merge. No model is asked anything here.
    */
+  // The name a draft merge is handed to the checkout under (putOnFromMirror), as refs/pendulum/draft.
+  const DRAFT_REF = "draft";
   // The last merge box.result built: a push whose head holds it records its move as that merge's (box.onMoved `resolved`).
   let builtMerge = "";
+  // The untracked files the checkout held when it was put on a draft (putOnFromMirror): what a pass found, not what it left.
+  let strayBefore = new Set();
+  /** The checkout's untracked files that git does not ignore, read as the agent. */
+  const untracked = async () => {
+    const r = await box.agentGit(["ls-files", "--others", "--exclude-standard", "-z"]);
+    if (r.code !== 0) throw new Error(gitError(r.stderr) || `git ls-files exited ${r.code}`);
+    return r.stdout.split("\0").filter(Boolean);
+  };
   box.result = async (draft) => {
-    const first = await buildOn(draft);
+    const first = await buildOn(draft, draft.conflicts.length ? null : []);
     if (first.problem) return first;
     const on = await box.putOn(first.sha);
     if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${first.sha.slice(0, 7)}): ${on.error}` };
     const re = await relocked(draft, first.sha);
     if (re.problem) return re;
-    return box.facts(draft, re.sha);
+    const facts = await box.facts(draft, re.sha);
+    return facts.problem ? facts : { ...facts, unstaged: first.unstaged };
+  };
+
+  const GITLINK = "160000";
+  const FILE_MODES = ["100644", "100755"];
+  /**
+   * The files the checkout's index tracks that the pass changed or deleted in the working tree, as git reads them
+   * against the index's own stat data (diff-files, as the agent). A submodule is never among them: a pass that moves
+   * one stages it. Nor is a file whose bytes on disk are the index's blob exactly, whatever a filter or a line-ending
+   * rule would make of it now (a CRLF blob under `eol=lf`, a plain blob under an LFS rule): the pass did not touch it,
+   * so the merge does not renormalise it.
+   */
+  const changedTracked = async () => {
+    const r = await box.agentGit(["diff-files", "--raw", "-z", "--no-renames", "--no-abbrev"]);
+    if (r.code !== 0) throw new Error(gitError(r.stderr) || `git diff-files exited ${r.code}`);
+    const parts = r.stdout.split("\0");
+    const entries = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const [from, to, blob] = parts[i].slice(1).split(" ");
+      if (from !== GITLINK && to !== GITLINK) entries.push({ path: parts[i + 1], blob, plain: from === to && FILE_MODES.includes(from) && !parts[i + 1].includes("\n") });
+    }
+    const plain = entries.filter((e) => e.plain);
+    if (!plain.length) return entries.map((e) => e.path);
+    const h = await box.agentGit(["hash-object", "--no-filters", "--stdin-paths"], { input: plain.map((e) => `${e.path}\n`).join("") });
+    // A file gone or unreadable since git listed it: every entry is taken, and git says what it finds.
+    const raw = h.code === 0 ? h.stdout.split("\n").filter(Boolean) : [];
+    const same = new Set(raw.length === plain.length ? plain.filter((e, i) => raw[i] === e.blob).map((e) => e.path) : []);
+    return entries.filter((e) => !same.has(e.path)).map((e) => e.path);
   };
 
   /**
-   * A merge of the draft's `from` and `onto` with Pendulum's identity whose tree is the checkout's working tree (every
-   * file git does not ignore; a missing file is a deletion), built in the checkout as the agent, in its sandbox, on a
-   * scratch index. {sha} or {problem}.
+   * A merge of the draft's `from` and `onto` with Pendulum's identity whose tree is the checkout's index once `only`
+   * (paths, staged as they are in the working tree) or, with null, every tracked file the pass changed or deleted
+   * (changedTracked) is staged into it: built in the checkout as the agent, in its sandbox. An index that holds an
+   * unmerged path a pass left is no tree, and no merge is built. {sha, unstaged} or {problem}.
    */
-  const buildOn = async (draft) => {
+  const buildOn = async (draft, only = null) => {
     const { name, email } = box.author;
-    const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git add -A .; t="$(git write-tree)"; git -c user.name="$3" -c user.email="$4" commit-tree "$t" -p "$5" -p "$6" -m "$7"';
+    let unstaged = [];
+    try {
+      const paths = only ?? (await changedTracked());
+      if (paths.length) {
+        const staged = await box.agentGit(["--literal-pathspecs", "add", ...(only ? [] : ["-u"]), "--pathspec-from-file=-", "--pathspec-file-nul"], { input: paths.map((p) => `${p}\0`).join("") });
+        if (staged.code !== 0) throw new Error(gitError(staged.stderr) || `git add exited ${staged.code}`);
+      }
+      if (!only) unstaged = (await untracked()).filter((p) => !strayBefore.has(p)).sort();
+    } catch (e) {
+      return { problem: `Pendulum could not read what the pass changed in the checkout: ${String(e?.message || e).slice(0, 200)}` };
+    }
+    const script = 'set -e; cd "$1"; t="$(git write-tree)"; git -c user.name="$2" -c user.email="$3" commit-tree "$t" -p "$4" -p "$5" -m "$6"';
     const message = `Merge ${defaultBranch} into ${branch}`;
-    const built = await exec(...boxed(["sh", "-c", script, "sh", checkout, draft.sha, name, email, draft.from, draft.onto, message]), { env: agentEnv });
+    const built = await exec(...boxed(["sh", "-c", script, "sh", checkout, name, email, draft.from, draft.onto, message]), { env: agentEnv });
     const sha = built.code === 0 ? String(built.stdout).trim() : "";
-    return sha ? { sha } : { problem: `Pendulum could not build the merge from the checkout's working tree: ${gitError(built.stderr) || `exit ${built.code}`}` };
+    return sha ? { sha, unstaged } : { problem: `Pendulum could not build the merge from the checkout's index: ${gitError(built.stderr) || `exit ${built.code}`}` };
   };
 
   /**
    * #1498: the draft's `relock` lockfiles regenerated on the merge `sha` the checkout was just put on (box.putOn: its
    * tracked files are that merge's tree, the default branch's lockfile and the merged manifests): each lockfile-only
    * install runs in the commands' sandbox as the install does, through the same outage wait (checkout.mjs
-   * throughOutages, which ends the stage on an outage), and the merge is built again from the working tree with the
-   * lockfiles it wrote, the checkout put on it. {sha} (`sha` itself with no lockfile to regenerate) or {problem}, naming
+   * throughOutages, which ends the stage on an outage), and the merge is built again with the lockfiles it wrote
+   * staged, and nothing else the install left, the checkout put on it. {sha} (`sha` itself with no lockfile to regenerate) or {problem}, naming
    * the lockfile and the command.
    */
   const relocked = async (draft, sha) => {
@@ -1020,7 +1086,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const r = await throughOutages(`regenerating ${path}`, () => sh(checkout, command, { env: agentEnv, timeoutMs: timeoutMs(), echo: false }), { deadlineAt });
       if (!r.ok) return { problem: `Pendulum could not regenerate the lockfile ${path} on the merged manifests: \`${command}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
     }
-    const next = await buildOn(draft);
+    const next = await buildOn(draft, relock.map((r) => r.path));
     if (next.problem) return next;
     const on = await box.putOn(next.sha);
     return on.code === 0 ? next : { problem: `the checkout could not be put on the merge Pendulum built (${next.sha.slice(0, 7)}): ${on.error}` };
@@ -1041,12 +1107,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return builtCheck(draft, head);
   };
 
-  // A line that opens or closes a conflict as git writes one, whatever labels it.
+  // A line that opens or closes a conflict as git writes one, whatever labels it; and the line between its two sides.
   const MARKER_LINES = ["-e", "^<<<<<<< ", "-e", "^>>>>>>> "];
-  /** How many marker lines (MARKER_LINES) each of `paths` holds in commit `rev`, a Map; every file of it with any when `paths` is null. */
-  const markerLines = async (rev, paths = null) => {
+  const SEPARATOR_LINES = ["-e", "^=======[[:space:]]*$"];
+  /** How many lines matching `lines` each of `paths` holds in commit `rev`, a Map; every file of it with any when `paths` is null. */
+  const markerLines = async (rev, paths = null, lines = MARKER_LINES) => {
     if (paths && !paths.length) return new Map();
-    const r = await git(["--literal-pathspecs", "grep", "-c", "-z", ...MARKER_LINES, rev, "--", ...(paths ?? [])]);
+    const r = await git(["--literal-pathspecs", "grep", "-c", "-z", ...lines, rev, "--", ...(paths ?? [])]);
     // git grep exits 1 when no line matches.
     if (r.code !== 0 && r.code !== 1) throw new Error(`git grep exited ${r.code}`);
     // `<rev>:<path> NUL <count>` a line.
@@ -1057,11 +1124,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * #1595: box.result's check of the merge `sha` the checkout is on and the mirror holds, built on `draft`: exact facts
    * only. Its parents are the draft's `from` and `onto` (else {problem}: Pendulum built it). `marked`: the files that
    * hold more conflict marker lines than either parent has at that path, so ones the merge added (the draft's own, or a
-   * merge the pass ran itself); a file whose own text has such lines on both sides is not named. `guarded`: the protected
-   * or read-only paths it changes from the draft (local.mjs conflictHandover), which no push of an agent's takes.
-   * `beside`: the files it changes beside the draft's conflicted files and regenerated lockfiles, for the log. There is
-   * no unmerged path to look for: the merge's tree comes from a fresh index, and a conflict git writes no markers for
-   * never reaches a pass (box.draft `person`).
+   * merge the pass ran itself); a file whose own text has such lines on both sides is not named. A separator line
+   * (`=======`) left alone counts too, where a file holds more of them than the two sides' own, each counted once
+   * (a heading's underline either side wrote is not one). `guarded`: the protected or read-only paths it changes from
+   * the draft (local.mjs conflictHandover), which no push of an agent's takes. `oneSided`: `branch` or `main` when the
+   * merge's tree is exactly that parent's and the draft's was not (a reset to one side), else "". `beside`: the files
+   * it changes beside the draft's conflicted files and regenerated lockfiles, for the log. An unmerged path never gets
+   * here: no tree is written from an index that holds one (buildOn), and a conflict git writes no markers for never
+   * reaches a pass (box.draft `person`).
    */
   const builtCheck = async (draft, sha) => {
     const { from, onto } = draft;
@@ -1071,10 +1141,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     try {
       const held = await markerLines(sha);
       const [ours, theirs] = [await markerLines(from, [...held.keys()]), await markerLines(onto, [...held.keys()])];
-      const marked = [...held].filter(([p, n]) => n > Math.max(ours.get(p) ?? 0, theirs.get(p) ?? 0)).map(([p]) => p).sort();
+      const opened = [...held].filter(([p, n]) => n > Math.max(ours.get(p) ?? 0, theirs.get(p) ?? 0)).map(([p]) => p);
+      const sep = await markerLines(sha, null, SEPARATOR_LINES);
+      const at = [...sep.keys()];
+      const mb = await git(["merge-base", from, onto]);
+      const [sepOurs, sepTheirs, sepBase] = [await markerLines(from, at, SEPARATOR_LINES), await markerLines(onto, at, SEPARATOR_LINES), mb.code === 0 ? await markerLines(mb.stdout.trim(), at, SEPARATOR_LINES) : new Map()];
+      const own = (p) => Math.max(sepOurs.get(p) ?? 0, sepTheirs.get(p) ?? 0, (sepOurs.get(p) ?? 0) + (sepTheirs.get(p) ?? 0) - (sepBase.get(p) ?? 0));
+      const marked = [...new Set([...opened, ...[...sep].filter(([p, n]) => n > own(p)).map(([p]) => p)])].sort();
       const changed = await names([draft.sha, sha]);
-      const own = new Set([...draft.conflicts, ...(draft.relock ?? []).map((r) => r.path)]);
-      return { sha, marked, guarded: conflictHandover(changed, { protectedList, srt }), beside: changed.filter((p) => !own.has(p)) };
+      const mine = new Set([...draft.conflicts, ...(draft.relock ?? []).map((r) => r.path)]);
+      const tree = (rev) => must(["rev-parse", `${rev}^{tree}`]);
+      const [t, td, tf, to] = [await tree(sha), await tree(draft.sha), await tree(from), await tree(onto)];
+      const oneSided = t === tf && td !== tf ? "branch" : t === to && td !== to ? "main" : "";
+      return { sha, marked, guarded: conflictHandover(changed, { protectedList, srt }), oneSided, beside: changed.filter((p) => !mine.has(p)) };
     } catch (e) {
       return { problem: `Pendulum could not read the merge it built: ${String(e?.message || e).slice(0, 200)}` };
     }
@@ -1626,6 +1705,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     await box.feed({ [name]: sha });
     const on = await box.putOn(`refs/pendulum/${name}`);
     if (on.code !== 0) return { ...on, warning: "" };
+    // What a conflict pass finds untracked in the checkout is not what it leaves (box.result `unstaged`).
+    if (name === DRAFT_REF) strayBefore = new Set(await untracked().catch(() => []));
     return { ...on, warning: (await box.lfsHandOver(sha, opts)).warning };
   };
 
@@ -2308,7 +2389,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass finishes it and
-    // the merge Pendulum builds from its working tree is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
+    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
     const caught = await catchUp(head).catch(() => ({ head }));
     // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
     // Pendulum's draft merge of it, so its media is in the checkout's store first.
@@ -2415,7 +2496,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // #1348: refused because the branch moved since Pendulum read it, to a head Pendulum did not write (a person's push
     // during the stage), never a Block in a stage's own checkout (`sandboxed`): that head is taken as the branch's newest
     // state, Pendulum's own commits carried onto it (carry), and the result pushed with the lease on it. A commit Pendulum
-    // made itself (`sha`: its update of the branch with the default branch, a kept merge) is no work to carry: the
+    // made itself (`sha`: its update of the branch with the default branch) is no work to carry: the
     // person's head is taken as it is, and the update is left to a later stage. A branch that moves again on each try is
     // refused as before once GIT_RETRY's tries are spent, the bound every git network command of the stage has. In a
     // person's own clone (`pendulum deliver`, accept-merge), whose checkout Pendulum never moves, the refusal stands

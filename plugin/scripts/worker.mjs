@@ -26,7 +26,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -68,8 +68,8 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr } from "./lib/handoff.mjs";
-import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, resolveMerge } from "./lib/update.mjs";
+import { pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, exitSince, resolveMerge, unpushedSaid } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
@@ -733,8 +733,16 @@ async function main() {
   // sandbox (lib/local.mjs prepareClone).
   // Whatever an earlier stage or run left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
   const sourceGuards = async () => ({ base: outbox.base, branch: outbox.expected() || "", ...(await runGuards()), text: planText });
+  // #1595: a new branch's work an earlier stage of this run of the Objective could not push (its catch-up conflict
+  // stopped the stage, update.mjs resolveMerge `keep`), kept in this clone: where this stage starts, on no branch on
+  // GitHub still. Never work from before the newest restart (logic.mjs unpushedRef).
+  const unpushedAt = async () => unpushedRef(branch, (await runGuards()).restart);
+  const keepWork = local ? (sha) => unpushedAt().then((ref) => outbox.keepUnpushed(ref, sha)).catch(() => null) : null;
   const putOn = async () => {
-    const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`);
+    const keptRef = local && !resumed ? await unpushedAt().catch(() => null) : null;
+    const keptWork = keptRef ? await outbox.unpushed(keptRef) : null;
+    if (keptWork) log(`${branch} is on no branch on GitHub: starting from the work an earlier stage kept in this clone as ${keptRef} (${keptWork.slice(0, 7)})`);
+    const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : keptWork ? keptRef : `refs/remotes/origin/${defaultBranch}`);
     if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
   };
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
@@ -1190,7 +1198,7 @@ async function main() {
   // The pause's own head, when the kept checkout still builds on it: the commits the stopped pass made count as this pass's.
   const keptStart = await keptPassStart((args) => outbox.agentGit(args), kept);
   // The record of the last pass that worked on a conflict (a send-back's, or the one before a resumed work pass, #1321;
-  // then a corrective or regeneration fix pass): a conflict left unresolved after it was cut off is the provider's stop
+  // then its one more pass or a regeneration fix pass): a conflict left unresolved after it was cut off is the provider's stop
   // (logic.mjs decideExit `conflictPass`).
   let conflictPass = null;
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
@@ -1209,7 +1217,7 @@ async function main() {
     if (g.harness?.refusal) rec.refusal = g.harness.refusal;
     return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${regeneration?.ran() || inputs.regenerate}\` writes on the rebased branch`;
   };
-  // A send-back's conflict pass (#1206, #1595): Pendulum builds the merge from the working tree the pass left and checks
+  // A send-back's conflict pass (#1206, #1595): Pendulum builds the merge from what the pass chose and checks
   // exact facts (update.mjs resolveMerge), whatever ended the pass; nothing of it is pushed unless they hold. Blocked
   // naming the files, with no validation run; a cap, death or refusal that ended it stays the reason (decideExit puts
   // those first). A failed fact gets one more pass: a worker pass within the stage's max_usd and deadline, like the
@@ -1247,6 +1255,9 @@ async function main() {
     more: rerunnable,
     exit: async () => exitFromOut(await io.collect()),
     clear: () => io.clear([EXIT_FILE]),
+    // A pass resolveMerge runs itself reads $PENDULUM_IN as GitHub stands now; a send-back's work loop rendered for its own.
+    render: () => io.render(),
+    keep: keepWork,
     decisions,
   };
   // The install on Pendulum's merge of the default branch, its conflicts resolved (a send-back's or the one before a
@@ -1291,7 +1302,12 @@ async function main() {
     firstUnresolved = await resolveMerge({ outbox, draft: firstDraft, branch, defaultBranch, cause: "since its last stage", ...merging, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
     if (await blockedOnMerge()) return;
     const pushedFirst = !firstUnresolved && (await outbox.push());
-    // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
+    // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the work pass's render
+    // reads the PR; the PR's closing line stays as it is, and the stage's own publish follows the work pass.
+    if (pushedFirst && openPr && typeof io.files()["pr.md"] === "string") {
+      await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], splitPart: !String(openPr.body || "").includes(prFooter(issue, false)), pr: openPr }, token).catch((e) => log(`PR could not be updated with the conflict pass's assumptions: ${String(e?.message || e).slice(0, 200)}`));
+    }
+    // What its checks spent after the pass (regeneration fix passes) counts too: a work pass
     // with no budget left never starts, since a harness reads a cap of 0 as none.
     if (rec && passCap() > 0 && budgetLeft() <= 0) rec.budgetExceeded = true;
     const capped = rec?.timedOut ? "its time cap" : rec?.budgetExceeded ? "its dollar cap" : rec?.refusal ? "a provider's refusal" : died >= 2 ? "a second death" : "";
@@ -1470,7 +1486,7 @@ async function main() {
   }
   // Every pass after the work pass (a conflict, a validation fix, the exit record's ask) starts fresh after a pause.
   pauseNow = null;
-  // A send-back's conflict pass is this stage's pass (rec), then any corrective or regeneration fix pass after it.
+  // A send-back's conflict pass is this stage's pass (rec), then its one more pass or any regeneration fix pass after it.
   if (rebaseConflict) conflictPass = rec;
   // The plan items the PR delivers include those a pass before a further one claimed (#1047), whatever the last pass's
   // exit record names: the branch still holds their commits. Only those the plan still lists as open: a later pass may
@@ -1540,17 +1556,20 @@ async function main() {
   // nothing on it: its draft just does not go up.
   // Never after a conflict pass before the work pass that stopped the stage (#1321): it Blocks on that.
   const catchConflict = () => !firstStop && !pushed && !!outbox.conflict && !outbox.failed;
+  // The work's own head, which that push read and GitHub has on no branch: kept in the clone when the stage stops here.
+  const caughtHead = catchConflict() ? outbox.head : null;
+  const unpushed = async () => unpushedSaid({ branch, defaultBranch, sha: caughtHead, ref: keepWork ? await keepWork(caughtHead) : null });
   if (catchConflict() && remainingMs(deadlineAt) <= 0) rec.timedOut = true;
   if (catchConflict() && !planHeld && !rec.budgetExceeded && !rec.timedOut && !rec.refusal) {
     const cause = `because ${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run`;
     const draft = await outbox.draft({ from: outbox.head, onto: outbox.conflict.default }).catch((e) => ({ problem: String(e?.message || e) }));
     const caught = draft.problem ? "" : draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
-    if (draft.problem) outbox.block(`Pendulum could not merge ${defaultBranch} into ${branch} in its mirror: ${draft.problem.slice(0, 200)}; nothing was pushed`);
-    else if (caught) outbox.block(`merging ${defaultBranch} into ${branch} ${cause} conflicts ${caught}; nothing was pushed`);
+    if (draft.problem) outbox.block(`Pendulum could not merge ${defaultBranch} into ${branch} in its mirror: ${draft.problem.slice(0, 200)}; nothing was pushed; ${await unpushed()}`);
+    else if (caught) outbox.block(`merging ${defaultBranch} into ${branch} ${cause} conflicts ${caught}; nothing was pushed; ${await unpushed()}`);
     else {
       const on = await outbox.putOnFromMirror("draft", draft.sha);
       if (on.warning) log(`warning: ${on.warning}`);
-      if (on.code !== 0) outbox.block(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}: ${on.error}; nothing was pushed`);
+      if (on.code !== 0) outbox.block(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}: ${on.error}; nothing was pushed; ${await unpushed()}`);
       else {
         let why = "";
         if (draft.conflicts.length || draft.relock?.length) {
@@ -1558,12 +1577,16 @@ async function main() {
           const pass = draft.conflicts.length > 0;
           log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draftFiles(draft))}; ${pass ? "the harness resolves them" : "Pendulum regenerates them"}`);
           if (pass) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
-          why = await resolveMerge({ outbox, draft, branch, defaultBranch, cause, ...merging, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
+          // The work pass's exit record stays the stage's: the conflict pass's Question is one written after it.
+          const own = await exitSince({ written: () => io.exitWritten(), read: async () => exitFromOut(await io.collect()) });
+          why = await resolveMerge({ outbox, draft, branch, defaultBranch, cause, ...merging, ...own, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
         } else if (inputs.regenerate && draft.generated.length) why = await regenerateFirst(draft.generated);
         if (!why) pushed = await outbox.push();
       }
     }
   }
+  // A cap or a plan-time Question that stopped it before any of that: the work is kept as well.
+  if (catchConflict() && keepWork) await keepWork(caughtHead);
   // A conflict no pass resolved, and no cap or plan-time Question to name: Blocked with it, not as a run that left no commits.
   if (catchConflict() && !planHeld && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) outbox.block(outbox.error, { cause: outbox.errorCause });
   if (!pushed) log(`push refused: ${outbox.error}`);

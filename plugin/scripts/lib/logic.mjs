@@ -1034,6 +1034,13 @@ export const branchMoved = ({ out = [], branch, expected = "", now = "", written
 /** Where a take (#1348) keeps on GitHub the head Pendulum tried to push, `sha`, when commits of it could not be carried. */
 export const droppedRef = (branch, sha) => `refs/pendulum-dropped/${branch}/${sha}`;
 
+/**
+ * #1595: where an Objective's clone keeps work that is on no branch on GitHub (outbox.mjs keepUnpushed): a new branch
+ * whose conflict with the default branch stopped its stage before its first push. `restart`: the newest restart
+ * record's time (reconcile.mjs restartedAt), so work from before a restart is never where a stage starts.
+ */
+export const unpushedRef = (branch, restart = null) => `refs/pendulum-unpushed/${branch}/${String(restart ?? "").replace(/[^0-9A-Za-z]/g, "") || "first"}`;
+
 /** The PR label the App applies after validation is green; `pull_request(labeled)` on it fires the review job. */
 export const REVIEW_LABEL = "pendulum:review-trigger";
 

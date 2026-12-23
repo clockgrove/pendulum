@@ -170,7 +170,7 @@ test("#350: the head covered is the later of Pendulum's last review and its own 
     assert.deepEqual(coveredHead({ reviews: [...reviews, review(answered, "2026-11-15T11:00:00Z")], comments: [record(r.reviewed, "2026-11-15T10:30:00Z")], issue: 7 }), { sha: answered, at: "2026-11-15T11:00:00Z", answer: false, doubted: null });
     assert.equal(coveredHead({ reviews, comments: [record(r.reviewed, "2026-11-15T10:30:00Z", true)], issue: 7 }).answer, true, "the answer-bound record");
     // No Pendulum review at all: the first pass.
-    assert.deepEqual(await scopeNow(r, { reviews: [] }), { head: answered, first: true, covered: false, since: null, diff: null, answer: false });
+    assert.deepEqual(await scopeNow(r, { reviews: [] }), { head: answered, first: true, covered: false, since: null, diff: null, answer: false, merges: [] });
   } finally {
     setSelf(null);
     rmSync(r.root, { recursive: true, force: true });
@@ -1058,9 +1058,9 @@ test("#1578: every later pass gets the earlier findings, a whole-PR reread inclu
     const given = { issue: 7, issueTitle: "t", issueBody: "", prBody: "", diff: "", harness: "claude", since: null };
     assert.deepEqual([true, false].map((earlier) => reviewerPrompt({ ...given, earlier }).includes(EARLIER_FILE)), [true, false]);
     assert.ok(foundationPrompt({ ...given, earlier: text }).includes(text.trimEnd()));
-    // #1595: only a review of the commits since a reviewed head that hold a merge of the default branch names that merge.
+    // #1595: a review whose commits hold a merge that resolved a conflict names that merge, a first review's included.
     const merges = [{ merge: "c".repeat(40), ours: "a".repeat(40), theirs: "b".repeat(40), base: "d".repeat(40) }];
-    assert.deepEqual([{ since: "a".repeat(40), merges }, { since: "a".repeat(40) }, { merges }].map((more) => reviewerPrompt({ ...given, ...more }).includes(merges[0].merge)), [true, false, false]);
+    assert.deepEqual([{ since: "a".repeat(40), merges }, { since: "a".repeat(40) }, { merges }].map((more) => reviewerPrompt({ ...given, ...more }).includes(merges[0].merge)), [true, false, true]);
   } finally {
     setSelf(null);
   }

@@ -9,13 +9,22 @@ export const ACCEPT_MERGE_SCHEMA = "pendulum-accept-merge/1";
 /** The exit codes: shown, or accepted and resumed; refused, nothing written; pushed, but the resume not counted (yet). */
 export const ACCEPT_MERGE_EXIT = Object.freeze({ shown: 0, accepted: 0, refused: 1, unconfirmed: 2 });
 
+/** Where an older version kept Objective `n`'s merge on GitHub. This version reads it only to say it is there. */
+export const olderKeptRef = (n) => `refs/pendulum-kept/${n}`;
+
 /**
  * The result of `pendulum accept-merge <n>` on `repo` (`owner/name`): refused with the code `no-kept`, every field of
- * the schema present, and the resume as what follows. `accept`: the sha given with --accept, echoed.
+ * the schema present, and the resume as what follows. `accept`: the sha given with --accept, echoed. `older`: the
+ * commit an older version's kept merge is at on GitHub (olderKeptRef), when the command found one: the reason says it
+ * is not used, and what follows names the command that deletes it.
  */
-export function acceptMerge(n, { repo, accept = null }) {
-  const reason = "this version of Pendulum keeps no merge to accept: a conflict's resolution is pushed to the pull request's branch and its review judges it, and a Blocked Objective's next stage merges the default branch again";
-  const next = [{ why: "resumes the Objective if it is Blocked: its work stage merges the default branch again and resolves the conflict", command: resumeCommand(n, repo) }];
+export function acceptMerge(n, { repo, accept = null, older = null }) {
+  const ref = olderKeptRef(n);
+  const reason = `this version of Pendulum keeps no merge to accept: a conflict's resolution is pushed to the pull request's branch and its review judges it, and a Blocked Objective's next stage merges the default branch again${older ? `; the merge an older version kept at ${ref} (${older.slice(0, 7)}) is not used` : ""}`;
+  const next = [
+    { why: "resumes the Objective if it is Blocked: its work stage merges the default branch again and resolves the conflict", command: resumeCommand(n, repo) },
+    ...(older ? [{ why: "deletes the older version's kept merge, once nothing of it is wanted", command: `git push origin :${ref}` }] : []),
+  ];
   return { schema: ACCEPT_MERGE_SCHEMA, repo, issue: n, url: null, pr: null, accept, outcome: "refused", exit: ACCEPT_MERGE_EXIT.refused, refused: { code: "no-kept", reason }, kept: null, generated: [], defaultBranch: null, paths: [], pushed: null, resumed: null, dropped: null, error: null, next };
 }
 

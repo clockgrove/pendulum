@@ -2,8 +2,8 @@
 // every call site goes through (a send-back's conflict pass, the conflict before a resumed work pass, the catch-up
 // conflict of a new branch, the review stage's update before its answer pass): resolveMerge. Pendulum merges in its
 // mirror and commits a draft with git's conflict markers in the conflicted files (outbox.mjs draft); the conflict pass
-// finishes the merge in the checkout, changing any file it needs; Pendulum builds the merge commit from the working
-// tree and checks exact facts only (outbox.mjs result). Whether the resolution is right is judged once, where changes
+// finishes the merge in the checkout, changing any file it needs; Pendulum builds the merge commit from what the pass
+// chose (its changes to tracked files, the new files it staged) and checks exact facts only (outbox.mjs result). Whether the resolution is right is judged once, where changes
 // are judged: by the repository's checks on the pull request and the review of the resolution (review.mjs
 // resolutionBrief). What the harness does with git is never read.
 import { USAGE_LIMIT, ranNoTurn } from "./harness.mjs";
@@ -56,25 +56,57 @@ export const EXIT_FILE = "exit.json";
  */
 export function factsSaid({ marked = [], guarded = [] } = {}) {
   return [
-    marked.length ? `${conflictFiles(marked)} still ${marked.length > 1 ? "hold" : "holds"} conflict marker lines (\`<<<<<<< \` or \`>>>>>>> \`) that neither side's file has` : "",
+    marked.length ? `${conflictFiles(marked)} still ${marked.length > 1 ? "hold" : "holds"} conflict marker lines (\`<<<<<<< \`, \`=======\` or \`>>>>>>> \`) that neither side's file has` : "",
     guarded.length ? `${conflictFiles(guarded)} ${guarded.length > 1 ? "are protected paths" : "is a protected path"} the pass changed, which Pendulum never pushes from an agent` : "",
   ].filter(Boolean).join("; ");
 }
 
 /**
+ * #1595: what a conflict pass is told once of a merge that can be pushed (outbox.mjs box.result), "" with nothing to
+ * say: `unstaged`, the new files it left unstaged, which the merge does not hold; `oneSided` (`branch` or `main`), that
+ * the merge's tree is exactly that side's own. Neither stops the push: the pass may mean both.
+ */
+export function adviceSaid({ unstaged = [], oneSided = "" } = {}) {
+  return [
+    unstaged.length ? `${conflictFiles(unstaged)} ${unstaged.length > 1 ? "are new files" : "is a new file"} you left unstaged, so the merge does not hold ${unstaged.length > 1 ? "them" : "it"}: \`git add\` each one the merge needs, and leave the rest as ${unstaged.length > 1 ? "they are" : "it is"}` : "",
+    oneSided ? `the merge's files are exactly ${SIDE[oneSided]}'s own, so nothing of ${SIDE[oneSided === "main" ? "branch" : "main"]}'s change is in it: if a reset or a checkout of one side did that, bring the other side's change back` : "",
+  ].filter(Boolean).join("; ");
+}
+
+/**
+ * #1595: where the branch's work is when a conflict stops a stage and that work (`sha`) is on no branch on GitHub, as
+ * the notice says it: kept in the Objective's clone under `ref` (outbox.mjs keepUnpushed), or, with none, not kept.
+ */
+export const unpushedSaid = ({ branch, defaultBranch, sha, ref = null }) =>
+  ref
+    ? `${branch}'s work (${sha.slice(0, 7)}) is on no branch on GitHub yet: it is kept in this Objective's clone as \`${ref}\`, where the next work stage starts`
+    : `${branch}'s work (${sha.slice(0, 7)}) is on no branch on GitHub and was not kept: the next work stage starts again from ${defaultBranch}`;
+
+/**
+ * #1595: what a conflict pass run after a work pass hands resolveMerge as `clear` and `exit`, so the work pass's own
+ * exit record stays the stage's: nothing is cleared, and the pass's Question is an exit record written since.
+ * `written()`: when the exit record was last written (handoff.mjs exitWritten); `read()`: the record now.
+ */
+export async function exitSince({ written, read }) {
+  const before = await written();
+  return { clear: async () => {}, exit: async () => ((await written()) === before ? null : read()) };
+}
+
+/**
  * The conflict pass's brief, and nothing else (no task card): the draft merge the checkout is on, its conflicted files
- * and where each side is, and that Pendulum builds the merge from the working tree. #1595: the pass works as a work pass
+ * and where each side is, and that Pendulum builds the merge from its changes to tracked files and the new files it stages. #1595: the pass works as a work pass
  * does. It finishes the merge as a whole, changing, adding, moving or deleting any file the merge needs, and may rebuild
  * a file on the default branch's version; it reads the Objective, and the maintainers' decisions and answers
  * (`decisions`, session.mjs objectiveDecisions, each under its key: logic.mjs decisionsSection), which settle what they
  * name (#1608); a choice between two values it records under the PR's Assumptions, and it asks a Question only under
  * the Question rule, in EXIT_FILE. `cause` says why the branch fell behind. `failed` (factsSaid): what Pendulum's exact
- * check found in the merge a pass before left, for the one more pass it gets. #1465: each file both sides changed is
+ * check found in the merge a pass before left, for the one more pass it gets; `advice` (adviceSaid): what that pass is
+ * told once of a merge that can be pushed. #1465: each file both sides changed is
  * listed with both sides' versions and both sides' own changes from the merge base (rebuildOf). `regenerate`: the
  * repository's regeneration command. #1498: the draft's lockfiles Pendulum regenerates itself (`draft.relock`) are named
  * as such, never as files to resolve.
  */
-export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", failed = "", unasked = false, regenerate = "", decisions = [] }) {
+export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", failed = "", advice = "", unasked = false, regenerate = "", decisions = [] }) {
   const files = draft.conflicts;
   const relock = draft.relock ?? [];
   const relocked = relock.length
@@ -88,15 +120,17 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
     return `- ${JSON.stringify(p)}: ${side("main")}; ${side("branch")}`;
   };
   const head = failed
-    ? `You worked on Pendulum's draft merge of origin/${defaultBranch} (${draft.onto}) into ${branch}, and the merge built from your working tree cannot be pushed: ${failed}. Put that right in the working tree, which is as you left it. The draft's conflicted files were:`
-    : `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and they conflict. Pendulum merged origin/${defaultBranch} (${draft.onto}) into it and committed the merge as a draft, which your checkout is on: everything git could merge is merged, and ${files.length > 1 ? `these ${files.length} files hold` : "this file holds"} git's conflict markers (\`<<<<<<< ${draft.from}\`, \`=======\`, \`>>>>>>> ${draft.onto}\`).`;
+    ? `You worked on Pendulum's draft merge of origin/${defaultBranch} (${draft.onto}) into ${branch}, and the merge built from what you left cannot be pushed: ${failed}.${advice ? ` Also, ${advice}.` : ""} Put that right in the working tree, which is as you left it. The draft's conflicted files were:`
+    : advice
+      ? `You worked on Pendulum's draft merge of origin/${defaultBranch} (${draft.onto}) into ${branch}, and Pendulum built the merge from what you left. Before it is pushed: ${advice}. Put right what is not as you mean it, in the working tree, which is as you left it; change nothing where it is. The draft's conflicted files were:`
+      : `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and they conflict. Pendulum merged origin/${defaultBranch} (${draft.onto}) into it and committed the merge as a draft, which your checkout is on: everything git could merge is merged, and ${files.length > 1 ? `these ${files.length} files hold` : "this file holds"} git's conflict markers (\`<<<<<<< ${draft.from}\`, \`=======\`, \`>>>>>>> ${draft.onto}\`).`;
   const whole = `Finish the merge so that it is right as a whole: it keeps what the default branch's change does and what this branch's change does, and the repository's tests and checks pass on it. Resolve every conflict and leave no marker line. Beyond the conflicted files, change, add, move or delete any file the merge needs: an index that lists a file you renumber, a reference to one you move, a test that covers what you combined.`;
   const rebuild = files.some((p) => rebuildOf(draft, p))
     ? ` Read both sides' changes to a file before you resolve it, and decide each conflicted region on its own. Where one side rewrote the region (replaced or restructured it, where the other only edited within it), take that side's text of the region as it stands, whole, and re-apply the other side's change to it by intent: what that change adds, removes or renames, carried to where the content is now. You may rebuild a whole file on the default branch's version that way. Never splice the old shape back in, and leave out only an edit to lines the rewrite removed outright, which has nothing left to apply to.`
     : "";
   const both = ` Where each side added a different file at one path and each is an item of its own (one of a series, or applied, run or read once as a unit), keep the default branch's file there exactly as it is and write the branch's, whole, at a new path, the next free one where the repository numbers or orders them; carry into it whatever has to change with its place, and update what lists or refers to it. Only where the project can have just one file at that path, combine them there, keeping all that both bring. A file one side deleted can be kept, adapted or deleted; where you delete one the other side changed, carry that change to where the file's content moved.`;
-  const choose = `The Objective is \`$PENDULUM_IN/issue.md\`, and the maintainers' decisions and answers are below where there are any: what one of them settles is settled, so apply it. Where both sides give one thing two different values and nothing settles it, choose as the pendulum-objective-plan skill's Question rule says: choose the value that keeps both changes working, and record it as an item under Assumptions in \`$PENDULUM_OUT/pr.md\` (start from \`$PENDULUM_IN/pr.md\`, and change nothing else of it), saying both values, the one the merge has and why. Ask a Question only where that rule calls for one: write \`$PENDULUM_OUT/${EXIT_FILE}\` as {"exit": "question", "questions": [{"question": "...", "test": "contract" | "decision" | "access", "existing": "..."}]}, and nothing of the merge is pushed until it is answered.${unasked ? " The Question your last pass asked named no test of that rule, so it was not asked: choose, and record the choice." : ""}`;
-  const how = `Pendulum builds the merge commit, with ${draft.from} and ${draft.onto} as its parents, from your working tree as you leave it: every file there that git does not ignore, so leave no stray file (a saved copy, a scratch note) in it. You need not commit, and nothing you do with git's history (a commit, a rebase, merge, reset or stash) is taken. A change to a protected path is not pushed: leave those as the draft has them. Never fetch or pull. The branch's version of a file is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Run the tests that cover what you resolved. Then stop.`;
+  const choose = `The Objective is \`$PENDULUM_IN/issue.md\`, and the maintainers' decisions and answers are below where there are any: what one of them settles is settled, so apply it. Where both sides give one thing two different values and nothing settles it, choose as the pendulum-objective-plan skill's Question rule says: choose the value that keeps both changes working, and record it as an item under Assumptions in \`$PENDULUM_OUT/pr.md\` (where that file is not there yet, start it as a copy of \`$PENDULUM_IN/pr.md\`; change nothing else of it), saying both values, the one the merge has and why. Ask a Question only where that rule calls for one: write \`$PENDULUM_OUT/${EXIT_FILE}\` as {"exit": "question", "questions": [{"question": "...", "test": "contract" | "decision" | "access", "existing": "..."}]}, and nothing of the merge is pushed until it is answered.${unasked ? " The Question your last pass asked named no test of that rule, so it was not asked: choose, and record the choice." : ""}`;
+  const how = `Pendulum builds the merge commit, with ${draft.from} and ${draft.onto} as its parents, from what you leave: every change and deletion of a tracked file in your working tree, and each new file you staged. So \`git add\` each new file the merge needs (one you renumber or move a file to, a new test); a new file left unstaged is not in the merge. You need not commit. Run no reset, stash, rebase or checkout of a commit: each replaces files in your working tree, your own work among them. A change to a protected path is not pushed: leave those as the draft has them. Never fetch or pull. The branch's version of a file is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Run the tests that cover what you resolved. Then stop.`;
   const decided = decisionsSection(decisions, undefined, { reviewer: true });
   return `${head}${relocked}\n\n${files.map(entry).join("\n")}\n\n${whole}${rebuild}${both}${regenerated(regenerate)}\n\n${choose}\n\n${how}${decided ? `\n\n${decided}` : ""}`;
 }
@@ -135,31 +169,41 @@ export function droppedRedoBlock({ what, kept, pass, died = false, lostAgain = f
 /**
  * #1595: the one implementation of a conflict's resolution, for every stage that meets one. `draft` is Pendulum's draft
  * merge (outbox.mjs draft), which the checkout is on. In order:
- * - the conflict pass, on conflictBrief: `run(brief, {again})` runs one harness pass on the checkout with the stage's own harness,
- *   caps and bookkeeping and resolves its record; `first` is the record of a pass the stage already ran on that brief (a
- *   send-back's work loop), so none is run here. A draft with no conflicted file (only lockfiles Pendulum regenerates)
+ * - the conflict pass, on conflictBrief: `render()` writes $PENDULUM_IN first (handoff.mjs render), then
+ *   `run(brief, {again})` runs one harness pass on the checkout with the stage's own harness, caps and bookkeeping and
+ *   resolves its record; `first` is the record of a pass the stage already ran on that brief (a send-back's work loop,
+ *   which rendered for it), so none is run here. A draft with no conflicted file (only lockfiles Pendulum regenerates)
  *   gets no pass. A pass run here that its provider or the network cut off (usage.mjs cutOffStands) stops with cause
  *   `outage`;
  * - its Question: `exit()` is the pass's exit record ($PENDULUM_OUT's EXIT_FILE, handoff.mjs exitFromOut), which
- *   `clear()` removed before the pass. One whose questions name a test of the Question rule (logic.mjs
- *   standingQuestions) stops with cause QUESTION_CAUSE and the questions as the reason, which every route asks (logic.mjs
- *   questionAsked); nothing is built or pushed, and the next pass has the answer among its decisions;
- * - the merge, built from the working tree and checked on exact facts (outbox.mjs result): its two parents, no conflict
- *   marker line the merge added, no protected path changed. A failed fact gets one more pass told the fact, when `more()` says one
- *   may run (the stage's caps and deadline) and it ran a turn; then the merge is built and checked again;
+ *   `clear()` removed before the pass (after a work pass, whose record stays: exitSince). One whose questions name a
+ *   test of the Question rule (logic.mjs standingQuestions) stops with cause QUESTION_CAUSE and the questions as the
+ *   reason, which every route asks (logic.mjs questionAsked); nothing is built or pushed, and the next pass has the
+ *   answer among its decisions;
+ * - the merge, built from what the pass chose and checked on exact facts (outbox.mjs result): its two parents, no
+ *   conflict marker line the merge added, no unmerged path, no protected path changed. A failed fact gets one more pass
+ *   told the fact, when `more()` says one may run (the stage's caps and deadline) and it ran a turn; then the merge is
+ *   built and checked again. That pass is also told, and a merge that fails no fact gets it to be told (adviceSaid): the
+ *   new files it left unstaged, and that the merge's files are exactly one side's. Told once, neither stops the push;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of; `regenerate.command` is the repository's command, which the brief names.
  * Resolves "" with the checkout on the merge, which the caller pushes (outbox.mjs push: the secret, protected-path and
  * setup checks of any push), else why not, with the outbox blocked so nothing of it goes out. No model judges the merge
  * here. Both sides stay in history and the branch on GitHub is never forced; a merge that fails its facts is not kept:
- * the reason names the files, and the next stage merges again.
+ * the reason names the files, and the next stage merges again. Work that is on no branch on GitHub when the stage stops
+ * (a new branch's catch-up, `draft.from` not the branch's head there) is kept by `keep(sha)`, which resolves the ref it
+ * is under or null, and the reason says where it is (unpushedSaid).
  */
-export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause, run, first, more = () => true, exit = () => null, clear = async () => {}, regenerate = null, decisions = [] }) {
+export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause, run, first, more = () => true, exit = () => null, clear = async () => {}, render = async () => {}, keep = null, regenerate = null, decisions = [] }) {
   const brief = (also = {}) => conflictBrief({ branch, defaultBranch, draft, cause, regenerate: regenerate?.command ?? "", decisions, ...also });
-  const stop = (why, opts) => {
-    outbox.block(why, opts);
-    log(why);
-    return why;
+  // Where the branch's own work is when the stage stops here: on GitHub's branch, or, a new branch's, on none.
+  const where = async () => (draft.from === outbox.expected() ? "" : unpushedSaid({ branch, defaultBranch, sha: draft.from, ref: keep ? await keep(draft.from) : null }));
+  const stop = async (why, opts, asWas = "") => {
+    const unpushed = await where();
+    const reason = unpushed ? `${why}; ${unpushed}` : asWas ? `${why}, so ${asWas}` : why;
+    outbox.block(reason, opts);
+    log(reason);
+    return reason;
   };
   // The pass's standing Question, and whether it asked one that names no test (told to the one more pass).
   const asked = async () => {
@@ -171,6 +215,7 @@ export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause
   const question = (qs) => stop(`merging \`${defaultBranch}\` into ${branch}, the conflict pass asks: ${qs.join(" ")} Answer in a comment on the issue; the next conflict pass applies it. Nothing of this merge was pushed`, { cause: QUESTION_CAUSE });
   let last = first ?? null;
   if (draft.conflicts.length && first === undefined) {
+    await render();
     await clear();
     last = await run(brief());
     if (last && cutOffStands(last)) return stop(`the conflict pass on ${branch}'s conflict with \`${defaultBranch}\` did not finish: ${cutOffStop(last).reason}; nothing was pushed`, { cause: "outage" });
@@ -179,10 +224,12 @@ export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause
   if (said.questions.length) return question(said.questions);
   let built = await outbox.result(draft);
   const failed = () => (built.problem ? "" : factsSaid(built));
-  if (failed() && more()) {
-    log(`conflict pass: ${failed()}; one more pass, told so`);
+  // Told once, to a pass that ran: a merge the pass may mean as it is goes out after it, whatever it holds then.
+  const advice = () => (built.problem || !draft.conflicts.length ? "" : adviceSaid(built));
+  if ((failed() || advice()) && more()) {
+    log(`conflict pass: ${[failed(), advice()].filter(Boolean).join("; ")}; one more pass, told so`);
     await clear();
-    const again = await run(brief({ failed: failed(), unasked: said.unasked }), { again: true });
+    const again = await run(brief({ failed: failed(), advice: advice(), unasked: said.unasked }), { again: true });
     if (again && ranNoTurn(again)) log(`conflict: the pass ran no turn (${again.startupFailure || again.error || `exit ${again.exitCode ?? again.signal}`}); it counts as not run`);
     else if (again) {
       said = await asked();
@@ -194,9 +241,10 @@ export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause
   if (!left && regenerate?.check && draft.generated.length) left = await regenerate.check(draft.generated);
   if (!left) {
     if (built.beside.length) log(`conflict pass: beside the conflicted files, the merge changes ${conflictFiles(built.beside)}`);
+    if (advice()) log(`conflict pass: the merge goes out as the pass left it: ${advice()}`);
     return "";
   }
-  return stop(`the conflict with \`${defaultBranch}\` at ${draft.onto.slice(0, 7)} in ${conflictFiles(draftFiles(draft))} was not resolved: ${left}; nothing of it was pushed, so the PR's branch is as it was and the next stage merges again`);
+  return stop(`the conflict with \`${defaultBranch}\` at ${draft.onto.slice(0, 7)} in ${conflictFiles(draftFiles(draft))} was not resolved: ${left}; nothing of it was pushed`, undefined, "the PR's branch is as it was and the next stage merges again");
 }
 
 /**

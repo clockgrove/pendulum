@@ -3723,24 +3723,27 @@ export function bodyChanges(mgit, read) {
  * rebase of it, so nothing was written since that the gate did not judge (review.mjs reviewRead reads those files'
  * changes alone); else null. `conflicts` (#1315): the files the covered head's merge with the default branch conflicts in,
  * `diff` holding each as it was resolved (sinceReview); `conflictOnly` with it: Pendulum's records prove the commits since
- * are a send-back's conflict stage's and nothing else (conflictOnly); `merges` with it (#1595): the default branch's merges
- * among those commits (mergesSince), which the review of the resolution names.
+ * are a send-back's conflict stage's and nothing else (conflictOnly). `merges` (#1595): the default branch's merges the
+ * review of a resolution names (mergesSince), among the commits since the covered head when those are what is read,
+ * else (a first review, the whole PR read again) on the whole branch.
  */
 export async function reviewScope(mgit, { reviews, comments, issue, base, head, maxBytes }) {
   const at = coveredHead({ reviews, comments, issue });
-  if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false };
+  if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false, merges: await mergesSince(mgit, { base, from: base, head }) };
   const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
   const held = at.answer ? { held: at.held } : {};
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
-  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head), merges: await mergesSince(mgit, { base, from: at.sha, head }) } : {}) };
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}), merges: await mergesSince(mgit, { base, from: typeof s.diff === "string" ? at.sha : base, head }) };
 }
 
 /**
  * #1595: the merges of the default branch (`base`, its head now) on the branch's own line after `from` up to `head`,
  * oldest first, read from the commits alone: each `{merge, ours, theirs, base}`, the merge commit, its first parent (the
  * branch before it), its second (the default branch's commit it brought in) and those two's merge base. What the review
- * of a resolution names (review.mjs resolutionBrief). A merge of anything else, or one git cannot read, is not listed.
+ * of a resolution names (review.mjs resolutionBrief). A merge of anything else, or one git cannot read, is not listed;
+ * nor is one whose tree is git's own merge of its parents, which resolved nothing. `from` the default branch's head
+ * itself reads the whole branch: none of its merges is the default branch's own.
  */
 export async function mergesSince(mgit, { base, from, head }) {
   const l = await mgit(["rev-list", "--first-parent", "--merges", "--reverse", "--parents", `${from}..${head}`]);
@@ -3748,6 +3751,8 @@ export async function mergesSince(mgit, { base, from, head }) {
   const out = [];
   for (const [merge, ours, theirs, ...more] of String(l.stdout).split("\n").filter(Boolean).map((x) => x.split(" "))) {
     if (!theirs || more.length || (await mgit(["merge-base", "--is-ancestor", theirs, base])).code !== 0) continue;
+    const own = await mgit(["merge-tree", "--write-tree", ours, theirs]);
+    if (own.code === 0 && String(own.stdout).split("\n")[0].trim() === String((await mgit(["rev-parse", `${merge}^{tree}`])).stdout).trim()) continue;
     const mb = await mgit(["merge-base", ours, theirs]);
     if (mb.code === 0) out.push({ merge, ours, theirs, base: String(mb.stdout).split("\n")[0].trim() });
   }

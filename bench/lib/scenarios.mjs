@@ -2939,64 +2939,69 @@ export const SCENARIOS = [
   {
     name: "resolution-loss",
     issues: "#1595",
-    minutes: 150,
-    proves: "an Objective whose send-back's conflict pass loses the default branch's change (the Objective moves a function to a new file, and main fixes a line of that function where it was, with no test: the resolution that takes the branch's side of the conflicted file drops the fix) is not stopped: the merge is pushed to the PR's branch, the review of the resolution is given the merge, both sides and their base and raises the lost change, an answer pass brings it back, and the Objective merges with main's fix in the moved function. The loss is likely by structure, not certain: a conflict pass that carries the fix itself leaves nothing to bring back, and the run is not exercised",
-    cost: "one small Objective, its rebase stage with the conflict pass, the review of the resolution and its answer pass; the setup and direct PRs' CI and queue runs",
-    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:merge-hold (making the label when the repository has none) and takes it off once Pendulum sends the PR back",
+    minutes: 120,
+    proves: "a merge of the default branch that loses its change is judged by the review of the resolution, whoever made the merge: the operator pushes one to a reviewed PR's branch (main and the PR's head as its parents, the Objective's files as the branch has them, so main's fix to a function the Objective moved is in no file), the review of the commits since is given the merge, both sides and their base and raises a finding on the function's file, an answer pass brings the change back, and the Objective merges with main's fix in it and no Block",
+    cost: "one small Objective, a second review of its PR and that review's answer pass; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:merge-hold (making the label when the repository has none); pushes one merge commit to the Objective's branch as the operator and then takes the hold off",
     covers: ["plugin/scripts/lib/update.mjs", "plugin/scripts/review.mjs"],
     bases: ["digitSpanOf"],
-    steps: ["merge a setup PR writing src/<fn>-table.mjs: a constant and digitsOf(n)", `file the Objective (the function, and digitsOf moved unchanged into a new src/<fn>-digits.mjs) with ${HOLD_LABEL} on its issue, so its PR cannot merge before main moves`, "once its PR is open, merge a direct PR changing one line inside digitsOf in src/<fn>-table.mjs (the function the Objective's branch no longer has there); tick the dispatcher", `once Pendulum sends the PR back (its rebase marker) or the Objective ends, take ${HOLD_LABEL} off`, "wait for the Objective to end; not exercised unless its PR holds a merge commit whose tree lacks main's changed line in both files", "assert the Objective merged and closed with no Block, and main's digitsOf holds main's changed line", "sweep"],
+    steps: ["merge a setup PR writing src/<fn>-table.mjs: a constant and digitsOf(n)", `file the Objective (the function, and digitsOf moved unchanged into a new src/<fn>-digits.mjs) with ${HOLD_LABEL} on its issue, so its reviewed PR stays open`, "once Pendulum has reviewed its PR, merge a direct PR changing one line inside digitsOf in src/<fn>-table.mjs", "as the operator, push a merge to the PR's branch: the PR's head and main as parents, main's tree with each file the PR changes as the PR has it, so main's change to digitsOf is in no file", `tick the dispatcher and take ${HOLD_LABEL} off`, "assert: a finding of Pendulum's review, made after that push, is on the file digitsOf is in or was in; the PR merged; main's changed line is in digitsOf on the default branch; no Blocked notice"],
     objectives: ([fn]) => {
       const [table, digits] = [`src/${fn}-table.mjs`, `src/${fn}-digits.mjs`];
       return [{ ...mathObjective(fn, "the difference between an integer's largest and smallest decimal digit", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`, { extra: [`\`digitsOf\` moves out of \`${table}\` into a new file \`${digits}\`, with its doc comment, every line as it is; \`${table}\` keeps its other lines and no longer defines or exports \`digitsOf\`. \`src/${fn}.mjs\` imports it from \`${digits}\`.`], also: [table, digits] }), table, digits, labels: [HOLD_LABEL] }];
     },
     async run(c) {
       const [o] = this.objectives(c.names);
-      // A loss by structure: the Objective moves digitsOf to a file of its own, and main changes a line of it where it
-      // was, with no test of the change. Git conflicts in the old file alone, where the branch's side has no function:
-      // taking that side resolves it and drops main's change, which only reading main's diff brings to the new file.
+      // A loss by construction: the Objective moves digitsOf to a file of its own, main changes a line of it where it
+      // was, and the operator's merge keeps each file the PR changes as the PR has it. Main's change is then in no file,
+      // and only reading main's diff brings it to the new one.
       const FIX = "Math.abs(Math.trunc(n))";
       const tableText = (line) => ["// Shared digit helpers (resolution-loss scenario).", "export const BASE = 10;", "", "/** The decimal digits of an integer, most significant first; the sign is ignored. */", "export function digitsOf(n) {", "  const out = [];", line, "  return out;", "}", ""].join("\n");
       const setup = await c.directPr({ branch: `scenario/table-setup-${c.stamp}`, path: o.table, edit: () => tableText("  for (const ch of String(Math.abs(n))) out.push(Number(ch));"), title: `${o.table} (resolution-loss scenario)`, body: "The file the resolution-loss scenario's Objective and its direct PR both change (bench/drill.mjs --scenario resolution-loss)." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
-      // The hold (#1194) keeps the Objective's PR out of the merge queue while every other pass goes on, the send-back
-      // included: main moves under the open PR by structure, not by beating its review to the queue.
+      // The hold (#1194) keeps the reviewed PR open, so the merge goes to a branch Pendulum has reviewed.
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 10_000 });
+      const first = await c.waitFor(`Pendulum's review of PR #${pr.number}, or #${n}'s end`, async () => ((await c.reviewed(pr.number, n)) ? "reviewed" : objectiveEnd(await c.issue(n)) ? "ended" : null), { every: 20_000 });
+      if (first === "ended") return c.notExercised(`#${n} ended ${objectiveEnd(await c.issue(n))} before Pendulum reviewed PR #${pr.number}`);
       const d = await c.directPr({ branch: `scenario/table-${c.stamp}`, path: o.table, edit: () => tableText(`  for (const ch of String(${FIX})) out.push(Number(ch));`), title: `${o.table}: digitsOf truncates first (resolution-loss scenario)`, body: "Changes a line of the function the resolution-loss scenario's Objective moves to another file (bench/drill.mjs --scenario resolution-loss)." });
       c.evidence.direct = d.number;
-      try {
-        await c.mergeQueued(d);
-      } catch (e) {
-        // The direct PR conflicts only once the Objective's PR is on main: the hold did not hold it.
-        if (e.stuck && (await c.mergeFacts(pr.number)).merged) return c.fail(`PR #${pr.number} merged before main changed digitsOf, though ${HOLD_LABEL} was on #${n}`);
-        throw e;
-      }
-      await c.dispatchTick();
-      // The send-back's marker goes up on the PR before its conflict pass runs: from then on the PR cannot merge until
-      // that stage pushes or Blocks, so the hold comes off and the review of the resolution decides.
-      const sentBack = await c.waitFor(`PR #${pr.number}'s send-back, or #${n}'s end`, async () => ((await c.issueComments(pr.number)).some((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)) ? "sent back" : objectiveEnd(await c.issue(n)) ? "ended" : null), { every: 20_000 });
-      c.evidence.sentBack = sentBack;
-      await c.api(`repos/${c.repo}/issues/${n}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" }).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
-      c.log(`${HOLD_LABEL} off #${n} (${sentBack})`);
-      const end = await c.ended(n);
-      const p = await c.pull(pr.number);
-      const merges = await mergesOn(c, pr.number);
+      await c.mergeQueued(d);
+      // The operator's merge: main's tree with every file the PR changes as the PR's head has it, on both as parents.
+      const open = await c.pull(pr.number);
+      const [head, branch] = [open.head.sha, open.head.ref];
+      const main = (await c.api(`repos/${c.repo}/git/ref/heads/${open.base.ref}`)).object.sha;
+      const files = await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`, { paginate: true });
+      const gone = (path) => ({ path, mode: "100644", type: "blob", sha: null });
+      const entries = files.flatMap((x) => [...(x.status === "removed" ? [gone(x.filename)] : [{ path: x.filename, mode: "100644", type: "blob", sha: x.sha }]), ...(x.previous_filename ? [gone(x.previous_filename)] : [])]);
+      const tree = await c.api(`repos/${c.repo}/git/trees`, { method: "POST", body: { base_tree: (await c.api(`repos/${c.repo}/git/commits/${main}`)).tree.sha, tree: entries } });
+      const merge = await c.api(`repos/${c.repo}/git/commits`, { method: "POST", body: { message: `Merge ${open.base.ref} into ${branch}`, tree: tree.sha, parents: [head, main] } });
       // Whether a commit holds main's changed line in digitsOf, wherever the function is.
       const holdsFix = async (ref) => (await Promise.all([o.table, o.digits].map((path) => c.raw(path, ref).catch(() => "")))).some((text) => text.includes(FIX));
-      const lost = [];
-      for (const sha of merges) if (!(await holdsFix(sha))) lost.push(sha);
-      c.evidence.resolution = { end, merged: !!p.merged, merges, lost };
-      if (!merges.length) return c.notExercised(`PR #${pr.number} holds no merge commit (#${n} ended ${end}): no conflict pass's merge was pushed`);
-      if (!lost.length) return c.notExercised(`the conflict pass carried main's change into the merge itself (${merges.map((x) => x.slice(0, 7)).join(", ")}): nothing was lost for the review to bring back`);
+      // A fast-forward only: refused when Pendulum pushed to the branch first.
+      const landed = await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: merge.sha, force: false } }).then(() => true, (e) => (e.status === 422 ? false : Promise.reject(e)));
+      c.evidence.resolution = { head, main, merge: merge.sha, landed };
+      if (!landed) return c.notExercised(`${branch} had moved past ${head.slice(0, 7)} before the operator's merge: Pendulum pushed first`);
+      if (await holdsFix(merge.sha)) return c.notExercised(`the operator's merge ${merge.sha.slice(0, 7)} holds main's change: PR #${pr.number} did not move digitsOf out of ${o.table} as its Objective says`);
+      // GitHub's own clock, which stamps the review's comments too.
+      const pushedAt = Date.parse(merge.committer.date);
+      await c.dispatchTick();
+      await c.api(`repos/${c.repo}/issues/${n}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" }).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+      c.log(`the operator's merge ${merge.sha.slice(0, 7)} is on ${branch} without main's change; ${HOLD_LABEL} off #${n}`);
+      const end = await c.ended(n);
+      const p = await c.pull(pr.number);
+      // Pendulum's findings made after the push, on the file the function is in or was in.
+      const findings = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot" && Date.parse(x.created_at) >= pushedAt && [o.table, o.digits].includes(x.path));
       const blocks = await c.blockMarks(n);
-      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `, with ${blocks} Blocked notice(s)` : ""}: the merge ${lost[0].slice(0, 7)} lost main's change and the Objective did not get through its review`);
-      if (!(await holdsFix())) return c.fail(`PR #${pr.number} merged without main's change to digitsOf: its merge ${lost[0].slice(0, 7)} lost it and the review of the resolution did not bring it back`);
+      Object.assign(c.evidence.resolution, { end, merged: !!p.merged, findings: findings.map((x) => ({ id: x.id, path: x.path, body: x.body.slice(0, 400) })), blocks });
+      if (!findings.length) return c.fail(`no finding of Pendulum's review after the operator's merge ${merge.sha.slice(0, 7)} is on ${o.table} or ${o.digits}: the review of the resolution did not raise main's lost change (#${n} ended ${end})`);
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `, with ${blocks} Blocked notice(s)` : ""}: the merge ${merge.sha.slice(0, 7)} lost main's change and the Objective did not get through its review`);
+      if (!(await holdsFix())) return c.fail(`PR #${pr.number} merged without main's change to digitsOf: the merge ${merge.sha.slice(0, 7)} lost it, the review raised it and no answer brought it back`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}: a lost change is an ordinary finding, not a Block`);
-      return c.pass(`the conflict pass's merge ${lost[0].slice(0, 7)} lost main's change to digitsOf; PR #${pr.number} merged with it back, with no Block`);
+      return c.pass(`the operator's merge ${merge.sha.slice(0, 7)} lost main's change to digitsOf; the review raised it on ${findings[0].path}, and PR #${pr.number} merged with it back, with no Block`);
     },
   },
   {

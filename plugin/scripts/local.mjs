@@ -48,7 +48,7 @@ import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, 
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
 import { HALT_SCHEMA, discardsText, haltObjective, haltText } from "./lib/stop-restart.mjs";
-import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
+import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, olderKeptRef } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -7582,14 +7582,22 @@ export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => pr
 
 /**
  * `pendulum accept-merge <issue>`: lib/accept-merge.mjs acceptMerge's refusal for Objective `issue` of the clone this
- * runs in (--checkout; --repo must name the same repository), nothing read from GitHub and nothing written. The result
+ * runs in (--checkout; --repo must name the same repository), nothing written. One read of GitHub, with the clone's
+ * own git: whether an older version's kept merge is still there (olderKeptRef), which the refusal then names; a read
+ * that fails says nothing of it. The result
  * on stdout, as JSON with --json, else its line. Returns its exit code.
  */
 export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t) } = {}) {
   const dir = cloneTop(resolve(flags.checkout || process.cwd()));
   const repoFull = cloneRepo(dir);
   if (flags.repo && flags.repo.toLowerCase() !== repoFull.toLowerCase()) throw new Error(`the clone at ${dir} is of ${repoFull}, not ${flags.repo}: run accept-merge in a clone of ${flags.repo}`);
-  const r = acceptMerge(issue, { repo: repoFull, accept: flags.accept ?? null });
+  let older = null;
+  try {
+    older = execFileSync("git", ["-C", dir, "ls-remote", "origin", olderKeptRef(issue)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\t")[0].trim() || null;
+  } catch {
+    // unread: the refusal stands without it
+  }
+  const r = acceptMerge(issue, { repo: repoFull, accept: flags.accept ?? null, older });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
   return r.exit;
 }

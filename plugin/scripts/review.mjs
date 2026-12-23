@@ -182,11 +182,14 @@ export const sinceBrief = (since, { judge = true, scoped = null, conflicts = nul
  * commits it reads (`merges`, session.mjs mergesSince): where each merge, its two parents and their merge base are, and
  * to name any change of either side the merge leaves out, reverts or breaks. The wording is the one replayed on 105 past
  * merges; a list of the lines a merge lacks was tested beside it and did not help, so none is given. "" with no merge.
+ * `reviewed`: the review reads the commits since a reviewed head, which a merge's first parent then is; false on a
+ * first review, or one of the whole PR again, where it is the branch as it was before the merge.
  */
-export function resolutionBrief(merges) {
+export function resolutionBrief(merges, { reviewed = true } = {}) {
   if (!merges?.length) return "";
   const one = merges.length === 1;
-  const where = merges.map((m) => `${one ? "The merge under review is" : "A merge under review is"} ${m.merge}. Its parents are the pull request's reviewed head ${m.ours} and the default branch ${m.theirs}, and their merge base is ${m.base}; all are in the checkout, so \`git diff ${m.base} ${m.ours}\` is the pull request's change and \`git diff ${m.base} ${m.theirs}\` the default branch's.`).join(" ");
+  const ours = reviewed ? "the pull request's reviewed head" : "the pull request's head before it";
+  const where = merges.map((m) => `${one ? "The merge under review is" : "A merge under review is"} ${m.merge}. Its parents are ${ours} ${m.ours} and the default branch ${m.theirs}, and their merge base is ${m.base}; all are in the checkout, so \`git diff ${m.base} ${m.ours}\` is the pull request's change and \`git diff ${m.base} ${m.theirs}\` the default branch's.`).join(" ");
   return `${where} Name any change of either side that ${one ? "this merge leaves" : "these merges leave"} out, ${one ? "reverts or breaks" : "revert or break"}: one comment each, \`entry\` null unless an acceptance entry covers it, its body starting \`Merge resolution:\`, saying whose change it is, what of it is gone or broken, and the file where it should be. Tests, checks and documents count as code does: a test the merge no longer holds is a change left out, and a change is broken where a test or check either side has requires what the merge no longer holds, so read the ones that cover the resolved files.`;
 }
 
@@ -211,6 +214,9 @@ export const earlierBrief = (where) =>
  */
 export const SAFETY_BRIEF =
   "This repository's review policy is safety-only: comment only on a finding about security, data safety or state safety (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state), or on an acceptance entry the PR leaves unmet. Raise nothing else: no missing case, test, docs, wording or structure finding. Every comment you raise holds the merge until it is settled on the PR, fixed or declined with a reason.";
+
+/** #1595: what the safety-only brief adds when the review reads a merge (resolutionBrief): a change it lost is raised under any policy. */
+export const SAFETY_MERGE = "One thing more is raised under this policy: a change of either side that a merge under review leaves out, reverts or breaks, as said above.";
 
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
@@ -319,9 +325,9 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(part ? [splitPartBrief(part)] : []),
     ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
-    ...(since && resolutionBrief(merges) ? [resolutionBrief(merges)] : []),
+    ...(resolutionBrief(merges) ? [resolutionBrief(merges, { reviewed: !!since })] : []),
     ...(earlier ? [earlierBrief(`in $PENDULUM_IN/${EARLIER_FILE}`)] : []),
-    ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
+    ...(policy === SAFETY_ONLY ? [merges?.length ? `${SAFETY_BRIEF} ${SAFETY_MERGE}` : SAFETY_BRIEF] : []),
     ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
     ...(ciOpen ? [ciCardNote(true).trim()] : []),
     "",
@@ -870,8 +876,8 @@ export const questionStands = ({ decision = null, answers = [] }) => !!decision?
  * covered head (`since`) when that is all that is new, else the whole diff. When the covered record names the files the
  * answer gate doubted and the head is the one it judged or a rebase of it (session.mjs reviewScope `doubted`, #1120), the
  * changes since are those files' alone (`scoped`: `{doubted, rest}`, the other files written since named beside them);
- * null otherwise, or when the diff lacks any of them (all new is read). `conflicts` and `merges`: the scope's (session.mjs
- * reviewScope, #1315, #1595) when the changes since are read, else null.
+ * null otherwise, or when the diff lacks any of them (all new is read). `conflicts`: the scope's (session.mjs
+ * reviewScope, #1315) when the changes since are read, else null; `merges`: the scope's (#1595), whatever is read.
  */
 export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const now = scope.head === head ? scope : await rescope(head);
@@ -881,7 +887,7 @@ export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const kept = named ? diffFiles(now.diff).filter((f) => named.has(f.path)) : [];
   // A doubted file the changes since do not hold (its change undone, or a path the record did not keep): all new is read.
   const conflicts = since ? (now.conflicts ?? null) : null;
-  const merges = since ? (now.merges ?? null) : null;
+  const merges = now.merges ?? null;
   if (!kept.length || kept.length !== named.size) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, scoped: null, conflicts, merges };
   const others = diffFiles(now.diff).filter((f) => !named.has(f.path)).map((f) => f.path ?? "(text before any file)");
   return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, scoped: { doubted: kept.map((f) => f.path), rest: others }, conflicts, merges };
@@ -3383,6 +3389,8 @@ async function main() {
           more: () => !stopped() && remainingMs(deadlineAt) > 0,
           exit: async () => exitFromOut(await io.collect()),
           clear: () => io.clear([EXIT_FILE]),
+          // The pass reads the Objective and the PR's body from $PENDULUM_IN: written here, before any answer pass's render.
+          render: () => io.render(),
           regenerate: inputs.regenerate ? { command: inputs.regenerate } : null,
           decisions,
         });
