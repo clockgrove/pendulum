@@ -34,7 +34,7 @@ The answer is one JSON object with exactly those three fields.`;
 const say = (facts) => process.stdout.write(`\nbench-harness-start ${JSON.stringify(facts)}\n`);
 const inputs = resolveInputs({});
 const facts = { harness: inputs.harness, expect: JSON.parse(readFileSync(".bench/expect.json", "utf8")) };
-const credential = { claude: inputs.claudeCodeOauthToken, codex: inputs.codexApiKey, copilot: inputs.copilotGithubToken }[inputs.harness];
+const credential = { claude: inputs.claudeCodeOauthToken, codex: inputs.codexVercelAiGatewayKey || inputs.codexApiKey, copilot: inputs.copilotGithubToken }[inputs.harness];
 if (!credential) say({ ...facts, noCredential: true });
 else {
   privateTmp();
