@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.5](https://github.com/clockgrove/pendulum/releases/tag/v1.4.5) · 2026-12-23
+
+Issues filed with Pendulum no longer point at documents their readers can't open.
+
+##### Fixed
+- **No links readers can't open in filed issues** ([#1634](https://github.com/clockgrove/pendulum/issues/1634)). The `pendulum-file` skill now writes a private document's decisions into the issue instead of linking it, so the worker and every reader see them.
+
 ### [1.4.4](https://github.com/clockgrove/pendulum/releases/tag/v1.4.4) · 2026-12-23
 
 A finished PR no longer waits for one whose own rebase is still waiting.
