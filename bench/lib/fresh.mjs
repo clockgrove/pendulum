@@ -67,7 +67,7 @@ export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDUL
  */
 export const MAX_CONCURRENT = 5;
 /** The organization secrets (selected visibility) a bench repository is added to. */
-export const ORG_SECRETS = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"]);
+export const ORG_SECRETS = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"]);
 /**
  * The organization's project board every bench repository is linked to, its id in PENDULUM_PROJECT (doctor wants a
  * board; Pendulum moves each Objective's card on it). Made once (benchBoard) and kept: a deleted repository's link and
