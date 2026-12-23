@@ -46,14 +46,14 @@ copilot -i "Set up Pendulum for this repository."
 Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, a ruleset), and you save the model credential with `gh secret set`. For a first run it recommends $5 per job, one Objective at a time, and merging left to you.
 
 1. Merge the setup PR and ask "Is Pendulum set up correctly here?" It ends with `ready`, or names each fix.
-2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read it, then let it remove `pendulum:draft`.
+2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read it, then say "start it".
 3. Follow the issue until a reviewed PR waits for your merge.
 
 [Manual setup](docs/INSTALL.md#set-it-up) needs no plugin.
 
 ## How it works
 
-1. **You write an Objective:** an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. Removing `pendulum:draft` queues it.
+1. **You write an Objective:** an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. `pendulum start` removes `pendulum:draft` and queues it.
 
    <img src="assets/screenshots/objective-issue.png" width="720" alt="An Objective: Goal, Acceptance, then pendulum:draft removed.">
 
@@ -62,17 +62,17 @@ Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a G
 
    <img src="assets/screenshots/objective-pr-review.png" width="720" alt="The review judging each Acceptance entry, then the merge.">
 
-4. **Pendulum merges** once findings are settled and your required checks pass.
+4. **Pendulum merges** once findings are settled and your required checks pass. The agent [resolves conflicts](docs/USAGE.md#siblings-that-touch-the-same-files), and each resolution is reviewed.
 5. **A [finish card](docs/USAGE.md#the-finish-card)** on the issue gives the run's time and cost.
 
    <img src="assets/screenshots/objective-finish-card.png" width="720" alt="The finish card: time and cost per stage.">
 
 ## Safety
 
-- **Your CI gates the merge:** only the reviewed head merges, once your required checks pass; a merge queue reruns them on the integrated commit.
+- **Your CI gates the merge:** only the reviewed head merges, once your required checks pass; a merge queue reruns them on the merged result.
 - **The reviewer never approves.** It only comments, and each finding holds the merge until settled.
 - **Only people who can push start work:** whoever wrote, last edited, retitled or started an Objective must have push access or be a named maintainer; otherwise no model reads it. Forks never run the workflow.
-- **The agent cannot write to GitHub.** Pendulum pushes for it, to this repository only and never to `.github/` or another [protected path](docs/USAGE.md#changes-to-protected-paths), which it hands to you. On Actions its App lacks the Workflows permission.
+- **The agent cannot write to GitHub.** Pendulum pushes for it, to this repository only and never to `.github/` or another [protected path](docs/USAGE.md#changes-to-protected-paths), which it hands to you.
 - **You can keep the merge:** with `auto_merge` off, reviewed PRs wait for you.
 
 ## Where it runs
@@ -89,17 +89,17 @@ A label can override the agent and models [per Objective](docs/USAGE.md#choose-t
 - **Caps:** $25 per job and $100 per day by default ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). A run that reported no cost shows as unknown, never estimated.
 - **GitHub:** a private repository needs Pro, Team or Enterprise Cloud, and Pendulum's jobs on GitHub's runners count against its included Actions usage.
 
-[`pendulum report`](docs/REPORT.md) shows where the money went; the [live scorecard](https://clockgrove.github.io/pendulum/), how often Objectives merge untouched.
+[`pendulum report`](docs/REPORT.md) shows where money went; the [scorecard](https://clockgrove.github.io/pendulum/), how often Objectives merge untouched.
 
 ## Versions and support
 
 - **Releases:** you pin one exact tag and Pendulum changes only when you [upgrade](docs/INSTALL.md#upgrade); the agent CLI follows its latest release unless pinned.
-- **Semantic versioning:** within 1.x a name in [SURFACE.md](docs/SURFACE.md) is only added, never renamed or removed; a breaking change waits for 2.0.
+- **Semantic versioning:** within 1.x a name in [SURFACE.md](docs/SURFACE.md) is only added, never renamed or removed; breaking changes wait for 2.0.
 - **Security fixes** go to the latest 1.x release ([SECURITY.md](SECURITY.md)).
 
 ## Documentation
 
-[INSTALL.md](docs/INSTALL.md) (setup, tuning, upgrade, uninstall), [USAGE.md](docs/USAGE.md), [PRIVACY.md](docs/PRIVACY.md) and [COMPARISON.md](docs/COMPARISON.md). Bugs and questions: [open an issue](https://github.com/clockgrove/pendulum/issues/new/choose) ([CONTRIBUTING.md](CONTRIBUTING.md)).
+[INSTALL.md](docs/INSTALL.md) (setup, tuning, upgrade, uninstall), [USAGE.md](docs/USAGE.md), [PRIVACY.md](docs/PRIVACY.md) and [COMPARISON.md](docs/COMPARISON.md). Questions and bugs: [open an issue](https://github.com/clockgrove/pendulum/issues/new/choose) ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License
 
