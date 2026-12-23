@@ -2572,6 +2572,19 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           log(`#${n}: no Action runs Objectives here, so this loop takes it and labels it ${LOCAL_LABEL}${adopted.marked ? "" : `; Pendulum's mark of that label is not written yet (${adopted.why}), so a later tick of the loop that holds it writes it`}`);
         }
       }
+      // A send-back's notice goes on its PR only now that its stage starts. Before the lease: the worker reads it to know
+      // that its stage is a rebase, so no lease of a lost start is ever relaunched without it. One that cannot be posted
+      // starts nothing, and the next tick sends the PR back again.
+      if (notices[n]) {
+        try {
+          await prComment(repo, notices[n].pr, notices[n].body, opts);
+        } catch (e) {
+          log(`#${n}: its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)}); not started this tick`);
+          retry(`#${n}'s send back`);
+          unlabelled.add(n);
+          return;
+        }
+      }
       // Named before the write: a write whose answer is lost may still have landed.
       localMarked?.(n);
       // The pick takes the Objective's lease for its start (reconcile.mjs takeLease): the stage this run starts (its
@@ -2582,19 +2595,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
         unlabelled.add(n);
         return;
-      }
-      // A send-back's notice goes on its PR only now that its stage starts, and before it: the worker reads it to know
-      // that its stage is a rebase. One that cannot be posted starts nothing, and the next tick sends the PR back again.
-      if (notices[n]) {
-        try {
-          await prComment(repo, notices[n].pr, notices[n].body, opts);
-        } catch (e) {
-          log(`#${n}: its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)}); not started this tick`);
-          retry(`#${n}'s send back`);
-          unlabelled.add(n);
-          await releaseLease(repo, n, me.holder, opts).catch(() => {});
-          return;
-        }
       }
       await draw(n, "Running");
     });
