@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { RESTART_LABEL, STOP_GRACE_MS, labelVouches, restartMarker, restartRecord, restartSteps, stopCause, stopText } from "../scripts/lib/stop.mjs";
 import { maintainerDecisions, restartedAt, selectReady, setSelf } from "../scripts/lib/logic.mjs";
 import { planOf } from "../scripts/lib/handoff.mjs";
-import { restartRefusedNote, restartWaits } from "../scripts/dispatch.mjs";
+import { restartRefusedNote, restartStuckNote, restartWaits } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -134,6 +134,28 @@ test("a refused restart (a branch a ruleset keeps) discards nothing: its record 
     const decision = { id: 5, user: { login: "maintainer", type: "User" }, created_at: "2031-03-02T00:30:00Z", body: "Keep the old API." };
     assert.deepEqual(maintainerDecisions([decision, ...comments]).map((d) => d.body), ["Keep the old API."]);
     assert.equal(planOf(comments, 7)?.id, 11, "the plan comment is still the plan");
+  } finally {
+    setSelf(null);
+  }
+});
+
+test("a restart GitHub refuses at any step before the branch is gone is a refused one, its record retired; a passing failure is the next tick's", async () => {
+  const kept = { object: { sha: HEAD7 } };
+  for (const more of [{ "delete-branch": refusal(403), head: kept }, { dequeue: refusal(0) }, { unlabel: refusal(403) }]) {
+    const { error, asked } = await restart(more);
+    assert.equal(error?.code, "restart-refused", Object.keys(more)[0]);
+    assert.deepEqual(asked.filter((s) => s.write === "edit").map((s) => s.id), [100]);
+  }
+  const limited = await restart({ "delete-branch": refusal(403, { rateLimited: true }), head: kept });
+  assert.deepEqual([limited.error?.status, limited.error?.code], [403, undefined]);
+  // Refused once the branch is gone, it cannot be undone: said once on the issue, the label left on.
+  const late = await restart({ close: refusal(403) });
+  assert.deepEqual([late.error?.status, late.asked.some((s) => s.label === RESTART_LABEL)], [403, false]);
+  setSelf(BOT.login);
+  try {
+    const note = restartStuckNote(7, { at: AT }, late.error);
+    assert.equal(restartStuckNote(7, { at: AT }, late.error, { comments: [{ user: BOT, body: `${note.key}\n${note.body}` }] }), null);
+    assert.equal(restartStuckNote(7, { at: AT }, refusal(502)), null);
   } finally {
     setSelf(null);
   }

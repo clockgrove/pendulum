@@ -89,7 +89,7 @@ import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outa
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, handoverPosted, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
-import { blockUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
+import { blockUnsaid, questionUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
@@ -4246,6 +4246,18 @@ export async function sayBlock(repo, issue, notify, { token, notice = null }) {
   return true;
 }
 
+/** sayBlock for a Question asked on the issue whose record stands without its notice (reconcile.mjs questionUnsaid), whole as the record holds it. */
+export async function sayQuestion(repo, issue, notify, { token, notice = null }) {
+  const writersKnown = await primeWriters(repo, { token });
+  const r = questionUnsaid(await listComments(repo, issue, { token, fresh: true }), issue, { writersKnown });
+  if (!r) return false;
+  for (const { mark, body } of lateQuestion(issue, r, notify)) await noticePost({ notice, token, what: "Question notice", post: (o) => upsertComment(repo, issue, mark, body, o) });
+  await stateCard(repo, issue, { exit: "question", reason: r.reason, form: r.form }, { token });
+  return true;
+}
+/** The notice (questionComments) of the Question record `r`, one per record whichever pass posts it. */
+export const lateQuestion = (issue, r, notify) => questionComments({ issue, runId: String(Date.parse(r.at)), at: mention(notify), stage: r.stage, reason: r.reason, question: r.question, pr: r.pr ? { number: r.pr } : null, askOnIssue: !!r.pr });
+
 /** How long a Blocked or Question end waits on its finish card (stateCard) before it goes on without it. */
 export const STATE_CARD_MS = 20_000;
 /**
@@ -4356,7 +4368,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
-    await questionWrites({ pr, record: () => record({ form }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await questionWrites({ pr, record: () => record({ form, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));

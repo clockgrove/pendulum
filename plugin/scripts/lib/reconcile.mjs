@@ -515,7 +515,7 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
 
 /**
  * One exit record from what a stage knows as it ends: its `kind` (EXIT_KINDS), the `stage` that wrote it, the `pr` it
- * leaves (its number, or null), the `reason`, a Block's `cause` and its way on (`next`, logic.mjs BLOCK_NEXT), a Question's `form` (logic.mjs questionForm), a wait's
+ * leaves (its number, or null), the `reason`, a Block's `cause` and its way on (`next`, logic.mjs BLOCK_NEXT), a Question's `form` (logic.mjs questionForm) and, asked on the issue, its whole text (`question`: its notice is the only other place that holds it, questionUnsaid), a wait's
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
  * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and `delivers`: the
  * plan items a work stage's PR claims (ledger.mjs planExit validated them; a merge books them). `followed`: the merged
@@ -528,7 +528,7 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume). `rebase`: true on a
  * record a send-back's rebase stage wrote (worker.mjs rebase mode): that stage applied no answer (questionReady).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, commands = null, launch = null, unjudged = null, rebase = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, question = null, event = null, until = null, on = null, delivers = null, followed = null, commands = null, launch = null, unjudged = null, rebase = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   return {
     kind,
@@ -539,6 +539,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(cause ? { cause } : {}),
     ...(kind === "blocked" && BLOCK_NEXT.includes(next) ? { next } : {}),
     ...(form ? { form } : {}),
+    ...(kind === "question" && form === "issue" && question ? { question: String(question).replace(/--!?>/g, "->") } : {}),
     ...(event ? { event } : {}),
     ...(Number.isFinite(Date.parse(until)) ? { until: new Date(until).toISOString() } : {}),
     ...(on ? { on: String(on).replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
@@ -628,12 +629,15 @@ const exitRow = (r, zone) => {
 /**
  * The record comment's body: its marker, the records' hidden line (the record every reader reads), then a table of
  * them a person reads, in the Objective's zone: the one its issue's body (`body`) names, else the repository's setting
- * (clock.mjs timeZone, from `env`), whichever process writes it. The oldest records go when it would pass GitHub's limit.
+ * (clock.mjs timeZone, from `env`), whichever process writes it. Only the newest record keeps a Question's whole text; that goes first, then the oldest
+ * records, when it would pass GitHub's limit.
  */
 export const exitsBody = (issue, records, { body = null, env = process.env } = {}) => {
   const zone = timeZone(env, { objective: objectiveZone(body) }).zone;
-  let kept = records;
+  const short = ({ question, ...r }) => r;
+  let kept = [...records.slice(0, -1).map(short), ...records.slice(-1)];
   const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
+  if (text(kept).length > COMMENT_MAX) kept = kept.map(short);
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
   return text(kept);
 };
@@ -678,6 +682,14 @@ export function blockUnsaid(comments, issue, { writersKnown = true } = {}) {
     return !!said && said.stage === last.stage && reasonKept(said.reason) === last.reason;
   };
   return (comments || []).some((c) => (c.body || "").startsWith(notice) && (recordAuthor(c) || c.user?.type === "Bot") && says(c)) ? null : last;
+}
+
+/** The Objective's newest exit record when it is a Question asked on the issue whose notice is not there, else null: blockUnsaid's rule, on the notice's time alone. */
+export function questionUnsaid(comments, issue, { writersKnown = true } = {}) {
+  const last = writersKnown ? exitsOf(comments, issue).records?.at(-1) : null;
+  if (last?.kind !== "question" || last.form !== "issue") return null;
+  const said = (c) => (c.body || "").startsWith(`<!-- pendulum:${issue}:question:`) && (recordAuthor(c) || c.user?.type === "Bot") && Date.parse(c.updated_at ?? c.created_at) >= Date.parse(last.at);
+  return (comments || []).some(said) ? null : last;
 }
 
 /** The marker of the notice a later pass posts for the Block record `r` (blockUnsaid): one comment, whichever pass posts it. */

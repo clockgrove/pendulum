@@ -33,7 +33,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
-import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock } from "./lib/session.mjs";
+import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -41,7 +41,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -431,6 +431,17 @@ export const restartRefusedNote = (n, ev) => ({
 });
 
 /**
+ * Pendulum's note that GitHub refused a step of a restart (`ev`, its labeled event) with `e` and it is not finished:
+ * `{key, body}`; null when the failure passes by itself (transientError) or `comments`, the issue's, hold the note already.
+ */
+export function restartStuckNote(n, ev, e, { comments = [], notify = null } = {}) {
+  const { key } = restartRefusedNote(n, ev);
+  if (transientError(e) || comments.some((c) => recordAuthor(c) && (c.body || "").startsWith(key))) return null;
+  const body = `${notify ? `@${notify} ` : ""}Pendulum cannot finish the restart of this Objective: ${String(e?.message || e).slice(0, 300)}. Nothing starts until it is finished. Leave \`${RESTART_LABEL}\` on and let Pendulum's token do what was refused: the next tick then finishes the restart.`;
+  return { key, body };
+}
+
+/**
  * Why a pick of Objective `n` does not start (its latest start, objective-trust.mjs startsOf, on its timeline
  * `events`, null when unread), or null: it starts. As steps (steps.mjs): `{retry: what}` (a retry is due), `{trust:
  * start}` (stop.mjs goTrust's check of the start's actor: true, false or "unread"), `{refuse: go}` (Pendulum's one note
@@ -471,13 +482,12 @@ export function* startSteps(n, events, { label, issue }) {
  * A restart of Objective `n` GitHub refused (its branch stays), as steps: `{write: "block"}`, the Block that names the
  * fix, then `{write: "unlabel"}`, the restart label off, so the person re-applies it once fixed. The label is what a tick
  * reads the restart from, so it comes off only once the Block is on record. Returns whether both were written; one
- * GitHub failed leaves the label on, and the next tick restarts again. `blocked`: the Objective's newest exit record is
- * this restart's Block already (refusedRestartBlock: an earlier tick wrote it and could not take the label off), so
- * only the label is tried, and no second record or notice is written.
+ * GitHub failed leaves the label on: the next tick restarts again or, with the Block on record, only takes the label off
+ * (refusedRestartBlock).
  */
-export function* refusedRestartSteps(n, { blocked = false, note = log } = {}) {
+export function* refusedRestartSteps(n, note = log) {
   try {
-    if (!blocked) yield { write: "block" };
+    yield { write: "block" };
     yield { write: "unlabel" };
     return true;
   } catch (e) {
@@ -486,7 +496,11 @@ export function* refusedRestartSteps(n, { blocked = false, note = log } = {}) {
   }
 }
 
-/** Whether `last`, an Objective's newest exit record, is the Block of the refused restart asked for at `asked` (the restart label's event). */
+/**
+ * Whether `last`, an Objective's newest exit record, is the Block of the refused restart asked for at `asked` (the restart
+ * label's event): an earlier tick wrote it and could not take the label off. The restart is not tried again then: each try
+ * writes its record anew, retires it again and Blocks again.
+ */
 export const refusedRestartBlock = (last, asked) => last?.kind === "blocked" && last.stage === "restart" && Date.parse(last.at) >= Date.parse(asked);
 
 /**
@@ -1125,8 +1139,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // state: a review's answer pass runs on a Question too) stops itself first (its watch on the issue sees the label);
   // until then the Objective is held, never picked, and no merge or send-back touches it. A stage that has not stopped
   // STOP_GRACE_MS after the label is taken for gone. Then the earlier run's PR is closed, its branch deleted and its plan
-  // retired, and it is Queued again, picked like any other below. A branch GitHub keeps (a ruleset) Blocks it with the
-  // fix. One on a stopped Objective (no pendulum:objective) waits for the label.
+  // retired, and it is Queued again, picked like any other below. A restart GitHub refuses before anything is discarded (a
+  // branch a ruleset keeps) Blocks it with the fix; one refused later keeps its label and says so once. One on a stopped Objective (no pendulum:objective) waits for the label.
   const restarted = [];
   const restarting = {};
   const restarts = wanted.filter((i) => stopCause(i, inputs.objectiveLabel) === "restart");
@@ -1169,6 +1183,20 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         continue;
       }
       if (dryRun) continue;
+      if (refusedRestartBlock(recon[n]?.facts.exits.at(-1), ev?.at)) {
+        restarting[n] = "Blocked: GitHub refused its restart";
+        try {
+          // This pass skips it below, so a notice of that Block GitHub refused too is posted here.
+          if (blockUnsaid(recon[n].facts.read.comments, n)) await sayBlock(repo, n, inputs.notify, opts);
+          await removeLabel(repo, n, RESTART_LABEL, opts);
+          issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
+        } catch (e) {
+          log(`  #${n}: its refused restart: ${String(e?.message || e).slice(0, 120)}`);
+          retry(`#${n}'s restart label`);
+        }
+        await reread(issue);
+        continue;
+      }
       try {
         const r = await restartObjective(repo, n, { at: since, by: ev?.actor?.login ?? null, project }, opts);
         if (!r.finished) {
@@ -1183,13 +1211,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         log(`  #${n}: restarted from its current text${r.pr ? `; PR #${r.pr} closed` : ""}${r.head ? `; pendulum/${n} deleted at ${r.head.slice(0, 7)}` : ""}`);
       } catch (e) {
         if (e?.code === "restart-refused") {
-          // The branch stays: a Block with the fix, and the label off, so the person re-applies it once fixed.
-          restarting[n] = "Blocked: its restart could not delete its branch";
+          // Nothing was discarded: a Block with the fix, and the label off, so the person re-applies it once fixed.
+          restarting[n] = "Blocked: GitHub refused its restart";
           log(`  #${n}: ${e.message}`);
           const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-          // Its notice is keyed by the restart asked for (the label's event), so a tick that meets the refusal again
-          // with the label still on rewrites that notice.
-          const told = await drive(refusedRestartSteps(n, { blocked: refusedRestartBlock(recon[n]?.facts.exits.at(-1), ev?.at) }), (s) => (s.write === "block" ? applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart", key: ev?.at ? `restart:${Date.parse(ev.at)}` : null }, opts) : removeLabel(repo, n, RESTART_LABEL, opts)));
+          const told = await drive(refusedRestartSteps(n), (s) => (s.write === "block" ? applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart" }, opts) : removeLabel(repo, n, RESTART_LABEL, opts)));
           if (told) issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
           else retry(`#${n}'s restart`);
           await reread(issue);
@@ -1198,6 +1224,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         restarting[n] = "restarting: the restart did not finish; next tick";
         log(`  #${n}: restart: ${String(e?.message || e).slice(0, 160)}; next tick tries again`);
         retry(`#${n}'s restart`);
+        const note = restartStuckNote(n, ev, e, { comments: recon[n]?.facts.read?.comments, notify: inputs.notify });
+        if (note) await upsertComment(repo, n, note.key, note.body, opts).catch((x) => log(`  #${n}: restart note: ${String(x?.message || x).slice(0, 120)}`));
       }
     }
   }
@@ -1364,13 +1392,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
   if (resumedHere.length) log(`Blocked, ${resumedHere.map((n) => `#${n} ${resumeReason(resumedFor[n])} (\`${resumedFor[n]}\`)`).join("; ")}`);
 
-  // A Block on record whose notice never reached the issue (reconcile.mjs blockUnsaid): told now, by whichever pass
-  // finds it. One whose lease is live is its holder's to tell: a stage posts the notice after the record.
+  // A Block or a Question on record whose notice never reached the issue (reconcile.mjs blockUnsaid, questionUnsaid): told
+  // now, by whichever pass finds it. One whose lease is live is its holder's to tell: a stage posts the notice after the record.
   for (const issue of wanted) {
     const n = issue.number;
     const r = recon[n];
-    if (dryRun || !r || restarting[n] || resumedHere.includes(n) || r.decision.state !== "Blocked" || r.decision.action !== "nothing" || r.facts.lease?.live || !blockUnsaid(r.facts.read.comments, n)) continue;
-    if (await under(n, "notice", () => sayBlock(repo, n, inputs.notify, opts))) log(`  #${n}: its Block had no notice on the issue; posted now`);
+    if (dryRun || !r || restarting[n] || resumedHere.includes(n) || r.decision.action !== "nothing" || r.facts.lease?.live) continue;
+    const { state } = r.decision;
+    const say = state === "Blocked" && blockUnsaid(r.facts.read.comments, n) ? sayBlock : state === "Question" && questionUnsaid(r.facts.read.comments, n) ? sayQuestion : null;
+    if (say && (await under(n, "notice", () => say(repo, n, inputs.notify, opts)))) log(`  #${n}: its ${state === "Blocked" ? "Block" : "Question"} had no notice on the issue; posted now`);
   }
 
   watch.mark("recovery");
