@@ -321,6 +321,10 @@ test("#1631: a rebase that only waits for a PR ahead holds no later merge; one a
     // A stage runs on 50, or 40 is gone and 50's rebase starts next: 60 waits.
     assert.deepEqual(holder(await at60({ comments: { 50: [waits, leaseOf_(50, "2026-12-12T14:58:00Z")] } })), [50, "conflict"]);
     assert.deepEqual(holder(await at60({ open: [50, 60] })), [50, "conflict"]);
+    // The gate as Pendulum calls it, with no clock given: a stage running now is seen.
+    const running = [waits, leaseOf_(50, new Date().toISOString())];
+    const gate = await stepsOf(gateSteps({ issue: 60, prNumber: 61, head: sha("6"), tends: tendedHere }), (s) => (s.read === "order-comments" ? [] : s.write ? null : world({ open: [40, 50, 60], trial, comments: { 50: running } })(s)));
+    assert.deepEqual(holder(gate.value), [50, "conflict"]);
   });
 });
 

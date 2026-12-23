@@ -518,7 +518,7 @@ function* updateOfSteps(head, from) {
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
  * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
  */
-export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined, tends = tendsNone }) {
+export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
