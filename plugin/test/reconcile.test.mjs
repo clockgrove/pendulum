@@ -978,7 +978,8 @@ test("a Block whose notice never reached the issue is found by a later pass unti
 
 test("a Question whose notice never reached the issue is posted whole from its record by a later pass, once", () => {
   const c = (body, min) => ({ id: min, user: bot, body, created_at: at(min), updated_at: at(min) });
-  const question = `Which port? ${"It is read by both services. ".repeat(20)}`;
+  // Pasted text can hold a line separator or an end of comment: neither may cost the record, or those before it.
+  const question = `Which port?\u2028\u2029 --> ${"It is read by both services. ".repeat(20)}`;
   const record = exitRecord({ kind: "question", stage: "work", form: "issue", reason: "question: Which port?", question });
   const exits = c(exitsBody(7, [record], { env: {} }), 0);
   const owed = questionUnsaid([exits], 7);

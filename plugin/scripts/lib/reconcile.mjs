@@ -626,6 +626,9 @@ const exitRow = (r, zone) => {
   return `| ${whenText(r.at, { zone })} | ${stage ? `${stage[0].toUpperCase()}${stage.slice(1)}` : "—"} | ${r.kind}${r.event ? ` (${cell(r.event)})` : ""}${Number.isInteger(r.pr) ? `, PR #${r.pr}` : ""} |`;
 };
 
+/** JSON that stays on one line inside an HTML comment, whatever text a person's or a model's words hold. */
+const recordLine = (o) => JSON.stringify(o).replaceAll(">", "\\u003e").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+
 /**
  * The record comment's body: its marker, the records' hidden line (the record every reader reads), then a table of
  * them a person reads, in the Objective's zone: the one its issue's body (`body`) names, else the repository's setting
@@ -636,7 +639,7 @@ export const exitsBody = (issue, records, { body = null, env = process.env } = {
   const zone = timeZone(env, { objective: objectiveZone(body) }).zone;
   const short = ({ question, ...r }) => r;
   let kept = [...records.slice(0, -1).map(short), ...records.slice(-1)];
-  const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
+  const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${recordLine(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
   if (text(kept).length > COMMENT_MAX) kept = kept.map(short);
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
   return text(kept);
