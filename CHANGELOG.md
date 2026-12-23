@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.4](https://github.com/clockgrove/pendulum/releases/tag/v1.4.4) · 2026-12-23
+
+A finished PR no longer waits for one whose own rebase is still waiting.
+
+##### Fixed
+- **A waiting rebase no longer holds up finished PRs** ([#1631](https://github.com/clockgrove/pendulum/issues/1631)). A PR ready to merge waited for an earlier one that conflicted with it, even while that one's rebase was itself waiting for a third PR. It now merges first, and the earlier PR takes the change in with the rebase it owes. A rebase that is about to start or running still holds later PRs that conflict with it, and waits for conflicting PRs already in the merge queue.
+
 ### [1.4.3](https://github.com/clockgrove/pendulum/releases/tag/v1.4.3) · 2026-12-23
 
 A PR's rebase no longer waits behind every review on a busy machine.
