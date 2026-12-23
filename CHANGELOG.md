@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.3](https://github.com/clockgrove/pendulum/releases/tag/v1.4.3) · 2026-12-23
+
+A PR's rebase no longer waits behind every review on a busy machine.
+
+##### Fixed
+- **A rebase that found no start goes before waiting reviews** ([#1628](https://github.com/clockgrove/pendulum/issues/1628)). While a machine started one stage at a time, a local loop gave each start to a review, so a PR sent back for its rebase never started, nor did the PRs waiting for it. A rebase that others wait for now goes first, and a PR that conflicts with its base takes no review start.
+
 ### [1.4.2](https://github.com/clockgrove/pendulum/releases/tag/v1.4.2) · 2026-12-23
 
 Local loops start work steadily on a half-idle machine, and local Codex stages reach the gateway relay again.
