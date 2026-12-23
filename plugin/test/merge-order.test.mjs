@@ -52,13 +52,14 @@ const leaseOf_ = (n, renewed) => ({ id: n * 10 + 3, user: ME, created_at: renewe
  * Objectives' issues by number, `ready` ready times by PR number (ISO), `trial` the pairs that conflict, or an Error,
  * `comments` each sibling's comments by Objective (by default Pendulum's note that it merges it at its head).
  */
-const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFLICTS, comments = {} } = {}) => (s) => {
+const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFLICTS, comments = {}, queued = [] } = {}) => (s) => {
   if (s.read === "sibling-comments") return comments[s.n] ?? [noteOf(s.n)];
   if (s.read === "open-prs") return open.map((x) => (typeof x === "number" ? { issue: x, pr: prFor(x) } : { issue: x.n, pr: x.pr }));
   if (s.read === "ready") {
     const iso = ready[s.pr] !== undefined ? ready[s.pr] : Object.values(SIBLINGS).find((x) => x.pr === s.pr)?.ready;
     return iso ? T(iso) : null;
   }
+  if (s.read === "sibling-queued") return queued.includes(s.pr);
   if (s.read === "sibling") return issues[s.n] ?? issueFor(s.n);
   if (s.read === "trial") {
     if (trial instanceof Error) throw trial;
@@ -71,7 +72,7 @@ const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFL
  * The merge order's answer for Objective n's PR at its head (`turns`: required up-to-date branches, no queue), as the
  * Actions dispatcher's tick asks it (`tends`: the Objectives its route tends; none for a one-shot local process).
  */
-const order = async (n, w = {}, { turns = false, head = SIBLINGS[n].head, ...o } = {}) => (await stepsOf(orderSteps({ issue: n, prNumber: SIBLINGS[n].pr, head, turns, now: NOW, tends: "tends" in o ? o.tends : tendedHere }), world(w))).value;
+const order = async (n, w = {}, { turns = false, head = SIBLINGS[n].head, ...o } = {}) => (await stepsOf(orderSteps({ issue: n, prNumber: SIBLINGS[n].pr, head, turns, kind: o.kind, now: NOW, tends: "tends" in o ? o.tends : tendedHere }), world(w))).value;
 const holder = (h) => (h ? [h.on, h.why] : null);
 /** Run `fn` as Pendulum (SELF): its reviews and notes are its own. */
 async function asSelf(fn) {
@@ -306,4 +307,33 @@ test("#1101: a review stage's end trusts the notes of the Objectives its route t
   assert.equal(stageTends({}), tendedHere);
   assert.equal(stageTends({ PENDULUM_LOCAL: "1", PENDULUM_SERVE_STAGE: "1" }), tendedHere);
   assert.equal(stageTends({ PENDULUM_LOCAL: "1" }), undefined);
+});
+
+test("#1631: a rebase that only waits for a PR ahead holds no later merge; one about to start or running does", async () => {
+  await asSelf(async () => {
+    // 50 conflicts with 40 and with 60; 60 does not conflict with 40. 50's rebase waits for 40, so 60 may merge.
+    const trial = [[sha("4"), sha("5"), ["a.mjs"]], [sha("5"), sha("6"), ["b.json"]]];
+    const waits = { id: 501, user: ME, created_at: "2026-12-12T14:00:00Z", body: `${overlapMarker(50, `rebasewait-40-${T("2026-12-12T14:00:00Z") / 1000}-41-${sha("5")}`)}\nwaits` };
+    const at60 = (w = {}, o = {}) => order(60, { open: [40, 50, 60], trial, comments: { 50: [waits] }, ...w }, o);
+    assert.equal(await at60(), null);
+    // Its own rebase still waits for 50: rebased now, it would rebase again.
+    assert.deepEqual(holder(await at60({}, { kind: "rebase" })), [50, "conflict"]);
+    // A stage runs on 50, or 40 is gone and 50's rebase starts next: 60 waits.
+    assert.deepEqual(holder(await at60({ comments: { 50: [waits, leaseOf_(50, "2026-12-12T14:58:00Z")] } })), [50, "conflict"]);
+    assert.deepEqual(holder(await at60({ open: [50, 60] })), [50, "conflict"]);
+  });
+});
+
+test("#1631: a rebase nothing ahead holds waits for a later conflicting PR in the merge queue, and holds later merges meanwhile", async () => {
+  await asSelf(async () => {
+    const trial = [[sha("5"), sha("6"), ["b.json"]], [sha("5"), sha("7"), ["b.json"]]];
+    const w = { open: [50, 60, 70], trial, queued: [61] };
+    const hold = await order(50, w, { kind: "rebase" });
+    assert.deepEqual([holder(hold), await order(50, { ...w, queued: [] }, { kind: "rebase" }), await order(50, w)], [[60, "queued"], null, null]);
+    // Its note says so, and 70, not queued yet, waits for 50: the queue never keeps 50 waiting for one PR after another.
+    const said = orderNote({ issue: 50, prNumber: 51, head: sha("5"), hold, kind: "rebase", now: T("2026-12-12T14:00:00Z") });
+    assert.equal(said.kind.split("-")[0], "queuewait");
+    const note = { id: 502, user: ME, created_at: "2026-12-12T14:00:00Z", body: `${overlapMarker(50, said.kind)}\n${said.text}` };
+    assert.deepEqual(holder(await order(70, { ...w, comments: { 50: [note] } })), [50, "conflict"]);
+  });
 });
