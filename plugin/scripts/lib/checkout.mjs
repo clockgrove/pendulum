@@ -1389,11 +1389,12 @@ if (mode === "clear") {
   process.exit(0);
 }
 const missing = [], prepared = [];
-// What the package manager recorded of the install that made d's node_modules, in d or the workspace root above it.
+// What the package manager recorded of the install that made d's node_modules, in d or the workspace root above it (Bun
+// leaves its record beside node_modules, not in it).
 const lockOf = (d) => {
   for (let at = d; ; at = path.dirname(at)) {
-    for (const file of [".package-lock.json", ".pnpm/lock.yaml"]) {
-      try { return { file, text: fs.readFileSync(path.join(at, "node_modules", file), "utf8"), dir: path.relative(at, d) }; } catch {}
+    for (const file of [".package-lock.json", ".pnpm/lock.yaml", ".yarn-state.yml", "bun.lock"]) {
+      try { return { file, text: fs.readFileSync(path.join(at, file.startsWith(".") ? "node_modules" : "", file), "utf8"), dir: path.relative(at, d).split(path.sep).join("/") }; } catch {}
     }
     if (at === root) return null;
   }
@@ -1452,16 +1453,28 @@ process.exit(missing.length || prepared.length ? 3 : 0);
 const GIT_PROTOCOLS = new Set(["git:", "git+ssh:", "git+https:", "git+http:", "git+file:", "git+rsync:", "git+ftp:"]);
 
 /**
- * Whether the install's own record (INSTALL_CHECK's `lock`: npm's node_modules/.package-lock.json or pnpm's
- * node_modules/.pnpm/lock.yaml, with the importing package's `dir`) shows dependency `name` came as a published tarball,
- * which ships what its `prepare` built: an integrity hash, and no git source. From git, `prepare` builds it at install,
- * which --ignore-scripts skips. No such record, or none it can read (another package manager's), shows nothing: false.
+ * Whether the install's own record (INSTALL_CHECK's `lock`, with the importing package's `dir`) shows dependency `name` came as a published
+ * tarball, which ships what its `prepare` built. From git, `prepare` builds it at install, which --ignore-scripts skips.
+ * npm's node_modules/.package-lock.json and pnpm's node_modules/.pnpm/lock.yaml: an integrity hash, and no git source.
+ * Yarn's node_modules/.yarn-state.yml (Yarn 2 and later, node-modules linker): the package at that place is an `npm:`
+ * one. Bun's bun.lock: its entry names a registry (its second field, "" for the default one; a git entry has none). No
+ * such record (Yarn 1's names no source's kind), or none it can read, shows nothing: false.
  */
 export function published(name, lock) {
   try {
     if (lock.file === ".package-lock.json") {
       const e = JSON.parse(lock.text).packages[[lock.dir, "node_modules", name].filter(Boolean).join("/")];
       return !!e.integrity && !GIT_PROTOCOLS.has(new URL(e.resolved).protocol);
+    }
+    if (lock.file === ".yarn-state.yml") {
+      const at = [lock.dir, "node_modules", name].filter(Boolean).join("/");
+      const [locator] = Object.entries(parseYaml(lock.text)).find(([, e]) => e.locations?.includes(at));
+      return new URL(locator.slice(locator.indexOf("@", 1) + 1)).protocol === "npm:";
+    }
+    if (lock.file === "bun.lock") {
+      // JSON with trailing commas, which YAML reads. A workspace's own version is under the workspace's name.
+      const { workspaces, packages } = parseYaml(lock.text);
+      return typeof (packages[`${workspaces[lock.dir].name}/${name}`] ?? packages[name])[1] === "string";
     }
     const { importers, packages } = parseYaml(lock.text, { typed: true });
     const from = importers[lock.dir || "."];

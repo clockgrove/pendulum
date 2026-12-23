@@ -7,10 +7,10 @@
 // lost-stage rule's, which relaunches or Blocks it, except a local loop's, which waits for that machine's serve: told as
 // `loop-away`, the one stall whose way on is that serve rather than a resume.
 import { resumeCommand } from "./activation.mjs";
-import { isPendulumApp, isPendulumAppBot, isSelf } from "./logic.mjs";
+import { REVIEW_LABEL, isPendulumApp, isPendulumAppBot, isSelf } from "./logic.mjs";
 
 /** The stalls attentionOf tells, in its order. */
-export const ATTENTION_KINDS = Object.freeze(["loop-away", "exit-missing", "pr-closed", "drafted-silently"]);
+export const ATTENTION_KINDS = Object.freeze(["loop-away", "exit-missing", "pr-closed", "drafted-silently", "review-unlabelled"]);
 
 /** The decisions after a stage that only wait: nothing starts, so a stage that went silent stays so. */
 const QUIET = new Set(["wait", "nothing", "merge"]);
@@ -48,9 +48,11 @@ export function draftedOf(events, { local = false } = {}) {
  *   (it never wrote its end, or the exit its end names is not the newest record), while the decision only waits;
  * - `pr-closed`: the decision waits for the PR to open again (`pr`): closed unmerged, or gone;
  * - `drafted-silently`: the decision waits for the PR to be marked ready (`ready`), Pendulum made it a draft, and no
- *   Block or Question record follows that.
+ *   Block or Question record follows that;
+ * - `review-unlabelled`: a work stage delivered the PR and its review label is off with no review begun since: a person
+ *   took it off, which is their decision, so nothing puts it back; `command` does.
  * `since`: when the stall began (the lease's last renewal, the card's start, the PR's close, its draft), the anchor
- * `pendulum wait` tells it once by. Every other command is `pendulum resume <n> [--repo o/r]` (`repo`).
+ * `pendulum wait` tells it once by. Every command not named here is `pendulum resume <n> [--repo o/r]` (`repo`).
  */
 export function attentionOf(facts, decision, { repo = null } = {}) {
   const { issue, lease = null, exits = [], pr = null } = facts ?? {};
@@ -86,6 +88,9 @@ export function attentionOf(facts, decision, { repo = null } = {}) {
     const d = facts.drafted;
     if (exits.some((x) => DRAFT_RECORDS.has(x.kind) && !after(d.at, x.at))) return null;
     return told("drafted-silently", `Pendulum made PR #${pr?.number} a draft with no Block or Question recorded after it, so it waits for a ready mark no one was asked for`, d.at, { pr: pr?.number ?? null, drafted: d, exit: exitOf(last) });
+  }
+  if ((decision.action === "merge" || decision.action === "nothing") && last?.kind === "delivered" && last.stage === "work" && pr?.state === "open" && !pr.draft && !pr.review && !(card?.stage === "review" && after(card.at, last.at))) {
+    return told("review-unlabelled", `PR #${pr.number} was delivered and its \`${REVIEW_LABEL}\` label came off before a review began, so nothing reviews or merges it until the label is back`, last.at, { pr: pr.number, exit: exitOf(last), decision: decisionOf(decision) }, { command: `gh pr edit ${pr.number}${repo ? ` --repo ${repo}` : ""} --add-label ${REVIEW_LABEL}` });
   }
   return null;
 }

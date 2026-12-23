@@ -55,14 +55,18 @@ export async function runGithubFails(c, { sha, check }) {
 
   // One tick, as a new dispatcher run (its own holder) on GitHub's schedule event, which reads every Objective.
   let ticks = 0;
-  const tick = async (fault = null) => {
+  const tick = async (...faults) => {
     p.records.setHolder(`actions:bench:tick-${++ticks}`);
     const real = globalThis.fetch;
-    const failing = fault && failingOnce(real, fault);
-    if (failing) globalThis.fetch = failing.fetch;
+    const failing = faults.map((fault) => {
+      const f = failingOnce(globalThis.fetch, fault);
+      globalThis.fetch = f.fetch;
+      return { ...f, what: fault.what };
+    });
     try {
       const r = await c.write(`tick ${ticks}`, () => p.dispatch(inputs, { ...opts, event: { name: "schedule", payload: {} } }));
-      if (failing && !failing.failed()) throw new Error(`tick ${ticks} never made the call to fail (${fault.what})`);
+      const unmade = failing.find((f) => !f.failed());
+      if (unmade) throw new Error(`tick ${ticks} never made the call to fail (${unmade.what})`);
       return { ...r, started: [...r.ready, ...r.relaunch] };
     } finally {
       globalThis.fetch = real;
@@ -143,6 +147,21 @@ export async function runGithubFails(c, { sha, check }) {
         ["it restarts once and its label comes off", first.restarted.includes(n) && !second.restarted.includes(n) && !labels.includes("pendulum:restart")],
         ["its work starts once", first.started.includes(n) && !second.started.includes(n)],
         ["no Blocked notice", (await c.blockMarks(n)) === 0],
+      ];
+    },
+    // #1606: GitHub refuses the branch's deletion, then the restart label's removal; the next tick takes the label off.
+    "a restart GitHub refuses": async () => {
+      const { n, pr } = await delivered("A note whose restart is refused");
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:restart");
+      const refused = (what, end) => ({ what, status: 403, when: "before", pick: (method, url) => method === "DELETE" && decodeURIComponent(url).endsWith(end) });
+      const first = await tick(refused("the branch's deletion", `/git/refs/heads/pendulum/${n}`), refused("the restart label's removal", `/issues/${n}/labels/pendulum:restart`));
+      const second = await tick();
+      const undone = (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:restart-undone:`));
+      return [
+        ["one Blocked notice and one record of the restart undone", (await c.blockMarks(n)) === 1 && undone.length === 1],
+        ["its PR stays open and its last record is the Block", (await c.pull(pr.number)).state === "open" && (await lastExit(n)) === "blocked"],
+        ["the restart label comes off", !(await c.issue(n)).labels.includes("pendulum:restart")],
+        ["nothing restarts or starts", ![...first.restarted, ...second.restarted, ...first.started, ...second.started].includes(n)],
       ];
     },
     "a stop whose PR draft gets a 502": async () => {

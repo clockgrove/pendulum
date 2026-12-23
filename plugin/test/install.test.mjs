@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -208,4 +208,12 @@ test("#1601: a bin a git dependency's skipped prepare would build is no gap; the
   const pnpm = (version, resolution) => ({ file: ".pnpm/lock.yaml", dir: "packages/a", text: JSON.stringify({ importers: { "packages/a": { devDependencies: { tool: { version } } } }, packages: { [`tool@${version.split("(")[0]}`]: { resolution } } }) });
   assert.equal(published("tool", pnpm("https://codeload.github.com/o/tool/tar.gz/a80ee0d8", { gitHosted: true, integrity: "sha512-x" })), false);
   assert.equal(published("tool", pnpm("1.0.0(peer@2.0.0)", { integrity: "sha512-x" })), true);
+  // Yarn's and Bun's records: a workspace's published tool, beside the root's from git.
+  const yarn = `"tool@https://github.com/o/tool.git#commit=a80ee0d8":\n  locations:\n    - "node_modules/tool"\n\n"tool@npm:1.0.0":\n  locations:\n    - "web/node_modules/tool"\n`;
+  const bun = '{ "workspaces": { "": { "name": "app", }, "web": { "name": "@o/web", }, }, "packages": { "tool": ["tool@github:o/tool#a80ee0d", {}, "o-tool-a80ee0d", "sha512-x"], "@o/web/tool": ["tool@1.0.0", "", {}, "sha512-x"], } }';
+  for (const [file, text] of [[".yarn-state.yml", yarn], ["bun.lock", bun]]) assert.deepEqual(["", "web"].map((dir) => published("tool", { file, text, dir })), [false, true], file);
+  // Found where each manager leaves it: Bun's beside node_modules.
+  rmSync(join(checkout, "node_modules", ".package-lock.json"));
+  writeFileSync(join(checkout, "bun.lock"), '{ "workspaces": { "": {} }, "packages": { "tool": ["tool@1.0.0", "", {}, "sha512-x"], } }');
+  assert.deepEqual((await installDeps(checkout, "true", { env: process.env, once: true })).missing, ["node_modules/tool/dist/cli.js"]);
 });

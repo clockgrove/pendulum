@@ -587,16 +587,15 @@ test("a tick's write GitHub fails under the lease is owed to the next tick, and 
 
 test("a refused restart's label comes off only once its Block is on record", async () => {
   const { refusedRestartBlock, refusedRestartSteps } = await import("../scripts/dispatch.mjs");
-  const run = async (block, blocked = false) => {
+  const run = async (block) => {
     const asked = [];
-    const done = await drive(refusedRestartSteps(7, { blocked, note: () => {} }), (s) => (asked.push(s.write), s.write === "block" ? block() : null));
+    const done = await drive(refusedRestartSteps(7, () => {}), (s) => (asked.push(s.write), s.write === "block" ? block() : null));
     return { done, asked };
   };
   assert.deepEqual(await run(async () => ({})), { done: true, asked: ["block", "unlabel"] });
   assert.deepEqual(await run(() => Promise.reject(Object.assign(new Error("x"), { status: 502 }))), { done: false, asked: ["block"] });
-  // The label still on at a later tick, with this restart's Block the newest record: only the label, no second record.
+  // The label still on at a later tick, with this restart's Block the newest record: the pass only takes the label off.
   const asked = "2026-12-03T12:00:00Z";
   const record = (more) => ({ kind: "blocked", stage: "restart", at: "2026-12-03T12:00:05Z", ...more });
   assert.deepEqual([record({}), record({ at: "2026-12-03T11:00:00Z" }), record({ stage: "work" }), undefined].map((r) => refusedRestartBlock(r, asked)), [true, false, false, false]);
-  assert.deepEqual(await run(async () => ({}), true), { done: true, asked: ["unlabel"] });
 });

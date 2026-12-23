@@ -7,7 +7,7 @@
 // An open issue that blocks a started Objective (a GitHub issue dependency) stops its stage the same way (stopCause
 // "blocked", #1467), with no label of a person's: it goes on by itself once every blocker has closed.
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
-import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
+import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, transientError, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
@@ -597,12 +597,13 @@ export class RestartRefused extends Error {
  * Restart the issue's Objective from its current text (`at`: when the restart label was applied, `by`: who applied it),
  * once no stage of it runs: the restart's record first (the PR and the branch's head an earlier try of this restart
  * recorded are kept, once they are gone); the earlier PR out of the merge queue and its review label off; the
- * pendulum/<issue> branch deleted, read back after a refusal (only a 404 is gone: a ruleset answers 422 and keeps it,
- * which throws RestartRefused, the PR untouched beyond that); the PR then commented with a link to the record and
+ * pendulum/<issue> branch deleted, read back after a refusal (only one gone counts: a ruleset answers 422 and keeps it, a
+ * token that may not delete it gets a 403). A step GitHub refuses up to there, for good (github.mjs transientError),
+ * has discarded nothing: RestartRefused. The PR then commented with a link to the record and
  * closed (its history stays on it); the plan comment and its exit records retired (their markers renamed, their
  * text kept); and, unless another loop finished this restart meanwhile (its label already off), every state label off,
  * the card in Queued, and the restart label off last. Each step is idempotent, so a restart cut off halfway is finished
- * by the next tick. Throws when a step fails: the label stays and the next tick tries again.
+ * by the next tick. Throws when another step fails: the label stays and the next tick tries again.
  */
 export async function restartObjective(repo, issue, { at, by = null, project = undefined }, opts) {
   return drive(restartSteps(issue, { repo: repo.full, at, by, project }), stopIO(repo, opts));
@@ -612,8 +613,8 @@ export async function restartObjective(repo, issue, { at, by = null, project = u
  * restartObjective's reads and writes as steps (steps.mjs, answered by stopIO), in its order: `{read: "issue"}`,
  * `{read: "comments"}`, `{read: "pr"}`, `{read: "head"}` (the branch's ref; a 404 thrown in is no branch), `{write:
  * "comment"}` (the record, first), per PR `{read: "queue"}` (a failure is not queued), `{read: "pull"}`, `{write:
- * "dequeue"}`, `{write: "unlabel"}`; `{write: "delete-branch"}` and `{read: "head"}` again (still there: `{write:
- * "edit"}` retires the record, RestartRefused thrown); `{write: "drop-kept"}` (the heads its takes kept, dropDropped; a failure
+ * "dequeue"}`, `{write: "unlabel"}`; `{write: "delete-branch"}` and `{read: "head"}` again (still there, or one of
+ * the PR's two writes refused: `{write: "edit"}` retires the record, RestartRefused thrown); `{write: "drop-kept"}` (the heads its takes kept, dropDropped; a failure
  * logged); `{write: "comment"}` on the PR, `{read: "pull"}`, `{write:
  * "close"}` (an open one only); `{write: "edit"}` per plan or exit-records comment retired; `{read: "issue"}` again, `{write:
  * "state"}`, `{read: "project"}` (unless given), `{write: "card"}` (a failure logged) and the restart label off last.
@@ -638,6 +639,22 @@ export function* restartSteps(issue, { repo, at, by = null, project = undefined 
   const head = yield* headNow();
   const fields = { repo, issue, at, by: by ?? prior?.by ?? null, pr: pr?.number ?? prior?.pr ?? null, head: head ?? prior?.head ?? null };
   const record = yield { write: "comment", number: issue, key, body: restartRecord(fields) };
+  // Nothing was discarded: the record is retired (its marker renamed), so no reader takes it for a restart and drops the
+  // plan, the exit records or the decisions from before it.
+  function* refuse(what, fix) {
+    const id = record?.id ?? comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c))?.id;
+    if (id) yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: ${what}. Nothing was discarded.` };
+    throw new RestartRefused(`the restart could not go on: ${what}`, `${fix}, then apply \`${RESTART_LABEL}\` again`);
+  }
+  const said = (e) => String(e?.message || e).slice(0, 160);
+  function* onPr(write, what, by) {
+    try {
+      yield write;
+    } catch (e) {
+      if (transientError(e)) throw e;
+      yield* refuse(`GitHub would not let it take ${what} (${said(e)})`, `let Pendulum's token write pull requests, or take ${by} yourself`);
+    }
+  }
   if (pr?.number) {
     let queued = null;
     try {
@@ -645,22 +662,21 @@ export function* restartSteps(issue, { repo, at, by = null, project = undefined 
     } catch {
       queued = null;
     }
-    if (queued) yield { write: "dequeue", id: pr.node_id ?? (yield { read: "pull", pr: pr.number }).node_id };
-    yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
+    if (queued) {
+      const id = pr.node_id ?? (yield { read: "pull", pr: pr.number }).node_id;
+      yield* onPr({ write: "dequeue", id }, `PR #${pr.number} out of the merge queue`, "it out");
+    }
+    yield* onPr({ write: "unlabel", number: pr.number, label: REVIEW_LABEL }, `\`${REVIEW_LABEL}\` off PR #${pr.number}`, "it off");
   }
   if (head) {
+    let kept = null;
     try {
       yield { write: "delete-branch", issue };
     } catch (e) {
-      if (![404, 422].includes(e.status)) throw e;
+      if (transientError(e)) throw e;
+      kept = e;
     }
-    if (yield* headNow()) {
-      // Nothing was discarded: the record is retired (its marker renamed), so no reader takes it for a restart and drops
-      // the plan, the exit records or the decisions from before it.
-      const id = record?.id ?? comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c))?.id;
-      if (id) yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` };
-      throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (a ruleset that protects it refuses its deletion)`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
-    }
+    if (yield* headNow()) yield* refuse(`GitHub kept its branch \`pendulum/${issue}\`${kept ? ` (${said(kept)})` : ""}`, `let Pendulum delete \`pendulum/*\` branches (its token's Contents write and, where a ruleset protects them, the bypass list or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself`);
   }
   // The heads its takes kept (droppedRef) are the discarded work's too.
   try {
