@@ -56,7 +56,7 @@ import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1316,6 +1316,12 @@ export const reviewIssue = (pr) => (pr?.draft || !(pr?.labels || []).some((l) =>
  * activation of a draft that does not count (stop.mjs draftActivationHold).
  */
 export const reviewDue = ({ decision, routed, hold }) => routed && !hold && (decision.action === "start review" || (decision.action === "answer pass" && decision.stage === "review"));
+
+/** The review or answer pass reconcile decides on `facts` (with `pr`, the PR as its own read gave it, when given), or null for any other action. */
+export function reviewAsked(facts, pr = null) {
+  const decision = reconcile(pr ? { ...facts, pr: prFact(pr) } : facts);
+  return decision.action === "start review" || decision.action === "answer pass" ? decision : null;
+}
 
 /**
  * What comes next for an Objective a resume here runs no stage of (resumeOne), from its reconciled `decision` and its
@@ -5027,8 +5033,11 @@ export class Local {
         const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts(), ...given });
         if (listed) (this.kept ??= new Map()).set(issue, { ...keptOf(listed, facts.read), checked: listing.at });
         reads.set(issue, { ...facts.read, openPr: pr });
-        const decision = reconcile(facts);
-        if (decision.action !== "start review" && decision.action !== "answer pass") return;
+        if (!reviewAsked(facts)) return;
+        // The listing does not say whether a PR conflicts with its base, and a review of one that does ends at once: read
+        // here, so the dispatcher sends it back or holds it in the merge order, and no start goes to it.
+        const decision = reviewAsked(facts, await getPr(this.repo, pr.number, this.opts));
+        if (!decision) return;
         const events = facts.events ?? (await timelineOf(this.repo, issue, cached));
         if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null };
       } catch {
@@ -5870,7 +5879,7 @@ export class Local {
       slots.take(left.length, { force: true });
       // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
       for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
-      // This machine's paused work resumes first, then reviews (they finish work in flight); new work gets the rest.
+      // This machine's paused work resumes first, then rebases owed a start, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
@@ -5905,7 +5914,9 @@ export class Local {
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
       const free = pending.filter((r) => !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
       // Each review starts as soon as its slot is taken, as resumes do: never a slot held idle through the dispatch.
-      const reviews = holdAll ? [] : free.slice(0, slots.take(free.length));
+      // A rebase the last tick had no start for goes before them: other PRs may wait for it in the merge order.
+      const owed = waitLine ? 0 : (this.rebasesOwed ?? 0);
+      const reviews = holdAll ? [] : free.slice(0, slots.take(Math.min(free.length, Math.max(0, slots.left() - owed))));
       for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withLease(r.issue, "review", () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
@@ -5978,6 +5989,7 @@ export class Local {
         return { ...r, ready: [], halted: true };
       });
       const result = await this.dispatching;
+      this.rebasesOwed = result.rebasesOwed ?? 0;
       if (result.halted) {
         slots.spare();
         break;
