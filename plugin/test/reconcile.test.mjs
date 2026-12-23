@@ -978,14 +978,16 @@ test("a Block whose notice never reached the issue is found by a later pass unti
 
 test("a Question whose notice never reached the issue is posted whole from its record by a later pass, once", () => {
   const c = (body, min) => ({ id: min, user: bot, body, created_at: at(min), updated_at: at(min) });
-  // Pasted text can hold a line separator or an end of comment: neither may cost the record, or those before it.
-  const question = `Which port?\u2028\u2029 --> ${"It is read by both services. ".repeat(20)}`;
+  const question = `Which port? ${"It is read by both services. ".repeat(20)}`;
   const record = exitRecord({ kind: "question", stage: "work", form: "issue", reason: "question: Which port?", question });
   const exits = c(exitsBody(7, [record], { env: {} }), 0);
   const owed = questionUnsaid([exits], 7);
   const [notice] = lateQuestion(7, owed, null);
   assert.ok(notice.body.includes(question));
   assert.equal(questionUnsaid([exits, c(`${notice.mark}\n${notice.body}`, 1)], 7), null);
+  // Pasted text can hold a line separator or an end of comment: neither may cost the record, or those before it.
+  const pasted = "Which\u2028port\u2029--> ?";
+  assert.deepEqual(exitRecordsIn(exitsBody(7, [record, { ...record, question: pasted }], { env: {} })).map((r) => r.question), [undefined, pasted]);
   // A question too long for the record comment never keeps the record itself, or the ones before it, from being written.
   const long = exitRecordsIn(exitsBody(7, [record, { ...record, question: "x".repeat(70_000) }], { env: {} }));
   assert.deepEqual(long.map((r) => r.question), [undefined, undefined]);
