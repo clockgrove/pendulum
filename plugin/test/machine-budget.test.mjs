@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, dearest, machineRoom, readCpu, saturatedAt, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, dearest, machineRoom, readCpu, readPressure, saturatedAt, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId, procRows } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -37,6 +37,24 @@ test("machineRoom: the budget's free slots and the loop's cap; nothing new while
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 5, pressure: calm })), [1, true]);
 });
 const pick = (r) => [r.room, r.force];
+
+test("#1620: a job its own CPU quota holds back does not make the machine saturated; the load then judges it", () => {
+  const room = (load) => pick(machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root: proc(load), cpus: 24 }) }));
+  assert.deepEqual(room({ cpu: 57, load: 8, quota: 60 }), [4, false], "the pressure is the capped job's own");
+  assert.deepEqual(room({ cpu: 57, load: 23, quota: 60 }), [0, false], "the machine is full as well");
+  assert.deepEqual(room({ cpu: 57, load: 8, quota: 2 }), [0, false], "the capped job hardly waits: the pressure is the machine's");
+  assert.deepEqual(room({ cpu: 57, load: 8 }), [0, false], "no capped job");
+  assert.deepEqual(room({ cpu: 40, load: 18, quota: 20, throttled: 0 }), [0, false], "a capped job inside its quota waits for the machine");
+  // Read again: the quota holds the job back now only when its count of throttled periods moved.
+  const dir = proc({ cpu: 57, load: 8, quota: 60, throttled: 100 });
+  const held = () => readPressure({ root: dir, cpus: 24 }).quota?.group ?? null;
+  assert.equal(held(), "capped.service");
+  assert.equal(held(), null, "throttled once, not since");
+  fakeProc(dir, { cpu: 57, load: 8, quota: 60, throttled: 140 });
+  assert.equal(held(), "capped.service");
+  const level = { clear: 12, sat: 20 };
+  assert.deepEqual(saturatedAt(level, reading(18), null, { cpuPsi: 57, cpuPsi10: 57, capped: true }), level, "and it teaches no level");
+});
 
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.
 const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
