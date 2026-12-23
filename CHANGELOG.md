@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.2](https://github.com/clockgrove/pendulum/releases/tag/v1.4.2) · 2026-12-23
+
+Local loops start work steadily on a half-idle machine, and local Codex stages reach the gateway relay again.
+
+##### Fixed
+- **One heavy stage no longer holds every new start** ([#1623](https://github.com/clockgrove/pendulum/issues/1623)). A local loop sized each start by the heaviest stage running, so ready work waited while most of the CPU was idle. Now one stage starts per CPU reading, about every one to two minutes across a machine's loops, and only real pressure holds starts.
+- **A local Codex stage with pinned tools can make paid calls through the gateway relay** ([#1624](https://github.com/clockgrove/pendulum/issues/1624)). Its commands' PATH left out the relay, so each call was refused. The start check now uses the same PATH, so it can catch this before a run.
+
 ### [1.4.1](https://github.com/clockgrove/pendulum/releases/tag/v1.4.1) · 2026-12-23
 
 A job with its own CPU limit no longer stops local loops from starting work.
