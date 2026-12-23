@@ -18,14 +18,11 @@ import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
 import { dropHeldSecrets, holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
-import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
-import { judgeCalls } from "../scripts/lib/outbox.mjs";
 
 // The gateway's pause before its one retry is taken at once: the tries are what these tests count, not the 2 s.
 DECIDE_RETRY.sleep = async () => {};
 
 const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
-const LIMIT_RUN = fixture("claude-2.1.323-usage-limit.jsonl");
 
 /**
  * The fake harness CLI: static code that reads what to do from `fake.json` beside it. It logs its argv, its stdin, the
@@ -96,6 +93,8 @@ const stageOf = (bin, harness, extra = {}) => {
   return { kept, stage: { harness, model: "m-1", env: { HOME: homedir(), PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-dummy", ...extra }, record: (r) => kept.push(r) } };
 };
 
+/** A two-choice question as a stage's check asks one. */
+const KEPT_QUESTION = { type: "choice", name: "hunks_kept", instructions: "Say whether the merged file keeps the change.", choices: [{ value: "kept", description: "The merged file keeps it." }, { value: "lost", description: "The merged file lost it." }] };
 const INPUT = "Failing CI job: test\nLog of the failing job (key lines):\nError: connect ECONNRESET";
 
 test("#379: with no Vercel AI Gateway key the stage's Claude Code answers the typed question in one call with no tools, and its spend joins the stage's usage", async () => {
@@ -194,16 +193,6 @@ test("#1166: Claude Code and Codex hold a decision's answer to its schema throug
   rmSync(home, { recursive: true, force: true });
   assert.equal(file, text);
   assert.equal(left, "unset");
-});
-
-test("#1166 review: a Claude Code call that ran out of schema retries or turns is no answer, asked once more, and in the rebase check goes to the worker", async () => {
-  for (const subtype of ["error_max_structured_output_retries", "error_max_turns"]) {
-    const out = jsonl([{ type: "system", subtype: "init", session_id: "11111111-1111-1111-1111-111111111111" }, { type: "result", subtype, is_error: true, num_turns: 3, session_id: "11111111-1111-1111-1111-111111111111", total_cost_usd: 0.02, usage: { input_tokens: 900, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }]);
-    const { bin, calls } = fakeHarness("claude", out, { code: 1 });
-    const verdict = await openKeptCheck({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage }).judge({ path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1 @@\n-x\n+a" }], file: "a\n" });
-    assert.deepEqual([verdict.kept, verdict.lost, verdict.unsure], [false, false, true], subtype);
-    assert.equal(calls().length, 2, subtype);
-  }
 });
 
 test("#878: an unreadable answer is logged redacted before it is cut, and no `##[` in a log line can reach the runner as a command", async () => {
@@ -311,30 +300,6 @@ test("#379: decision spend is counted for the validation loop's budget, and the 
   assert.deepEqual(cacheSummary([work, decision, pass]), cacheSummary([work, pass]));
 });
 
-test("#379: a stage harness's usage limit in the conflict check ends the stage through UsageLimitReached: nothing pushed, never read as a change not kept", async () => {
-  const { updateGuard } = await import("../scripts/lib/update.mjs");
-  const { USAGE_LIMIT } = await import("../scripts/lib/harness.mjs");
-  const { bin, calls } = fakeHarness("claude", LIMIT_RUN, { code: 1 });
-  const check = openKeptCheck({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage });
-  let blocked = null;
-  let verdict = null;
-  // The outbox's kept check asks the judge about one hunk, as outbox.mjs keptOn does, and reads its answer as not kept.
-  const outbox = {
-    result: async () => ({ sha: "m", open: [], unchanged: [], marked: [] }),
-    kept: async ({ judge }) => {
-      verdict = await judge({ path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1 @@\n-x\n+a" }], file: "b\n" });
-      return verdict.kept ? "" : `src/a.ts: ${verdict.why}`;
-    },
-    block: (why) => (blocked = why),
-  };
-  const draft = { from: "f", onto: "b", conflicts: ["src/a.ts"], generated: [] };
-  await assert.rejects(updateGuard({ outbox, draft, branch: "pendulum/1", defaultBranch: "main", judge: check.judge, limited: check.limited }), (e) => e.code === USAGE_LIMIT && e.refusal.code === "usage_limit_reached");
-  assert.equal(calls().length, 1);
-  assert.equal(verdict.kept, false);
-  assert.match(blocked, /^the conflict check met claude's usage limit; nothing of the conflict pass was pushed/);
-  assert.doesNotMatch(blocked, /could not resolve the conflict/);
-});
-
 test("#482: a Codex decision call past the long-context threshold is priced from its rollout, read before it is removed", async () => {
   const thread = "01a1d3a0-5c1e-7b20-9f3a-2c4d6e8f0482";
   const usage = { input_tokens: 300_000, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1_000 };
@@ -378,7 +343,6 @@ function fakeGateway({ choice = "kept", confidence = 0.9, id = null, cost = null
 }
 const KEY_INPUTS = { vercelAiGatewayKey: "vck_dummy_key_123" };
 const ON_ACTIONS = { GITHUB_ACTIONS: "true" };
-const HUNK = { path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1,2 @@\n-x\n+a" }], file: "a\nb\n" };
 const GEN = "gen_PRICED0000000000000000A1";
 /** A stage as worker.mjs builds its decision stage, with its records. */
 const gatewayStage = () => {
@@ -494,8 +458,7 @@ test("#479: a stage's gateway call the gateway gives no cost for is of unknown c
   await withFetch(fakeGateway().fetch, async () => {
     const { records, stage } = gatewayStage();
     const before = stageSpendNow();
-    const check = openKeptCheck({ inputs: KEY_INPUTS, env: ON_ACTIONS, stage });
-    assert.deepEqual(await check.judge(HUNK), { kept: true, lost: false, why: "" }, "the verdict stands");
+    assert.equal((await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", stage }).decide(INPUT, KEPT_QUESTION)).verdict, "kept", "the verdict stands");
     await settleDecisionCosts();
     assert.equal(records[0].usdUnknown, 1);
     assert.deepEqual(records[0].usdUnknownWhy, ["decision-no-cost"]);
@@ -592,107 +555,6 @@ test("#866: an unreadable answer is asked once more on the one seam, each call c
   } finally {
     logTo(null);
   }
-});
-
-test("conflict check: an unsure gateway verdict is asked once more of the stage's harness, whose sure answer decides", async () => {
-  // Stub deciders: `first` as the gateway, `second` as the stage's harness; each answers in turn from its list.
-  const stub = (name, answers) => {
-    const questions = [];
-    return { questions, name, decide: async (input, question) => (questions.push(question.name), answers.shift()) };
-  };
-  const run = async (firstSays, secondSays) => {
-    // The first decider asks once more on an unreadable answer (decider.mjs askedAgain): the same answer twice.
-    const first = stub("vercel-ai-gateway", [firstSays, firstSays]);
-    const second = stub("harness", [secondSays]);
-    const verdict = await openKeptCheck({ inputs: { triageModel: "fake/model" }, decider: first, second }).judge(HUNK);
-    return { verdict, firstAsked: first.questions.length, secondAsked: second.questions.length };
-  };
-  // pendulum-demo-beach #12: kept at 0.50 from the gateway, a sure kept from the harness: kept.
-  let r = await run({ verdict: "kept", confidence: 0.5 }, { verdict: "kept", confidence: 0.93 });
-  assert.deepEqual(r.verdict, { kept: true, lost: false, why: "" });
-  assert.equal(r.secondAsked, 1);
-  // A sure lost from the harness stands as lost.
-  r = await run({ verdict: "kept", confidence: 0.35 }, { verdict: "lost", confidence: 0.9 });
-  assert.deepEqual([r.verdict.kept, r.verdict.lost], [false, true]);
-  // The harness unsure too, or out of answers: the first verdict's unsure stands, with both answers in its why.
-  r = await run({ verdict: "kept", confidence: 0.51 }, { verdict: "kept", confidence: 0.6 });
-  assert.deepEqual([r.verdict.kept, r.verdict.lost, r.verdict.unsure, r.secondAsked], [false, false, true, 1]);
-  r = await run({ verdict: null, confidence: null, error: "no_answer" }, { verdict: null, confidence: null, error: "unavailable" });
-  assert.equal(r.verdict.unsure, true, "a second ask cut short is no verdict: the worker is still asked");
-  // A sure gateway verdict is never asked again.
-  r = await run({ verdict: "kept", confidence: 0.9 }, { verdict: "lost", confidence: 0.99 });
-  assert.deepEqual([r.verdict.kept, r.secondAsked], [true, 0]);
-  r = await run({ verdict: "lost", confidence: 0.95 }, { verdict: "kept", confidence: 0.99 });
-  assert.deepEqual([r.verdict.lost, r.secondAsked], [true, 0]);
-});
-
-test("conflict check: the second opinion is the stage's own harness on the auto route, never on the gateway-only route", async () => {
-  const { bin, calls } = fakeHarness("claude", claudeSays('{"choice":"kept","confidence":0.93}'));
-  const gateway = fakeGateway({ choice: "kept", confidence: 0.5 });
-  await withFetch(gateway.fetch, async () => {
-    const verdict = await openKeptCheck({ inputs: KEY_INPUTS, env: ON_ACTIONS, stage: stageOf(bin, "claude").stage }).judge(HUNK);
-    assert.deepEqual(verdict, { kept: true, lost: false, why: "" });
-    assert.deepEqual([gateway.seen.decisions, calls().length], [1, 1], "the gateway once, then the harness once");
-    // decision_route gateway: the gateway only, so its unsure verdict stands.
-    const only = await openKeptCheck({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, stage: stageOf(bin, "claude").stage }).judge(HUNK);
-    assert.equal(only.unsure, true);
-    assert.equal(calls().length, 1, "no second ask");
-  });
-});
-
-test("conflict check: no second ask with under one decision call's time left, or when the stage's harness answered first", async () => {
-  const stub = (answers) => {
-    const questions = [];
-    return { questions, name: "vercel-ai-gateway", decide: async (input, question) => (questions.push(question.name), answers.shift()) };
-  };
-  const second = stub([{ verdict: "kept", confidence: 0.95 }]);
-  const check = openKeptCheck({ inputs: { triageModel: "fake/model" }, decider: stub([{ verdict: "kept", confidence: 0.5 }]), second });
-  const v = await check.judge(HUNK, { endsAt: Date.now() + DECISION_RUN.timeoutMs - 1 });
-  assert.deepEqual([v.unsure, second.questions.length], [true, 0], "the first verdict's unsure stands: the corrective pass, not the check's time out");
-  // No gateway key: the stage's harness answers first, and is not asked the same question again.
-  const { bin, calls } = fakeHarness("claude", claudeSays('{"choice":"kept","confidence":0.5}'));
-  const own = await openKeptCheck({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage }).judge(HUNK);
-  assert.deepEqual([own.unsure, calls().length], [true, 1]);
-});
-
-test("conflict check: a usage limit on the second opinion stops the stage's harness, and the check says so through limited()", async () => {
-  const { bin, calls } = fakeHarness("claude", LIMIT_RUN, { code: 1 });
-  await withFetch(fakeGateway({ choice: "kept", confidence: 0.5 }).fetch, async () => {
-    const check = openKeptCheck({ inputs: KEY_INPUTS, env: ON_ACTIONS, stage: stageOf(bin, "claude").stage });
-    assert.equal(check.limited(), null);
-    const v = await check.judge(HUNK);
-    assert.equal(v.kept, false);
-    assert.equal(calls().length, 1);
-    assert.notEqual(check.limited(), null, "updateGuard ends the send-back as a pass meeting the limit does");
-  });
-});
-
-test("clockgrove#1433: a conflict check's count is asked before every model call a question leads to: each gateway try, the ask again, the stage's harness after a refused key; refused, that call is not made", async () => {
-  // A 429: the gateway's two tries are two calls; with one left, the second is not sent and the answer is `budget`.
-  const limited = fakeGateway({ status: 429, type: "rate_limit_exceeded" });
-  await withFetch(limited.fetch, async () => {
-    const gateway = () => openDecider({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, model: "m" });
-    const ten = judgeCalls(10);
-    assert.equal((await gateway().decide(INPUT, KEPT_QUESTION, { call: ten.take })).error, "rate_limited");
-    assert.deepEqual([limited.seen.decisions, ten.made], [2, 2]);
-    const one = judgeCalls(1);
-    assert.equal((await gateway().decide(INPUT, KEPT_QUESTION, { call: one.take })).error, "budget");
-    assert.deepEqual([limited.seen.decisions, one.made], [3, 1]);
-  });
-  // A refused key on `auto`: the gateway once, then the stage's harness, whose unreadable answer is asked once more: three
-  // calls; with two, the ask again is not made.
-  const refused = fakeGateway({ status: 401, type: "authentication_error" });
-  await withFetch(refused.fetch, async () => {
-    const asked = async (max) => {
-      const { bin, calls: runs } = fakeHarness("claude", claudeSays("Hard to say."));
-      const count = judgeCalls(max);
-      const a = await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", stage: stageOf(bin, "claude").stage }).decide(INPUT, KEPT_QUESTION, { call: count.take });
-      return [a.error, runs().length, count.made];
-    };
-    assert.deepEqual(await asked(10), ["no_answer", 2, 3]);
-    assert.deepEqual(await asked(2), ["budget", 1, 2]);
-    assert.equal(refused.seen.decisions, 2, "the gateway asked once each time");
-  });
 });
 
 test("#1388: a pass with an answer schema is told, last in its prompt, how its own harness takes the answer; one without is told nothing", () => {

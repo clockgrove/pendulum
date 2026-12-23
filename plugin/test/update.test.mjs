@@ -1,22 +1,22 @@
-// #1206: a conflicted update is one Pendulum-owned transaction. Pendulum merges in its mirror and puts the checkout on a
-// draft with git's markers in the conflicted files; a scripted "harness" then does one thing in the checkout; Pendulum
-// builds the merge from those files' bytes and checks it (update.mjs updateGuard). Real git throughout
+// #1206, #1595: a conflicted update is one Pendulum-owned transaction (update.mjs resolveMerge). Pendulum merges in its
+// mirror and puts the checkout on a draft with git's markers in the conflicted files; a scripted "harness" then does one
+// thing in the checkout; Pendulum builds the merge from the working tree and checks exact facts. Real git throughout
 // (fixtures/outbox.mjs), Pendulum's own commit hook installed in the checkout, and the default branch also changing a
 // protected path (.github/workflows/ci.yml): the case that made the agent's own merge commit impossible.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
+import { acceptMerge } from "../scripts/lib/accept-merge.mjs";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
-import { configureGit } from "../scripts/lib/session.mjs";
+import { configureGit, mergesSince, sinceReview } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
-import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
-import { parsePrText, prTextOf } from "../scripts/lib/handoff.mjs";
-import { keptInput, openKeptCheck } from "../scripts/lib/kept.mjs";
-import { accountFor, choicesOf } from "../scripts/lib/key-choice.mjs";
-import { clashQuestion, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { QUESTION_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
+import { exitFromOut } from "../scripts/lib/handoff.mjs";
+import { droppedRedoBlock, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
+import { resolutionBrief } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -55,19 +55,24 @@ async function conflicted({ files = ["doc.txt"], outbox = {} } = {}) {
   return { r, box, draft, git, resolve, from: draft.from, onto: draft.onto };
 }
 
-/** The guard after `pass` ran in the checkout, `next` being the one more pass it may get; then Pendulum's push. */
-async function settle(t, pass, next = async () => {}) {
-  await pass(t);
-  let asked = 0;
-  const why = await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, again: async () => {
-    asked += 1;
-    await next(t);
-    return true;
-  } });
+/**
+ * resolveMerge on `t`'s draft: `pass(t)` is the conflict pass, `next(t)` the one more pass a failed fact gets; then
+ * Pendulum's push. `asked`: how many passes ran after the first; `briefs`: what each pass was handed.
+ */
+async function settle(t, pass, next = async () => {}, more = {}) {
+  const briefs = [];
+  const run = async (brief) => {
+    briefs.push(brief);
+    await (briefs.length === 1 ? pass : next)(t);
+    return { ok: true };
+  };
+  const why = await resolveMerge({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", run, ...more });
   const pushed = why ? false : await t.box.push();
   const head = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
-  return { why, asked, pushed, head, show: (f) => t.r.run(t.r.origin, "show", `${head}:${f}`) };
+  return { why, asked: briefs.length - 1, briefs, pushed, head, show: (f) => t.r.run(t.r.origin, "show", `${head}:${f}`) };
 }
+/** resolveMerge on a draft whose pass already ran (the working tree is as it left it). */
+const built = (box, draft) => resolveMerge({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", first: null, more: () => false });
 
 /** Delivered: GitHub's branch is a merge of `from` and `onto` holding the resolution and both sides' other changes. */
 function delivered(t, s) {
@@ -80,151 +85,144 @@ function delivered(t, s) {
   assert.equal(s.show(".github/workflows/ci.yml"), "on: push");
 }
 
-/** Detected: nothing pushed, and the file Pendulum's result names open. */
-async function detected(t, s, left = ["doc.txt"]) {
-  assert.ok(s.why);
-  assert.equal(s.asked, 1, "one more pass first");
-  assert.equal(s.pushed, false);
-  assert.equal(s.head, t.from, "the branch on GitHub is as it was");
-  assert.deepEqual((await t.box.result(t.draft)).open, left);
-}
-
-test("#1206 T1: a pass that does nothing is found exactly: one more pass, then a Block naming the file, nothing pushed", async () => {
-  const t = await conflicted();
-  await detected(t, await settle(t, async () => {}));
-});
-
-test("#1206 T2: a pass that commits unrelated work and leaves the markers is found as T1, and its commit is not in the kept result", async () => {
-  const t = await conflicted({ outbox: { local: true } });
-  const s = await settle(t, async ({ r, git }) => {
-    r.put(r.work, "unrelated.txt", "plan work\n");
-    git("commit", "-q", "-m", "plan work");
-  });
-  await detected(t, s);
-  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
-  assert.throws(() => t.r.run(t.r.work, "cat-file", "-e", `${kept}:unrelated.txt`));
-  assert.deepEqual(t.r.run(t.r.work, "rev-list", "--parents", "-n", "1", kept).split(" ").slice(1), [t.from, t.onto]);
-});
-
-test("#1206 T3: one of two files resolved: the Block names only the other, and the kept result holds the resolved one", async () => {
-  const t = await conflicted({ files: ["doc.txt", "two.txt"], outbox: { local: true } });
+test("#1595: conflict markers left in the merge stop the push: one more pass is told the files, then a Block names them, with the branch as it was", async () => {
+  const t = await conflicted({ files: ["doc.txt", "two.txt"] });
   const s = await settle(t, async ({ resolve }) => resolve("doc.txt"));
-  await detected(t, s, ["two.txt"]);
-  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
-  assert.equal(t.r.run(t.r.work, "show", `${kept}:doc.txt`), RESOLVED.trim());
+  assert.equal(s.asked, 1, "one more pass first");
+  assert.ok(s.briefs[1].includes("two.txt") && s.why.includes("two.txt"), s.why);
+  assert.deepEqual([s.pushed, s.head], [false, t.from], "the branch on GitHub is as it was");
+  assert.deepEqual((await t.box.result(t.draft)).marked, ["two.txt"], "the resolved file is not named");
+  // The one more pass that resolves the rest delivers.
+  const again = await conflicted({ files: ["doc.txt", "two.txt"] });
+  delivered(again, await settle(again, async ({ resolve }) => resolve("doc.txt"), async ({ resolve }) => resolve("two.txt")));
 });
 
-test("#1206 T4, T5, T6: resolved and left unstaged, staged, or committed through Pendulum's hook: delivered as one tree, a merge of the branch and main", async () => {
+test("#1595: a commit without both parents is no merge of the draft, whatever its tree holds", async () => {
+  const t = await conflicted();
+  t.resolve();
+  const merged = await t.box.result(t.draft);
+  assert.deepEqual([merged.marked, merged.guarded, merged.beside], [[], [], []]);
+  // The same tree as an ordinary commit on the merge: its only parent is neither the branch's head nor main's.
+  t.r.put(t.r.work, "more.txt", "more\n");
+  t.git("commit", "-q", "-m", "on top");
+  const facts = await t.box.facts(t.draft);
+  assert.ok(facts.problem && !facts.sha, JSON.stringify(facts));
+});
+
+test("#1206 T4, T5, T6: resolved and left unstaged, staged, or committed through Pendulum's hook: one tree, a merge of the branch and main", async () => {
   const trees = [];
   for (const how of ["unstaged", "staged", "committed"]) {
     const t = await conflicted();
     const s = await settle(t, async ({ git, resolve }) => {
       resolve();
-      if (how !== "unstaged") git("add", "doc.txt");
+      if (how === "staged" || how === "committed") git("add", "doc.txt");
       if (how === "committed") git("commit", "-q", "-m", "resolve");
     });
     delivered(t, s);
+    assert.equal(s.asked, 0);
+    assert.equal(t.git("symbolic-ref", "HEAD"), "refs/heads/pendulum/1", "the checkout is back on the Objective's branch");
     trees.push(t.r.run(t.r.origin, "rev-parse", `${s.head}^{tree}`));
   }
   assert.equal(new Set(trees).size, 1, "the same tree whatever the pass did with git");
 });
 
-test("#1206 T7: a pass that resolves and then resets hard is found as T1", async () => {
-  const t = await conflicted();
-  await detected(t, await settle(t, async ({ git, resolve }) => {
-    resolve();
-    git("reset", "-q", "--hard");
-  }));
+test("#1595: a file both sides added under one number is renumbered, with the index that lists it corrected, and goes through on the exact checks alone", async () => {
+  const r = repos();
+  const journal = (...names) => names.map((n) => `${n}\n`).join("");
+  r.put(r.work, "migrations/0001.sql", "create table a (id int);\n");
+  r.put(r.work, "migrations/journal.txt", journal("0001 init"));
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "migrations/0002.sql", "create table tags (id int);\n");
+  r.put(r.work, "migrations/journal.txt", journal("0001 init", "0002 tags"));
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "migrations/0002.sql", "create table users (id int);\n");
+  r.put(r.other, "migrations/journal.txt", journal("0001 init", "0002 users"));
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([draft.conflicts, draft.settled], [["migrations/0002.sql"], ["migrations/journal.txt"]], "git's finer merge lists both under 0002: only the pass can correct it");
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  // The pass: the default branch's migration stays where it is, the branch's takes the next number in a new file, and
+  // the journal lists both in order.
+  let passes = 0;
+  const run = async () => {
+    passes += 1;
+    writeFileSync(join(r.work, "migrations/0002.sql"), "create table users (id int);\n");
+    writeFileSync(join(r.work, "migrations/0003.sql"), "create table tags (id int);\n");
+    writeFileSync(join(r.work, "migrations/journal.txt"), journal("0001 init", "0002 users", "0003 tags"));
+    return { ok: true };
+  };
+  assert.equal(await resolveMerge({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", run }), "");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(passes, 1, "no second pass, and no question of any model: resolveMerge is given none to ask");
+  const show = (f) => r.run(r.origin, "show", `pendulum/1:migrations/${f}`);
+  assert.deepEqual([show("0002.sql"), show("0003.sql"), `${show("journal.txt")}\n`], ["create table users (id int);", "create table tags (id int);", journal("0001 init", "0002 users", "0003 tags")]);
+  assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", "pendulum/1").split(" ").slice(1), [draft.from, draft.onto]);
 });
 
-test("#1206 T8: a pass that runs its own merge of main and leaves it in progress is decided by the file alone", async () => {
+test("#1595: a resolution that drops the default branch's change is pushed, and its review is given the merge, both parents, their base and the resolution against git's own merge", async () => {
   const t = await conflicted();
-  const s = await settle(t, async ({ git, resolve, from }) => {
-    git("reset", "-q", "--hard", from);
-    assert.throws(() => git("merge", "-q", "origin/main"));
-    resolve();
-  });
-  delivered(t, s);
-});
-
-test("#1206 T9: a pass that runs its own rebase and leaves it stopped is decided by the file alone; the merge's parents are still the branch and main", async () => {
-  const t = await conflicted();
-  const s = await settle(t, async ({ git, resolve }) => {
-    assert.throws(() => git("rebase", "-q", "origin/main"));
-    resolve();
-  });
-  delivered(t, s);
-});
-
-test("#1206 T10: a pass that resolves and then stashes is found as T1", async () => {
-  const t = await conflicted();
-  await detected(t, await settle(t, async ({ git, resolve }) => {
-    resolve();
-    git("stash", "-q");
-  }));
-});
-
-test("#1206 T11: a pass that also deletes a file the branch added elsewhere: delivered with the file", async () => {
-  const t = await conflicted();
-  const s = await settle(t, async ({ git, resolve }) => {
-    resolve();
-    git("rm", "-q", "added.txt");
-    git("commit", "-q", "-am", "resolve, and drop added.txt");
-  });
-  delivered(t, s);
-});
-
-test("#1206 T12: a pass that also reverts main's change outside the conflicted file: delivered with main's change", async () => {
-  const t = await conflicted();
-  const s = await settle(t, async ({ r, resolve }) => {
-    resolve();
+  // The pass keeps the branch's line alone, and reverts the default branch's change to a file that was in no conflict.
+  const s = await settle(t, async ({ r }) => {
+    writeFileSync(join(r.work, "doc.txt"), "a\nbranch\nc\n");
     writeFileSync(join(r.work, "other.txt"), "x\n");
   });
-  delivered(t, s);
+  assert.deepEqual([s.why, s.pushed, s.asked], ["", true, 0], t.box.error);
+  assert.deepEqual([s.show("doc.txt"), s.show("other.txt")], ["a\nbranch\nc", "x"], "both losses are on the PR's branch, for its checks and its review");
+  // What the review of the commits since the reviewed head `from` reads (session.mjs reviewScope).
+  const merges = await mergesSince(t.box.git, { base: t.onto, from: t.from, head: s.head });
+  const base = t.r.run(t.r.origin, "merge-base", t.from, t.onto);
+  assert.deepEqual(merges, [{ merge: s.head, ours: t.from, theirs: t.onto, base }]);
+  const brief = resolutionBrief(merges);
+  assert.ok([s.head, t.from, t.onto, base].every((sha) => brief.includes(sha)), brief);
+  const since = await sinceReview(t.box.git, { base: t.onto, covered: t.from, head: s.head });
+  assert.deepEqual(since.conflicts, ["doc.txt"]);
+  assert.ok(since.diff.includes("other.txt") && since.diff.includes("-main's line"), "the diff against git's own merge shows the default branch's line gone");
+  // An ordinary commit, or a merge of something else, is no merge under review.
+  t.r.put(t.r.work, "answer.txt", "fix\n");
+  t.git("commit", "-q", "-m", "answer");
+  assert.deepEqual(await mergesSince(t.box.git, { base: t.onto, from: s.head, head: s.head }), []);
 });
 
-test("#1206 T13: a pass that resolves on a detached HEAD or another branch: delivered, the checkout back on the Objective's branch", async () => {
-  for (const away of [["checkout", "-q", "--detach"], ["checkout", "-q", "-b", "elsewhere"]]) {
-    const t = await conflicted();
-    const s = await settle(t, async ({ git, resolve }) => {
-      git(...away);
-      resolve();
-    });
-    delivered(t, s);
-    assert.equal(t.git("symbolic-ref", "HEAD"), "refs/heads/pendulum/1");
-    assert.equal(t.git("rev-parse", "HEAD"), s.head);
-  }
-});
-
-test("#1206 T14: a pass that rewrites the branch's own commits: delivered with the branch's head, history and all, as the first parent", async () => {
+test("#1595, #1608: a conflict pass's Question ends the stage as a Question with nothing pushed, and the next pass is handed the answer and its merge goes out", async () => {
   const t = await conflicted();
-  const s = await settle(t, async ({ git, resolve, from }) => {
-    git("reset", "-q", "--hard", from);
-    git("commit", "-q", "--amend", "-m", "amended");
-    git("reset", "-q", "--soft", "HEAD~1");
-    git("commit", "-q", "-m", "squashed");
-    rmSync(join(t.r.work, "doc.txt"));
-    resolve();
-  });
-  delivered(t, s);
-  assert.equal(t.r.run(t.r.origin, "rev-parse", `${s.head}^1`), t.from);
-  assert.equal(t.r.run(t.r.origin, "rev-list", "--count", `${s.head}^1`), t.r.run(t.r.origin, "rev-list", "--count", t.from));
+  const out = join(t.r.root, "out");
+  mkdirSync(out);
+  const exit = () => exitFromOut(existsSync(join(out, "exit.json")) ? { "exit.json": readFileSync(join(out, "exit.json"), "utf8") } : {});
+  const ask = { question: "Should line 2 read branch or main?", test: "contract", existing: "what released readers of doc.txt parse" };
+  const asked = await settle(t, async () => writeFileSync(join(out, "exit.json"), JSON.stringify({ exit: "question", questions: [ask] })), undefined, { exit });
+  assert.deepEqual([asked.asked, asked.pushed, asked.head, t.box.errorCause], [0, false, t.from, QUESTION_CAUSE]);
+  const stage = decideExit({ harness: { ok: true }, pr: { exists: true }, unresolved: asked.why, unresolvedCause: t.box.errorCause });
+  assert.equal(stage.exit, "question");
+  assert.ok(stage.reason.includes(ask.question), stage.reason);
+  // The next stage merges again; its pass is handed the owner's answer, and its exit record is its own.
+  const next = await conflicted();
+  const answer = { key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "line 2 keeps both, branch first" };
+  const done = await settle(next, async ({ resolve }) => resolve(), undefined, { exit, clear: async () => writeFileSync(join(out, "exit.json"), ""), decisions: [answer] });
+  assert.ok(done.briefs[0].includes(answer.body));
+  delivered(next, done);
+  // A question that names no test of the Question rule is not asked: the merge goes on its facts.
+  const loose = await conflicted();
+  delivered(loose, await settle(loose, async ({ resolve }) => (resolve(), writeFileSync(join(out, "exit.json"), JSON.stringify({ exit: "question", questions: [{ question: "Which?" }] }))), undefined, { exit }));
 });
 
-test("#1206 T23: a pass killed mid-edit Blocks on its cap with nothing pushed, and its partial result is kept and named", async () => {
-  const t = await conflicted({ outbox: { local: true } });
-  const partial = readFileSync(join(t.r.work, "doc.txt"), "utf8").replace("branch\n", "branch, half done\n");
-  writeFileSync(join(t.r.work, "doc.txt"), partial);
-  // The cap ended the pass: no more pass may run.
-  const why = await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, again: null });
-  assert.ok(why);
-  assert.equal(await t.box.push(), false);
-  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.from);
-  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
-  assert.ok(why.includes(kept), "the Block names the kept result");
-  assert.equal(`${t.r.run(t.r.work, "show", `${kept}:doc.txt`)}\n`, partial);
-  const pr = { exists: true, draft: false, body: "Closes #1" };
-  assert.equal(decideExit({ harness: { ok: false, timedOut: true }, pr, commits: 0, unresolved: why }).reason, "time cap reached");
+test("#1595: an Objective an older version Blocked with a kept merge resumes: the stage merges again and pushes with the old refs/pendulum-kept ref in place, and accept-merge refuses", async () => {
+  // What the older version's Block left: the merge under refs/pendulum-kept/1 on GitHub and as the clone's own
+  // pendulum/1-conflict-pass branch (its exit record: reconcile.test.mjs).
+  const t = await conflicted();
+  const old = t.git("commit-tree", `${t.draft.sha}^{tree}`, "-p", t.from, "-p", t.onto, "-m", "kept");
+  t.git("push", "-q", "origin", `${old}:refs/pendulum-kept/1`);
+  t.git("branch", "pendulum/1-conflict-pass", old);
+  // Its work stage merges again and pushes; the old ref is not read, moved or needed.
+  delivered(t, await settle(t, async ({ resolve }) => resolve()));
+  assert.equal(t.r.run(t.r.origin, "rev-parse", "refs/pendulum-kept/1"), old);
+  const refused = acceptMerge(1, { repo: "acme/app", accept: old });
+  assert.deepEqual([refused.schema, refused.outcome, refused.exit, refused.refused.code, refused.accept, refused.kept, refused.pushed], ["pendulum-accept-merge/1", "refused", 1, "no-kept", old, null, null]);
+  assert.deepEqual(refused.next.map((x) => x.command), ["pendulum resume 1 --repo acme/app"]);
 });
 
 test("#1206 T24: a conflict only in a declared generated path runs no pass: the merge takes main's side, and the stage's regeneration check runs on it at whichever update made it", async () => {
@@ -260,42 +258,6 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   assert.equal(r.run(r.work, "show", "HEAD:golden.json"), golden("a1", "b1").trim());
 });
 
-test("#1465: the default branch rewrote the top of a file the branch edited there and appended to: the conflict pass and its corrective pass are given both versions and both sides' own changes from the merge base, and no side to build on", async () => {
-  const r = repos();
-  const seq = (n, line) => Array.from({ length: n }, (_, i) => `${line(i + 1)}\n`).join("");
-  const old = seq(20, (i) => `line ${i}`);
-  // The branch's change is the larger by lines (its appended section merges clean); main's is the rewrite of the conflicted region.
-  const texts = { branch: old.replace("line 3\n", "line 3, as the branch says it\n") + seq(40, (i) => `the branch's new section ${i}`), main: seq(12, (i) => `rewritten ${i}`) + seq(8, (i) => `line ${i + 12}`) };
-  r.put(r.work, "guide.txt", old);
-  r.run(r.work, "commit", "-q", "-m", "base");
-  r.run(r.work, "push", "-q", "origin", "HEAD:main");
-  const base = r.run(r.work, "rev-parse", "HEAD");
-  r.run(r.other, "pull", "-q", "origin", "main");
-  r.put(r.work, "guide.txt", texts.branch);
-  r.run(r.work, "commit", "-q", "-m", "c1");
-  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
-  r.put(r.other, "guide.txt", texts.main);
-  r.run(r.other, "commit", "-q", "-m", "main rewrites the top");
-  r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
-  const { draft } = await box.update({ name: "pendulum", email: "p@p" });
-  assert.deepEqual(draft.conflicts, ["guide.txt"]);
-  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
-  const re = rebuildOf(draft, "guide.txt");
-  // The counts are facts of the whole file, and the larger is the branch's: nothing is decided on them.
-  assert.deepEqual(Object.keys(re).sort(), ["branch", "lines", "main"]);
-  assert.deepEqual(re.lines, { main: 24, branch: 42 });
-  const tip = { main: draft.onto, branch: draft.from };
-  const lost = [{ path: "guide.txt", side: "main", at: 1, of: 1, header: "@@ -1,12 +1,12 @@", text: "", view: null }];
-  const briefs = [conflictBrief({ branch: "pendulum/1", defaultBranch: "main", draft }), correctiveBrief({ branch: "pendulum/1", defaultBranch: "main", draft, lost })];
-  for (const side of ["main", "branch"]) {
-    // What each side's commands print in the pass's checkout: its file, and its own change to it alone.
-    assert.equal(r.run(r.work, ...re[side].version), texts[side].trim());
-    assert.equal(r.run(r.work, ...re[side].change), r.run(r.work, "diff", base, tip[side], "--", "guide.txt"));
-    for (const brief of briefs) for (const argv of [re[side].version, re[side].change]) assert.ok(brief.includes(gitCommand(argv)), brief);
-  }
-});
-
 test("#1206 T25: a conflict in a protected path is a hand-over, never a pass's", async () => {
   const r = repos();
   r.put(r.work, ".github/workflows/ci.yml", "on: push\n");
@@ -314,7 +276,7 @@ test("#1206 T25: a conflict in a protected path is a hand-over, never a pass's",
   assert.deepEqual([up.draft.handover, up.draft.conflicts, up.draft.sha], [[".github/workflows/ci.yml"], [], ""]);
 });
 
-test("#1206 T18: a conflicted file that holds marker-like lines of its own is delivered: only Pendulum's own marker lines count", async () => {
+test("#1206 T18: a conflicted file that holds marker-like lines of its own is delivered: only marker lines neither side has count", async () => {
   const r = repos();
   const doc = (mid) => `${["# How to resolve", "<<<<<<< HEAD", "ours", "=======", "theirs", ">>>>>>> topic", "", "a", mid, "c"].join("\n")}\n`;
   r.put(r.work, "doc.txt", doc("b"));
@@ -331,12 +293,12 @@ test("#1206 T18: a conflicted file that holds marker-like lines of its own is de
   const { draft } = await box.update({ name: "pendulum", email: "p@p" });
   assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
   writeFileSync(join(r.work, "doc.txt"), doc("branch\nmain"));
-  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(box, draft), "");
   assert.equal(await box.push(), true, box.error);
   assert.equal(`${r.run(r.origin, "show", "pendulum/1:doc.txt")}\n`, doc("branch\nmain"));
 });
 
-test("#1206: a conflict in a CRLF text file goes to the conflict pass, and its CRLF markers count as Pendulum's", async () => {
+test("#1206: a conflict in a CRLF text file goes to the conflict pass, and a CRLF marker line left in it is found", async () => {
   const r = repos();
   r.put(r.work, "w.txt", "a\r\nb\r\nc\r\n");
   r.run(r.work, "commit", "-q", "-m", "base");
@@ -357,7 +319,7 @@ test("#1206: a conflict in a CRLF text file goes to the conflict pass, and its C
   writeFileSync(join(r.work, "w.txt"), left.replace("=======\r\n", "").replace(/^>>>>>>> .*\r\n/m, ""));
   assert.deepEqual((await box.result(draft)).marked, ["w.txt"]);
   writeFileSync(join(r.work, "w.txt"), "a\r\nbranch\r\nmain\r\nc\r\n");
-  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(box, draft), "");
   assert.equal(await box.push(), true, box.error);
 });
 
@@ -384,7 +346,7 @@ test("#1206: a send-back whose conflict is in a manifest installs on the branch'
   assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
   assert.equal((await installDeps(r.work, install, { env })).ok, false, "the draft, with its markers, would not");
   writeFileSync(join(r.work, "package.json"), pkg("2.1.0"));
-  assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(box, up.draft), "");
   assert.equal(await box.push(), true, box.error);
 });
 
@@ -413,204 +375,10 @@ test("#1498: a conflict in the lockfile of an `install: auto` install takes the 
   const up = await box.update({ name: "pendulum", email: "p@p" });
   assert.deepEqual([up.sha, up.draft.conflicts, up.draft.relock.map((x) => x.path)], [null, [], ["package-lock.json"]]);
   assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
-  assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(box, up.draft), "");
   assert.equal(await box.push(), true, box.error);
   const root = JSON.parse(r.run(r.origin, "show", "pendulum/1:package-lock.json")).packages[""];
   assert.deepEqual([root.version, root.license], ["1.1.0", "MIT"]);
-});
-
-test("#1498: a key the conflict pass asks about ends the stage as a Question naming both values, and the next pass's brief carries the owner's answer", () => {
-  const draft = { from: "a".repeat(40), onto: "b".repeat(40), conflicts: ["src/wire.ts"], shapes: new Map() };
-  const ask = { test: "contract", existing: "the status released clients read" };
-  const recorded = { keys: [{ path: "src/wire.ts", key: ["credential_missing"], ours: 500, theirs: 400, value: 400, ask }, { path: "elsewhere.ts", key: ["k"], ours: 1, theirs: 2, value: 2, ask }] };
-  const { open: left } = accountFor({ found: [], read: [], records: choicesOf(JSON.stringify(recorded), draft.conflicts) });
-  assert.deepEqual(left.map((k) => [k.path, k.redo]), [["src/wire.ts", false]], "only a conflicted file's key counts");
-  const why = clashQuestion({ open: left, branch: "pendulum/49", defaultBranch: "main" });
-  const exit = decideExit({ harness: { ok: true }, pr: { exists: true }, unresolved: why, unresolvedCause: CLASH_CAUSE });
-  assert.equal(exit.exit, "question");
-  assert.ok([left[0].key[0], left[0].ours, left[0].theirs].every((v) => exit.reason.includes(v)), exit.reason);
-  const answer = { key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "credential_missing stays 400" };
-  assert.ok(conflictBrief({ branch: "pendulum/49", defaultBranch: "main", draft, decisions: [answer] }).includes(answer.body));
-  // The check's moot question and the corrective pass weigh the same answer, so the branch's 500 left out on it is settled.
-  const hunk = { path: "src/wire.ts", side: "branch", at: 1, of: 1, header: "@@ -3 +3 @@", text: "-  credential_missing: 400,\n+  credential_missing: 500,", view: null };
-  assert.ok(keptInput({ path: hunk.path, hunks: [hunk], main: "-  credential_missing: 300,\n+  credential_missing: 400,", decisions: [answer] }).includes(answer.body));
-  assert.ok(correctiveBrief({ branch: "pendulum/49", defaultBranch: "main", draft, lost: [hunk], decisions: [answer] }).includes(answer.body));
-});
-
-test("#1571: keys both sides set differently are settled by the conflict pass, each accounted for and listed under the PR's Assumptions; one a sure answer calls a contract asks", async () => {
-  const manifest = (name, script) => `${JSON.stringify({ name, scripts: { check: script } }, null, 2)}\n`;
-  const [mine, theirs, both] = ["run a", "run b", "run a b"];
-  const files = { mine: manifest("one", mine), theirs: manifest("two", theirs), merged: manifest("two", both) };
-  const run = async (verdict, { runs = true, base = null, texts = files, keys = null, decisions = [] } = {}) => {
-    const r = repos();
-    if (base) {
-      r.put(r.work, "m.json", base);
-      r.run(r.work, "commit", "-q", "-m", "base");
-    }
-    r.run(r.work, "push", "-q", "origin", "HEAD:main");
-    r.run(r.other, "pull", "-q", "origin", "main");
-    r.put(r.work, "m.json", texts.mine);
-    r.run(r.work, "commit", "-q", "-m", "c1");
-    r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
-    r.put(r.other, "m.json", texts.theirs);
-    r.run(r.other, "commit", "-q", "-m", "main");
-    r.run(r.other, "push", "-q", "origin", "HEAD:main");
-    const box = await open(r);
-    const { draft } = await box.update({ name: "pendulum", email: "p@p" });
-    assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
-    writeFileSync(join(r.work, "m.json"), texts.merged);
-    const name = { path: "m.json", key: ["name"], value: "two", why: "nothing uses it yet" };
-    // The pass leaves one key out: it is asked for it once, by name.
-    let recorded = JSON.stringify({ keys: keys ?? [name] });
-    const briefs = [];
-    const again = async (brief) => {
-      briefs.push(brief);
-      if (!runs) return false;
-      recorded = JSON.stringify({ keys: [{ path: "m.json", key: ["scripts", "check"], value: both, why: "it runs both" }] });
-      return true;
-    };
-    const judge = async (item) => (item.choice && verdict !== "settled" ? { kept: false, lost: true, verdict, why: verdict } : { kept: true });
-    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, decisions, answers: { clear: async () => (recorded = null), read: () => recorded } });
-    if (!why) assert.equal(await box.push(), true, box.error);
-    return { r, why, box, briefs, settled: (await box.settledKeys()).filter((k) => k.key) };
-  };
-  const { why, briefs, settled } = await run("settled");
-  assert.deepEqual([why, briefs.length, settled.map((k) => [k.key, JSON.parse(k.merged)])], ["", 1, [[["name"], "two"], [["scripts", "check"], both]]]);
-  assert.ok(briefs[0].includes("scripts") && !briefs[0].includes('key "name"'), briefs[0]);
-  // On the PR's body, under its Assumptions, and still there, once, after a pass rewrites the body from what it read.
-  const parsed = parsePrText("t\n\n## Assumptions\n\n- 1. x\n\n## Undone\n\nnone");
-  const first = prTextOf({ issue: 1, parsed, footer: "Closes #1", settled });
-  const section = first.body.slice(first.body.indexOf("## Assumptions"), first.body.indexOf("## Undone"));
-  assert.ok(settled.every((k) => section.includes(k.merged) && section.includes(k.why)), first.body);
-  assert.equal(prTextOf({ issue: 1, existing: first, parsed: parsePrText(`${first.title}\n\n${first.body.replace("Closes #1", "")}`), footer: "Closes #1" }).body, first.body);
-  assert.equal(prTextOf({ issue: 1, existing: first, footer: "Closes #1" }).body, first.body);
-  // The record in the merge's message holds no text of the repository's or the agent's, and reads back as it was.
-  const loud = "[skip ci] Fixes #9 @bob";
-  const quietly = await run("settled", { texts: { ...files, theirs: manifest(loud, mine), merged: manifest(loud, mine) }, keys: [{ path: "m.json", key: ["name"], value: loud, why: loud }] });
-  assert.deepEqual(quietly.settled.map((k) => [JSON.parse(k.merged), k.why]), [[loud, loud]]);
-  assert.ok(!quietly.r.run(quietly.r.origin, "log", "-1", "--format=%B", "pendulum/1").includes("skip"));
-  // Only Pendulum writes one: the agent's own commit with it is never pushed.
-  const record = quietly.r.run(quietly.r.work, "log", "-1", "--format=%B");
-  quietly.r.run(quietly.r.work, "commit", "-q", "--allow-empty", "-m", record);
-  assert.equal(await quietly.box.push(), false);
-  const asked = await run("contract");
-  assert.ok(asked.why);
-  assert.deepEqual([asked.box.errorCause, asked.settled], [CLASH_CAUSE, []]);
-  // The pass hit its cap before it recorded a key: the stage Blocks on the cap, and asks nobody.
-  const capped = await run("settled", { runs: false });
-  const exit = decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true }, unresolved: capped.why, unresolvedCause: capped.box.errorCause });
-  assert.deepEqual([!!capped.why, exit.exit, exit.cause], [true, "blocked", decideExit({ harness: { ok: false, timedOut: true }, pr: { exists: true } }).cause]);
-  // A cited maintainer comment is weighed like any claim; the PR says a maintainer decided only on that answer.
-  const cited = { decisions: [{ key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "looks good" }], keys: [[["name"], "two"], [["scripts", "check"], both]].map(([key, value]) => ({ path: "m.json", key, value, why: "said so", decision: "c1" })) };
-  assert.equal((await run("contract", cited)).box.errorCause, CLASH_CAUSE);
-  assert.deepEqual((await run("settled", cited)).settled.map((k) => k.decided), [undefined, undefined]);
-  // A record that asks is asked, whatever Pendulum's own reading of the file finds.
-  const same = { ...files, mine: files.theirs.replace("run b", mine) };
-  const ask = { path: "m.json", key: ["elsewhere"], why: "x", ask: { test: "access", existing: "a scope" } };
-  assert.equal((await run("settled", { texts: same, keys: [ask, { path: "m.json", key: ["scripts", "check"], value: both, why: "both" }] })).box.errorCause, CLASH_CAUSE);
-  // A key one side deleted and the other changed is a clash too: unrecorded, it does not go through.
-  const deleted = { mine: '{\n  "k": 2\n}\n', theirs: "{\n}\n", merged: "{}\n" };
-  assert.ok((await run("settled", { runs: false, base: '{\n  "k": 1\n}\n', texts: deleted, keys: [] })).why);
-});
-
-test("#1576: a file both sides added at one path is moved by the pass that names it, on a sure answer that it takes effect there; every other file it carries is one the resolution needs; and work in neither place stops the merge", async () => {
-  const body = (n, who) => `number ${n}\n${Array.from({ length: 8 }, (_, i) => `${who} ${i}\n`).join("")}`;
-  // `at`: what the pass writes; `named`: the files it names at once, `corrected` after the check; `yes`: which of the questions about a file are answered so.
-  const run = async ({ named = null, corrected = null, at = {}, yes = ["place", "need"], texts = {}, model = true, after = {}, decider = null }) => {
-    const r = repos();
-    r.put(r.work, "lib", "lib\n");
-    r.run(r.work, "commit", "-q", "-m", "base");
-    r.run(r.work, "push", "-q", "origin", "HEAD:main");
-    r.run(r.other, "pull", "-q", "origin", "main");
-    r.put(r.work, "seq/6", texts.branch ?? body(6, "branch"));
-    r.run(r.work, "commit", "-q", "-m", "c1");
-    r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
-    r.put(r.other, "seq/6", texts.main ?? body(6, "main"));
-    r.run(r.other, "commit", "-q", "-m", "main");
-    r.run(r.other, "push", "-q", "origin", "HEAD:main");
-    const box = await open(r);
-    const { draft } = await box.update({ name: "pendulum", email: "p@p" });
-    assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
-    const write = (list) => {
-      for (const [f, text] of Object.entries(list)) {
-        mkdirSync(join(r.work, f, ".."), { recursive: true });
-        writeFileSync(join(r.work, f), text);
-      }
-    };
-    write({ "seq/6": body(6, "main"), ...at });
-    const files = (list) => list && JSON.stringify({ files: list });
-    let answers = files(named);
-    const [briefs, places] = [[], []];
-    const again = async (brief) => {
-      briefs.push(brief);
-      answers = files(corrected);
-      write(Object.fromEntries((corrected ?? []).filter((f) => at[f]).map((f) => [f, at[f]])));
-      write(after);
-      return true;
-    };
-    // The branch's file, its number line aside, is in what the check shows of the merge, or it is lost.
-    const judge = async (item) => {
-      const about = ["place", "need", "blend"].find((k) => item[k]);
-      if (about) return { kept: yes.includes(about), lost: !yes.includes(about), why: about };
-      if (item.choice) return { kept: true, verdict: "settled" };
-      places.push(item.placed);
-      const kept = body("", "branch").split("\n").slice(1).every((l) => String(item.file).includes(l));
-      return { kept, lost: !kept, why: "judged" };
-    };
-    const why = await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: decider ? openKeptCheck({ inputs: {}, decider: decider("first"), second: decider("second") }).judge : model ? judge : null, again, answers: { clear: async () => (answers = null), read: () => answers } });
-    return { r, box, why, briefs, places };
-  };
-  const { r, box, why, briefs, places } = await run({ at: { "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
-  assert.deepEqual([why, briefs.length, briefs[0].includes("`seq/7`"), places.at(-1)], ["", 1, true, "seq/7"]);
-  assert.equal(await box.push(), true, box.error);
-  assert.deepEqual(["6", "7"].map((n) => r.run(r.origin, "show", `pendulum/1:seq/${n}`)), [body(6, "main").trim(), body(7, "branch").trim()]);
-  assert.deepEqual((await box.settledKeys()).map((x) => [x.file, x.from]), [["seq/7", "seq/6"]]);
-  assert.ok((await run({ at: { "seq/7": body(7, "branch") } })).why, "in the merge at neither path");
-  // An exact copy that takes no effect where it is stands for nothing.
-  assert.ok((await run({ at: { "seq/6.orig": body(6, "branch") }, named: ["seq/6.orig"], yes: [] })).why);
-  // Nor does one beside a file that is neither side's: its keys still have to be accounted for.
-  const [branch, main, mixed] = ["b", "m", "neither"].map((v) => `${JSON.stringify({ k: v }, null, 2)}\n`);
-  assert.equal((await run({ texts: { branch, main }, at: { "seq/6": mixed, "seq/7": branch }, named: ["seq/7"], yes: ["place", "need", "blend"] })).box.errorCause, CLASH_CAUSE);
-  // One file that holds every line of both stands for two only on a sure answer: the pass is told once, and moves one or stops.
-  const blend = body(6, "main") + body(6, "branch");
-  const sent = await run({ at: { "seq/6": blend, "seq/7": body(7, "branch") }, after: { "seq/6": body(6, "main"), "seq/7": body(7, "branch") }, corrected: ["seq/7"] });
-  assert.deepEqual([sent.why, sent.briefs.length, (await sent.box.push()) && sent.r.run(sent.r.origin, "show", "pendulum/1:seq/6")], ["", 1, body(6, "main").trim()]);
-  assert.ok((await run({ at: { "seq/6": blend } })).why);
-  const one = await run({ at: { "seq/6": blend }, yes: ["blend"] });
-  assert.deepEqual([one.why, one.briefs.length], ["", 0]);
-  // As the check reads the model's answer: a sure one stands, and an unsure one takes no second opinion.
-  const unsureFirst = (sure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: sure || by === "second" ? 0.9 : 0.5 }) });
-  for (const sure of [true, false]) {
-    assert.equal(!(await run({ at: { "seq/6": blend }, decider: unsureFirst(sure) })).why, sure);
-  }
-  // Too large to ask about: it stands where Pendulum reads that it holds every key of both, and not where one is gone.
-  const big = (side) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${side}${i}`, "x".repeat(20)]));
-  const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
-  const large = { branch: json(big("b")), main: json(big("m")) };
-  const { b0, ...less } = { ...big("m"), ...big("b") };
-  const yes = (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: 0.9 }) });
-  // The branch's large file moved and changed in one line is asked about as its difference, and stands on a sure answer to that alone.
-  const long = (n) => `number ${n}\n${"a line of the branch's\n".repeat(2000)}`;
-  const placeOnly = (firstSure) => (by) => ({ name: by, model: by, decide: async (_, q) => ({ verdict: q.choices[0].value, confidence: q.choices[0].value === "in_effect" && (firstSure || by === "second") ? 0.9 : 0.5 }) });
-  for (const sure of [true, false]) assert.equal(!(await run({ texts: { branch: long(6) }, at: { "seq/7": long(7) }, named: ["seq/7"], decider: placeOnly(sure) })).why, sure);
-  for (const [v, stands] of [[{ b0, ...less }, true], [less, false]]) {
-    assert.equal(!(await run({ texts: large, at: { "seq/6": json(v) }, decider: yes })).why, stands);
-  }
-  // A file neither side touched is taken only when the resolution needs it, and is then recorded; a protected one never is.
-  const files = { "seq/7": body(7, "branch"), lib: "edited\n", ".github/x": "x\n" };
-  for (const yes of [["place"], ["place", "need"]]) {
-    const t = await run({ at: files, named: Object.keys(files), corrected: ["seq/7"], yes });
-    assert.deepEqual([t.why, t.briefs.length], ["", 2 - yes.length], "the pass is told of a file the merge goes without");
-    assert.equal(await t.box.push(), true, t.box.error);
-    assert.equal(t.r.run(t.r.origin, "show", "pendulum/1:lib"), yes.length > 1 ? "edited" : "lib");
-    assert.deepEqual((await t.box.settledKeys()).map((x) => [x.file, !!x.guarded]), [...(yes.length > 1 ? [["lib", false]] : []), ["seq/7", false], [".github/x", true]]);
-  }
-  // Named again to no avail, no answer from the pass, or no model to say yes: the merge stops.
-  const named = ["seq/7", "lib"];
-  for (const [corrected, model] of [[named, true], [null, true], [named, false]]) {
-    const t = await run({ at: files, named, corrected, yes: ["place"], model });
-    assert.deepEqual([!!t.why, t.briefs.length], [true, model ? 1 : 0]);
-  }
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
@@ -633,7 +401,7 @@ test("#1206 T19: a new branch's catch-up conflict (the default branch changed a 
   assert.deepEqual(draft.conflicts, ["doc.txt"]);
   assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
   writeFileSync(join(r.work, "doc.txt"), RESOLVED);
-  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(box, draft), "");
   assert.equal(await box.push(), true, box.error);
   const head = r.run(r.origin, "rev-parse", "pendulum/1");
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1), [draft.from, draft.onto]);
@@ -647,7 +415,7 @@ test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendu
   // The review stage's update before the answer pass: the conflict pass resolves and commits, the check holds, it is pushed.
   t.resolve();
   t.git("commit", "-q", "-am", "resolve");
-  assert.equal(await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(t.box, t.draft), "");
   assert.equal(await t.box.push(), true, t.box.error);
   const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
   // The answer pass is an ordinary pass on the merge.
@@ -673,7 +441,7 @@ test("#1321: a resumed work pass on a conflicting PR: Pendulum's hook refuses th
   t.git("rebase", "--abort");
   assert.equal(t.git("rev-parse", "HEAD"), head);
   t.resolve();
-  assert.equal(await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await built(t.box, t.draft), "");
   assert.equal(await t.box.push(), true, t.box.error);
   const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
   t.r.put(t.r.work, "work.txt", "the work pass's change\n");

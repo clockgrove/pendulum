@@ -128,14 +128,14 @@
       "words": 563
     },
     "pendulum-resume": {
-      "sha256": "41d851f08c956a364dc326bb26e9f8a1af270ffcc660927fd2ace94a68f4c6b7",
+      "sha256": "663eba033223fd3c000db9060738c71ac6024b7d9b61cd8af091c7f0a441e26d",
       "lines": 42,
-      "words": 599,
+      "words": 598,
       "files": {
         "reference.md": {
-          "sha256": "b026499cba95f60a310bc29a8d02405513c681a1456d3c7b5a9afa1c91712221",
-          "lines": 31,
-          "words": 929
+          "sha256": "ab6d5a56be960ee0926cfd2384077db288d2daf2ed1a9183aca6078f13c70e89",
+          "lines": 29,
+          "words": 681
         }
       }
     },

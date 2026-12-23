@@ -191,7 +191,6 @@ const SOURCE_TEXT_BASELINE = {
   "plugin/test/member-trust.test.mjs": 1,
   "plugin/test/merge-conflict.test.mjs": 1,
   "plugin/test/objective-trust.test.mjs": 1,
-  "plugin/test/outbox-rebase.test.mjs": 1,
   "plugin/test/progress-card.test.mjs": 1,
   "plugin/test/question-answer.test.mjs": 1,
   "plugin/test/relaunch.test.mjs": 2,

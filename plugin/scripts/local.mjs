@@ -48,7 +48,7 @@ import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, 
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
 import { HALT_SCHEMA, discardsText, haltObjective, haltText } from "./lib/stop-restart.mjs";
-import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, keptSettlesIn } from "./lib/accept-merge.mjs";
+import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -736,7 +736,7 @@ export const COMMANDS = {
   "accept-merge": {
     args: ["issue"],
     flags: { ...WHERE, accept: { value: "SHA" }, json: "bool", app: { value: "ID", number: true } },
-    about: `show the merge a Blocked Objective's conflict pass built and Pendulum's conflict check stopped, kept on GitHub (refs/pendulum-kept/<issue>) or in this machine's Objective clone: each hunk the check doubted, both sides' change and the merged lines, read only; --accept SHA (on a yes, that merge's full sha): Pendulum's push checks on it, pushed as the PR's branch with a lease on its head, the Objective resumed and the kept ref deleted; run in a clone; --json for ${ACCEPT_MERGE_SCHEMA}, the log on stderr; exits 0 shown or accepted, 1 refused with nothing written, 2 pushed but the resume not yet counted`,
+    about: `refused, nothing written: Pendulum keeps no merge to accept (a conflict's resolution is pushed to the PR's branch and its review judges it); names the resume; --json for ${ACCEPT_MERGE_SCHEMA}; exits 1 (through 1.x its exits stay 0 shown or accepted, 1 refused with nothing written, 2 pushed but the resume not yet counted)`,
   },
   "file-issue": {
     args: [],
@@ -1136,16 +1136,6 @@ export function localCommandSources(wf = {}, from = {}, env = process.env) {
 
 /** The settings beside max_parts a reader of an Objective's state gives readFacts (reconcile.mjs stateSettings), from resolveInputs's. */
 export const stateInputs = (inputs) => ({ autoMerge: inputs.autoMerge, pauseMs: inputs.claimPauseMs });
-
-/**
- * The worker secrets' values accept-merge's secret scan holds (inputs.mjs holdSecrets): those of the repository's list
- * (`repoList`, the committed workflow's worker_secrets) and of this shell's (`shellList`) together, each read from `env`,
- * since the branch it merges may come from an Actions stage that had the repository's. A shell adds, never narrows.
- * Not serve's stages: one there is handed the shell's list alone and never sees another value.
- */
-export function scannedSecretValues(repoList, shellList, env = process.env) {
-  return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env, null)).values()]))];
-}
 
 /**
  * `pendulum wait`'s refresh of the repository's settings (lib/wait.mjs waitQueue `refresh`): `read` is repoSettings's
@@ -2310,24 +2300,6 @@ export class Local {
 
   ws(issue) {
     return join(this.dev, ".pendulum", String(issue));
-  }
-
-  /**
-   * #1395: whether the conflict check now settles the merge `kept` of Blocked Objective `issue` from the text
-   * (accept-merge.mjs keptSettlesIn, read in this clone), which the dispatch then takes up with no person's go. Read
-   * once for each kept merge while this loop runs; one that cannot be read is no, and read again at the next tick.
-   */
-  async keptSettles(issue, kept) {
-    const memo = (this.keptSettled ??= new Map());
-    if (!memo.has(kept.sha)) {
-      try {
-        memo.set(kept.sha, await keptSettlesIn(this.repo, issue, this.opts, { dir: this.dev, kept }));
-      } catch (e) {
-        log(`#${issue}: its kept merge ${kept.sha.slice(0, 7)} could not be read (${String(e?.message || e).slice(0, 120)}); it stays Blocked this tick`);
-        return false;
-      }
-    }
-    return memo.get(kept.sha);
   }
 
   /** The Objective label this repository's workflow names (pendulum:objective by default). */
@@ -5986,7 +5958,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), keptSettles: (n, kept) => this.keptSettles(n, kept), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
@@ -7609,43 +7581,17 @@ export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => pr
 }
 
 /**
- * `pendulum accept-merge <issue>`: lib/accept-merge.mjs acceptMerge on Objective `issue` in the clone this runs in
- * (--checkout), of its origin's repository (--repo must name the same one), as the person whose token it reads (the
- * local token, else the gh login); with --accept, its push checks from the default branch's committed workflow. The
- * result on stdout, as JSON with --json, else its lines; Pendulum's log on stderr. Returns its exit code.
+ * `pendulum accept-merge <issue>`: lib/accept-merge.mjs acceptMerge's refusal for Objective `issue` of the clone this
+ * runs in (--checkout; --repo must name the same repository), nothing read from GitHub and nothing written. The result
+ * on stdout, as JSON with --json, else its line. Returns its exit code.
  */
-export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
-  logTo(process.stderr);
+export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t) } = {}) {
   const dir = cloneTop(resolve(flags.checkout || process.cwd()));
   const repoFull = cloneRepo(dir);
   if (flags.repo && flags.repo.toLowerCase() !== repoFull.toLowerCase()) throw new Error(`the clone at ${dir} is of ${repoFull}, not ${flags.repo}: run accept-merge in a clone of ${flags.repo}`);
-  const repo = repoOf(repoFull);
-  const opts = { token: sessionToken(repoFull) };
-  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is said here.
-  const { inputs: settings, notes } = await repoSettings(repoFull, { token: opts.token, env });
-  for (const line of notes) log(line);
-  const { objectiveLabel, maxParts } = settings;
-  const defaultBranch = (await rest(`repos/${repoFull}`, opts)).default_branch;
-  const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
-  const serve = repoServe({ checkout: dir, repo: repoFull });
-  let tmp = null;
-  // What the push checks need, read only for --accept: the default branch's committed workflow, the pushing identity,
-  // and the worker secrets' values this shell has, as serve hands a work stage them, held so the push's secret scan
-  // refuses a merge that carries one.
-  const context = async () => {
-    const inputs = await committedInputs(dir, repoFull, defaultBranch);
-    holdSecrets(scannedSecretValues(inputs.repoWorkerSecrets, inputs.workerSecrets, process.env));
-    tmp = privateTmp({ ...process.env });
-    return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
-  };
-  try {
-    const tokenFrom = sessionTokenFrom(repoFull);
-    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, tokenFrom, resumeWith: { label: objectiveLabel, maxParts, settings: stateInputs(settings), appId: flags.app ?? null, appRead, checkout: dir, serve, tokenFrom } });
-    out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
-    return r.exit;
-  } finally {
-    if (tmp) dropOwned(tmp.pendulum);
-  }
+  const r = acceptMerge(issue, { repo: repoFull, accept: flags.accept ?? null });
+  out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
+  return r.exit;
 }
 
 /**

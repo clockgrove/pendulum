@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { reviewUnread } from "../scripts/lib/handoff.mjs";
 import { harnessActivity } from "../scripts/lib/logic.mjs";
 import { agentRoute, cpuTimeMs, hangVerdict, harnessHome, runReading } from "../scripts/lib/proc.mjs";
 
@@ -64,6 +65,17 @@ test("runReading and hangVerdict: what cannot be read decides nothing", async ()
   assert.equal(agentRoute(["-n", "/usr/bin/env", "codex", "--", "--unit=pendulum-agent-x"]), null, "only systemd-run's own options name a unit");
   assert.deepEqual(agentRoute(["-n", "/usr/bin/unshare", "/bin/bash", "-c", "…", "pendulum-agent-wrap", "/home/a", "/home/a/tmp", "/home/a", "a", "/usr/bin", "/sys/fs/cgroup/pendulum-agent/main", "codex"]), { cgroup: "/sys/fs/cgroup/pendulum-agent/main" });
   assert.deepEqual(["00:01:02", "1:02.03", "1-00:00:00", "0:00.5", "x"].map(cpuTimeMs), [62_000, 62_030, 86_400_000, 500, null]);
+});
+
+test("#1595: a resolution's review whose pass ended no tool call ran no command in the checkout and is not accepted as one; any other review is", () => {
+  const a = harnessActivity();
+  assert.equal(a.snapshot().toolsEnded, 0);
+  assert.equal(reviewUnread({ ok: true, toolsEnded: a.snapshot().toolsEnded }, { resolution: true }), true);
+  a.feed(line({ type: "tool.execution_start", data: { toolCallId: "call_0", toolName: "bash", toolTitle: "Running command", arguments: { command: "git diff a b", description: "read" }, turnId: "0" } }));
+  a.feed(line({ type: "tool.execution_complete", data: { toolCallId: "call_0", success: true, result: { content: "diff" } } }));
+  assert.equal(a.snapshot().toolsEnded, 1);
+  assert.equal(reviewUnread({ ok: true, toolsEnded: a.snapshot().toolsEnded }, { resolution: true }), false);
+  assert.deepEqual([reviewUnread({ ok: true, toolsEnded: 0 }), reviewUnread({ ok: false, toolsEnded: 0 }, { resolution: true }), reviewUnread({ ok: true }, { resolution: true })], [false, false, false], "a review of no resolution, a pass that failed, a record with no count");
 });
 
 test("#1609 harnessActivity counts Copilot's tool calls, from the events its CLI prints for a view and a command", () => {

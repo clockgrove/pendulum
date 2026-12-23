@@ -42,8 +42,7 @@ export const OUTAGE_ERRORS = Object.freeze(["unavailable", "rate_limited"]);
 
 /**
  * The codes of an unmade judgement whose Block is the vendor's (cause `outage`), any other Pendulum's: OUTAGE_ERRORS and
- * `timeout`. What triage, the fence check and the fix-progress check read; the conflict check alone asks a timed-out
- * question again and Blocks on a second timeout as Pendulum's (kept.mjs).
+ * `timeout`. What triage, the fence check and the fix-progress check read.
  */
 export const UNJUDGED_OUTAGE = Object.freeze([...OUTAGE_ERRORS, "timeout"]);
 

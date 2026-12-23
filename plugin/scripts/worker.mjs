@@ -20,13 +20,13 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, ranNoTurn, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
-import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
+import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -68,9 +68,8 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
-import { openKeptCheck } from "./lib/kept.mjs";
-import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
+import { pathChecksOnPr } from "./lib/handoff.mjs";
+import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, resolveMerge } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
@@ -1210,14 +1209,12 @@ async function main() {
     if (g.harness?.refusal) rec.refusal = g.harness.refusal;
     return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${regeneration?.ran() || inputs.regenerate}\` writes on the rebased branch`;
   };
-  // A send-back's conflict pass (#1206): Pendulum builds the merge from the conflicted files the pass left and checks it
-  // (update.mjs updateGuard), whatever ended the pass; nothing of it is pushed unless it holds. Blocked naming the files
-  // and the changes, with no validation run; a cap, death or refusal that ended it stays the reason (decideExit puts those
-  // first). Files left unresolved get one more pass, and hunks the conflict check judged surely lost or under its floor the
-  // one corrective pass (#763): each a worker pass within the stage's max_usd and deadline, like the catch-up conflict pass
-  // below; none after a cap, a refusal or a second death.
-  // Spend after the pass (the conflict check's judge calls) counts: with no budget left none runs, since a harness reads
-  // a cap of 0 as none.
+  // A send-back's conflict pass (#1206, #1595): Pendulum builds the merge from the working tree the pass left and checks
+  // exact facts (update.mjs resolveMerge), whatever ended the pass; nothing of it is pushed unless they hold. Blocked
+  // naming the files, with no validation run; a cap, death or refusal that ended it stays the reason (decideExit puts
+  // those first). A failed fact gets one more pass: a worker pass within the stage's max_usd and deadline, like the
+  // catch-up conflict pass below; none after a cap, a refusal or a second death, and none with no budget left, since a
+  // harness reads a cap of 0 as none.
   const rerunnable = () => {
     if (rec && passCap() > 0 && budgetLeft() <= 0) rec.budgetExceeded = true;
     return !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2 || remainingMs(deadlineAt) <= 0);
@@ -1238,13 +1235,19 @@ async function main() {
     if (crashed(pass)) death(pass);
     await io.collect();
     // #1425: a pass that ran no turn (its fresh session too, where a resume could not start) did nothing: not run.
-    if (ranNoTurn(pass)) log(`conflict: the pass ran no turn (${pass.startupFailure || pass.error || `exit ${pass.exitCode ?? pass.signal}`}); it counts as not run`);
-    return !ranNoTurn(pass);
+    return pass;
   };
-  const again = async (brief) => {
-    if (!rerunnable()) return false;
-    await progress("conflict: one more pass on what Pendulum's check found unresolved or dropped", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
-    return conflictRerun(brief);
+  // What every conflict of this stage hands resolveMerge (update.mjs): its conflict pass (one told what Pendulum's exact
+  // check found says so on the card), whether one more may run, and the pass's exit record, cleared before each pass.
+  const merging = {
+    run: async (brief, { again = false } = {}) => {
+      if (again) await progress("conflict: one more pass on what Pendulum's check found in the merge", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
+      return conflictRerun(brief);
+    },
+    more: rerunnable,
+    exit: async () => exitFromOut(await io.collect()),
+    clear: () => io.clear([EXIT_FILE]),
+    decisions,
   };
   // The install on Pendulum's merge of the default branch, its conflicts resolved (a send-back's or the one before a
   // resumed work pass): the default branch may have changed what it installs (its lockfiles, its toolchain, its package
@@ -1272,7 +1275,7 @@ async function main() {
   const blockedOnMerge = async () => !!mergeInstalled && !(await installOnMerge());
   // #1321: a resumed work pass whose branch conflicts with the default branch (`firstDraft`) first gets what a send-back's
   // conflict stage gets: Pendulum's draft merge, one conflict pass on its conflicted files, the merge built, checked
-  // (update.mjs updateGuard) and pushed. The work pass then goes on from that merge, never from a stale base that invites a
+  // (update.mjs resolveMerge) and pushed. The work pass then goes on from that merge, never from a stale base that invites a
   // rebase of the worker's own, which the push refuses. Left unresolved, refused, or ended by a cap, a refusal or a second
   // death, no work pass runs and the stage Blocks on that (decideExit), as a send-back's does.
   let firstUnresolved = "";
@@ -1281,14 +1284,11 @@ async function main() {
   // push, an unresolved file) decides the Block; this is the exit record's reason behind it.
   let firstStopWhy = "";
   if (firstDraft) {
-    // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: updateGuard builds it.
+    // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: resolveMerge builds it.
     if (firstDraft.conflicts.length) {
       await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
-      await conflictAnswers(io).clear();
-      await conflictRerun(conflictBrief({ branch, defaultBranch, draft: firstDraft, cause: "since its last stage", regenerate: inputs.regenerate, decisions }));
     }
-    const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
-    firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, outage: firstCheck?.outage ?? null, timedOut: firstCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
+    firstUnresolved = await resolveMerge({ outbox, draft: firstDraft, branch, defaultBranch, cause: "since its last stage", ...merging, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
     if (await blockedOnMerge()) return;
     const pushedFirst = !firstUnresolved && (await outbox.push());
     // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
@@ -1297,8 +1297,6 @@ async function main() {
     const capped = rec?.timedOut ? "its time cap" : rec?.budgetExceeded ? "its dollar cap" : rec?.refusal ? "a provider's refusal" : died >= 2 ? "a second death" : "";
     firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
     firstStop = !!firstStopWhy;
-    // #1571: what the merge settled is on the PR with it; one not open yet gets it when it opens (publish).
-    if (pushedFirst) await settledOnPr(repo, openPr, { issue, settled: await outbox.settledKeys() }, token);
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
     if (!firstStop && !(await installOnMerge())) return;
     // The work pass is a fresh one of its own: its record, deaths, session and Block cause are not the conflict pass's.
@@ -1313,13 +1311,13 @@ async function main() {
     }
   }
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, dropped: droppedNow(), commits: doneCommits, why: lastWhy, passStart } });
-  // #1498: a send-back whose draft conflicts only in lockfiles Pendulum regenerates runs no pass: updateGuard builds it.
+  // #1498: a send-back whose draft conflicts only in lockfiles Pendulum regenerates runs no pass: resolveMerge builds it.
   const relockOnly = !!rebaseDraft && !rebaseDraft.conflicts.length;
   // A first draft of lockfiles only runs no pass either; when its merge then stops the stage, no work pass sets `rec`.
   const firstRelockStop = firstStop && !rec;
   if ((rebaseMode && !rebaseConflict) || relockOnly || firstRelockStop) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: relockOnly || firstRelockStop ? "no harness run: only lockfiles Pendulum regenerates conflict" : "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
-  // A send-back's conflict pass answers in a conflict.json of its own, never an earlier pass's.
-  if (rebaseConflict && !relockOnly) await conflictAnswers(io).clear();
+  // A send-back's conflict pass asks its Question in an exit record of its own, never an earlier pass's.
+  if (rebaseConflict && !relockOnly) await merging.clear();
   // A pass that stopped blocked with nothing done (logic.mjs causelessBlock) gets one more pass (#926, #1031). `firstWhy`:
   // that first pass's reason, which the second's Block quotes when it stops the same way; `firstNote`: its note.md, which
   // a Block after the retry posts with its own.
@@ -1507,8 +1505,8 @@ async function main() {
   const partsHold = planNeeds ? null : (partsStopped ?? ((await unbuilt()) ? partsHeld(io.files()[PLAN_FILE]) : null));
   if (partsHold) log(`plan-time Block: ${partsHold.reason}`);
   const planHeld = planNeeds || partsHold?.reason || "";
-  const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
-  const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions }) : firstUnresolved;
+  // The send-back's conflict pass ran in the work loop above (`rec`); a draft of lockfiles only ran none.
+  const unresolved = rebaseDraft ? await resolveMerge({ outbox, draft: rebaseDraft, branch, defaultBranch, ...merging, ...(relockOnly ? {} : { first: rec ?? null }), regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null }) : firstUnresolved;
   if (rebaseDraft && (await blockedOnMerge())) return;
   let pushed = await outbox.push();
   // A send-back's merge, its conflicts resolved and pushed, whose install was deferred: validation runs on the merge's
@@ -1538,7 +1536,7 @@ async function main() {
   // The default branch changed a workflow file during the run and the new branch conflicts with Pendulum's merge of it
   // (outbox.mjs catchUp): GitHub would refuse the branch as it is, so it goes through the conflict path a send-back's
   // does (#1206): Pendulum's draft merge in the checkout, one pass on its conflicted files, the merge built and checked
-  // (update.mjs updateGuard), and Pendulum pushes again. A second conflict is refused there. A plan-time Question spends
+  // (update.mjs resolveMerge), and Pendulum pushes again. A second conflict is refused there. A plan-time Question spends
   // nothing on it: its draft just does not go up.
   // Never after a conflict pass before the work pass that stopped the stage (#1321): it Blocks on that.
   const catchConflict = () => !firstStop && !pushed && !!outbox.conflict && !outbox.failed;
@@ -1556,20 +1554,11 @@ async function main() {
       else {
         let why = "";
         if (draft.conflicts.length || draft.relock?.length) {
-          // #1498: only lockfiles Pendulum regenerates conflict: no pass, updateGuard builds the merge.
+          // #1498: only lockfiles Pendulum regenerates conflict: no pass, resolveMerge builds the merge.
           const pass = draft.conflicts.length > 0;
           log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draftFiles(draft))}; ${pass ? "the harness resolves them" : "Pendulum regenerates them"}`);
-          if (pass) {
-            await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
-            await conflictAnswers(io).clear();
-            await conflictRerun(conflictBrief({ branch, defaultBranch, draft, cause, regenerate: inputs.regenerate, decisions }));
-          }
-          // Cut off by its provider or the network after its reruns (usage.mjs cutOffStands): the provider's stop, not the work's.
-          if (pass && cutOffStands(conflictPass)) outbox.block((why = `the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(conflictPass).reason}; nothing was pushed`), { cause: "outage" });
-          else {
-            const caughtCheck = openKeptCheck({ inputs, stage: decisionStage });
-            why = await updateGuard({ outbox, draft, branch, defaultBranch, judge: caughtCheck?.judge ?? null, progress, limited: caughtCheck?.limited ?? null, outage: caughtCheck?.outage ?? null, timedOut: caughtCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
-          }
+          if (pass) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
+          why = await resolveMerge({ outbox, draft, branch, defaultBranch, cause, ...merging, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
         } else if (inputs.regenerate && draft.generated.length) why = await regenerateFirst(draft.generated);
         if (!why) pushed = await outbox.push();
       }
@@ -1594,7 +1583,7 @@ async function main() {
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
-    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, settled: await outbox.settledKeys(), handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
+    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
       if (e.code === "closing-refs") publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block
@@ -1614,7 +1603,7 @@ async function main() {
   let takenAfter = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, unresolvedCause: unresolved && outbox.error === unresolved ? outbox.errorCause : null, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
-  // A Block or a conflict's clash Question (logic.mjs clashAsked) ends the stage here: nothing is validated.
+  // A Block or a conflict pass's Question (logic.mjs questionAsked) ends the stage here: nothing is validated.
   if (early.exit !== "blocked" && early.exit !== "question" && !planHeld && !firstStop) {
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
     // validates, once the repository's other validation is green or handed off (session.mjs workValidation). Not on a

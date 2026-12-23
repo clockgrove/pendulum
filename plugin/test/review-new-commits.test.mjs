@@ -1058,6 +1058,9 @@ test("#1578: every later pass gets the earlier findings, a whole-PR reread inclu
     const given = { issue: 7, issueTitle: "t", issueBody: "", prBody: "", diff: "", harness: "claude", since: null };
     assert.deepEqual([true, false].map((earlier) => reviewerPrompt({ ...given, earlier }).includes(EARLIER_FILE)), [true, false]);
     assert.ok(foundationPrompt({ ...given, earlier: text }).includes(text.trimEnd()));
+    // #1595: only a review of the commits since a reviewed head that hold a merge of the default branch names that merge.
+    const merges = [{ merge: "c".repeat(40), ours: "a".repeat(40), theirs: "b".repeat(40), base: "d".repeat(40) }];
+    assert.deepEqual([{ since: "a".repeat(40), merges }, { since: "a".repeat(40) }, { merges }].map((more) => reviewerPrompt({ ...given, ...more }).includes(merges[0].merge)), [true, false, false]);
   } finally {
     setSelf(null);
   }

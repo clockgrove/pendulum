@@ -50,7 +50,7 @@ export const MIN_CONFIDENCE = 0.7;
 
 /**
  * The confidence floor of every decision call on the triage decider (triage, the same-failure check,
- * the answer gate, the answer check, the conflict check, the progress check, the edit check, the fence check, the plan-answer
+ * the answer gate, the answer check, the progress check, the edit check, the fence check, the plan-answer
  * check, the lapse check): `triage_min_confidence`
  * (inputs.mjs triageFloorSetting: a number from 0 to 1, which goes with the `triage_model` it was set beside) while the
  * gateway's `triage_model` answers (`ask`, the decider: decider.mjs openDecider `asked()`), else MIN_CONFIDENCE: the

@@ -780,6 +780,14 @@ test("exit records are read from Pendulum's own comment since the last restart, 
   assert.throws(() => exitRecord({ kind: "skipped", stage: "work" }));
 });
 
+test("#1595: a Block an older version wrote with a kept merge on its record is read as any Block, and a go resumes it", () => {
+  const kept = { sha: "c".repeat(40), from: "a".repeat(40), onto: "b".repeat(40), host: null, ref: "refs/pendulum-kept/7", generated: [], paths: [{ path: "doc.txt", side: "main", hunks: [{ at: 1, header: "@@ -2 +2 @@" }] }], omitted: { paths: 0, hunks: 0 } };
+  const body = `<!-- pendulum:7:exits -->\n<!-- pendulum:exits ${JSON.stringify([{ ...exitRecord({ kind: "blocked", stage: "work", cause: "work", pr: 40, at: at(-10) }), kept }])} -->`;
+  const read = factsOf({ issue: issue(), comments: [comment(5, body, { created: at(-10) })], now: NOW, maxParts: 6 });
+  assert.deepEqual([reconcile(read).state, reconcile(read).action], ["Blocked", "nothing"]);
+  assert.equal(reconcile({ ...read, go: at(-1) }).action, "start work");
+});
+
 test("factsOf reads only what a person set on the issue and Pendulum's own records: a state label on it changes nothing", () => {
   const body = `<!-- pendulum:7:exits -->\n<!-- pendulum:exits ${JSON.stringify([exitRecord({ kind: "blocked", stage: "work", cause: "work", at: at(-10) })])} -->`;
   const comments = [comment(5, body, { created: at(-10) })];

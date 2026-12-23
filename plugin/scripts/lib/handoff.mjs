@@ -1,6 +1,6 @@
 // The hand-off between the harness and Pendulum. The harness never writes to GitHub: it reads what Pendulum rendered
 // into $PENDULUM_IN and leaves its intent as files in $PENDULUM_OUT (plan.md, plan.json, pr.md, replies.json, note.md,
-// exit.json, and a conflict or corrective pass's conflict.json, update.mjs), and its change to protected paths as files in $PENDULUM_HANDOVER, which Pendulum hands over (handover.mjs).
+// exit.json), and its change to protected paths as files in $PENDULUM_HANDOVER, which Pendulum hands over (handover.mjs).
 // Pendulum reads them, sanitises the text, adds its own markers and makes every write. Every byte crossing between the
 // two goes through the agent's own sandbox (backend().sandbox.command), so a symlink, a FIFO or a swapped directory
 // reaches only what the harness itself could reach.
@@ -13,7 +13,6 @@ import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, get
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
 import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { codeSpan } from "./card-kit.mjs";
-import { keyId } from "./key-choice.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -24,7 +23,7 @@ import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
 import { unwrapMarkdown } from "./unwrap.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
-export const OUT_FILES = ["plan.md", PLAN_FILE, "pr.md", "replies.json", "note.md", "exit.json", "conflict.json"];
+export const OUT_FILES = ["plan.md", PLAN_FILE, "pr.md", "replies.json", "note.md", "exit.json"];
 /** The largest hand-off file Pendulum reads; GitHub's own comment and body limit is 65,536 characters. */
 export const FILE_CAP = 256 * 1024;
 const TEXT_MAX = 60_000;
@@ -89,6 +88,15 @@ export function reviewMissed({ ok = true, review, entries = [], judges = true })
 }
 
 /**
+ * #1595: whether a reviewer call's answer is no review of a conflict's resolution: the pass reads one (`resolution`: its
+ * scope names a merge, session.mjs mergesSince) and its run ended no tool call at all (`rec.toolsEnded`, harness.mjs),
+ * so it read neither side's change nor a file of the checkout, whatever it answered. The stage counts such a call as one
+ * that missed (reruns it once, reviewRerun) and posts nothing of it (reviewCallEnd says so). A record with no count
+ * (no reviewer run) is not judged.
+ */
+export const reviewUnread = (rec, { resolution = false } = {}) => !!resolution && !!rec?.ok && rec.toolsEnded === 0;
+
+/**
  * Whether a reviewer call produced a review Pendulum can post: the call finished (a crash, a non-zero exit, a time or
  * dollar cap, an idle kill is no review, whatever its stream held) and its answer parsed as the reviewer's JSON.
  */
@@ -135,6 +143,7 @@ export function reviewAnswer(first, retry, reviewOf) {
 
 /** How one reviewer call ended, in codes only (its error text stays in the job log): a crash reads as a crash. */
 export function reviewCallEnd(rec, review) {
+  if (rec.unread) return "an answer made with no command run in the checkout";
   if (rec.ok) return review?.parsed ? "a review" : "an answer with no findings JSON";
   if (rec.budgetExceeded) return "the dollar cap";
   if (rec.timedOut) return "the time cap";
@@ -1085,9 +1094,8 @@ export async function postNote(repo, issue, text, opts) {
  * the comment (handoverLine); with none, the label comes off and a notice there says the PR carries none. The label and
  * the comment are put right on every publish, so a write GitHub refused is made again on the next. The harness's text
  * is held to closedHarnessText, so nothing it leaves open runs into Pendulum's text after it.
- * `settled` (#1571): the keys a conflicted merge of this stage settled (outbox.mjs settledKeys), for the Assumptions.
  */
-export async function publishPr(repo, { branch, base, issue, issueTitle, prText, fallbackBody = "", splitPart = false, pr = null, handover = undefined, written = () => {}, settled = [] }, opts) {
+export async function publishPr(repo, { branch, base, issue, issueTitle, prText, fallbackBody = "", splitPart = false, pr = null, handover = undefined, written = () => {} }, opts) {
   // A stopped stage opens no PR and rewrites none from a half-written pr.md (stop.mjs holdIfStopped).
   await holdIfStopped();
   const parsed = prText ? parsePrText(prText) : null;
@@ -1110,7 +1118,7 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
   const footer = prFooter(issue, splitPart);
   // The path checks' line the PR carries (pathChecksOnPr), kept.
   const checks = markedLine(existing?.body, pathChecksLineMarker(issue));
-  const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, checks, footer, settled });
+  const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, checks, footer });
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
   else out = await createPr(repo, { head: branch, base, title, body, draft: true }, opts);
@@ -1141,84 +1149,14 @@ export const handoverLabel = ({ handover, current, applied, posted }) => (curren
  * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) and path checks' line
  * (`checks`, path-checks.mjs pathChecksBodyLine, "" for none) first, then the harness's text, held to closedHarnessText
  * (pr.md's, `parsed`; else the PR's own, `existing`; else, for a new PR, `fallbackBody` sanitised), then Pendulum's
- * closing `footer`. A new PR without pr.md takes the issue's title. The keys conflicted merges settled (`settled`, and
- * those the PR lists already) stand under its Assumptions (withSettled).
+ * closing `footer`. A new PR without pr.md takes the issue's title.
  */
-export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", checks = "", footer, settled = [] }) {
+export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", checks = "", footer }) {
   const head = [line, checks].filter(Boolean).map((l) => `${l}\n\n`).join("");
   const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
-  const harnessBody = withSettled(closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue))), issue, settled, existing?.body);
+  const harnessBody = closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)));
   const title = parsed?.title || (existing ? existing.title : sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " "));
   return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
-}
-
-/** The marker line of one settled key (#1571): the key's own, so a later merge's choice for it takes the line's place. */
-const settledMark = (issue, k) => marker(issue, k.file ? "carried-file" : "settled-key", createHash("sha256").update(k.file ?? keyId(k)).digest("hex").slice(0, 16));
-
-/** #1576: one file a conflicted merge took beside the conflicted ones, or went without as protected, as the PR lists it. */
-function carriedLine({ file, from = null, guarded = false, combined = false, why = "", onto = "" }) {
-  const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
-  const said = guarded
-    ? `the conflict pass wanted to change this protected file, which its agent never does. ${merge} goes without that change, which is a person's to make`
-    : combined
-      ? `both sides added this file, and ${merge} has one made of the two${typeof why === "string" && why ? `. The pass's reason: ${inert(why)}` : ""}`
-    : typeof from === "string"
-      ? `${merge} has the branch's file here. Both sides added one at ${codeSpan(from)}, where the default branch's stands`
-      : `had no conflict, and ${merge} changes it as part of the resolution`;
-  return `- ${sanitize(`${codeSpan(file)}: ${said}.`).replace(/\s+/g, " ").trim()}`;
-}
-
-/** Harness text as plain words in a line of Pendulum's: no HTML, and nothing Markdown would render (an image, a link). */
-const inert = (s) => String(s).replace(/[\\`*_[\]!~|<>]/g, "\\$&");
-
-/**
- * One settled key (key-choice.mjs settledFact) as the PR's Assumptions list it: what both sides had, what the merge
- * has, and why. A `claimed` key's values are the pass's word, so it says only that. One line, sanitised.
- */
-function settledLine({ path, key, why, decided = false, claimed = false, onto = "", ...k }) {
-  const value = (n, none) => (typeof k[n] === "string" ? codeSpan(k[n]) : none);
-  const merge = `Pendulum's merge of the default branch${onto ? ` at ${String(onto).slice(0, 7)}` : ""}`;
-  const said = claimed
-    ? `the conflict pass reports that both sides set it differently and that it chose the value in ${merge}. Pendulum cannot read this file's keys, so see the file for the values`
-    : `the branch had ${value("ours", "no such key")}, the default branch ${value("theirs", "no such key")}; ${merge} has ${value("merged", "no such key")}`;
-  const name = key.length ? codeSpan(key.join(" > ")) : "The whole value";
-  return `- ${sanitize(`${name} in ${codeSpan(path)}: ${said}${decided ? ", as a maintainer decided" : ""}. The pass's reason: ${inert(why)}`).replace(/\s+/g, " ").trim()}`;
-}
-
-/**
- * #1571: `body` with the keys conflicted merges settled at the end of its `## Assumptions` section (added when it has
- * none): the lines `kept` (the PR's body so far) lists under Pendulum's markers, then `settled`, one line a key or
- * carried file (#1576), the newest in its place. A copy of such a line in the harness's text goes, as Pendulum's own is written.
- */
-export function withSettled(body, issue, settled = [], kept = "") {
-  const prefixes = ["settled-key", "carried-file"].map((kind) => marker(issue, kind, "x").split("x -->")[0]);
-  const lines = String(kept ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
-  const all = new Map(lines.flatMap((l, i) => (prefixes.some((p) => l.startsWith(p)) && lines[i + 1] ? [[l, lines[i + 1]]] : [])));
-  for (const k of settled) all.set(settledMark(issue, k), k.file ? carriedLine(k) : settledLine(k));
-  if (!all.size) return body;
-  const forms = prefixes.flatMap((p) => [p, p.replace("<!--", "&lt;!--")]);
-  const own = (l) => forms.some((f) => l !== undefined && l.startsWith(f));
-  const text = String(body ?? "").split("\n").filter((l, i, a) => !own(l) && !own(a[i - 1]));
-  const at = text.findIndex((l) => l.trimEnd() === ASSUMPTIONS);
-  const next = at < 0 ? -1 : text.findIndex((l, i) => i > at && l.startsWith("## "));
-  const end = next < 0 ? text.length : next;
-  const before = [...text.slice(0, end), ...(at < 0 ? ["", ASSUMPTIONS] : [])].join("\n").trimEnd();
-  const after = text.slice(end).join("\n");
-  return [before, ...[...all].map(([m, l]) => `${m}\n${l}`), ...(after ? [after] : [])].join("\n\n");
-}
-/** The PR body's section for assumptions, as the pendulum-deliver-pr skill names it. */
-const ASSUMPTIONS = "## Assumptions";
-
-/** The PR (`pr`) with the keys a pushed merge settled in its body (withSettled); a refused write is logged and leaves it as it was, for the next publish. */
-export async function settledOnPr(repo, pr, { issue, settled }, opts) {
-  if (!pr || !settled.length) return pr;
-  const footer = FOOTER(issue).exec(pr.body || "")?.[0] ?? "";
-  const body = `${withSettled(stripFooter(pr.body || "", issue), issue, settled, pr.body)}${footer}`;
-  if (body === pr.body) return pr;
-  return updatePr(repo, pr.number, { body }, opts).catch((e) => {
-    log(`settled keys in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
-    return pr;
-  });
 }
 
 /**
