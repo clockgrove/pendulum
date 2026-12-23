@@ -3105,15 +3105,15 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const what = (h) => h.pid === undefined ? `a holder whose record cannot be read yet (${h.file})` : `pid ${h.pid} ${h.repo || "(no repository)"} ${h.issue ? `#${h.issue}` : h.pr ? `PR #${h.pr}` : "(starting)"}${h.stage ? ` ${h.stage}` : ""}`;
   const from = budget.from === "setting" ? budget.file : `from its ${budget.cpus} CPU threads: one per thread, CPU and memory pressure holding starts on a loaded machine; set it in ${budget.file}`;
   const cap = loopCap(env.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
-  // The CPU reading a loop here last admitted starts on (machine.mjs cpuRoom): what a stage costs, and the room left.
+  // The CPU reading a loop here last paced its starts by (machine.mjs cpuRoom).
   const note = readCpuNote(home);
-  const cpu = note ? `; a loop's last CPU reading (${new Date(note.at).toISOString()}): ${cpuLine(note, budget.cpus)}` : "; no loop here has measured what a stage uses of the CPU (Linux, once a loop has run)";
+  const cpu = note ? `; a loop's last CPU reading (${new Date(note.at).toISOString()}): ${cpuLine(note, budget.cpus)}` : "; no loop here has read this machine's CPU (Linux, once a loop has run)";
   return [
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),
     budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
     problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes cpu_psi, load, memory_psi and available_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
     PASS("machine slots", `${holders.length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
-    sat ? WARN("machine load", `${pressureLine(pressure, limits.pressure)}: saturated (${sat.why}), so the loops here hold new starts; a loop that holds no stage still starts one${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, limits.pressure)}: loops here start stages as the budget and the CPU's room allow${cpu}`),
+    sat ? WARN("machine load", `${pressureLine(pressure, limits.pressure)}: saturated (${sat.why}), so the loops here hold new starts; a loop that holds no stage still starts one${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, limits.pressure)}: loops here start stages as the budget and the pace of starts allow${cpu}`),
   ];
 }
 

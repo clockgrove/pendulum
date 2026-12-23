@@ -64,7 +64,7 @@ import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, l
 import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
-import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, procRows, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
+import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -95,7 +95,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { cpuBar, cpuFits, cpuRoom, cpuWindow, dearest, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, quotaHeld, readCpu, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5425,8 +5425,8 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its CPU room (cpuRoom) is read over the last minute from the snapshots every loop here leaves (cpuWindow), at what
-   * its running stages' own processes were read to use (readStages); `fits` asks it again of the slots held at each take (slotFor).
+   * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
+   * asks it again of the slots held at each take (slotFor).
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5445,32 +5445,10 @@ export class Local {
       this.slotTrouble(e);
     }
     const pressure = readPressure({ root: proc });
-    const bar = cpuBar(pressure, limits.pressure);
-    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus, bar });
-    // Room up to the threads busy at which this machine was found saturated, this tick's reading included (saturatedAt).
-    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), { ...pressure, capped: quotaHeld(pressure, limits.pressure) }) : null;
-    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level, dearest(this.stagePeaks, pressure.cpus)) : null;
-    if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus, bar);
+    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
+    if (win) saveCpu(home, win.shots, cpu, win.cpu);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
-  }
-
-  /**
-   * Read what each of this loop's stages uses of the CPU (lib/machine.mjs): each stage's host and everything below it
-   * (treeCpu) beside the machine's counters, kept in this process over the last window, and from them each running
-   * stage's peak so far (`stagePeaks`), which machineBox sizes starts by. Another loop's stages are its own to read:
-   * their hosts are not named in the slots. Nothing where the counters do not read (macOS).
-   */
-  async readStages() {
-    const { proc } = this.machinePlaces();
-    const hosts = [...(this.inStage?.values() ?? [])];
-    const rows = hosts.length ? await procRows(proc) : null;
-    const sample = readCpu({ root: proc });
-    if (!sample) return;
-    const cur = { ...sample, trees: rows ? treeCpu(hosts, rows) : {} };
-    const shots = (this.treeShots ??= []);
-    const base = windowBase(shots, cur.at);
-    this.treeShots = [...shots.filter((x) => !base || x.at >= base.at), cur];
-    this.stagePeaks = stagePeaks(this.stagePeaks, stageUse(base, cur), cur.trees);
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5882,7 +5860,6 @@ export class Local {
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
       // machine's load. Each start takes its slot of the budget just before it is started or picked (takeSlots), and
       // holds it while it runs.
-      await this.readStages().catch((e) => log(`stage CPU: ${String(e?.message || e).slice(0, 160)}`));
       const box = this.machineBox(running.size);
       // This loop's cap, read again at each tick from the settings as they are then (refreshSettings), said when it changes.
       const capNow = Math.min(box.cap, box.budget);
@@ -6029,7 +6006,7 @@ export class Local {
       }
       const holding = (result.skipped || []).filter((s) => given.get(s.number)?.why === s.reason);
       const picks = (result.ready || []).filter((n) => !running.has(n) && !reviews.some((r) => r.issue === n));
-      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for ${box.limit && !box.why ? `CPU room on this machine (${box.limit})` : "a free slot on this machine"}`);
+      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for ${box.limit && !box.why ? `the next start on this machine (${box.limit})` : "a free slot on this machine"}`);
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.

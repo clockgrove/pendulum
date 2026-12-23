@@ -6,9 +6,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, dearest, machineRoom, readCpu, readPressure, saturatedAt, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
-import { bootId, procRows } from "../scripts/lib/proc.mjs";
+import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -52,8 +52,6 @@ test("#1620: a job its own CPU quota holds back does not make the machine satura
   assert.equal(held(), null, "throttled once, not since");
   fakeProc(dir, { cpu: 57, load: 8, quota: 60, throttled: 140 });
   assert.equal(held(), "capped.service");
-  const level = { clear: 12, sat: 20 };
-  assert.deepEqual(saturatedAt(level, reading(18), null, { cpuPsi: 57, cpuPsi10: 57, capped: true }), level, "and it teaches no level");
 });
 
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.
@@ -61,8 +59,6 @@ const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
 /** A /proc of a 24-thread machine whose counters stand at `user` busy and `idle` idle ticks. */
 const stat = (user, idle, dir = mkdtempSync(join(tmpdir(), "stat-"))) => (writeFileSync(join(dir, "stat"), `cpu  ${user} 0 0 ${idle} 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\n`), dir);
 /** A reading with `busy` of 24 threads busy, from two /proc/stat files a window apart as readCpu reads them. */
-/** In that /proc, process `pid` (started at tick `pid`) below `ppid`: `cpu` ticks of its own and `reaped` of children it waited for. */
-const process_ = (dir, pid, ppid, cpu, reaped = 0) => (mkdirSync(join(dir, String(pid)), { recursive: true }), writeFileSync(join(dir, String(pid), "stat"), `${pid} (a b) S ${ppid} ${pid} ${pid} 0 -1 0 0 0 0 0 ${cpu} 0 ${reaped} 0 20 0 1 0 ${pid} 0 0\n`));
 const reading = (busy, from = 1_000_000) => cpuReading(readCpu({ root: stat(5000, 9000), now: from }), readCpu({ root: stat(5000 + busy * 100, 9000 + (24 - busy) * 100), now: from + CPU_WINDOW_MS }), 24);
 
 test("the CPU room: a reading starts from the newest snapshot a whole window old, whichever loop left it", () => {
@@ -79,111 +75,28 @@ test("the CPU room: a reading starts from the newest snapshot a whole window old
   assert.deepEqual([win.cpu.busy, win.cpu.idle, win.cpu.from, win.shots.map((s) => s.at)], [12, 12, now - 70_000, [now - 70_000, now - 30_000, now]]);
 });
 
-test("the CPU room: a stage started inside the window is not counted in a stage's cost and uses one stage's cost of the room", () => {
-  // 12 threads busy over the window, a stage read to use 4; of 4 stages held, one started 40 s ago: the 12 idle fit 3,
-  // less that one.
-  const read = reading(12, Date.now() - CPU_WINDOW_MS);
-  const holders = [100_000, 90_000, 80_000, 40_000].map((ago) => ({ since: new Date(Date.now() - ago).toISOString() }));
-  const cpu = cpuRoom(read, holders.length, takenSince(holders, read.from), null, 4);
-  assert.deepEqual([cpu.seen, cpu.newer, cpu.dear, cpu.starts], [3, 1, 4, 2]);
-  assert.equal(takenSince([...holders, { since: "soon" }, {}], read.from), 3, "a holder whose time does not read is not known to have been held through it");
-});
-
-test("the CPU room: room is measured up to the threads busy at which this machine saturated, and to its thread count until it has", () => {
-  // 13 of 24 busy, 1.3 a stage. This machine saturated at 18 busy: 5 to spare fit 3, not the 8 that the 11 idle
-  // threads would (the six picks of #1361).
-  const read = reading(13);
-  assert.deepEqual([cpuRoom(read, 10, 0, { sat: 18 }, 1.3).starts, cpuRoom(read, 10, 0, null, 1.3).starts], [3, 8]);
-  assert.equal(cpuRoom(read, 10, 0, { sat: 12 }, 1.3).starts, 0, "busier than where it saturated: none");
-});
-
-test("the CPU room: starts are sized by the most a stage running now was read to use of its own processes (#1361), which work outside Pendulum is no part of and which ends with the stage (#1444)", async () => {
-  // A stage's host (pid 100), its worker below it and a test run below that; and a process outside Pendulum (pid 900).
-  const root = stat(5000, 9000);
-  const hosts = [{ pid: 100, start: "100" }, { pid: 300, start: "300" }];
-  const shot = async (now) => ({ ...readCpu({ root, now }), trees: treeCpu(hosts, await procRows(root)) });
-  for (const [pid, ppid, cpu] of [[100, 1, 10], [101, 100, 50], [102, 101, 40], [900, 1, 0]]) process_(root, pid, ppid, cpu);
-  const first = await shot(0);
-  assert.deepEqual(first.trees, { "100:100": 100 }, "a host that does not run has no tree");
-  // A minute on, 24 threads' worth of 100 ticks each: the stage's test run used 200 ticks more and ended, its time now
-  // its parent's; beside it an outside burst kept 14 threads busy. 16 of 24 busy, and the stage used 2.
-  stat(5000 + 1600, 9000 + 800, root);
-  rmSync(join(root, "102"), { recursive: true });
-  process_(root, 101, 100, 50, 240);
-  process_(root, 900, 1, 1400);
-  const second = await shot(CPU_WINDOW_MS);
-  let peaks = stagePeaks(stagePeaks(null, {}, first.trees), stageUse(first, second), second.trees);
-  assert.deepEqual([cpuReading(first, second, 24).busy, dearest(peaks, 24)], [16, 2], "not the 16 a stage the whole machine's busy threads would make it");
-  // The next minute the stage waits on its model, 8 busy on the machine: the 16 idle fit 8 more at the 2 it was read
-  // to use, not the many its quiet minute alone would start at once.
-  stat(5000 + 2400, 9000 + 2400, root);
-  const third = await shot(2 * CPU_WINDOW_MS);
-  const quiet = cpuReading(second, third, 24);
-  peaks = stagePeaks(peaks, stageUse(second, third), third.trees);
-  const room = cpuRoom(quiet, 1, 0, null, dearest(peaks, 24));
-  assert.deepEqual([stageUse(second, third), room.dear, room.starts], [{ "100:100": 0 }, 2, 8]);
-  assert.equal(cpuFits(room, 0)(Array.from({ length: 8 }, () => ({ since: new Date(1).toISOString() }))), false, "a take asks at that cost too: 8 started since leave none");
-  // A stage read to use more than the machine was busy (a child counted in itself and in its parent) is no reading.
-  assert.deepEqual(stageUse(second, { ...third, trees: { "100:100": second.trees["100:100"] + 801 } }), {});
-  // A heavy stage sizes the starts while it runs (16 threads: none fit beside it in the 16 idle but one), and none
-  // once it ended: nothing of it is kept, and one stage starts alone until a running stage is read.
-  const heavy = { ...peaks, "300:300": 16 / 24 };
-  const gone = stagePeaks(heavy, {}, {});
-  assert.deepEqual([cpuRoom(quiet, 2, 0, null, dearest(heavy, 24)).starts, dearest(gone, 24), cpuRoom(quiet, 0, 0, null, dearest(gone, 24)).starts], [1, null, 1]);
-  assert.equal(cpuRoom(quiet, 1, 0, null, dearest(stagePeaks(heavy, {}, third.trees), 24)).starts, 8, "the stages still running size them again");
-});
-
-test("the CPU room: where a machine saturates is learned from a saturated reading above every clear one, never from the load of the moment (#1444)", () => {
-  const sat = { code: "cpu" };
-  const tenth = (l) => [l.clear, l.sat].map((n) => (n === null ? null : Number(n.toFixed(1))));
-  // A serve's ticks on a 24-thread machine whose CPU pressure hovers at the bar, as its log had them: the threads
-  // busy over a minute, the stages held through it, and the minute's and the last 10 seconds' pressure. Of the
-  // loop's stages, one was read to use 2 threads at the most.
-  const ticks = [
-    { busy: 15.9, held: 8, psi: 12, psi10: 13 },
-    { busy: 9.1, held: 5, psi: 17, psi10: 21 },
-    { busy: 8.4, held: 6, psi: 16, psi10: 18 },
-    { busy: 8.4, held: 6, psi: 12, psi10: 9 },
-    // Then the machine saturates in earnest, with more threads busy than it ever had under the bar, and comes back.
-    { busy: 21, held: 12, psi: 40, psi10: 46 },
-    { busy: 19, held: 10, psi: 13, psi10: 14 },
-  ];
-  let level = { clear: null, sat: null };
-  const seen = ticks.map((t) => {
-    const pressure = { ...calm, cpuPsi: t.psi, cpuPsi10: t.psi10 };
-    const read = reading(t.busy);
-    level = saturatedAt(level, read, t.psi >= 15 ? sat : null, pressure);
-    return [...tenth(level), machineRoom({ running: 1, cap: 24, budget: 24, held: t.held, pressure, cpu: cpuRoom(read, t.held, 0, level, 2) }).room];
-  });
-  assert.deepEqual(seen, [
-    [15.9, null, 4], // under the bar with 15.9 busy: that many is known clear, and the 8.1 idle fit 4 at 2 a stage
-    [15.9, null, 0], // over the bar at 9.1 busy: starts held, and nothing learned of the thread count
-    [15.9, null, 0],
-    [15.9, null, 7], // under the bar again: the 15.6 idle fit 7 at 2 a stage, where the load as the level left 0
-    [15.9, 21, 0], // saturated above every clear reading: it saturates at 21
-    [19, 21, 1], // and room is what is below that: 2 threads, 2 a stage
-  ]);
-  assert.deepEqual(tenth(saturatedAt(level, reading(22), null)), [22, null], "clear with more busy than where it saturated: where it does is not known");
-  assert.deepEqual(tenth(saturatedAt(level, reading(20), sat)), [19, 20], "saturated with fewer busy, above the clear ones: it saturates there");
-  // A reading that began long before the minute pressure covers teaches nothing, either way; nor does one with no window.
-  const long = { ...reading(23), from: 1_000_000 - 2 * CPU_WINDOW_MS };
-  assert.deepEqual([saturatedAt(level, long, null), saturatedAt(level, { ...long, busy: 20 }, sat), saturatedAt(level, { busy: null, idle: null, from: 0, at: 0 }, sat)], [level, level, level]);
-  // While pressure falls (the last 10 s under the minute's) the reading still counts a burst the pressure has left
-  // behind: saturated, the busy threads read the quiet after it; clear, they read the burst.
-  assert.deepEqual([saturatedAt(level, reading(20), sat, { cpuPsi: 20, cpuPsi10: 3 }), saturatedAt(level, reading(22), null, { cpuPsi: 12, cpuPsi10: 3 })], [level, level]);
-});
-
-test("the CPU room: the level a machine saturates at is kept for a machine of its thread count and its bar, across boots", () => {
-  const homeDir = home();
-  const now = 10_000_000;
-  const first = cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now, boot: "b1" });
-  const level = { clear: 12, sat: 16 };
-  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, level, 24, "psi 15");
-  const next = (cpus, bar = "psi 15") => cpuWindow({ home: homeDir, root: stat(10, 10), cpus, now: now + 1000, boot: "b2", bar });
-  // After a reboot the counters' snapshots count for nothing, the level does; on a machine resized, or judged
-  // saturated at another bar, neither.
-  const none = { clear: null, sat: null };
-  assert.deepEqual([next(24).level, next(24).shots.length, next(8).level, next(24, "psi 10").level], [level, 1, none, none]);
+test("#1623: one stage starts per CPU reading, whatever the stages running were read to use; none beside one started since, and none over the pressure bar", () => {
+  // Six slots held all through a reading of 24 threads, and a loop holding them whose stages used `used` threads each.
+  const homeDir = home(24);
+  const dir = slotsDir(homeDir);
+  const from = Date.now() - CPU_WINDOW_MS - 1000;
+  const held = Array.from({ length: 6 }, () => takeSlot({ dir, budget: 24 }));
+  for (const s of held) s.assign({ since: new Date(from - 1000).toISOString() });
+  const box = ({ busy, used, cpu = 0 }) => {
+    const shot = { at: from, busy: 5000, idle: 9000, boot: bootId() };
+    saveCpu(homeDir, [shot], { busy: null, newer: 0 }, { from, at: from });
+    const root = stat(shot.busy + busy * 100, shot.idle + (24 - busy) * 100, proc({ cpu }));
+    const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir, proc: root }, stagePeaks: { "1:1": used / 24 } });
+    return loop.machineBox(6);
+  };
+  assert.equal(box({ busy: 9, used: 16 }).room, 1, "a heavy stage holds nothing on a half-idle machine");
+  const light = box({ busy: 7.8, used: 0.47 });
+  assert.equal(light.room, 1, "light stages admit no burst");
+  assert.equal(box({ busy: 7.8, used: 0.47, cpu: 15 }).room, 0, "pressure at the bar");
+  // Two loops that read the machine together: one stage between them, and none at the next look.
+  const got = [1, 2].map(() => takeSlot({ dir, budget: 24, fits: light.fits }));
+  assert.deepEqual([got.map(Boolean), box({ busy: 7.8, used: 0.47 }).room], [[true, false], 0]);
+  for (const s of [...held, ...got]) s?.release();
 });
 
 test("the CPU room: a stage taken up by a loop started again keeps its own start in its slot, so a reading counts it as held throughout", () => {
@@ -198,6 +111,7 @@ test("the CPU room: a stage taken up by a loop started again keeps its own start
   // #7 ran through the minute before this loop took its slot; #8 starts now.
   assert.equal(takenSince(slotHolders(dir), Date.now() - CPU_WINDOW_MS), 1);
   assert.deepEqual(slotHolders(dir).map((h) => [h.issue, Date.parse(h.since) === began]), [[7, true], [8, false]]);
+  assert.equal(takenSince([{ since: "soon" }, {}], Date.now()), 2, "a holder whose time does not read is not known to have been held through it");
 });
 
 test("the CPU room: a loop's first tick has no window to read, so one stage starts whatever is held, and none beside it at the next", () => {
@@ -217,50 +131,11 @@ test("the CPU room: a loop's first tick has no window to read, so one stage star
   assert.equal(cpuWindow({ home: homeDir, root, cpus: 24, now: now + 90_000, boot: "b2" }).cpu.busy, null);
 });
 
-test("the CPU room: the idle threads fit as many more stages as a stage's cost leaves", () => {
-  // 13 threads busy, a stage read to use 1.3: the 11 idle fit 8 more, whatever the budget has free.
-  const cpu = cpuRoom(reading(13), 10, 0, null, 1.3);
-  assert.deepEqual([cpu.dear, cpu.idle, cpu.seen, cpu.starts], [1.3, 11, 10, 8]);
-  assert.deepEqual(pick(machineRoom({ running: 10, cap: 24, budget: 24, held: 10, pressure: calm, cpu })), [8, false]);
-  assert.equal(machineRoom({ running: 10, cap: 12, budget: 24, held: 10, pressure: calm, cpu }).room, 2, "the cap and the budget still bound it");
-});
-
-test("the CPU room: with no stage's use read a stage's cost is unknown, so one starts and the next reading measures it", () => {
-  const cpu = cpuRoom(reading(2), 0, 0);
-  assert.deepEqual([cpu.dear, cpu.starts], [null, 1]);
-  assert.equal(machineRoom({ running: 0, cap: 24, budget: 24, held: 0, pressure: calm, cpu }).room, 1);
-  // That one started since the reading began: nothing beside it until a reading has held it throughout.
-  assert.equal(cpuRoom(reading(2), 1, 1).starts, 0);
-});
-
-test("the CPU room: a saturated machine starts nothing, whatever room the reading shows", () => {
-  const cpu = cpuRoom(reading(6), 6, 0, null, 1);
-  assert.deepEqual(pick(machineRoom({ running: 6, cap: 24, budget: 24, held: 6, pressure: { ...calm, cpuPsi: 40 }, cpu })), [0, false]);
-});
-
 test("the CPU room: where the CPU counters do not read (macOS), room is the budget's and the cap's, as without it", () => {
   assert.equal(readCpu({ root: proc({}) }), null);
   assert.equal(cpuRoom(cpuReading(null, null, 24), 2, 0), null);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 24, budget: 24, held: 2, pressure: calm, cpu: null })), [22, false]);
   assert.ok(takeSlot({ dir: slotsDir(home()), budget: 2, fits: cpuFits(null, undefined) }));
-});
-
-test("the CPU room: a slot taken since the reading began uses one stage's cost of it, in this loop or another", () => {
-  // 12 threads busy with 4 stages held through the reading, 3 a stage: room for 4; 2 more started since: room for 2.
-  const dir = slotsDir(home());
-  const from = Date.now() - CPU_WINDOW_MS;
-  const old = Array.from({ length: 4 }, () => takeSlot({ dir, budget: 24 }));
-  for (const s of old) s.assign({ since: new Date(from - 60_000).toISOString() });
-  const read = reading(12, from);
-  const since = [takeSlot({ dir, budget: 24 }), takeSlot({ dir, budget: 24, force: true })];
-  const holders = slotHolders(dir);
-  const cpu = cpuRoom(read, holders.length, takenSince(holders, read.from), null, 3);
-  assert.deepEqual([cpu.dear, cpu.seen, cpu.newer, cpu.starts], [3, 4, 2, 2]);
-  // A loop that read the room before those two were taken (room for 4) gets only what they left of it.
-  const fits = cpuFits(cpuRoom(read, 4, 0, null, 3), read.from);
-  const got = Array.from({ length: 4 }, () => takeSlot({ dir, budget: 24, fits }));
-  assert.deepEqual(got.map(Boolean), [true, true, false, false]);
-  for (const s of [...old, ...since, ...got]) s?.release();
 });
 
 /** A process that takes one slot with the real takeSlot and holds it: resolves {child, taken} once it has tried. */
