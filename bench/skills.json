@@ -222,9 +222,9 @@
       }
     },
     "pendulum-status": {
-      "sha256": "2f940d1cb0c4b228ff2b3f2f94ec9fcfe9743a6a4ae2768596f5caef38689667",
+      "sha256": "a27d5ef9f4794798ba434e46ed8d5befb069d0e5bad3f33a011015f3f0eeb791",
       "lines": 44,
-      "words": 548,
+      "words": 556,
       "files": {
         "reference.md": {
           "sha256": "f2df91a75c8b487a55ab05c9e7b644203cb1867f67badf88d2fd5449ab7e0c5a",

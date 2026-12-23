@@ -36,7 +36,7 @@ Lead with what needs a person, since that is usually why they asked: the Blocked
 
 Offer the skill that takes the next step:
 
-- Blocked, a Question or `attention`: pendulum-resume. When `command` is a restart, only starting over gets past the Block: pendulum-restart.
+- Blocked, a Question or `attention`: pendulum-resume, unless `attention` names another `command`: offer that one. When `command` is a restart, only starting over gets past the Block: pendulum-restart.
 - An owed hand-over that applies: pendulum-handover.
 - A draft to start, or an ordinary issue to hand to Pendulum: pendulum-file.
 - Every Objective Blocks at its first step, or none ever starts: the setup may be at fault, so pendulum-doctor.

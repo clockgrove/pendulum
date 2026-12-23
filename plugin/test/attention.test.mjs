@@ -79,7 +79,7 @@ test("exit-missing: a stage card newer than the newest exit record, with no reco
   // A card that ended on no exit a stage records (it skipped): nothing to tell.
   assert.equal(attention([exitsC([delivered]), card("review", at(6), "skipped")], { now: 40 }), null);
   // A card older than the newest record: the record is the newer fact.
-  assert.equal(attention([exitsC([{ ...delivered, at: at(10) }]), card("review", at(6), "waiting")], { now: 40 }), null);
+  assert.equal(attention([exitsC([{ ...delivered, stage: "review", at: at(10) }]), card("review", at(6), "waiting")], { now: 40 }), null);
   // A decision that starts something (the review label back on) needs no one.
   assert.equal(attention([exitsC([delivered]), card("review", at(6), "waiting")], { now: 40, pr: openPr({ labels: [{ name: "pendulum:review-trigger" }] }) }), null);
 });
@@ -204,4 +204,11 @@ test("pendulum status: an In-review row whose review stage went silent carries i
   // The same review still running under its renewed lease: nothing to tell, whatever time it is.
   const live = await view([exitsC([delivered]), card("review", at(2)), leaseC({ since: new Date(Date.now() - 28 * 60_000).toISOString(), renewed: new Date(Date.now() - 60_000).toISOString() })]);
   assert.equal(live.objectives[0].attention, null);
+});
+
+test("review-unlabelled: a delivered PR whose review label a person took off, until it is back or a review recorded its end", () => {
+  const a = attention([exitsC([delivered])], { now: 40 });
+  assert.deepEqual([a.kind, a.since, a.evidence.pr], ["review-unlabelled", at(0), 77]);
+  assert.equal(attention([exitsC([delivered])], { pr: openPr({ labels: [{ name: "pendulum:review-trigger" }] }), now: 40 }), null);
+  assert.equal(attention([exitsC([delivered, { ...delivered, stage: "review", at: at(9) }])], { now: 40 }), null);
 });
