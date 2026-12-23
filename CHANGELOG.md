@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.6](https://github.com/clockgrove/pendulum/releases/tag/v1.4.6) · 2026-12-23
+
+A PR whose merge conflict someone else clears now gets the review it is owed.
+
+##### Fixed
+- **The review restarts when anyone clears a PR's conflict** ([#1637](https://github.com/clockgrove/pendulum/issues/1637)). A review that ended on a conflict only ran again after Pendulum's own rebase. When a person cleared the conflict, the PR waited with nothing in the log until its Objective was resumed.
+
 ### [1.4.5](https://github.com/clockgrove/pendulum/releases/tag/v1.4.5) · 2026-12-23
 
 Issues filed with Pendulum no longer point at documents their readers can't open.
