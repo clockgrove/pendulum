@@ -36,7 +36,7 @@
       "words": 699,
       "files": {
         "reference.md": {
-          "sha256": "c925db68f756eefecd66a2411084fd484ddc58df744946da4e87f60d950118af",
+          "sha256": "c794a17766d338c394cac9aa340db3b0f0903fb09aab800a5855e767bc18e3e1",
           "lines": 84,
           "words": 1999
         }
@@ -65,7 +65,7 @@
       "words": 450,
       "files": {
         "reference.md": {
-          "sha256": "3152f5c8239df15c98b5978b6900f175a24710af0d48cc2b22a53b97e1368f32",
+          "sha256": "e8ce2601ab90f2fbfdec0b543da117c365ccb2cf10010f904bcb76aa0a494ad1",
           "lines": 30,
           "words": 605
         }
@@ -111,7 +111,7 @@
           "words": 908
         },
         "reference.md": {
-          "sha256": "74913576918e1b665a3775c0d68fedbc9103aa1ef9d63f0b764243551ae2104c",
+          "sha256": "588ec923ca961c20bf294872c37a8dea82c3c07bf5896c9e6dc712b5773c19cf",
           "lines": 24,
           "words": 1269
         },
@@ -210,12 +210,12 @@
       "words": 700,
       "files": {
         "local.md": {
-          "sha256": "da07b6f6a6e556404dd63033b330fc1e12379bce8c942813b28c08ddb0e03e36",
+          "sha256": "0113388568e2c2d7c807fce8c100c08ee8844d8536dca14d7a6faab19d1d31b7",
           "lines": 36,
           "words": 678
         },
         "reference.md": {
-          "sha256": "bd26f2604311b6640ce7d0d88e860de11be77c3d2ac82347f2150dab201ca7b6",
+          "sha256": "a59b1345ab071a5d8ea8239ae6ec5815b7e9677dd76bf428e4f4af88e4705bdc",
           "lines": 115,
           "words": 2438
         }
