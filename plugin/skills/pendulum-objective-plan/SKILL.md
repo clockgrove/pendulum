@@ -39,6 +39,6 @@ Put each on its own line in plan.md, then why; Pendulum reads these lines. Delet
 - `Needs-Handover: <path>`: a protected file the plan changes.
 - `Needs-Host: <host>`: a host the work reaches (to install, build or test) beyond GitHub and the npm and Yarn registries.
 
-Another repository's change, or a proof you cannot run (`unrun`), is a Question to ask now: write a `question` exit record and stop before code, since work built on it may be thrown away.
+Another repository's change, or a proof you cannot run (`unrun`, or one that needs a host the sandbox denies: try the host first), is a Question to ask now. Write plan.md, plan.json and a `question` exit record, and stop before any code, however small, since work built on it may be thrown away.
 
 Next: pendulum-implement-split.
