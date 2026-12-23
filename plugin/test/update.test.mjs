@@ -258,6 +258,13 @@ test("#1595: a new branch's work, on no branch on GitHub when its catch-up confl
   assert.equal((await box.putOn(ref)).code, 0);
   assert.equal(readFileSync(join(r.work, "feature.txt"), "utf8"), "hours of work\n");
   assert.equal(await box.unpushed(unpushedRef("pendulum/1", "2026-12-21T09:00:00Z")), null, "work from before a restart is not where a stage starts");
+  // The next stage's work meets the default branch's own line, so its push goes out. A later part, whose branch is new
+  // again, must not start from that old work.
+  const next = await open(r);
+  r.put(r.work, "doc.txt", "a\nmain\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "the work, on");
+  assert.equal(await next.push(), true, next.error);
+  assert.equal(await next.unpushed(ref), null, "pushed work is kept no longer");
 });
 
 test("#1595: a resolution that drops the default branch's change is pushed, and its review is given the merge, both parents, their base and the resolution against git's own merge", async () => {

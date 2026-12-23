@@ -16,7 +16,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
-import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
+import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, launchMarked, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
@@ -713,6 +713,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * work stage starts (box.unpushed). The ref, or null when the clone could not take it.
    */
   box.keepUnpushed = async (ref, sha) => ((await box.agentGit(["update-ref", ref, sha]).catch(() => null))?.code === 0 ? ref : null);
+  /** Forget what is kept for the branch (box.keepUnpushed), whichever restart it is from. */
+  const dropUnpushed = async () => {
+    const kept = await box.agentGit(["for-each-ref", "--format=%(refname)", `${unpushedRefs(branch)}/`]).catch(() => null);
+    for (const ref of String(kept?.stdout ?? "").split("\n").filter(Boolean)) await box.agentGit(["update-ref", "-d", ref]).catch(() => null);
+  };
   /** The commit `ref` (box.keepUnpushed) names in the clone, or null. */
   box.unpushed = async (ref) => {
     const r = await box.agentGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => null);
@@ -2567,6 +2572,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).
     const now = await settledHead((x) => x === head);
     if (now !== head) return refuse(`after the push GitHub's ${branch} is ${now.slice(0, 7) || "missing"}, not the checked ${head.slice(0, 7)}`, { kind: "unconfirmed" });
+    // A new branch is on GitHub now: what an earlier stage kept of its work is in it, and no later part starts from that.
+    if (!expected) await dropUnpushed();
     expected = head;
     if (head !== took?.to) written.add(head);
     if (caught.merged) catchUps.add(head);
