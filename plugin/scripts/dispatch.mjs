@@ -402,6 +402,24 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
 }
 
 /**
+ * Whether an Action's review job may be running on `pr`, a conflicting PR still labelled for its review (`reviewing`), so
+ * the live jobs are read before it is sent back. A local loop's review holds the Objective's lease instead.
+ */
+export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
+
+/** The PRs sent back this tick in the order their rebases start: one a sibling waits for in the merge order (`waitedOn`) first. */
+export const rebaseOrder = (sentBack, waitedOn) => [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n))];
+
+/**
+ * The picks `ready` cut to the `room` this machine has: `{ready, owed}`, `owed` how many of the `rebases` among them
+ * found none. serve keeps that many of its next tick's starts from its reviews, which it starts before the dispatch.
+ */
+export function cutToRoom(ready, room, rebases) {
+  const kept = ready.slice(0, Math.max(0, room));
+  return { ready: kept, owed: ready.slice(kept.length).filter((n) => rebases.includes(n)).length };
+}
+
+/**
  * Whether an unlabelled PR's comments, unread this tick (`unread`), hold it: with third-party reviewers named (`named`)
  * it may be waiting for one (third-party-review.mjs waitState), so nothing else runs on it this tick. A PR under review
  * (`reviewing`) is its stage's.
@@ -1973,6 +1991,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const trialsOf = () => (trialsTick ??= siblingTrials(repo, opts));
   // The Objectives the merge order holds this tick (a merge, a branch update or a send-back's rebase).
   const orderHeld = [];
+  // The Objectives those wait for.
+  const waitedOn = new Set();
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
   try {
@@ -2214,14 +2234,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             relaunchStage[issue.number] = record.stage;
           }
         }
-        // Only a conflicting PR under review needs the live jobs read (once per tick).
+        // Only a conflicting PR an Action's job may review needs the live jobs read (once per tick).
         // A failed read counts as "a review may be running" for every PR this tick: a later tick sends it back.
-        if (reviewing && pr?.mergeable_state === "dirty" && !liveJobs) {
+        const jobs = jobMayReview({ issue, pr, reviewing });
+        if (jobs && !liveJobs) {
           liveJobs = await activePendulumJobs(repo, readToken, { strict: true }).catch((e) => ({ failed: e }));
           if (liveJobs.failed) retry("live jobs");
         }
-        const reviewRunning = !!liveJobs && (!!liveJobs.failed || liveJobs.review.has(issue.number));
-        if (liveJobs?.failed && reviewing && pr?.mergeable_state === "dirty") log(`#${issue.number}: live jobs unreadable (${String(liveJobs.failed.message).slice(0, 80)}); no send-back this tick`);
+        const reviewRunning = jobs && (!!liveJobs.failed || liveJobs.review.has(issue.number));
+        if (jobs && liveJobs.failed) log(`#${issue.number}: live jobs unreadable (${String(liveJobs.failed.message).slice(0, 80)}); no send-back this tick`);
         if (!pr) {
           retry(`PR #${open.number}`);
           continue;
@@ -2281,7 +2302,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (done.updated) updated.push(n);
         if (done.sentBack) sentBack.push(n);
         if (done.sendBack) sendBacks[n] = done.sendBack;
-        if (done.held || how === "order-wait") orderHeld.push(n);
+        if (done.held || how === "order-wait") {
+          orderHeld.push(n);
+          const on = (done.held ?? done.report?.order)?.on;
+          if (on) waitedOn.add(on);
+        }
         if (done.retry) retry(`#${n}'s ${done.retry}`);
         if (done.report?.watch) queueWatch.push(open.number);
         if (done.report?.retry) retry(`#${n}'s hung queue step`);
@@ -2445,7 +2470,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
-    picked.ready = [...sentBack, ...picked.ready.filter((n) => !sentBack.includes(n))].slice(0, slots);
+    picked.ready = [...rebaseOrder(sentBack, waitedOn), ...picked.ready.filter((n) => !sentBack.includes(n))].slice(0, slots);
   }
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
@@ -2475,14 +2500,20 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Running idle. localSlots: that room as the loop read it; localFull: what holds the rest (the machine's budget or
   // load, the loop's own cap, or a switch to a new pinned release). localTake(n): the loop takes the slots of its machine's budget for n picks now, before
   // any is labelled, and answers how many it got (fewer when another loop on the machine took the last ones meanwhile).
+  let rebasesOwed = 0;
+  const cut = (room) => {
+    const { ready, owed } = cutToRoom(picked.ready, room, sentBack);
+    picked.ready = ready;
+    rebasesOwed += owed;
+  };
   if (Number.isFinite(localSlots) && picked.ready.length > localSlots) {
-    picked.ready = picked.ready.slice(0, Math.max(0, localSlots));
+    cut(localSlots);
     picked.reason = picked.reason || localFull || `this box is full (PENDULUM_LOCAL_MAX_CONCURRENT)`;
   }
   if (localTake && picked.ready.length) {
     const taken = localTake(picked.ready.length);
     if (taken < picked.ready.length) {
-      picked.ready = picked.ready.slice(0, Math.max(0, taken));
+      cut(taken);
       picked.reason = picked.reason || "this machine's budget is full: another loop here took its last slots";
     }
   }
@@ -2782,7 +2813,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
