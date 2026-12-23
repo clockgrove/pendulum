@@ -6629,6 +6629,27 @@ function* relabelSteps() {
   yield { write: "label" };
 }
 
+/**
+ * The review a PR with no commit recorded as mergeable is owed (#1637): its last stage was a delivered review, which
+ * records none when the PR conflicts, for the review after the rebase to go on from. A conflict cleared by anyone
+ * but Pendulum's rebase stage brings no such review, so the review label goes back on here. Returns whether it did: not
+ * while GitHub has yet to say the PR merges cleanly, while the label is on, or with the exit records unread.
+ */
+function* reviewOwedSteps({ issue, prNumber, pr }) {
+  if (pr.mergeable !== true || (pr.labels || []).some((l) => (l?.name ?? l) === REVIEW_LABEL)) return false;
+  let last;
+  try {
+    last = (yield { read: "ledger" }).exits.at(-1);
+  } catch (e) {
+    log(`#${issue}: the exit records could not be read for PR #${prNumber}'s owed review (${errCode(e)}); next tick`);
+    return false;
+  }
+  if (last?.kind !== "delivered" || last.stage !== "review" || Number(last.pr) !== Number(prNumber)) return false;
+  yield* relabelSteps();
+  log(`#${issue}: PR #${prNumber} no longer conflicts and its last review recorded no commit to merge; the review runs again`);
+  return true;
+}
+
 /** The progress run id and marker that say a merge pass's wait for a person, `runId` naming what it waits on (personWaitSteps). */
 const mergeWaitKey = (issue, runId) => ({ runId, key: marker(issue, "progress", `merge:${runId}`) });
 
@@ -7014,7 +7035,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // A sibling merged first and this PR conflicts with the default branch: no merge or enqueue can take it (#2647).
   if (pr.mergeable_state === "dirty") return "conflict";
   let sha = yield { read: "recorded" };
-  if (!sha) return "not-recorded";
+  if (!sha) return (yield* reviewOwedSteps({ issue, prNumber, pr })) ? "re-review" : "not-recorded";
   let stalledAt = null;
   // When this pass took the PR out of the queue for review threads (queuedThreadSteps), null when it did not.
   let threadsAt = null;
