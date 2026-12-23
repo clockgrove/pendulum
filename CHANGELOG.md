@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.1](https://github.com/clockgrove/pendulum/releases/tag/v1.4.1) · 2026-12-23
+
+A job with its own CPU limit no longer stops local loops from starting work.
+
+##### Fixed
+- **A job held back by its own CPU quota no longer makes the whole machine look full** ([#1620](https://github.com/clockgrove/pendulum/issues/1620)). Linux counts that job's waiting as pressure on the machine, so every local loop held new stages while most of the CPU was idle. While such a job explains the pressure, the load per thread decides instead, and the log and `pendulum doctor` name the job.
+
 ### [1.4.0](https://github.com/clockgrove/pendulum/releases/tag/v1.4.0) · 2026-12-23
 
 Conflicts are judged once, as a whole, workers get shorter instructions, and the release check now starts every harness for real.
