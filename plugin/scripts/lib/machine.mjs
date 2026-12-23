@@ -450,7 +450,9 @@ export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {},
  * 10-second CPU pressure swings across any threshold from one tick to the next; and on `some`, the one CPU line the
  * kernel measures for a whole machine (its `full` there is always 0). `some` counts any wait: it is over the bar when
  * work comes in bursts that queue for a moment beside idle threads, so it says the machine's work is waiting now, at
- * any number of threads busy, and not how many threads the machine can keep busy (saturatedAt).
+ * any number of threads busy, and not how many threads the machine can keep busy (saturatedAt). It also counts a thread
+ * its own cgroup's CPU quota holds back, on an idle machine too: with a quota group at the bar itself (quotaPressure),
+ * the load judges CPU, which counts no such thread (#1620).
  */
 export const PRESSURE = Object.freeze({ cpuPsi: 15, load: 0.9, memPsi: 10, memAvailable: 4 * GB });
 
@@ -465,13 +467,44 @@ const psiSome = (file, window) => {
 };
 
 /**
+ * The cgroup with a CPU quota (cgroup v2's cpu.max) under `root` whose threads waited the most: `{group, psi}`, its
+ * name and its own CPU pressure's `some` avg60, or null with none that reads.
+ */
+function quotaPressure(root) {
+  let most = null;
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // no cgroup v2 here, or a group that ended
+    }
+    if (hasQuota(dir)) {
+      const psi = psiSome(join(dir, "cpu.pressure"), "avg60");
+      if (psi !== null && psi > (most?.psi ?? -1)) most = { group: basename(dir), psi };
+    }
+    for (const e of entries) if (e.isDirectory()) walk(join(dir, e.name));
+  };
+  walk(root);
+  return most;
+}
+/** Whether the group `dir` has a CPU quota: its cpu.max starts with a number of microseconds, not the word for none. */
+const hasQuota = (dir) => {
+  try {
+    return Number.isFinite(Number.parseInt(readFileSync(join(dir, "cpu.max"), "utf8"), 10));
+  } catch {
+    return false; // the root group, or one that ended
+  }
+};
+
+/**
  * The machine's load now, read from `root` (Linux's /proc; a test's own directory laid out the same):
- * `{cpuPsi, cpuPsi10, memPsi, load, cpus, memAvailable}` (cpuPsi CPU pressure's avg60, cpuPsi10 its avg10, which only
- * saturatedAt reads; memPsi memory pressure's avg10), each null
+ * `{cpuPsi, cpuPsi10, quota, memPsi, load, cpus, memAvailable}` (cpuPsi CPU pressure's avg60, cpuPsi10 its avg10, which only
+ * saturatedAt reads; quota quotaPressure's, from `cgroups`; memPsi memory pressure's avg10), each null
  * where it cannot be read. Without a loadavg file there, the
  * load is Node's (macOS); MemAvailable is read on Linux only, so elsewhere memory is not judged.
  */
-export function readPressure({ root = "/proc", cpus = availableParallelism() } = {}) {
+export function readPressure({ root = "/proc", cgroups = root === "/proc" ? "/sys/fs/cgroup" : join(root, "cgroup"), cpus = availableParallelism() } = {}) {
   let load = null;
   try {
     load = Number(readFileSync(join(root, "loadavg"), "utf8").trim().split(/\s+/)[0]);
@@ -485,7 +518,7 @@ export function readPressure({ root = "/proc", cpus = availableParallelism() } =
   } catch {
     // not Linux
   }
-  return { cpuPsi: psiSome(join(root, "pressure", "cpu"), "avg60"), cpuPsi10: psiSome(join(root, "pressure", "cpu"), "avg10"), memPsi: psiSome(join(root, "pressure", "memory"), "avg10"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
+  return { cpuPsi: psiSome(join(root, "pressure", "cpu"), "avg60"), cpuPsi10: psiSome(join(root, "pressure", "cpu"), "avg10"), quota: quotaPressure(cgroups), memPsi: psiSome(join(root, "pressure", "memory"), "avg10"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
 }
 
 /**
@@ -652,11 +685,13 @@ export function cpuWindow({ home = homedir(), root = "/proc", cpus = availablePa
  * Only a reading that spans less than twice CPU_WINDOW_MS teaches: pressure is the last minute's, and a reading that
  * began long before it (no loop left a snapshot since) averages in a time the pressure says nothing of, so a quiet
  * hour before a busy minute would teach a level far too low, and a busy hour before a quiet minute one too high.
- * Under twice the window, the minute pressure covers is most of the reading. A reading with no window teaches nothing.
+ * Under twice the window, the minute pressure covers is most of the reading. A reading with no window teaches nothing,
+ * and neither does one beside a group its own quota holds back (`pressure.capped`, local.mjs): PSI did not judge it.
  */
 export function saturatedAt(level, cpu, sat, pressure = {}) {
   const { clear = null, sat: at = null } = level ?? {};
   if (!Number.isFinite(cpu?.busy) || !(cpu.busy > 0) || !(cpu.at - cpu.from < 2 * CPU_WINDOW_MS)) return { clear, sat: at };
+  if (pressure.capped) return { clear, sat: at };
   if (Number.isFinite(pressure.cpuPsi) && Number.isFinite(pressure.cpuPsi10) && pressure.cpuPsi10 < pressure.cpuPsi) return { clear, sat: at };
   if (sat?.code === "cpu") return { clear, sat: (clear === null || cpu.busy > clear) && (at === null || cpu.busy < at) ? cpu.busy : at };
   const most = clear === null || cpu.busy > clear ? cpu.busy : clear;
@@ -749,9 +784,12 @@ export function cpuLine(room, cpus) {
 const pct = (n) => `${Number(n.toFixed(1))}%`;
 const gb = (n) => `${(n / GB).toFixed(1)} GB`;
 
+/** Whether a group's own CPU quota accounts for the machine's CPU pressure by `limits`, so the load judges CPU instead (PRESSURE). */
+export const quotaHeld = (p, limits = PRESSURE) => (p.cpuPsi ?? 0) >= limits.cpuPsi && (p.quota?.psi ?? 0) >= limits.cpuPsi;
+
 /** The machine's load as one line, for the tick line and doctor. */
-export function pressureLine(p) {
-  const cpu = p.cpuPsi !== null ? `CPU pressure ${pct(p.cpuPsi)} over a minute` : p.load !== null ? `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads` : "CPU load unknown";
+export function pressureLine(p, limits = PRESSURE) {
+  const cpu = quotaHeld(p, limits) ? `load ${p.load?.toFixed(1) ?? "unknown"} on ${p.cpus} CPU threads (CPU pressure ${pct(p.cpuPsi)} is not judged: ${p.quota.group} waits on its own CPU quota)` : p.cpuPsi !== null ? `CPU pressure ${pct(p.cpuPsi)} over a minute` : p.load !== null ? `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads` : "CPU load unknown";
   const mem = [p.memPsi !== null ? `memory pressure ${pct(p.memPsi)}` : "", p.memAvailable !== null ? `${gb(p.memAvailable)} memory available` : ""].filter(Boolean).join(", ");
   return mem ? `${cpu}, ${mem}` : cpu;
 }
@@ -761,8 +799,9 @@ export const cpuBar = (p, limits = PRESSURE) => (p.cpuPsi !== null ? `psi ${limi
 
 /** Why the machine is saturated by PRESSURE (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not. */
 export function saturation(p, limits = PRESSURE) {
-  if (p.cpuPsi !== null ? p.cpuPsi >= limits.cpuPsi : p.load !== null && p.load >= limits.load * p.cpus) {
-    return { code: "cpu", why: p.cpuPsi !== null ? `CPU pressure ${pct(p.cpuPsi)} over a minute (at least ${limits.cpuPsi}%)` : `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads (at least ${limits.load} per thread)` };
+  const psi = p.cpuPsi !== null && !quotaHeld(p, limits);
+  if (psi ? p.cpuPsi >= limits.cpuPsi : p.load !== null && p.load >= limits.load * p.cpus) {
+    return { code: "cpu", why: psi ? `CPU pressure ${pct(p.cpuPsi)} over a minute (at least ${limits.cpuPsi}%)` : `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads (at least ${limits.load} per thread)` };
   }
   if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)` };
   if (p.memAvailable !== null && p.memAvailable < limits.memAvailable) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };

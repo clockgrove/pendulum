@@ -95,7 +95,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { cpuBar, cpuFits, cpuRoom, cpuWindow, dearest, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readCpu, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "./lib/machine.mjs";
+import { cpuBar, cpuFits, cpuRoom, cpuWindow, dearest, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, quotaHeld, readCpu, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5448,7 +5448,7 @@ export class Local {
     const bar = cpuBar(pressure, limits.pressure);
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus, bar });
     // Room up to the threads busy at which this machine was found saturated, this tick's reading included (saturatedAt).
-    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure) : null;
+    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), { ...pressure, capped: quotaHeld(pressure, limits.pressure) }) : null;
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level, dearest(this.stagePeaks, pressure.cpus)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus, bar);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
