@@ -2270,7 +2270,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           const head = pr.head?.sha;
           const held =
             ["update branch", "send back"].includes(d.action) && inputs.autoMerge && head
-              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, memo, tends: tendedHere, write: false }, opts).catch(() => ({ why: "unread" }))
+              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, kind: d.action === "send back" ? "rebase" : "merge", trials: trialsOfPr, memo, tends: tendedHere, write: false }, opts).catch(() => ({ why: "unread" }))
               : null;
           if (held) orderHeld.push(n);
           else if (d.action === "update branch") updated.push(n);
