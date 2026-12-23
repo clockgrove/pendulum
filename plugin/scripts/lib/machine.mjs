@@ -451,7 +451,7 @@ export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {},
  * kernel measures for a whole machine (its `full` there is always 0). `some` counts any wait: it is over the bar when
  * work comes in bursts that queue for a moment beside idle threads, so it says the machine's work is waiting now, at
  * any number of threads busy, and not how many threads the machine can keep busy (saturatedAt). It also counts a thread
- * its own cgroup's CPU quota holds back, on an idle machine too: with a quota group at the bar itself (quotaPressure),
+ * its own cgroup's CPU quota holds back, on an idle machine too: with a throttled group at the bar itself (quotaPressure),
  * the load judges CPU, which counts no such thread (#1620).
  */
 export const PRESSURE = Object.freeze({ cpuPsi: 15, load: 0.9, memPsi: 10, memAvailable: 4 * GB });
@@ -467,8 +467,9 @@ const psiSome = (file, window) => {
 };
 
 /**
- * The cgroup with a CPU quota (cgroup v2's cpu.max) under `root` whose threads waited the most: `{group, psi}`, its
- * name and its own CPU pressure's `some` avg60, or null with none that reads.
+ * The cgroup under `root` its own CPU quota holds back (cgroup v2) whose threads waited the most: `{group, psi}`, its
+ * name and its own CPU pressure's `some` avg60, or null with none. A quota alone is not enough: on a full machine a
+ * group well inside its quota waits too, and that wait is the machine's (throttled).
  */
 function quotaPressure(root) {
   let most = null;
@@ -479,7 +480,7 @@ function quotaPressure(root) {
     } catch {
       return; // no cgroup v2 here, or a group that ended
     }
-    if (hasQuota(dir)) {
+    if (throttled(dir)) {
       const psi = psiSome(join(dir, "cpu.pressure"), "avg60");
       if (psi !== null && psi > (most?.psi ?? -1)) most = { group: basename(dir), psi };
     }
@@ -488,14 +489,23 @@ function quotaPressure(root) {
   walk(root);
   return most;
 }
-/** Whether the group `dir` has a CPU quota: its cpu.max starts with a number of microseconds, not the word for none. */
-const hasQuota = (dir) => {
+/** Each group's count of throttled periods when this process last read it (throttled). */
+const throttledPeriods = new Map();
+/**
+ * Whether its quota is holding the group `dir` back: its cpu.stat's nr_throttled (always 0 without a quota) moved since
+ * this process last read it, or, on the first read, ever did.
+ */
+function throttled(dir) {
+  let count;
   try {
-    return Number.isFinite(Number.parseInt(readFileSync(join(dir, "cpu.max"), "utf8"), 10));
+    count = Number(Object.fromEntries(readFileSync(join(dir, "cpu.stat"), "utf8").split("\n").map((line) => line.split(" "))).nr_throttled ?? 0);
   } catch {
-    return false; // the root group, or one that ended
+    return false; // no cgroup v2 CPU controller, or a group that ended
   }
-};
+  const before = throttledPeriods.get(dir) ?? 0;
+  if (count > 0) throttledPeriods.set(dir, count);
+  return count > 0 && count !== before;
+}
 
 /**
  * The machine's load now, read from `root` (Linux's /proc; a test's own directory laid out the same):
@@ -801,7 +811,7 @@ export const cpuBar = (p, limits = PRESSURE) => (p.cpuPsi !== null ? `psi ${limi
 export function saturation(p, limits = PRESSURE) {
   const psi = p.cpuPsi !== null && !quotaHeld(p, limits);
   if (psi ? p.cpuPsi >= limits.cpuPsi : p.load !== null && p.load >= limits.load * p.cpus) {
-    return { code: "cpu", why: psi ? `CPU pressure ${pct(p.cpuPsi)} over a minute (at least ${limits.cpuPsi}%)` : `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads (at least ${limits.load} per thread)` };
+    return { code: "cpu", why: psi ? `CPU pressure ${pct(p.cpuPsi)} over a minute (at least ${limits.cpuPsi}%)` : `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads (at least ${limits.load} per thread${quotaHeld(p, limits) ? `; CPU pressure is not judged, as ${p.quota.group} waits on its own CPU quota` : ""})` };
   }
   if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)` };
   if (p.memAvailable !== null && p.memAvailable < limits.memAvailable) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };

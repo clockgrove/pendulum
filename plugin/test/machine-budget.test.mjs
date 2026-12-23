@@ -44,6 +44,14 @@ test("#1620: a job its own CPU quota holds back does not make the machine satura
   assert.deepEqual(room({ cpu: 57, load: 23, quota: 60 }), [0, false], "the machine is full as well");
   assert.deepEqual(room({ cpu: 57, load: 8, quota: 2 }), [0, false], "the capped job hardly waits: the pressure is the machine's");
   assert.deepEqual(room({ cpu: 57, load: 8 }), [0, false], "no capped job");
+  assert.deepEqual(room({ cpu: 40, load: 18, quota: 20, throttled: 0 }), [0, false], "a capped job inside its quota waits for the machine");
+  // Read again: the quota holds the job back now only when its count of throttled periods moved.
+  const dir = proc({ cpu: 57, load: 8, quota: 60, throttled: 100 });
+  const held = () => readPressure({ root: dir, cpus: 24 }).quota?.group ?? null;
+  assert.equal(held(), "capped.service");
+  assert.equal(held(), null, "throttled once, not since");
+  fakeProc(dir, { cpu: 57, load: 8, quota: 60, throttled: 140 });
+  assert.equal(held(), "capped.service");
   const level = { clear: 12, sat: 20 };
   assert.deepEqual(saturatedAt(level, reading(18), null, { cpuPsi: 57, cpuPsi10: 57, capped: true }), level, "and it teaches no level");
 });
