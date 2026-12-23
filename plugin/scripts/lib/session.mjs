@@ -102,7 +102,7 @@ import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
 import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
 import { openAgentEgress } from "./egress.mjs";
-import { TrialUnread, credentialEnv as gitCredentialEnv, keptAside, mergeTree, replay } from "./outbox.mjs";
+import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
@@ -3649,7 +3649,7 @@ export async function fileAt(mgit, sha, path, { maxBytes = 2 * 1024 * 1024 } = {
 
 /**
  * git's `-U0` diff of `path` from `from` (the commit a finding was raised on) to `head`, in Pendulum's mirror: the moves
- * kept.mjs newLine carries the finding's line through (#721). Unlike answerDiff it keeps the default branch's changes,
+ * hunks.mjs newLine carries the finding's line through (#721). Unlike answerDiff it keeps the default branch's changes,
  * which move lines too. Throws when git cannot make it.
  */
 export async function lineMoves(mgit, { from, head, path, maxBytes = 16 * 1024 * 1024 }) {
@@ -3723,16 +3723,40 @@ export function bodyChanges(mgit, read) {
  * rebase of it, so nothing was written since that the gate did not judge (review.mjs reviewRead reads those files'
  * changes alone); else null. `conflicts` (#1315): the files the covered head's merge with the default branch conflicts in,
  * `diff` holding each as it was resolved (sinceReview); `conflictOnly` with it: Pendulum's records prove the commits since
- * are a send-back's conflict stage's and nothing else (conflictOnly).
+ * are a send-back's conflict stage's and nothing else (conflictOnly). `merges` (#1595): the default branch's merges the
+ * review of a resolution names (mergesSince), among the commits since the covered head when those are what is read,
+ * else (a first review, the whole PR read again) on the whole branch.
  */
 export async function reviewScope(mgit, { reviews, comments, issue, base, head, maxBytes }) {
   const at = coveredHead({ reviews, comments, issue });
-  if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false };
+  if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false, merges: await mergesSince(mgit, { base, from: base, head }) };
   const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
   const held = at.answer ? { held: at.held } : {};
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
-  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}) };
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}), merges: await mergesSince(mgit, { base, from: typeof s.diff === "string" ? at.sha : base, head }) };
+}
+
+/**
+ * #1595: the merges of the default branch (`base`, its head now) on the branch's own line after `from` up to `head`,
+ * oldest first, read from the commits alone: each `{merge, ours, theirs, base}`, the merge commit, its first parent (the
+ * branch before it), its second (the default branch's commit it brought in) and those two's merge base. What the review
+ * of a resolution names (review.mjs resolutionBrief). A merge of anything else, or one git cannot read, is not listed;
+ * nor is one whose tree is git's own merge of its parents, which resolved nothing. `from` the default branch's head
+ * itself reads the whole branch: none of its merges is the default branch's own.
+ */
+export async function mergesSince(mgit, { base, from, head }) {
+  const l = await mgit(["rev-list", "--first-parent", "--merges", "--reverse", "--parents", `${from}..${head}`]);
+  if (l.code !== 0 || l.truncated) return [];
+  const out = [];
+  for (const [merge, ours, theirs, ...more] of String(l.stdout).split("\n").filter(Boolean).map((x) => x.split(" "))) {
+    if (!theirs || more.length || (await mgit(["merge-base", "--is-ancestor", theirs, base])).code !== 0) continue;
+    const own = await mgit(["merge-tree", "--write-tree", ours, theirs]);
+    if (own.code === 0 && String(own.stdout).split("\n")[0].trim() === String((await mgit(["rev-parse", `${merge}^{tree}`])).stdout).trim()) continue;
+    const mb = await mgit(["merge-base", ours, theirs]);
+    if (mb.code === 0) out.push({ merge, ours, theirs, base: String(mb.stdout).split("\n")[0].trim() });
+  }
+  return out;
 }
 
 /**
@@ -4190,7 +4214,7 @@ export function doctorBlock(rows) {
  * Apply an exit to GitHub: its exit record (reconcile.mjs writeExit: the kind, the PR, the plan items a work stage's PR
  * claims (`delivers`, ledger.mjs), the reason), the PR's draft state, the one comment and the review request. What happens next is not decided
  * here: the next reconcile reads the record, and the state label and the card are drawn from it (reconcile.mjs settle).
- * `pr` may be null on blocked. `followed`: the merged PR whose merge a Block follows (a split's cap). `kept`: a conflict Block's kept merge on its exit record, else the one this process set aside for `issue` (outbox.mjs keptAside).
+ * `pr` may be null on blocked. `followed`: the merged PR whose merge a Block follows (a split's cap).
  * `notice` (local mode with a Pendulum App, app-token.mjs noticeMinter): the notices that @mention `notify` post as the
  * App, since local mode writes as the operator and GitHub notifies no one of their own mention (#2522).
  * `cause` (logic.mjs BLOCK_CAUSES) goes on a Blocked notice as its cause line (blockMarker, with `pr`'s number: overtakenBlock), for the bench scorer, and
@@ -4272,12 +4296,11 @@ export async function questionWrites({ pr, record, draft }) {
 }
 
 /**
- * A Block's own fields on its exit record (applyExit): its `cause`, its way on (`next`, else the cause's: nextOf), and
- * its kept merge: `kept`, else the one this process set aside for `issue` (outbox.mjs keptAside), so no stage passes it.
+ * A Block's own fields on its exit record (applyExit): its `cause`, its way on (`next`, else the cause's: nextOf).
  * `launch`: true on a Block of Pendulum's own whose stage's newest harness pass never started in its sandbox
  * (`unstarted`: harness.mjs stageUnstarted); Pendulum resumes that one by itself (reconcile.mjs launchResume).
  */
-export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
+export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
 export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
@@ -4314,7 +4337,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
       }).catch(() => null);
       await postNotice("Blocked notice", (o) => upsertComment(repo, issue, late ?? marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     };
-    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }), say });
+    await blockWrites({ pr, record: () => record(blockFields({ cause, next, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }), say });
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
   }

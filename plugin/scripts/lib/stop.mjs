@@ -11,7 +11,7 @@ import { blockedByRelations, collaboratorPermission, permissionRefused, dequeueP
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -436,8 +436,8 @@ export async function applyStop(repo, issue, { pr = undefined, closed = false, p
 /**
  * applyStop's reads and writes as steps (steps.mjs, answered by stopIO): `{read: "pr"}` (only when `pr` is undefined),
  * per PR `{read: "queue"}`, `{read: "pull"}` (its node id, only when queued and not given), `{write: "dequeue"}`,
- * `{write: "draft"}`, `{write: "unlabel"}` (the review label); when `closed`, `{write: "drop-kept"}` (its kept conflict
- * merge, keptRef); unless `closed`, `{write: "state"}`, `{read: "project"}` (only when `project` is undefined) and
+ * `{write: "draft"}`, `{write: "unlabel"}` (the review label); when `closed`, `{write: "drop-kept"}` (the heads its takes
+ * kept, dropDropped); unless `closed`, `{write: "state"}`, `{read: "project"}` (only when `project` is undefined) and
  * `{write: "card"}`. A refusal thrown in fails that step alone, logged and
  * returned.
  */
@@ -472,10 +472,9 @@ export function* stopSteps(issue, { pr = undefined, closed = false, project = un
       yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
     })());
   }
-  // A closed Objective's kept conflict merge (logic.mjs keptRef) goes with it, and the heads its takes kept (droppedRef):
-  // no Block of its is accepted any more.
+  // The heads a closed Objective's takes kept (droppedRef) go with it.
   if (closed) {
-    yield* step("kept merge", (function* () {
+    yield* step("kept heads", (function* () {
       yield { write: "drop-kept", issue };
     })());
   }
@@ -496,18 +495,6 @@ export function* stopSteps(issue, { pr = undefined, closed = false, project = un
   }
   for (const f of failed) log(`#${issue} stop: ${f}`);
   return failed;
-}
-
-/**
- * Delete Objective `issue`'s kept conflict merge on GitHub (logic.mjs keptRef), with `opts`' token: done when GitHub
- * has none (404, 422). Restart, the Done pass and `pendulum accept-merge` call it.
- */
-export async function dropKept(repo, issue, opts) {
-  try {
-    await rest(`repos/${repo.full}/git/${keptRef(issue)}`, { ...opts, method: "DELETE" });
-  } catch (e) {
-    if (![404, 422].includes(e.status)) throw e;
-  }
 }
 
 /**
@@ -543,7 +530,7 @@ export function stopIO(repo, opts) {
       case "draft": return setDraft(repo, s.pr, true, opts);
       case "unlabel": return removeLabel(repo, s.number, s.label, opts);
       case "delete-branch": return rest(`repos/${repo.full}/git/refs/heads/${branch(s.issue)}`, { ...opts, method: "DELETE" });
-      case "drop-kept": return dropKept(repo, s.issue, opts).then(() => dropDropped(repo, s.issue, opts));
+      case "drop-kept": return dropDropped(repo, s.issue, opts);
       case "edit": return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
       case "close": return rest(`repos/${repo.full}/pulls/${s.pr}`, { ...opts, method: "PATCH", body: { state: "closed" } });
       case "state": return draw(repo, s.number, "Queued", opts);
@@ -626,7 +613,7 @@ export async function restartObjective(repo, issue, { at, by = null, project = u
  * `{read: "comments"}`, `{read: "pr"}`, `{read: "head"}` (the branch's ref; a 404 thrown in is no branch), `{write:
  * "comment"}` (the record, first), per PR `{read: "queue"}` (a failure is not queued), `{read: "pull"}`, `{write:
  * "dequeue"}`, `{write: "unlabel"}`; `{write: "delete-branch"}` and `{read: "head"}` again (still there: `{write:
- * "edit"}` retires the record, RestartRefused thrown); `{write: "drop-kept"}` (its kept conflict merge, keptRef; a failure
+ * "edit"}` retires the record, RestartRefused thrown); `{write: "drop-kept"}` (the heads its takes kept, dropDropped; a failure
  * logged); `{write: "comment"}` on the PR, `{read: "pull"}`, `{write:
  * "close"}` (an open one only); `{write: "edit"}` per plan or exit-records comment retired; `{read: "issue"}` again, `{write:
  * "state"}`, `{read: "project"}` (unless given), `{write: "card"}` (a failure logged) and the restart label off last.
@@ -675,11 +662,11 @@ export function* restartSteps(issue, { repo, at, by = null, project = undefined 
       throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (a ruleset that protects it refuses its deletion)`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
     }
   }
-  // Its kept conflict merge (keptRef) is the discarded work's too; one that stays is overwritten by the next pass's.
+  // The heads its takes kept (droppedRef) are the discarded work's too.
   try {
     yield { write: "drop-kept", issue };
   } catch (e) {
-    log(`#${issue} restart: its kept conflict merge was not deleted: ${String(e?.message || e).slice(0, 120)}`);
+    log(`#${issue} restart: the heads its takes kept were not deleted: ${String(e?.message || e).slice(0, 120)}`);
   }
   // The PR the record names: GitHub closed it when its branch went, so a retry finds it closed and still comments on it.
   if (fields.pr) {

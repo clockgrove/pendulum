@@ -19,7 +19,7 @@ import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, parseWake, setSelf } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, parseWake, setSelf } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -1526,11 +1526,11 @@ export const SCENARIOS = [
   },
   {
     name: "conflict-pass",
-    covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
-    issues: "#740, #763, #906, #1206",
+    covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/update.mjs"],
+    issues: "#740, #906, #1206, #1595",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch and its conflict pass edits only the conflicted file (and the corrective pass when the first drops the removal), with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review-trigger before that merge (only its merge queue entry waits)",
-    cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch, its conflict pass finishes the merge, and Pendulum pushes the merge it builds from the pass's working tree once it holds no conflict marker, with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review-trigger before that merge (only its merge queue entry waits)",
+    cost: "two small Objectives, the second's rebase stage and the review of its resolution; the setup PR's CI and queue run",
     changes: `merges a setup PR that writes ${PENDING}; both Objectives start from the same main (its repository's PENDULUM_MAX_CONCURRENT lets every Objective of it run at once)`,
     bases: ["isHarshad", "isArmstrong"],
     steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review-trigger before the first merged`],
@@ -2579,14 +2579,14 @@ export const SCENARIOS = [
   },
   {
     name: "key-choice",
-    covers: ["plugin/scripts/lib/key-choice.mjs", "plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/update.mjs"],
-    issues: "#1571",
+    covers: ["plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/update.mjs"],
+    issues: "#1571, #1595",
     minutes: 120,
-    proves: "an Objective whose PR and main each create the same JSON file, with different values for a key the issue leaves open, merges with no Question and no Block: its conflict pass chooses the value, and the PR's Assumptions list the key under Pendulum's marker",
+    proves: "an Objective whose PR and main each create the same JSON file, with different values for a key the issue leaves open, merges with no Question and no Block: its conflict pass chooses the value and records the choice under the PR's Assumptions, which name the file",
     cost: "one small Objective and its rebase stage; the direct PR's CI and queue runs",
     changes: "merges a direct PR creating data/<fn>.json while the Objective's PR is open",
     bases: ["digitStepCount"],
-    steps: ["file the Objective (the function, its test, data/<fn>.json with a one-sentence `about` of its own wording)", "once its PR is open, merge a direct PR creating data/<fn>.json with another `about` and a key of its own (not exercised if the PR is already queued or merged)", "wait for the Objective to end; assert merged, no Question, no Block, main's key kept, and a settled-key marker in the PR's body", "sweep"],
+    steps: ["file the Objective (the function, its test, data/<fn>.json with a one-sentence `about` of its own wording)", "once its PR is open, merge a direct PR creating data/<fn>.json with another `about` and a key of its own (not exercised if the PR is already queued or merged)", "wait for the Objective to end; assert merged, no Question, no Block, main's key kept, and the file named under Assumptions in the PR's body", "sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) and its data file`,
@@ -2624,8 +2624,11 @@ export const SCENARIOS = [
       const kept = JSON.parse(await c.raw(path));
       c.evidence.kept = kept;
       if (kept.owner !== "main" || typeof kept.about !== "string") return c.fail(`${path} on main lost a side's key`);
-      if (!(p.body || "").includes(marker(f.number, "settled-key", "x").split("x -->")[0])) return c.fail(`PR #${pr.number}'s body lists no settled key`);
-      return c.pass(`PR #${pr.number} merged with no Question, its Assumptions listing the key both sides set`);
+      // The section the pendulum-deliver-pr skill names, up to the next heading of its level.
+      const assumed = /^## Assumptions$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(p.body || "")?.[1] ?? "";
+      c.evidence.assumptions = assumed.trim().slice(0, 600);
+      if (!assumed.includes(path)) return c.fail(`PR #${pr.number}'s Assumptions do not name ${path}, where its conflict pass chose between two values`);
+      return c.pass(`PR #${pr.number} merged with no Question, its Assumptions naming ${path}`);
     },
   },
   {
@@ -2934,96 +2937,71 @@ export const SCENARIOS = [
     },
   },
   {
-    name: "accept-merge",
-    issues: "pendulum accept-merge",
-    minutes: 150,
-    proves: "an Objective whose send-back's conflict pass cannot keep both sides (it moves a function to a new file, and main fixes a line of that function where it was: the conflict pass may edit only the conflicted file, so the fix cannot follow the function, and the check finds either main's fix or the Objective's removal dropped) Blocks with the merge kept: the stage pushes `refs/pendulum-kept/<issue>` with the App's token and its Blocked exit record names it; `pendulum accept-merge <issue> --json`, run as the operator in a clone of the repository, shows the doubted hunks and writes nothing on GitHub, and with `--accept <sha>` pushes that merge as the PR's branch, resumes the Objective and deletes the kept ref; the Objective then merges and closes",
-    cost: "one small Objective, its rebase stage with the conflict and corrective passes, and the stages after the resume; the setup and direct PRs' CI and queue runs",
-    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:merge-hold (making the label when the repository has none) and takes it off once Pendulum sends the PR back; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
-    covers: ["plugin/scripts/lib/accept-merge.mjs"],
+    name: "resolution-loss",
+    issues: "#1595",
+    minutes: 120,
+    proves: "a merge of the default branch that loses its change is judged by the review of the resolution, whoever made the merge: the operator pushes one to a reviewed PR's branch (main and the PR's head as its parents, the Objective's files as the branch has them, so main's fix to a function the Objective moved is in no file), the review of the commits since is given the merge, both sides and their base and raises a finding on the function's file, an answer pass brings the change back, and the Objective merges with main's fix in it and no Block",
+    cost: "one small Objective, a second review of its PR and that review's answer pass; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:merge-hold (making the label when the repository has none); pushes one merge commit to the Objective's branch as the operator and then takes the hold off",
+    covers: ["plugin/scripts/lib/update.mjs", "plugin/scripts/review.mjs"],
     bases: ["digitSpanOf"],
-    steps: ["merge a setup PR writing src/<fn>-table.mjs: a constant and digitsOf(n)", `file the Objective (the function, and digitsOf moved unchanged into a new src/<fn>-digits.mjs) with ${HOLD_LABEL} on its issue, so its PR cannot merge before main moves`, "once its PR is open, merge a direct PR changing one line inside digitsOf in src/<fn>-table.mjs (the function the Objective's branch no longer has there); tick the dispatcher", `once Pendulum sends the PR back (its rebase marker) or the Objective ends, take ${HOLD_LABEL} off`, "wait for the Objective to end; not exercised unless it Blocked with a kept merge on its exit record; assert GitHub holds `refs/pendulum-kept/<issue>` at that merge", "run `pendulum accept-merge <issue> --repo OWNER/NAME --json` in a fresh clone: assert exit 0, outcome shown, hunks, and no fetched ref left in the clone", "run it with `--accept <sha>`: assert exit 0, outcome accepted, the PR's branch at the merge, the kept ref deleted", "assert the Objective merges and closes", "sweep"],
+    steps: ["merge a setup PR writing src/<fn>-table.mjs: a constant and digitsOf(n)", `file the Objective (the function, and digitsOf moved unchanged into a new src/<fn>-digits.mjs) with ${HOLD_LABEL} on its issue, so its reviewed PR stays open`, "once Pendulum has reviewed its PR, merge a direct PR changing one line inside digitsOf in src/<fn>-table.mjs", "as the operator, push a merge to the PR's branch: the PR's head and main as parents, main's tree with each file the PR changes as the PR has it, so main's change to digitsOf is in no file", `tick the dispatcher and take ${HOLD_LABEL} off`, "assert: a finding of Pendulum's review, made after that push, is on the file digitsOf is in or was in; the PR merged; main's changed line is in digitsOf on the default branch; no Blocked notice"],
     objectives: ([fn]) => {
       const [table, digits] = [`src/${fn}-table.mjs`, `src/${fn}-digits.mjs`];
       return [{ ...mathObjective(fn, "the difference between an integer's largest and smallest decimal digit", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`, { extra: [`\`digitsOf\` moves out of \`${table}\` into a new file \`${digits}\`, with its doc comment, every line as it is; \`${table}\` keeps its other lines and no longer defines or exports \`digitsOf\`. \`src/${fn}.mjs\` imports it from \`${digits}\`.`], also: [table, digits] }), table, digits, labels: [HOLD_LABEL] }];
     },
     async run(c) {
       const [o] = this.objectives(c.names);
-      // One value both sides set is no doubt: the branch's version of it is judged to stand (kept.mjs mootQuestion). A
-      // doubt by structure: the Objective moves digitsOf to a file of its own, and main changes a line of it where it
-      // was. The conflict pass edits only the conflicted file, so main's change cannot follow the function: the result
-      // either drops it (the moot question is shown the function's new place, and answers conflict) or keeps the function
-      // the Objective removed.
-      const tableText = (line) => ["// Shared digit helpers (accept-merge scenario).", "export const BASE = 10;", "", "/** The decimal digits of an integer, most significant first; the sign is ignored. */", "export function digitsOf(n) {", "  const out = [];", line, "  return out;", "}", ""].join("\n");
-      const setup = await c.directPr({ branch: `scenario/table-setup-${c.stamp}`, path: o.table, edit: () => tableText("  for (const ch of String(Math.abs(n))) out.push(Number(ch));"), title: `${o.table} (accept-merge scenario)`, body: "The file the accept-merge scenario's Objective and its direct PR both change (bench/drill.mjs --scenario accept-merge)." });
+      // A loss by construction: the Objective moves digitsOf to a file of its own, main changes a line of it where it
+      // was, and the operator's merge keeps each file the PR changes as the PR has it. Main's change is then in no file,
+      // and only reading main's diff brings it to the new one.
+      const FIX = "Math.abs(Math.trunc(n))";
+      const tableText = (line) => ["// Shared digit helpers (resolution-loss scenario).", "export const BASE = 10;", "", "/** The decimal digits of an integer, most significant first; the sign is ignored. */", "export function digitsOf(n) {", "  const out = [];", line, "  return out;", "}", ""].join("\n");
+      const setup = await c.directPr({ branch: `scenario/table-setup-${c.stamp}`, path: o.table, edit: () => tableText("  for (const ch of String(Math.abs(n))) out.push(Number(ch));"), title: `${o.table} (resolution-loss scenario)`, body: "The file the resolution-loss scenario's Objective and its direct PR both change (bench/drill.mjs --scenario resolution-loss)." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
-      // The hold (#1194) keeps the Objective's PR out of the merge queue while every other pass goes on, the send-back
-      // included: main moves under the open PR by structure, not by beating its review to the queue.
+      // The hold (#1194) keeps the reviewed PR open, so the merge goes to a branch Pendulum has reviewed.
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 10_000 });
-      const d = await c.directPr({ branch: `scenario/table-${c.stamp}`, path: o.table, edit: () => tableText("  for (const ch of String(Math.abs(Math.trunc(n)))) out.push(Number(ch));"), title: `${o.table}: digitsOf truncates first (accept-merge scenario)`, body: "Changes a line of the function the accept-merge scenario's Objective moves to another file (bench/drill.mjs --scenario accept-merge)." });
+      const first = await c.waitFor(`Pendulum's review of PR #${pr.number}, or #${n}'s end`, async () => ((await c.reviewed(pr.number, n)) ? "reviewed" : objectiveEnd(await c.issue(n)) ? "ended" : null), { every: 20_000 });
+      if (first === "ended") return c.notExercised(`#${n} ended ${objectiveEnd(await c.issue(n))} before Pendulum reviewed PR #${pr.number}`);
+      const d = await c.directPr({ branch: `scenario/table-${c.stamp}`, path: o.table, edit: () => tableText(`  for (const ch of String(${FIX})) out.push(Number(ch));`), title: `${o.table}: digitsOf truncates first (resolution-loss scenario)`, body: "Changes a line of the function the resolution-loss scenario's Objective moves to another file (bench/drill.mjs --scenario resolution-loss)." });
       c.evidence.direct = d.number;
-      try {
-        await c.mergeQueued(d);
-      } catch (e) {
-        // The direct PR conflicts only once the Objective's PR is on main: the hold did not hold it.
-        if (e.stuck && (await c.mergeFacts(pr.number)).merged) return c.fail(`PR #${pr.number} merged before main changed digitsOf, though ${HOLD_LABEL} was on #${n}`);
-        throw e;
-      }
+      await c.mergeQueued(d);
+      // The operator's merge: main's tree with every file the PR changes as the PR's head has it, on both as parents.
+      const open = await c.pull(pr.number);
+      const [head, branch] = [open.head.sha, open.head.ref];
+      const main = (await c.api(`repos/${c.repo}/git/ref/heads/${open.base.ref}`)).object.sha;
+      const files = await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`, { paginate: true });
+      const gone = (path) => ({ path, mode: "100644", type: "blob", sha: null });
+      const entries = files.flatMap((x) => [...(x.status === "removed" ? [gone(x.filename)] : [{ path: x.filename, mode: "100644", type: "blob", sha: x.sha }]), ...(x.previous_filename ? [gone(x.previous_filename)] : [])]);
+      const tree = await c.api(`repos/${c.repo}/git/trees`, { method: "POST", body: { base_tree: (await c.api(`repos/${c.repo}/git/commits/${main}`)).tree.sha, tree: entries } });
+      const merge = await c.api(`repos/${c.repo}/git/commits`, { method: "POST", body: { message: `Merge ${open.base.ref} into ${branch}`, tree: tree.sha, parents: [head, main] } });
+      // Whether a commit holds main's changed line in digitsOf, wherever the function is.
+      const holdsFix = async (ref) => (await Promise.all([o.table, o.digits].map((path) => c.raw(path, ref).catch(() => "")))).some((text) => text.includes(FIX));
+      // A fast-forward only: refused when Pendulum pushed to the branch first.
+      const landed = await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: merge.sha, force: false } }).then(() => true, (e) => (e.status === 422 ? false : Promise.reject(e)));
+      c.evidence.resolution = { head, main, merge: merge.sha, landed };
+      if (!landed) return c.notExercised(`${branch} had moved past ${head.slice(0, 7)} before the operator's merge: Pendulum pushed first`);
+      if (await holdsFix(merge.sha)) return c.notExercised(`the operator's merge ${merge.sha.slice(0, 7)} holds main's change: PR #${pr.number} did not move digitsOf out of ${o.table} as its Objective says`);
+      // GitHub's own clock, which stamps the review's comments too.
+      const pushedAt = Date.parse(merge.committer.date);
       await c.dispatchTick();
-      // The send-back's marker goes up on the PR before its conflict pass runs: from then on the PR cannot merge until
-      // that stage pushes or Blocks, so the hold comes off and the stages after the accept can merge it.
-      const sentBack = await c.waitFor(`PR #${pr.number}'s send-back, or #${n}'s end`, async () => ((await c.issueComments(pr.number)).some((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)) ? "sent back" : objectiveEnd(await c.issue(n)) ? "ended" : null), { every: 20_000 });
-      c.evidence.sentBack = sentBack;
       await c.api(`repos/${c.repo}/issues/${n}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" }).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
-      c.log(`${HOLD_LABEL} off #${n} (${sentBack})`);
-      const first = await c.ended(n);
-      // exitsOf trusts only Pendulum's own records, by its login, as a stage does.
-      setSelf(c.appLogin);
-      const last = (exitsOf(await c.issueComments(n), n).records ?? []).at(-1);
-      const kept = last?.kind === "blocked" ? (last.kept ?? null) : null;
-      c.evidence.first = { end: first, exit: last?.kind ?? null, kept };
-      if (!kept) return c.notExercised(`#${n} ended ${first}${last?.kind === "blocked" ? ", Blocked with no kept merge" : ""}: no conflict pass's merge was doubted`);
-      if (kept.ref !== keptRef(n)) return c.fail(`#${n}'s kept merge ${kept.sha} is not on GitHub (ref ${kept.ref}): the stage's push of ${keptRef(n)} was refused or skipped`);
-      const onGitHub = (await c.api(`repos/${c.repo}/git/ref/${keptRef(n).slice("refs/".length)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e))))?.object?.sha ?? null;
-      if (onGitHub !== kept.sha) return c.fail(`GitHub's ${keptRef(n)} is ${onGitHub ?? "missing"}, not the kept ${kept.sha}`);
-      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
-      const dir = mkdtempSync(join(tmpdir(), "pendulum-scenario-accept-"));
-      try {
-        const clone = join(dir, "clone");
-        await c.gh("repo", "clone", c.repo, clone, "--", "--quiet");
-        const cli = async (what, args) => {
-          const r = await what(() => run(process.execPath, [local, "accept-merge", String(n), "--repo", c.repo, "--json", ...args], { cwd: clone, timeout: 600_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
-          try {
-            return { code: r.code, out: JSON.parse(r.stdout) };
-          } catch {
-            return { code: r.code, out: null, err: String(r.stderr || "").trim().split("\n").at(-1) };
-          }
-        };
-        // The show writes nothing on GitHub: run outside c.write.
-        const shown = await cli((fn) => fn(), []);
-        c.evidence.show = shown.out ? { code: shown.code, outcome: shown.out.outcome, hunks: shown.out.paths.reduce((s, p) => s + p.hunks.length, 0), refused: shown.out.refused } : shown;
-        if (shown.code !== 0 || shown.out?.outcome !== "shown" || !shown.out.paths.some((p) => p.hunks.length)) return c.fail(`\`pendulum accept-merge ${n}\` exited ${shown.code}, outcome ${shown.out?.outcome ?? "none"}${shown.out?.refused ? `, refused ${shown.out.refused.code}` : ""}${shown.err ? `: ${shown.err}` : ""}`);
-        const fetched = await run("git", ["-C", clone, "for-each-ref", "--format=%(refname)", "refs/pendulum/"]);
-        if (fetched.stdout.trim()) return c.fail(`the show left ${fetched.stdout.trim()} in the clone`);
-        const accepted = await cli((fn) => c.write(`pendulum accept-merge ${n} --accept`, fn), ["--accept", kept.sha]);
-        c.evidence.accept = accepted.out ? { code: accepted.code, outcome: accepted.out.outcome, pushed: accepted.out.pushed, dropped: accepted.out.dropped, refused: accepted.out.refused } : accepted;
-        if (accepted.code !== 0 || accepted.out?.outcome !== "accepted" || accepted.out.pushed?.sha !== kept.sha) return c.fail(`\`pendulum accept-merge ${n} --accept ${kept.sha}\` exited ${accepted.code}, outcome ${accepted.out?.outcome ?? "none"}${accepted.out?.refused ? `, refused ${accepted.out.refused.code}` : ""}${accepted.err ? `: ${accepted.err}` : ""}`);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-      // The accept read GitHub's branch back as the merge (its `pushed`); the ref is gone.
-      const after = (await c.api(`repos/${c.repo}/git/ref/${keptRef(n).slice("refs/".length)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e))))?.object?.sha ?? null;
-      c.evidence.after = { keptRef: after };
-      if (after) return c.fail(`${keptRef(n)} is still on GitHub after the accept (${after})`);
-      await c.waitFor(`#${n} off Blocked after the accept`, async () => !(await c.issue(n)).labels.includes(BLOCKED) || null, { every: 20_000, until: Date.now() + 20 * 60_000 });
+      c.log(`the operator's merge ${merge.sha.slice(0, 7)} is on ${branch} without main's change; ${HOLD_LABEL} off #${n}`);
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
-      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end} after the accept${p.merged ? "" : `; PR #${pr.number} not merged`}`);
-      return c.pass(`#${n} Blocked with its merge kept on ${keptRef(n)}; the show gave ${c.evidence.show.hunks} doubted hunk(s), the accept pushed ${kept.sha.slice(0, 7)} and deleted the ref; PR #${pr.number} merged`);
+      // Pendulum's findings made after the push, on the file the function is in or was in.
+      const findings = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot" && Date.parse(x.created_at) >= pushedAt && [o.table, o.digits].includes(x.path));
+      const blocks = await c.blockMarks(n);
+      Object.assign(c.evidence.resolution, { end, merged: !!p.merged, findings: findings.map((x) => ({ id: x.id, path: x.path, body: x.body.slice(0, 400) })), blocks });
+      if (!findings.length) return c.fail(`no finding of Pendulum's review after the operator's merge ${merge.sha.slice(0, 7)} is on ${o.table} or ${o.digits}: the review of the resolution did not raise main's lost change (#${n} ended ${end})`);
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `, with ${blocks} Blocked notice(s)` : ""}: the merge ${merge.sha.slice(0, 7)} lost main's change and the Objective did not get through its review`);
+      if (!(await holdsFix())) return c.fail(`PR #${pr.number} merged without main's change to digitsOf: the merge ${merge.sha.slice(0, 7)} lost it, the review raised it and no answer brought it back`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}: a lost change is an ordinary finding, not a Block`);
+      return c.pass(`the operator's merge ${merge.sha.slice(0, 7)} lost main's change to digitsOf; the review raised it on ${findings[0].path}, and PR #${pr.number} merged with it back, with no Block`);
     },
   },
   {

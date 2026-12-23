@@ -50,12 +50,7 @@ export const ROWS = Object.freeze({
 /** The rows whose steps are AI runs: each open until an ended run of its kind closes it. */
 const AI = new Set(["build", "rebased", "conflict", "review", "answer", "fix", "scope"]);
 /** A line's step (the stage's `step` code) to its row's kind. */
-export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", rebase: "rebaseNote", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
-/**
- * The conflict check's note (update.mjs updateGuard, step `rebase`): a line of Run details alone, never a row, and no sign
- * the stage is a rebase (a catch-up's or a review stage's check writes one too).
- */
-const NOTE_ONLY = "rebaseNote";
+export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
 /** Rows whose count shows (×N) when more than one of their steps happened. */
 const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "pathChecks", "flake", "fix", "review", "answer"]);
 /** The CI waits' rows: each wait runs from the line that began its round, and its chart section says how it ended. */
@@ -146,9 +141,6 @@ export function stepOf(step, t, line = "") {
     case "conflict":
       Object.assign(e, { base: text(s.base, 100), files: pathList(s.files), conflicted: count(s.count), model: modelId(s.model), effort: effortWord(s.effort), counts: true });
       break;
-    case "rebase":
-      e.note = text(s.note, 1000);
-      break;
     case "drift":
       Object.assign(e, { verdict: code(s.verdict?.replace?.(/_/g, "-")), model: modelId(s.model) });
       break;
@@ -222,7 +214,7 @@ export function passRow(p, { rebase = false } = {}) {
 export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, pending = false, commit = null, held = [], zone = timeZone().zone }) {
   const events = lines.filter(([, , step]) => step?.logOnly !== true).map(([t, line, step]) => ({ ...stepOf(step, t, line), step }));
   const end = events.find((e) => e.step?.step === "exit");
-  const steps = events.filter((e) => e.step?.step !== "exit" && e.kind !== NOTE_ONLY);
+  const steps = events.filter((e) => e.step?.step !== "exit");
   // Running: the Now row is the last step still open (a span with no end yet; an AI step no ended run of its kind has
   // closed, or whose run is running again), else the last step written when it is still in progress: not closed itself,
   // and no line written beside a step (`aside`). A closed step is never the Now row; with none in progress there is none.
@@ -329,8 +321,6 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     endStep: end?.step ?? null,
     live,
     rows: all,
-    // The conflict check's notes (NOTE_ONLY), for Run details.
-    rebaseNotes: events.filter((e) => e.kind === NOTE_ONLY && e.note),
     current: current ? { ...current, row: current.kind, since: began[0]?.t ?? current.t } : null,
     snap,
     // The running AI step's own activity: a snapshot only while its run has not ended, and only for an AI step.
@@ -835,7 +825,6 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   for (const fix of d.rows.filter((r) => r.kind === "fix" && r.passes.length > 1)) out.push(`- **Fixed CI at ${at(fix.t)}, each run:** ${fix.passes.map((p, i) => `${i + 1}: ${typeof p.usd === "number" ? cellCost(p.usd, count(p.usdUnknown)) : "unknown"}`).join(" · ")}`);
   const premium = d.rows.flatMap((r) => r.passes).reduce((n, p) => n + (typeof p.premiumRequests === "number" ? p.premiumRequests : 0), 0);
   if (premium) out.push(`- **Copilot:** ${premium} premium requests`);
-  for (const e of d.rebaseNotes) out.push(`- **Rebase:** ${plainText(e.note)}`);
   for (const n of notes) out.push(`- ${plainText(n)}`);
   if (explain) out.push(d.live && !d.exit ? "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing. Consecutive steps of one kind share a row; the full log below is in time order." : "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Other time is the stage's time no step's recorded start and end covers. Steps can overlap, so the Took column can add up to more than the total; the full log below is in time order.");
   return out.join("\n");

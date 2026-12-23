@@ -1,5 +1,5 @@
 // Pendulum's outbox over real git repositories: an origin with main, the clone the agent works in, and a second clone
-// for someone else's pushes (outbox.test.mjs, outbox-rebase.test.mjs).
+// for someone else's pushes (outbox.test.mjs, update.test.mjs).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

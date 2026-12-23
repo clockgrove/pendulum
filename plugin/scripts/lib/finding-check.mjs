@@ -37,7 +37,7 @@ import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
 import { exec } from "./proc.mjs";
 import { simpleCommand } from "./shell.mjs";
 import { shellQuote } from "./handover.mjs";
-import { hunksOf, newLine } from "./kept.mjs";
+import { hunksOf, newLine } from "./hunks.mjs";
 import { drive } from "./steps.mjs";
 
 /**
@@ -105,7 +105,7 @@ const onPath = (header, path) => !!path && (header.endsWith(` b/${path}`) || hea
 /**
  * One file's section with its hunks ordered by distance from old line `line` (#718): the hunk whose old lines cover it,
  * or the nearest, first, then the rest, ties in file order; the file's header first, each hunk whole. Without a line,
- * or with a section kept.mjs hunksOf cannot give back whole, the section as git gives it.
+ * or with a section hunks.mjs hunksOf cannot give back whole, the section as git gives it.
  */
 function nearestFirst(text, line) {
   const hunks = hunksOf(text);
@@ -756,7 +756,7 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * finding was raised (`raisedAt`) to now (session.mjs bodyChanges, #584): a reply that says its fix is in the body
  * (parseReplies' `prBody`) is re-checked with it beside the code's change; no other reply's part has it. The finding's place then and now (#721), for a finding with a path and a line, comes from `fileAt(sha,
  * path)` (a file's text at a commit, null for none; session.mjs fileAt) at `from` and at `head`, with the finding's line
- * (`raisedLine`) carried to the head by kept.mjs newLine through `movesOf(from, path)` (git's `-U0` diff of the file
+ * (`raisedLine`) carried to the head by hunks.mjs newLine through `movesOf(from, path)` (git's `-U0` diff of the file
  * from `from` to `head`, session.mjs lineMoves); a read that fails shows as such; without `fileAt`, `movesOf` or `head`, no place.
  * `handover`: the hand-over patch as the answer pass left it (#705), which the re-check shows beside the code's change;
  * null for none. `decisions`: the maintainers' recorded decisions the check may read a

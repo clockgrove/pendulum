@@ -175,18 +175,6 @@ export const leaseWake = (record) => (record?.state === "running" && record.leas
 export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named && !hasLocalLabel(issue) && state === "Queued";
 
 /**
- * #1395: the kept merge (logic.mjs keptMergeOf) of an Objective Blocked on Pendulum's conflict check with no go since,
- * which the dispatch asks its `keptSettles` about; null for any other Objective, and for a merge whose record says the
- * check that stopped it restores such lines itself (`restores`): what that check could not put back (a restore that
- * failed, a merge base read another way) is a person's, never taken up again tick after tick.
- */
-export function keptToSettle({ facts, decision }) {
-  const last = facts.exits.at(-1) ?? null;
-  const kept = decision.state === "Blocked" && decision.action === "nothing" && !facts.go && last?.kind === "blocked" ? (last.kept ?? null) : null;
-  return kept && !kept.restores ? kept : null;
-}
-
-/**
  * What the dispatch does with a local loop's stop (localStopped: its stage there ended with a Question or a Block),
  * from the listing: "release" when the issue left the Objectives (`listed` false) or was reset or answered this tick
  * (`cleared`); "read" when the listing shows it `Queued` (a listing older than the stop's labels: released only when a
@@ -858,7 +846,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, keptSettles = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1271,14 +1259,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     for (const x of r.facts.goRefused) await refuseGo(n, r.facts.events, x, r.decision.state);
     if (r.facts.goRefused.some((x) => x.draft)) recoveryWaits.add(n);
     if (inputs.issue === n && RESUMABLE.has(r.decision.state) && !r.facts.go) r = await reread(issue, { go: new Date(githubNow()).toISOString() });
-    // #1395: a Block on a merge the conflict check kept, whose doubted hunks the check now settles from the text
-    // (`keptSettles`, a pass with a clone to read the merge in: accept-merge.mjs keptSettlesIn), is Pendulum's own to take
-    // up: its work stage merges again and restores them, with no person's go.
-    const settle = r && !dryRun ? keptToSettle(r) : null;
-    if (settle && (await Promise.resolve(keptSettles?.(n, settle)).catch(() => false))) {
-      log(`  #${n}: its Block names only hunks Pendulum's conflict check now restores from the text (lines the other side left alone); its work stage starts again`);
-      r = await reread(issue, { go: new Date(githubNow()).toISOString() });
-    }
     if (r?.facts.go && r.decision.action === "start work") reset.push(n);
   }
 

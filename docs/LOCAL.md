@@ -55,7 +55,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
      It must be a regular file with one link and no group or world bits.
    - Its `~/.config/pendulum` must be no symlink and inside no harness home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or another login folder); otherwise `serve` refuses to start.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
-     The conflict check needs git 2.40 or later.
+     Pendulum's merges need git 2.40 or later.
 5. Run `pendulum serve` from a clone of the repository, or `/pendulum:pendulum-serve` in a session.
    `pendulum` is on PATH in Claude Code and after `npm i -g @clockgrove/pendulum`; elsewhere run `node <pendulum>/plugin/bin/pendulum serve`.
    Its first start creates the `pendulum:local` label.
@@ -75,7 +75,7 @@ pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum
 pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-review-here pass
 pendulum handover <issue> [--push [--timeout S] [--json]] [--app ID]   # apply a hand-over (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
-pendulum accept-merge <issue> [--accept SHA]      # a Block's kept merge
+pendulum accept-merge <issue> [--accept SHA]      # always refuses: no merge is kept
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [<issue>] [--json] [--max-calls N]   # open issues and stalls; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
@@ -215,7 +215,7 @@ Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
 - committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage bundles it privately, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
-- on a branch its Block names: a stopped conflict pass's merge (`pendulum/<issue>-conflict-pass`), or history rewritten past Pendulum's push (`pendulum/<issue>-rewritten`).
+- on a branch its Block names: history rewritten past Pendulum's push (`pendulum/<issue>-rewritten`).
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
 

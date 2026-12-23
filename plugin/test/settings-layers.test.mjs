@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, moneyLoosened, organizationVariablesLine, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
-import { HOT_SETTINGS, Local, localStageCommands, repoSettings, scannedSecretValues, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
+import { HOT_SETTINGS, Local, localStageCommands, repoSettings, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
 import { commandsDigest } from "../scripts/lib/commands-resume.mjs";
 import { variablesRefusal } from "../scripts/lib/github.mjs";
 import { localEnvRefusedLine, variablesRefusedLine } from "../scripts/lib/local.mjs";
@@ -334,13 +334,6 @@ test("#1312: wait's refresh of the settings takes a change and says it; a failed
   // A steady refusal of the variables passes: the workflow's values, as at the start.
   variables = async () => ({ refused: 403 });
   assert.equal((await withVariable(three)).maxParts, 2);
-});
-
-test("#1312: accept-merge's secret scan holds the repository's worker secrets and the shell's together: a shell list adds, never narrows", () => {
-  const env = { STRIPE_KEY: "sk_live_abc", NPM_TOKEN: "npm_xyz", OTHER: "o" };
-  assert.deepEqual(scannedSecretValues("STRIPE_KEY NPM_TOKEN", "NPM_TOKEN", env).sort(), ["npm_xyz", "sk_live_abc"]);
-  assert.deepEqual(scannedSecretValues("NPM_TOKEN", "OTHER", env).sort(), ["npm_xyz", "o"]);
-  assert.deepEqual(scannedSecretValues("", "", env), []);
 });
 
 test("#1392: serve digests the commands its stages run, the local setup and never the runner's, and takes a changed local setup or install at its next tick", () => {

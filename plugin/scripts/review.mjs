@@ -21,12 +21,12 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, ranNoTurn, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, bodyFindings, capReached, clashAsked, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -40,7 +40,7 @@ import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-t
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -53,8 +53,8 @@ import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
-import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
-import { conflictAnswers, conflictBrief, draftFiles, testedBaseOwed, updateGuard } from "./lib/update.mjs";
+import { hunksOf } from "./lib/hunks.mjs";
+import { EXIT_FILE, draftFiles, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
@@ -161,7 +161,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr, settledOnPr } from "./lib/handoff.mjs";
+import { pathChecksOnPr } from "./lib/handoff.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
@@ -176,6 +176,22 @@ const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
  */
 export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null, conflictOnly = false } = {}) =>
   `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since ${conflictOnly ? "are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green" : "merge the default branch with those conflicts resolved, and may hold other work"}: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the file as it now stands (a file git writes no markers for is shown against the side it differs from). Check that each resolution keeps what both the reviewed change and the default branch's change do${conflictOnly ? ", and that nothing else changed" : ""}.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate left to this pass: each resolves a merge's conflicts, or could not be read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
+
+/**
+ * #1595: what the review of a conflict's resolution is told beside sinceBrief, for the default branch's merges among the
+ * commits it reads (`merges`, session.mjs mergesSince): where each merge, its two parents and their merge base are, and
+ * to name any change of either side the merge leaves out, reverts or breaks. The wording is the one replayed on 105 past
+ * merges; a list of the lines a merge lacks was tested beside it and did not help, so none is given. "" with no merge.
+ * `reviewed`: the review reads the commits since a reviewed head, which a merge's first parent then is; false on a
+ * first review, or one of the whole PR again, where it is the branch as it was before the merge.
+ */
+export function resolutionBrief(merges, { reviewed = true } = {}) {
+  if (!merges?.length) return "";
+  const one = merges.length === 1;
+  const ours = reviewed ? "the pull request's reviewed head" : "the pull request's head before it";
+  const where = merges.map((m) => `${one ? "The merge under review is" : "A merge under review is"} ${m.merge}. Its parents are ${ours} ${m.ours} and the default branch ${m.theirs}, and their merge base is ${m.base}; all are in the checkout, so \`git diff ${m.base} ${m.ours}\` is the pull request's change and \`git diff ${m.base} ${m.theirs}\` the default branch's.`).join(" ");
+  return `${where} Name any change of either side that ${one ? "this merge leaves" : "these merges leave"} out, ${one ? "reverts or breaks" : "revert or break"}: one comment each, \`entry\` null unless an acceptance entry covers it, its body starting \`Merge resolution:\`, saying whose change it is, what of it is gone or broken, and the file where it should be. Tests, checks and documents count as code does: a test the merge no longer holds is a change left out, and a change is broken where a test or check either side has requires what the merge no longer holds, so read the ones that cover the resolved files.`;
+}
 
 /** Whether a review pass on this scope (session.mjs reviewScope) follows an earlier one, so it reads that one's findings: the commits since it, or the whole PR again. */
 export const laterPass = (scope) => !scope.first && !scope.covered;
@@ -198,6 +214,9 @@ export const earlierBrief = (where) =>
  */
 export const SAFETY_BRIEF =
   "This repository's review policy is safety-only: comment only on a finding about security, data safety or state safety (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state), or on an acceptance entry the PR leaves unmet. Raise nothing else: no missing case, test, docs, wording or structure finding. Every comment you raise holds the merge until it is settled on the PR, fixed or declined with a reason.";
+
+/** #1595: what the safety-only brief adds when the review reads a merge (resolutionBrief): a change it lost is raised under any policy. */
+export const SAFETY_MERGE = "One thing more is raised under this policy: a change of either side that a merge under review leaves out, reverts or breaks, as said above.";
 
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
@@ -291,7 +310,7 @@ export const ruleFilesBrief = (files, base) => {
   ].join(" ");
 };
 
-export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
+export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
@@ -306,8 +325,9 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(part ? [splitPartBrief(part)] : []),
     ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
+    ...(resolutionBrief(merges) ? [resolutionBrief(merges, { reviewed: !!since })] : []),
     ...(earlier ? [earlierBrief(`in $PENDULUM_IN/${EARLIER_FILE}`)] : []),
-    ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
+    ...(policy === SAFETY_ONLY ? [merges?.length ? `${SAFETY_BRIEF} ${SAFETY_MERGE}` : SAFETY_BRIEF] : []),
     ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
     ...(ciOpen ? [ciCardNote(true).trim()] : []),
     "",
@@ -856,8 +876,8 @@ export const questionStands = ({ decision = null, answers = [] }) => !!decision?
  * covered head (`since`) when that is all that is new, else the whole diff. When the covered record names the files the
  * answer gate doubted and the head is the one it judged or a rebase of it (session.mjs reviewScope `doubted`, #1120), the
  * changes since are those files' alone (`scoped`: `{doubted, rest}`, the other files written since named beside them);
- * null otherwise, or when the diff lacks any of them (all new is read). `conflicts`: the scope's (session.mjs reviewScope,
- * #1315) when the changes since are read, else null.
+ * null otherwise, or when the diff lacks any of them (all new is read). `conflicts`: the scope's (session.mjs
+ * reviewScope, #1315) when the changes since are read, else null; `merges`: the scope's (#1595), whatever is read.
  */
 export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const now = scope.head === head ? scope : await rescope(head);
@@ -867,9 +887,10 @@ export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const kept = named ? diffFiles(now.diff).filter((f) => named.has(f.path)) : [];
   // A doubted file the changes since do not hold (its change undone, or a path the record did not keep): all new is read.
   const conflicts = since ? (now.conflicts ?? null) : null;
-  if (!kept.length || kept.length !== named.size) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, scoped: null, conflicts };
+  const merges = now.merges ?? null;
+  if (!kept.length || kept.length !== named.size) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, scoped: null, conflicts, merges };
   const others = diffFiles(now.diff).filter((f) => !named.has(f.path)).map((f) => f.path ?? "(text before any file)");
-  return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, scoped: { doubted: kept.map((f) => f.path), rest: others }, conflicts };
+  return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, scoped: { doubted: kept.map((f) => f.path), rest: others }, conflicts, merges };
 }
 
 /**
@@ -986,7 +1007,7 @@ const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
  * The decision model the answer gate asks: red-check triage's `triage_model` with a gateway key, else the stage's
  * own harness (`stage`), through the one decision interface (decider.mjs openDecider), opened at the first question.
  * `off`: why there is none (the key's code, or `route-off`), and then no decider. `second()`: the second opinion an
- * unsure answer is asked again of (answerGate), as the conflict check asks it (kept.mjs openKeptCheck): the stage's own
+ * unsure answer is asked again of (answerGate), as every decision is asked: the stage's own
  * harness (decider.mjs openSecondOpinion), opened at its first question, `{model, floor, decider}` with its own floor;
  * null when the stage's harness answered the first question (it would be asking the same model again) or there is none.
  * `decider` and `second` (a decider) stand in for the vendors (tests).
@@ -1035,7 +1056,7 @@ export function gitUnquote(text) {
 
 /**
  * Git's unified diff `text` as its files, in order: each `diff --git` section's `path` (its new name, else its old; null
- * for text before any section), its `head` (the lines before its first hunk), its `hunks` (kept.mjs hunksOf) and its
+ * for text before any section), its `head` (the lines before its first hunk), its `hunks` (hunks.mjs hunksOf) and its
  * whole `text`.
  */
 export function diffFiles(text) {
@@ -1154,7 +1175,7 @@ export const PART_OUTCOMES = Object.freeze(["covered", "undecided", "more", "unj
  * confidence floor (`ask.floor`) or more; `more` is `more_than_asked` at it or more; `undecided` is either verdict
  * under it, a missing confidence, or a failed, thrown, timed-out or unreadable call. An unsure answer (a verdict under
  * the floor, or one that could not be read: `no_answer`) is asked again of the second opinion (`ask.second`, the
- * stage's own harness), as the conflict check asks it (kept.mjs openKeptCheck), unless the stage's bounds below are
+ * stage's own harness), as every decision is asked, unless the stage's bounds below are
  * met, and cut ANSWER_SECOND_MARGIN_MS before its wall clock: its sure answer, at its own floor, decides the part,
  * `covered` or `more`; any other, a cut one included, leaves it `undecided`. On
  * pendulum-demo-beach #6 the gateway's model said `more_than_asked` at 0.26, and that unsure answer was read as a sure
@@ -1200,7 +1221,7 @@ export async function answerGate({ diff: written, why = "", comments = [], check
     return { verdict, confidence: typeof a?.confidence === "number" ? a.confidence : null, error: verdict ? null : a?.error || "no_answer" };
   };
   // An answer at `floor` (`{min, text}`) by `who` on `part`: `sure` at the floor or more; `unsure` under it, or one it
-  // could not read (`no_answer`, kept.mjs keptVerdict's rule); else no answer (an outage, a refusal: neither is unsure).
+  // could not read (`no_answer`); else no answer (an outage, a refusal: neither is unsure).
   const readAt = (a, floor, who, part) => {
     const sure = a.verdict !== null && a.confidence !== null && a.confidence >= floor.min;
     const at = a.confidence === null ? "no stated confidence" : `confidence ${a.confidence.toFixed(2)}`;
@@ -1216,7 +1237,7 @@ export async function answerGate({ diff: written, why = "", comments = [], check
     const text = many ? input(p.diff, true) : input(diff, false);
     const a = await askOf(ask.decider, text);
     const first = readAt(a, floor, `the decision model (${ask.model})`, what(p, i));
-    // The second ask is cut at the stage's wall clock less ANSWER_SECOND_MARGIN_MS (kept.mjs bounds its own so): a cut
+    // The second ask is cut at the stage's wall clock less ANSWER_SECOND_MARGIN_MS: a cut
     // answer is no sure one, so the part stays undecided and gets its review pass.
     const left = deadlineAt - now() - ANSWER_SECOND_MARGIN_MS;
     const other = first.unsure && !bound() && left > 0 ? ask.second?.() : null;
@@ -2353,8 +2374,6 @@ async function main() {
     for (const v of Object.values(reviewerCred.env)) mask(v);
     setStageBilling(reviewerCred.billing, inputs.reviewerHarness);
   }
-  // #1571: what the branch's merges settled, for the reviewer: a stage that ended between its push and the PR's write left it to this one.
-  pr = await settledOnPr(repo, pr, { issue, settled: await outbox.settledKeys() }, token);
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });
@@ -2419,7 +2438,7 @@ async function main() {
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
   // one goes out only once validated with its change applied (#1105): every publish holds back one not yet validated.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, settled: await outbox.settledKeys(), handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -2853,7 +2872,7 @@ async function main() {
     harness: inputs.reviewerHarness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
     schema: reviewSchema({ entries: acceptanceEntries(issueData.body), decisions }),
     agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
@@ -2869,7 +2888,14 @@ async function main() {
     signal: firstSignal,
   }));
   await reviewLive?.finish();
+  // #1595: a review of a conflict's resolution that ended no tool call read nothing of the merge: no review (reviewUnread).
+  const unread = (rec) => {
+    if (!reviewUnread(rec, { resolution: !!read.merges?.length })) return;
+    Object.assign(rec, { ok: false, unread: true });
+    log("the reviewer answered on a merge's resolution with no command run in the checkout: its answer is not taken as a review");
+  };
   if (!alreadyReviewed) {
+    unread(reviewRec);
     mark(reviewRec, reviewRec);
     records.push(reviewRec);
     release("review");
@@ -2926,7 +2952,7 @@ async function main() {
         harness: inputs.reviewerHarness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
         schema: reviewSchema({ entries, decisions }),
         agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
@@ -2938,6 +2964,7 @@ async function main() {
         label: again.label,
         signal: firstSignal,
       }));
+      unread(retryRec);
       mark(retryRec, retryRec);
       records.push(retryRec);
       release("review");
@@ -3307,7 +3334,7 @@ async function main() {
     // #1206: an answer pass on a branch the default branch has moved past. Pendulum brings the branch up to date first
     // (outbox.mjs update), so the pass runs no git history command: clean, that commit is pushed and the checkout put on
     // it; conflicting, a conflict pass resolves only the conflicted files of Pendulum's draft merge, which is built, checked
-    // (update.mjs updateGuard) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
+    // (update.mjs resolveMerge) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
     // edit of a text file resolves, Blocks for a person. All after the wait beside the pass ends (the push replaces the
     // head it waits on), and before the head the answer starts from is read (answerFrom), so the update is no commit of
     // the answer's. A held red the PR's checks found on a merge with a default branch newer than the mirror's fetches it
@@ -3317,11 +3344,11 @@ async function main() {
       const up = await outbox.update(botWho);
       const draft = up.draft;
       const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
-      // A Block, or the Question a conflict's recorded clash asks (logic.mjs clashAsked, #1498).
+      // A Block, or the Question the conflict pass asked (logic.mjs questionAsked).
       const blockWith = async (reason, cause = "work") => {
         log(reason);
         await dropLabel();
-        const exit = clashAsked(reason, cause)?.exit ?? "blocked";
+        const exit = questionAsked(reason, cause)?.exit ?? "blocked";
         await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit, reason, ...(exit === "blocked" ? { fix, cause } : {}), notify: inputs.notify, stage: "review" }, token);
         await finish(exit, reason);
       };
@@ -3337,42 +3364,44 @@ async function main() {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
-        // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: updateGuard builds it.
+        // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: resolveMerge builds it.
         const passNeeded = draft.conflicts.length > 0;
         log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(draft))}: ${passNeeded ? "a conflict pass resolves them" : "Pendulum regenerates them"} before the answer pass`);
         if (passNeeded) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
+        // The stage's conflict pass, for resolveMerge (update.mjs): the worker's harness at the rebase's effort, within
+        // the stage's caps. `last`: the last one run.
         let last = null;
-        const conflictPass = async (brief) => {
-          const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
-          last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...rebaseRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
-          mark(last, last);
-          await live.finish();
-          records.push(last);
-          await io.collect();
-        };
-        // No pass ran (`last` null): none runs after it either.
-        const stopped = () => !last || crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
-        if (passNeeded) {
-          await conflictAnswers(io).clear();
-          await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate, decisions }));
-        }
-        const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
-        const again = async (brief) => {
-          if (stopped() || remainingMs(deadlineAt) <= 0) return false;
-          await conflictPass(brief);
-          // #1425: a pass that ran no turn did nothing: not run.
-          if (ranNoTurn(last)) log(`conflict: the pass ran no turn (${last.startupFailure || last.error || `exit ${last.exitCode ?? last.signal}`}); it counts as not run`);
-          return !ranNoTurn(last);
-        };
-        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
+        const stopped = () => !!last && (crashed(last) || last.timedOut || last.budgetExceeded || !!last.refusal);
+        const why = await resolveMerge({
+          outbox,
+          draft,
+          branch,
+          defaultBranch,
+          cause: "since the PR's last push",
+          run: async (brief) => {
+            const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
+            last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...rebaseRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+            mark(last, last);
+            await live.finish();
+            records.push(last);
+            return last;
+          },
+          more: () => !stopped() && remainingMs(deadlineAt) > 0,
+          exit: async () => exitFromOut(await io.collect()),
+          clear: () => io.clear([EXIT_FILE]),
+          // The pass reads the Objective and the PR's body from $PENDULUM_IN: written here, before any answer pass's render.
+          render: () => io.render(),
+          regenerate: inputs.regenerate ? { command: inputs.regenerate } : null,
+          decisions,
+        });
         if (why) {
           const ended = !last ? "" : last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
-          await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : (outbox.error === why && outbox.errorCause) || "work");
+          await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, (outbox.error === why && outbox.errorCause) || "work");
           return;
         }
         await outbox.push();
-        // #1571: what the merge settled, on the PR before the answer pass reads it.
-        pr = await settledOnPr(repo, pr, { issue, settled: await outbox.settledKeys() }, token);
+        // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the answer pass reads it.
+        if (!outbox.failed && last) pr = await publish(pr);
       }
       if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       if (outbox.failed) {

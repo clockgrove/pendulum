@@ -160,32 +160,6 @@ test("a conflict pass's row counts every conflicted file, though its step names 
   assert.equal(progressCard({ ...args, passes: [], now: t0 + 30_000 }).now.step, "resolving conflicts with `main` in 150 files · gpt-6.3-astra at high · 30 s");
 });
 
-test("the conflict check's note is a line of Run details, never a row, and never makes a stage a rebase", () => {
-  const t0 = Date.parse("2026-12-16T22:47:17Z");
-  const note = { step: "rebase", note: "both sides' changes to src/a.js kept" };
-  const base = { zone: ZONE, harness: "codex", issue: 18, subject: { label: "PR #49" }, started: t0, now: t0 + 300_000, exit: "delivered", spend: 1 };
-  // A review stage's conflict pass before its answer, then the check's note: one conflict row, the note in Run details.
-  const review = progressCard({
-    ...base,
-    stage: "review",
-    lines: [[t0, "conflict with main: harness codex resolves it", { step: "conflict", base: "main", files: ["src/a.js"], count: 1, model: "gpt-6.3-astra", effort: "high" }], [t0 + 61_000, "conflict check: both sides kept", note]],
-    passes: [{ label: "conflict", model: "gpt-6.3-astra", effort: "high", usd: 0.5, started: iso(t0 + 1_000), ended: iso(t0 + 60_000) }],
-  });
-  assert.deepEqual(review.card.split("\n").filter((l) => l.split(" | ")[1]?.startsWith("Resolved")), ["| 2:47:17 PM | Resolved conflicts with `main` in `src/a.js` · gpt-6.3-astra at high | 59 s | $0.50 |"]);
-  assert.equal(review.details.split("\n").find((l) => l.startsWith("- **Rebase:**")), "- **Rebase:** both sides' changes to src/a.js kept");
-  // A work stage whose catch-up check left only a note: a Work stage, its own pass the change it built.
-  const work = progressCard({
-    ...base,
-    stage: "work",
-    lines: [[t0, "harness codex (gpt-6.3-astra) attempt 1", { step: "work", model: "gpt-6.3-astra", attempt: 1 }], [t0 + 200_000, "conflict check: both sides kept", note]],
-    passes: [{ label: "work-1", model: "gpt-6.3-astra", effort: "xhigh", usd: 1, started: iso(t0), ended: iso(t0 + 180_000) }],
-  });
-  assert.equal(work.card.split("\n")[0], "**✅ Work delivered** · PR #49 · 5 min · **$1.00**");
-  assert.equal(rowOf(work.card, "Built"), "| 2:47:17 PM | Built the change · gpt-6.3-astra | 3 min | $1.00 |");
-  assert.equal(rowOf(work.card, "Resolved"), undefined);
-  assert.equal(work.details.split("\n").find((l) => l.startsWith("- **Rebase:**")), "- **Rebase:** both sides' changes to src/a.js kept");
-});
-
 test("Run details name the rebase passes' effort only where the stage ran one", () => {
   const t0 = Date.parse("2026-12-16T22:47:17Z");
   const ran = { harness: "codex", worker: "gpt-6.3-astra", subagent: "gpt-6.3-astra", reviewer: null, labels: [], effort: "xhigh", subagentEffort: "medium", rebaseEffort: "high" };

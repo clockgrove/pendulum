@@ -1034,6 +1034,16 @@ export const branchMoved = ({ out = [], branch, expected = "", now = "", written
 /** Where a take (#1348) keeps on GitHub the head Pendulum tried to push, `sha`, when commits of it could not be carried. */
 export const droppedRef = (branch, sha) => `refs/pendulum-dropped/${branch}/${sha}`;
 
+/** Where an Objective's clone keeps `branch`'s unpushed work, one ref a restart (unpushedRef). */
+export const unpushedRefs = (branch) => `refs/pendulum-unpushed/${branch}`;
+
+/**
+ * #1595: where an Objective's clone keeps work that is on no branch on GitHub (outbox.mjs keepUnpushed): a new branch
+ * whose conflict with the default branch stopped its stage before its first push. `restart`: the newest restart
+ * record's time (reconcile.mjs restartedAt), so work from before a restart is never where a stage starts.
+ */
+export const unpushedRef = (branch, restart = null) => `${unpushedRefs(branch)}/${String(restart ?? "").replace(/[^0-9A-Za-z]/g, "") || "first"}`;
+
 /** The PR label the App applies after validation is green; `pull_request(labeled)` on it fires the review job. */
 export const REVIEW_LABEL = "pendulum:review-trigger";
 
@@ -1333,16 +1343,16 @@ export function clip(text, max = REASON_MAX) {
  * is `pendulum`, never external.
  */
 /**
- * #1498: the cause updateGuard (update.mjs) refuses a conflict pass's merge with when the only thing left open is a
- * clash (one key, two values) Pendulum does not settle (#1571): not a Block's cause, but the mark that the stage asks (clashAsked).
+ * #1595: the cause resolveMerge (update.mjs) refuses a conflict pass's merge with when the pass asked a Question under the
+ * Question rule: not a Block's cause, but the mark that the stage asks (questionAsked).
  */
-export const CLASH_CAUSE = "clash";
+export const QUESTION_CAUSE = "question";
 
 /**
- * #1498: the exit for a refusal `reason` with cause `cause`: a Question naming the clash when the cause is CLASH_CAUSE,
- * else null. The one decision every route makes on it (decideExit for the work stage's, review.mjs for its update).
+ * The exit for a refusal `reason` with cause `cause`: a Question with the conflict pass's questions when the cause is
+ * QUESTION_CAUSE, else null. The one decision every route makes on it (decideExit for the work stage's, review.mjs for its update).
  */
-export const clashAsked = (reason, cause) => (reason && cause === CLASH_CAUSE ? { exit: "question", reason } : null);
+export const questionAsked = (reason, cause) => (reason && cause === QUESTION_CAUSE ? { exit: "question", reason } : null);
 
 export const BLOCK_CAUSES = Object.freeze({
   "max-usd": Object.freeze({ external: true, what: "Pendulum's max_usd cap reached" }),
@@ -1404,71 +1414,6 @@ export function blockCauseOf(body) {
 export function blockPrOf(body) {
   const pr = blockRecordOf(body)?.pr;
   return Number.isInteger(pr) && pr > 0 ? pr : null;
-}
-
-/**
- * Where a conflict pass's merge the conflict check stopped is kept on GitHub (outbox.mjs setAside): a custom ref, in no
- * branch list and the trigger of no workflow. `pendulum accept-merge` reads it; restart, the Done pass and accept delete it.
- */
-export const keptRef = (issue) => `refs/pendulum-kept/${issue}`;
-/** The longest text a kept merge's record holds in each field (keptMergeOf): a path, a hunk's `@@` line, a host name. */
-export const KEPT_MAX = Object.freeze({ header: 200, path: 400, host: 120 });
-/**
- * The most a Block's `kept` field takes of its exit-records comment, serialized (keptMergeOf): a quarter of GitHub's
- * 65,536-character comment limit (reconcile.mjs exitsBody, which drops the oldest records past it), so the records
- * beside it since a restart (each at most about 700 characters with its table row: a 300-character reason and the
- * fields around it) keep three quarters.
- */
-export const KEPT_CHARS = 16 * 1024;
-const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-
-/**
- * A Block's `kept` field (reconcile.mjs exitRecord), from outbox.mjs setAside's record: `{sha, from, onto, host, ref,
- * generated, paths: [{path, side, hunks: [{at, header}]}], omitted: {paths, hunks}}`. `sha`: the merge of `from` (the
- * branch, as GitHub held it) and `onto` (the default branch); `ref`: keptRef when GitHub holds it, else null (a reader
- * uses it only when it is its Objective's keptRef); `host`: the machine whose Objective clone holds it too, or null (a
- * runner keeps nothing); `generated`: the declared generated paths the merge took the default branch's side of, which
- * the regeneration check never ran on (update.mjs updateGuard); `paths`: the conflicted paths the conflict check
- * doubted, each with its `side` (`branch` or `main`, whose change it doubts) and the hunks it named of that side's diff
- * (`at` its 1-based index, `header` its `@@` line), and `placed` (#1576) the path the merge has that side's file at. What would take the record past KEPT_CHARS is left out, paths and
- * hunks last first, and counted in `omitted`; the merge itself still holds them. `restores` (#1395), true when the
- * check that stopped the merge puts back itself the lines the text settles (outbox.mjs restore), so what it names is
- * not Pendulum's to settle again (dispatch.mjs keptToSettle); absent otherwise. Null when it names no commit, or no
- * place that holds it.
- */
-export function keptMergeOf(k) {
-  if (!k || typeof k !== "object" || ![k.sha, k.from, k.onto].every((x) => SHA_ID.test(x))) return null;
-  const text = (x, max) => (typeof x === "string" && x ? x.replace(/--!?>/g, "->").slice(0, max) : null);
-  const ref = typeof k.ref === "string" && k.ref ? k.ref : null;
-  const host = text(k.host, KEPT_MAX.host);
-  if (!ref && !host) return null;
-  const all = (Array.isArray(k.paths) ? k.paths : [])
-    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", ...(text(p?.placed, KEPT_MAX.path) ? { placed: text(p.placed, KEPT_MAX.path) } : {}), hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
-    .filter((p) => p.path);
-  // A record already bounded once (setAside's, read again by exitRecord) keeps the counts it left out.
-  const before = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
-  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, ...(k.restores === true ? { restores: true } : {}), generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
-  const room = () => KEPT_CHARS - JSON.stringify(out).length;
-  for (const g of Array.isArray(k.generated) ? k.generated : []) {
-    const path = text(g, KEPT_MAX.path);
-    // A generated path left out would let the accept skip its check: past the bound, the record is refused whole.
-    if (path && JSON.stringify(path).length + 1 > room()) return null;
-    if (path) out.generated.push(path);
-  }
-  for (const p of all) {
-    const kept = { ...p, hunks: [] };
-    if (JSON.stringify(kept).length + 1 > room()) {
-      out.omitted.paths += 1;
-      out.omitted.hunks += p.hunks.length;
-      continue;
-    }
-    out.paths.push(kept);
-    for (const h of p.hunks) {
-      if (JSON.stringify(h).length + 1 > room()) out.omitted.hunks += 1;
-      else kept.hunks.push(h);
-    }
-  }
-  return out;
 }
 
 /**
@@ -1834,9 +1779,9 @@ export function exitValidation(validation) {
  *  reviewUnaddressed: number (review pass: findings still open, session.mjs unaddressedReviewComments)
  *  pushRejected: why Pendulum's push was refused or rejected (outbox.mjs); any such push Blocks
  *  pushCause:  that Block's cause when not the work's (outbox.mjs errorCause: the fence check could not judge a file)
- *  unresolvedCause: that Block's cause when not the work's (update.mjs updateGuard: its check's decision call timed out)
+ *  unresolvedCause: that Block's cause when not the work's (update.mjs resolveMerge: QUESTION_CAUSE for the conflict pass's Question, `outage` for a pass cut off)
  *  unresolved: string, why the merge Pendulum built from a send-back's conflict pass does not go out (worker.mjs,
- *              update.mjs updateGuard): Blocked with it after the hard stops, as the work's, or as the provider's stop
+ *              update.mjs resolveMerge): Blocked with it after the hard stops, as the work's, or as the provider's stop
  *              when `conflictPass` (the record of the last pass that worked on the conflict) was cut off (cutOffStop)
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
@@ -1866,9 +1811,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
   if (lfsPlain.length) return { exit: "blocked", reason: `committed as plain git blobs though .gitattributes routes them to Git LFS: ${lfsPlain.slice(0, 5).join(", ")}`, cause: "work" };
-  // #1498: a conflict left open only by clashes Pendulum does not settle is the owner's to answer, on any route.
-  const clash = clashAsked(unresolved, unresolvedCause) ?? clashAsked(pushRejected, pushCause);
-  if (clash) return clash;
+  // #1595: the Question a conflict pass asked is the owner's to answer, on any route.
+  const asked = questionAsked(unresolved, unresolvedCause) ?? questionAsked(pushRejected, pushCause);
+  if (asked) return asked;
   // Pendulum refused or GitHub rejected a push (outbox.mjs): what GitHub holds is not what was checked. Always Blocked.
   if (pushRejected) return { exit: "blocked", reason: /^push rejected/.test(pushRejected) ? pushRejected : `push refused: ${pushRejected}`, cause: Object.hasOwn(BLOCK_CAUSES, pushCause ?? "") ? pushCause : "work" };
   // A provider's refusal (usage.mjs providerRefusal) is never retried: it Blocks at once, naming the refusal.
@@ -2052,7 +1997,7 @@ export function costByPhase(records) {
  * execution complete): the event the hand-off's read of $PENDULUM_OUT runs on (session.mjs liveActivity, #1203).
  */
 export function harnessActivity(now = () => Date.now()) {
-  const s = { startedAt: now(), lastEventAt: null, events: 0, turns: 0, toolCalls: 0, lastTool: null, subagents: new Map(), tokens: { input: 0, output: 0, written: 0 }, usd: null, ended: false, waiting: false, live: null, lastText: "" };
+  const s = { startedAt: now(), lastEventAt: null, events: 0, turns: 0, toolCalls: 0, toolsEnded: 0, lastTool: null, subagents: new Map(), tokens: { input: 0, output: 0, written: 0 }, usd: null, ended: false, waiting: false, live: null, lastText: "" };
   // The session's own background work still running (#920): Claude Code's live set, else the backgrounded tasks unnotified.
   const background = () => {
     const t = now();
@@ -2179,6 +2124,7 @@ export function harnessActivity(now = () => Date.now()) {
       open.delete(e.data.toolCallId);
       toolEnded = true;
     }
+    if (toolEnded) s.toolsEnded += 1;
     return toolEnded;
   };
   const snapshot = () => {
@@ -2187,7 +2133,7 @@ export function harnessActivity(now = () => Date.now()) {
     const active = all.filter((a) => !a.done && a.kind !== "command").map((a) => ({ ...a, minutes: Math.round((t - a.startedAt) / 60000) }));
     const done = all.filter((a) => a.done && a.kind !== "command").length;
     const commands = all.filter((a) => !a.done && a.kind === "command").length;
-    return { elapsedMin: Math.round((t - s.startedAt) / 60000), idleMin: s.lastEventAt ? Math.round((t - s.lastEventAt) / 60000) : null, events: s.events, turns: s.turns, toolCalls: s.toolCalls, lastTool: s.lastTool, lastText: s.lastText, subagentsActive: active, subagentsDone: done, backgroundCommands: commands, tokens: { ...s.tokens }, usd: s.usd, ended: s.ended, waiting: s.waiting, waitingOn: s.waiting ? background() : [], ...(s.apiKeySource ? { apiKeySource: s.apiKeySource } : {}), ...(s.planLimits ? { planLimits: true } : {}), ...(s.overage ? { overage: true } : {}) };
+    return { elapsedMin: Math.round((t - s.startedAt) / 60000), idleMin: s.lastEventAt ? Math.round((t - s.lastEventAt) / 60000) : null, events: s.events, turns: s.turns, toolCalls: s.toolCalls, toolsEnded: s.toolsEnded, lastTool: s.lastTool, lastText: s.lastText, subagentsActive: active, subagentsDone: done, backgroundCommands: commands, tokens: { ...s.tokens }, usd: s.usd, ended: s.ended, waiting: s.waiting, waitingOn: s.waiting ? background() : [], ...(s.apiKeySource ? { apiKeySource: s.apiKeySource } : {}), ...(s.planLimits ? { planLimits: true } : {}), ...(s.overage ? { overage: true } : {}) };
   };
   const since = (thread, prior) => {
     if (thread && prior) priors.set(thread, { input: prior.tokens?.input ?? 0, output: prior.tokens?.output ?? 0, written: prior.tokens?.written ?? 0, usd: prior.usd ?? null });

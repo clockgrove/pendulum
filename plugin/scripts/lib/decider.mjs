@@ -239,9 +239,6 @@ const answerOf = (a) => {
  * once, said once per stage. Every other call runs. An essential call's unreadable answer (`no_answer`) is asked once
  * more, on any route (askedAgain), the second call counted as the first; the drift advisory's never is. Every input
  * has each held secret (inputs.mjs holdSecrets: a worker secret's value, a token) taken out before any route sees it.
- * `decide`'s `call()` option (the conflict check's count, outbox.mjs judgeCalls) is asked before every model call it
- * leads to (each gateway try, the ask again, the stage's harness taking over a refused key, a given `decider`'s): refused,
- * that call is not made and the answer is `budget`.
  * `decider` stands in for the vendor (tests). The vendor module opens at the first question.
  */
 export function openDecider(options = {}) {
@@ -287,7 +284,7 @@ export const openSecondOpinion = (options = {}) => openDecider({ ...options, har
 
 function routedDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true, harnessOnly = false } = {}) {
   const fixed = (name, label) => () => ({ name, model: label });
-  if (decider) return { name: decider.name ?? "given", model, off: null, asked: fixed(decider.name ?? "given", model), limited: () => null, decide: async (input, question, opts) => (opts?.call && !opts.call() ? { verdict: null, confidence: null, error: "budget" } : decider.decide(input, question, opts)) };
+  if (decider) return { name: decider.name ?? "given", model, off: null, asked: fixed(decider.name ?? "given", model), limited: () => null, decide: (input, question, opts) => decider.decide(input, question, opts) };
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
   const none = (code) => ({ name: null, model, off: code, asked: fixed(null, model), limited: () => null, decide: async () => ({ verdict: null, confidence: null, error: "no_answer" }) });
   if (route === "off") return none("route-off");
@@ -311,7 +308,6 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
   const budget = { verdict: null, confidence: null, error: "budget" };
   const harnessDecide = async (input, question, opts) => {
     if (await overReserve()) return budget;
-    if (opts?.call && !opts.call()) return budget;
     return (await harnessOf(stage)).decide(input, question, { ...opts, reserve: !essential });
   };
   // The stage's harness refusal that stopped its decision calls (a usage limit), once its adapter is open.

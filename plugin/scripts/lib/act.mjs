@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getIssue, getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { applyStop, dropDropped, dropKept, heldText } from "./stop.mjs";
+import { applyStop, dropDropped, heldText } from "./stop.mjs";
 import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
@@ -289,8 +289,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {
         if (![404, 422].includes(e.status)) throw e;
       });
-      // A kept conflict merge of the part that merged (logic.mjs keptRef) is no next part's: best effort.
-      await dropKept(repo, issue, opts).catch((e) => log(`  #${issue}: its kept conflict merge was not deleted: ${String(e?.message || e).slice(0, 120)}`));
+      // The heads the merged part's takes kept (logic.mjs droppedRef) are no next part's: best effort.
       await dropDropped(repo, issue, opts).catch((e) => log(`  #${issue}: the heads its takes kept were not deleted: ${String(e?.message || e).slice(0, 120)}`));
       await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: decision.reopened ? `PR #${decision.followed} merged and a person reopened the issue; new work starts from the default branch` : `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
       await project(repo, issue, "Queued", opts, { labels: facts.labels, note: log });

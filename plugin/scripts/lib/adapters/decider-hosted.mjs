@@ -64,8 +64,7 @@ export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTi
  * machine, or that `signal` ended before it was sent, costs nothing and is no call), `model`, `started`, `ended`, and
  * `settled`, a promise (never rejected) of what they cost in usage.mjs's unknown-spend shape: `usd` the known dollars
  * (null when none was priced), `usdUnknown` the tries of unknown cost with `usdUnknownWhy` their reasons
- * (DECISION_UNKNOWN). A lookup runs aside, up to `lookupMaxMs`. `call()` (optional), asked before each try is sent, counts
- * it against the caller's calls and says whether it may be sent; refused, the answer is `budget`. An answer that is the
+ * (DECISION_UNKNOWN). A lookup runs aside, up to `lookupMaxMs`. An answer that is the
  * provider's outage (OUTAGE_ERRORS) carries `outage`, the provider's `origin` and the last try's `code`, unless `signal` ended the call.
  */
 export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 30_000, fetchImpl = (...a) => globalThis.fetch(...a), body: bodyOf, parse, cost: costOf, genId, lookupOnce, lookupDelaysMs, lookupMaxMs, wait = null, waitTries = 0, refusal = null }) {
@@ -81,7 +80,7 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
     name,
     model,
     basis,
-    async decide(input, question, { signal = null, call = null } = {}) {
+    async decide(input, question, { signal = null } = {}) {
       const body = JSON.stringify(bodyOf(input, question));
       const started = new Date().toISOString();
       const tries = [];
@@ -103,13 +102,8 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
       let resend = false;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         if (signal?.aborted) break;
-        // The caller's count of calls (outbox.mjs judgeCalls) refused this try: none is sent.
         const again = resend;
         resend = false;
-        if (!again && call && !call()) {
-          error = "budget";
-          break;
-        }
         try {
           const res = await fetchImpl(endpoint, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body, redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
           const text = await res.text().catch(() => null);
