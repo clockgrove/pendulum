@@ -4,6 +4,19 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.13](https://github.com/clockgrove/pendulum/releases/tag/v1.4.13) · 2026-12-24
+
+Smaller Objectives, fewer files that every branch edits, and no finished rebase lost to a changed workflow file.
+
+##### Added
+- **A size check before an Objective is filed** ([#1674](https://github.com/clockgrove/pendulum/issues/1674)). The pendulum-file skill has the agent test each draft: what someone would use alone is its own Objective, and "works in every …" names its places. `pendulum file-issue` prints the same check.
+- **A skill for shared files, `pendulum-shared-files`** ([#1669](https://github.com/clockgrove/pendulum/issues/1669), [#1670](https://github.com/clockgrove/pendulum/issues/1670)). It spots a file that parallel branches would all edit, and names the layout that avoids it.
+
+##### Fixed
+- **A finished rebase reaches its pull request when main changed a workflow file** ([#1667](https://github.com/clockgrove/pendulum/issues/1667)). GitHub refused the branch for its older workflow file. Pendulum now takes main up to that change first, where it merges cleanly.
+- **Answers to review comments name commits that are on GitHub** ([#1673](https://github.com/clockgrove/pendulum/issues/1673)), also when someone pushed to the branch during the stage.
+- **A rebase's record no longer says that nothing else was written** ([#1672](https://github.com/clockgrove/pendulum/issues/1672)).
+
 ### [1.4.12](https://github.com/clockgrove/pendulum/releases/tag/v1.4.12) · 2026-12-24
 
 Reviews no longer wait on a commit that has been replaced.
