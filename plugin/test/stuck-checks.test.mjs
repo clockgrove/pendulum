@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ACTIONS_APP_ID, decideExit, queueHangs, setSelf } from "../scripts/lib/logic.mjs";
 import { checkWaitSteps, statusRun } from "../scripts/lib/github.mjs";
-import { CHECKS_WAIT_MS, checkHungMs, endedSteps, hungChecks, jobReadDue, noProgressMarker, noProgressStuck, progressSteps, settleSteps, stuckWait } from "../scripts/lib/session.mjs";
+import { CHECKS_WAIT_MS, checkHungMs, endedSteps, headPastSteps, hungChecks, jobReadDue, noProgressMarker, noProgressStuck, progressSteps, settleSteps, stuckWait } from "../scripts/lib/session.mjs";
 import { checksNotStarted, filterSkips, sourceSteps } from "../scripts/lib/triage.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -404,4 +404,19 @@ test("on the local route no Actions job is read: a running required check is jud
   assert.equal(hungChecks(hung), "`quality` running 31 min");
   // The local route's wait hands hangsOn no Actions token.
   assert.match(SESSION, /hungMs: s\.hungMs, actionsToken: backend\(\)\.name === "local" \? null : checks\.actionsToken \|\| checks\.token,/);
+});
+
+test("#1663: a review's wait on a head ends once another push replaced it, never on GitHub still naming the head before it", async () => {
+  const [NEW, statusOf] = ["c".repeat(40), (status) => ({ status })];
+  /** The polls' heads in order, each with GitHub's comparison when asked: the head the wait ends for, and the comparisons made. */
+  const polls = async (heads, compare) => {
+    const moved = { to: null, seen: false, not: null };
+    let asked = 0;
+    for (const head of heads) asked += (await stepsOf(headPastSteps(head, SHA, moved), () => compare)).asked.length;
+    return [moved.to, asked];
+  };
+  assert.deepEqual(await polls([NEW], statusOf("ahead")), [NEW, 1], "pushed on top before the first poll");
+  assert.deepEqual(await polls([OLD, OLD, SHA], statusOf("behind")), [null, 1], "the head before, still named");
+  assert.deepEqual(await polls([OLD], statusOf("diverged")), [null, 1], "the head before a rebase, still named");
+  assert.deepEqual(await polls([SHA, NEW], statusOf("diverged")), [NEW, 1], "the branch rewritten since");
 });
