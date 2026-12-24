@@ -4,6 +4,16 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.8](https://github.com/clockgrove/pendulum/releases/tag/v1.4.8) · 2026-12-24
+
+Pendulum's Claude defaults are now Opus 5.6 and Sonnet 5.6, and repositories follow them.
+
+##### Changed
+- **Newer Claude defaults** ([#1646](https://github.com/clockgrove/pendulum/issues/1646)): Opus 5.6 for the worker and the rerun of a missed review, Sonnet 5.6 for sub-agents. The reviewer stays Fable 5.2.
+
+##### Fixed
+- **Setup no longer holds a repository on the models of the day it ran** ([#1646](https://github.com/clockgrove/pendulum/issues/1646)). It writes a worker or sub-agent model only when the owner gave one; an empty line follows Pendulum's default.
+
 ### [1.4.7](https://github.com/clockgrove/pendulum/releases/tag/v1.4.7) · 2026-12-23
 
 A PR that conflicts before its first review keeps its place in the merge order.
