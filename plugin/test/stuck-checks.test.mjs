@@ -407,16 +407,13 @@ test("on the local route no Actions job is read: a running required check is jud
 });
 
 test("#1663: a review's wait on a head ends once another push replaced it, never on GitHub still naming the head before it", async () => {
-  const [NEW, statusOf] = ["c".repeat(40), (status) => ({ status })];
-  /** The polls' heads in order, each with GitHub's comparison when asked: the head the wait ends for, and the comparisons made. */
-  const polls = async (heads, compare) => {
-    const moved = { to: null, seen: false, not: null };
-    let asked = 0;
-    for (const head of heads) asked += (await stepsOf(headPastSteps(head, SHA, moved), () => compare)).asked.length;
-    return [moved.to, asked];
+  /** The head the wait ends for, and the reads made, when the PR names `head` and the branch is at `tip`. */
+  const poll = async (head, tip) => {
+    const r = await stepsOf(headPastSteps({ sha: head, ref: "pendulum/7" }, SHA), () => ({ head: tip }));
+    return [r.value, r.asked];
   };
-  assert.deepEqual(await polls([NEW], statusOf("ahead")), [NEW, 1], "pushed on top before the first poll");
-  assert.deepEqual(await polls([OLD, OLD, SHA], statusOf("behind")), [null, 1], "the head before, still named");
-  assert.deepEqual(await polls([OLD], statusOf("diverged")), [null, 1], "the head before a rebase, still named");
-  assert.deepEqual(await polls([SHA, NEW], statusOf("diverged")), [NEW, 1], "the branch rewritten since");
+  const tipRead = [{ read: "tip", branch: "pendulum/7" }];
+  assert.deepEqual(await poll(OLD, OLD), [OLD, tipRead], "pushed on top, or the branch rewritten");
+  assert.deepEqual(await poll(OLD, SHA), [null, tipRead], "the head before, still named");
+  assert.deepEqual(await poll(SHA, SHA), [null, []]);
 });

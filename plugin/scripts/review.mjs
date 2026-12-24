@@ -2506,7 +2506,8 @@ async function main() {
   // The head another push replaced while its checks were awaited (validationLoop `moved`, #1663): the review runs again on
   // the new one, and this stage ends.
   const movedEnd = async (to) => {
-    await headMovedFrom({ repo, prNumber: pr.number, own: outbox.expected() || pr.head.sha, token, before: () => beforeExit?.() });
+    await beforeExit?.();
+    await drive(relabelSteps(), labelStep({ repo, prNumber: pr.number, token }));
     const reason = `PR #${pr.number}'s head moved to ${to.slice(0, 7)} while the checks on ${String(outbox.expected() || pr.head.sha).slice(0, 7)} were awaited; the review runs again on the new head`;
     log(reason);
     await finish("delivered", reason);

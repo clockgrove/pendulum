@@ -2282,10 +2282,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // A sibling's merge can make the PR conflict while its checks are awaited: GitHub then starts none, so the wait ends.
     // Read each poll, so conditionally (#715): with the wait's other reads' ETags (etags, below).
     // A review's wait (`endOnMove`) ends too once another push replaced the head (#1663): its checks may never report.
-    const moved = { to: null, seen: false, not: null };
+    const moved = { to: null };
     const conflicted = async () => {
       const now = await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags });
-      if (checks.endOnMove) await drive(headPastSteps(now.head?.sha, sha, moved), (s) => rest(`repos/${checks.repo.full}/compare/${s.base}...${s.head}`, { token: checks.token }));
+      if (checks.endOnMove) moved.to = await drive(headPastSteps(now.head, sha), (s) => branchState(checks.repo, s.branch, { token: checks.token }));
       return !!moved.to || conflictsAt(now, sha);
     };
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
@@ -5271,20 +5271,14 @@ export function* progressSteps(runs, { names, sha, issue, memo = { hungMs: null,
 }
 
 /**
- * Whether the PR's head `head`, as a poll of a wait on `sha` reads it, is a push past `sha`, kept in the wait's `moved`
- * (`to` that head, `seen` whether `sha` was read as the head, `not` the newest head that is no such push) (#1663).
- * Right after a push GitHub may still answer for the head before it, so another head is compared first, once: `{read:
- * "compare", base, head}`. It is past `sha` when it holds it, or, `sha` once seen, when the branch was rewritten.
+ * The head another push gave the PR, or null while it is `sha`, the head a wait's checks run on (#1663); `head` is the
+ * PR's as a poll of that wait reads it, `{sha, ref}`. Right after a push GitHub may still name the head before it on the
+ * PR, so another head counts only when the branch itself is there: `{read: "tip", branch}` (github.mjs branchState).
  */
-export function* headPastSteps(head, sha, moved) {
-  if (!head || head === moved.not) return;
-  if (head === sha) {
-    moved.seen = true;
-    return;
-  }
-  const { status } = yield { read: "compare", base: sha, head };
-  if (status === "ahead" || (status === "diverged" && moved.seen)) moved.to = head;
-  else moved.not = head;
+export function* headPastSteps(head, sha) {
+  if (!head?.sha || head.sha === sha) return null;
+  const tip = yield { read: "tip", branch: head.ref };
+  return tip?.head === head.sha ? head.sha : null;
 }
 
 /**
