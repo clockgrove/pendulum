@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
-import { parsePointer } from "../scripts/lib/outbox.mjs";
+import { asPushed, parsePointer } from "../scripts/lib/outbox.mjs";
 import { gitError } from "../scripts/lib/inputs.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
@@ -72,6 +72,10 @@ test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pen
   assert.equal(box.took.kept, `refs/pendulum-dropped/pendulum/1/${tried}`);
   assert.equal(r.run(r.origin, "rev-parse", box.took.kept), tried);
   assert.equal(r.run(r.work, "rev-parse", "refs/pendulum/dropped"), tried);
+  // An answer names the carried commit as GitHub holds it, and one their push already had as that push; the one left behind keeps its id.
+  const held = box.took.dropped.find((d) => d.why === "held").sha;
+  const reply = (mine, same) => JSON.stringify([{ id: 1, body: `Fixed in:\n${mine.slice(0, 8)} (${mine}) and ${same}, not ${conflicting}.` }]);
+  assert.equal(asPushed(reply(tried, held), box.took), reply(head, theirs));
   assert.equal(await box.takenSince(head), null);
   assert.equal((await box.takenSince(ours)).to, theirs, "a review that read the earlier head never read their push");
   // Nothing left to carry: the person's head is the branch, and nothing goes out.

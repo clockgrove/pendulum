@@ -54,7 +54,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
@@ -742,7 +742,7 @@ export const COMMANDS = {
     args: [],
     flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, untracked: "bool" },
     check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : untrackedClash(f.untracked === true, labelsGiven(f.labels))),
-    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow); prints its URL (#918)",
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow); prints its URL, and for an Objective the size check to make before starting it (#918)",
   },
   "file-plan": {
     args: ["plan"],
@@ -7038,7 +7038,7 @@ function filedWhole(i, types, cmd) {
  * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
  * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
  * its URL. In a repository with Pendulum's workflow the issue is a draft Objective by default (filedLabels), said on
- * stderr. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
+ * stderr with the size check (SIZE_CHECK), which an agent that filed without the pendulum-file skill has not read. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
  */
 async function fileIssueCommand(flags) {
   let body;
@@ -7067,6 +7067,7 @@ async function fileIssueCommand(flags) {
   }
   process.stdout.write(`${i.html_url}\n`);
   if (filed !== labels) process.stderr.write(`pendulum file-issue: #${i.number} is a draft Objective, which starts nothing until \`pendulum start ${i.number}\`${acceptanceEntries(body).length ? "" : "; it needs a ## Acceptance list first"} (--untracked files a plain issue)\n`);
+  if (isObjective(filed)) process.stderr.write(`pendulum file-issue: ${SIZE_CHECK}\n`);
   return 0;
 }
 
