@@ -88,8 +88,15 @@ test("plan revision: a part adds items and drops open ones with a reason; a book
   assert.equal(next.fault, "");
   assert.deepEqual(next.ledger.revisions.at(-1), { at: "2026-12-05T00:00:00Z", pr: 41, added: ["i4"], changed: ["i2"], dropped: [{ id: "i3", reason: "i2 covers it" }] });
   assert.deepEqual(next.ledger.items.map((i) => [i.id, i.pr ?? i.dropped ?? "open"]), [["i1", 40], ["i2", "open"], ["i3", "i2 covers it"], ["i4", "open"]]);
-  assert.match(revised({ items: PLAN.items.slice(1), drop: [{ id: "i1", reason: "x" }] }).fault, /item i1 is booked by PR #40 and cannot be dropped/);
-  assert.match(revised({ items: [{ ...PLAN.items[0], text: "redo" }, ...PLAN.items.slice(1), item("i4", ["B"])] }).fault, /item i1 is booked by PR #40 and cannot change/);
+  // #1649: a merged item stays as delivered however the plan changes it, and the rest of the plan stands.
+  const rest = [...PLAN.items.slice(1), item("i4", ["B"])];
+  for (const [items, drop] of [[[{ ...PLAN.items[0], text: "redo" }, ...rest]], [[{ ...PLAN.items[0], done: 39 }, ...rest]], [rest], [rest, [{ id: "i1", reason: "x" }]]]) {
+    const end = revised({ items, drop, proofs: ENTRIES.map((e) => ({ entry: e.id, by: "diff" })) }, ["i2"]);
+    assert.deepEqual([end.fault, end.kept, end.delivers], ["", ["i1"], ["i2"]]);
+    assert.deepEqual(end.ledger.items[0], was.items[0]);
+    assert.deepEqual(end.ledger.revisions.at(-1).added, ["i4"]);
+  }
+  assert.deepEqual(same.kept, []);
   assert.match(revised({ items: [PLAN.items[0], PLAN.items[1], item("i4", ["B"])] }).fault, /item i3 is missing from plan\.json: keep it, or drop it with a reason/);
   assert.match(revised({ items: PLAN.items, drop: [{ id: "i2", reason: "" }] }).fault, /drops item i2 with no reason/);
 });

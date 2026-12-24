@@ -221,15 +221,16 @@ export function partsBlock({ ledger = null, planText, parts = 0, maxParts }) {
 /**
  * The ledger after a parsed plan (parsePlan) revises `ledger` (null: there is none yet, so the plan is its first
  * revision), against the issue's acceptance `entries` (logic.mjs acceptanceEntries; [] when the issue has no Acceptance
- * section, so no entry can be checked). An item the ledger has comes back unchanged when a merge booked it, may change
- * while open, and leaves only by `drop` with a reason; a booked item is never dropped; a dropped id never comes back. A
- * new id is an added item. Every open item lists its `files`. Every live item names only entries the issue has (none when it has no Acceptance section);
+ * section, so no entry can be checked). An item a merge booked stays as the ledger has it, whatever the plan says of it
+ * (`kept`: the ids it reworded, left out, dropped or marked done by another PR), since what merged is no longer the
+ * plan's to change (#1649). An open one may change, and leaves only by `drop` with a reason; a dropped id never comes
+ * back. A new id is an added item. Every open item lists its `files`. Every live item names only entries the issue has (none when it has no Acceptance section);
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
  * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items, and records
  * that fit RECORDS_ROOM. Its open parts are numbered from the merged `parts` (numberParts). The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
- * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
+ * REVISIONS_MAX are kept. Returns `{ledger, changed, kept}` or `{error}`.
  */
 export function revise(ledger, plan, entries = [], { at = new Date().toISOString(), pr = null, issue = null, merged = {}, followed = [], parts = 0 } = {}) {
   const was = ledger?.items ?? [];
@@ -241,6 +242,7 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   const changed = [];
   const dropped = [];
   const done = [];
+  const kept = [];
   const items = [];
   for (const old of was) {
     const now = listed.get(old.id);
@@ -249,19 +251,18 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
       items.push(old);
       continue;
     }
+    if (old.pr) {
+      if (!now || dropping.has(old.id) || !same(old, now) || (now.done && now.done !== old.pr)) kept.push(old.id);
+      items.push(old);
+      continue;
+    }
     if (dropping.has(old.id)) {
-      if (old.pr) return { error: `item ${old.id} is booked by PR #${old.pr} and cannot be dropped` };
       if (now) return { error: `item ${old.id} is both listed and dropped` };
       items.push({ ...old, dropped: dropping.get(old.id) });
       dropped.push({ id: old.id, reason: dropping.get(old.id) });
       continue;
     }
     if (!now) return { error: `item ${old.id} is missing from plan.json: keep it, or drop it with a reason` };
-    if (old.pr) {
-      if (!same(old, now) || (now.done && now.done !== old.pr)) return { error: `item ${old.id} is booked by PR #${old.pr} and cannot change` };
-      items.push(old);
-      continue;
-    }
     if (!same(old, now)) changed.push(old.id);
     items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.files ? { files: now.files } : {}), ...(now.part ? { part: now.part } : {}), ...(now.done ? { done: now.done } : {}) });
   }
@@ -322,8 +323,11 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   // session took its `done` off.
   const open = [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
   if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(open)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
-  return { ledger: next, changed: !!any || reproved || refiled };
+  return { ledger: next, changed: !!any || reproved || refiled, kept };
 }
+
+/** The log line of the merged items a plan.json changed (revise `kept`), or "" for none. */
+export const keptLine = (kept) => (kept?.length ? `plan ledger: plan.json changed item(s) already merged (${kept.join(", ")}); each stays as it was delivered` : "");
 
 /** The ledger's open items' ids: neither booked by a merge nor dropped. */
 export const openItems = (ledger) => (ledger?.items ?? []).filter((i) => !i.pr && !i.dropped).map((i) => i.id);
@@ -368,7 +372,7 @@ export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.item
  * stage proves must name (proofs.mjs misnamed, #1136). Returns `{ledger, write, delivers, fault, fix}`: the ledger to
  * keep (`write` when it changed), the claim to record (null for none), and why the exit Blocks ("" when it does not),
  * with its `fix`, the fault's `kind`: "plan" (plan.json) or "claim" (`delivers`, with the plan's open `items`), and its
- * `key`, the fault whole (planExitAsked compares them). A Blocked exit keeps its own reason: what of its plan and claim
+ * `key`, the fault whole (planExitAsked compares them); and `kept`, revise's. A Blocked exit keeps its own reason: what of its plan and claim
  * stands is kept, and nothing else Blocks it. Only its unproven-entry hold (`held`, decideExit's `unprovenEntries`) is
  * checked against `facts`: a proof of a held entry that names what this stage does not run is still the plan's fault,
  * so a restated `unrun` turns the hold into the plan-time Question (proofs.mjs lateQuestion).
@@ -381,12 +385,13 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   let fault = "";
   let key = "";
   let off = [];
+  let kept = [];
   if (planText !== null && planText !== undefined) {
     const parsed = parsePlan(planText);
     const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr, issue, merged, followed, parts });
     if (r.error) [fault, key] = [`the plan (plan.json) cannot stand: ${r.error}`, r.error];
     else {
-      ({ ledger: next, changed: write } = r);
+      ({ ledger: next, changed: write, kept } = r);
       const holds = new Set((held || []).map(entryKey));
       off = facts ? misnamed(parsed, entries, facts).filter((u) => !blocked || holds.has(entryKey(u.entry))) : [];
     }
@@ -400,7 +405,7 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null, ...misfault };
   if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan", key };
   if (claimed) return { ledger, write: false, delivers: null, fault: claimed, fix: null, kind: "claim", key: claimed, items: next.items.filter((i) => !i.pr && !i.dropped) };
-  return { ledger: next, write, delivers, fault: "", fix: null };
+  return { ledger: next, write, delivers, fault: "", fix: null, kept };
 }
 
 /** The file Pendulum hands every stage beside issue.md (#858): the issue's acceptance entries as the ledger reads them. */
