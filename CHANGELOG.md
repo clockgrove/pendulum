@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.10](https://github.com/clockgrove/pendulum/releases/tag/v1.4.10) · 2026-12-24
+
+Local mode uses more of the machine: CPU holds new stages only when the threads are nearly all busy.
+
+##### Fixed
+- **Starts are no longer held while CPU threads sit idle** ([#1653](https://github.com/clockgrove/pendulum/issues/1653)). A stage now waits for CPU only when fewer threads are idle than the square root of those busy, about 20 busy of 24. Before, CPU pressure could hold every start with half the machine free. The `cpu_psi` and `load` limits in `machine.json` are gone; the memory limits stay. macOS follows the same rule and the same pace of one start per CPU reading.
+
 ### [1.4.9](https://github.com/clockgrove/pendulum/releases/tag/v1.4.9) · 2026-12-24
 
 A finished part no longer Blocks over reworded plan items, and work that others wait for starts sooner.
