@@ -1,4 +1,5 @@
 import "./temp.mjs";
+import { overlapMarker } from "../scripts/lib/overlap.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -1326,6 +1327,14 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
       setSelf(null);
     }
   };
+  // #1657: an order wait Pendulum noted at the head #15 has now is what it waits on; one noted at an older head is over.
+  const kinds = [];
+  for (const head of [HEAD, "9".repeat(40)]) {
+    w.comments.push(comment(15, `${overlapMarker(15, `mergewait-13-1765270800-49-${head}`)}\nwaits`, { user: ME, at: "2026-12-09T09:00:00Z" }));
+    kinds.push((await status()).value.objectives.find((o) => o.number === 15).now.kind);
+    w.comments.pop();
+  }
+  assert.deepEqual([kinds[0], kinds[1] === "waiting-on"], ["waiting-on", false]);
   const { value: v, steps } = await status();
   // 1: the unassigned issue needs an owner, with its evidence and nothing more; the assigned one shows its owner and PR.
   assert.deepEqual(v.needsOwner.map((r) => [r.number, r.evidence, r.linkedPrs]), [[10, ["no assignee", "no pendulum:objective label"], []], [11, ["no assignee", "no pendulum:objective label"], []]]);

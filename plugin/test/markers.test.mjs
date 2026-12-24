@@ -42,6 +42,7 @@ const OWNERS = {
   "review-finding": ["lib/logic.mjs"],
   sandbox: ["lib/logic.mjs"],
   sendback: ["lib/session.mjs", "lib/updates.mjs"],
+  finished: ["lib/overlap.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   stage: ["lib/progress-card.mjs", "lib/status.mjs"],
   steps: ["lib/objective-time.mjs"],

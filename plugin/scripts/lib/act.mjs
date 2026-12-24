@@ -9,7 +9,7 @@ import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, p
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
-import { orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
+import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
 import { drive } from "./steps.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
 
@@ -201,7 +201,7 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
  * between, that line says so (updates.mjs). Neither decides anything.
  * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
  * merge call's answer; `applied`, a Block's or a Question's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
- * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is).
+ * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is; none for one that does not count).
  * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
  * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`, `deferNotice`.
  */
@@ -254,11 +254,14 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.deferSendBack) return { ...out, dirty: true };
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
+      // Overtaken: another PR merged while this one was not finished (overlap.mjs), so this rebase counts toward no limit.
+      const read = facts.read?.comments ?? null;
+      const overtaken = !!read && !finishedAt(read, issue, facts.pr.head);
       // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
-      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)) } : null;
+      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken) } : null;
       if (notice && !ctx.deferNotice) await prComment(repo, notice.pr, notice.body, opts);
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
-      return { ...out, sentBack: true, ...(notice && ctx.deferNotice ? { notice } : {}), sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } };
+      return { ...out, sentBack: true, ...(notice && ctx.deferNotice ? { notice } : {}), ...(overtaken ? {} : { sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } }) };
     }
     case "block": {
       const applied = decision.rebase
@@ -360,7 +363,7 @@ const waitedFor = (facts, issue) => orderWaitOn(facts.read?.comments ?? null, is
 /**
  * The merge order before a branch update (`kind` "merge": a sibling ahead that conflicts holds it, and where the default
  * branch requires up-to-date branches with no merge queue, any sibling ahead: its turn) or a send-back's rebase ("rebase":
- * only a sibling ahead that conflicts), on every route by the steps the merge pass takes (overlap.mjs orderGate), when
+ * a sibling that conflicts), on every route by the steps the merge pass takes (overlap.mjs orderGate), when
  * Pendulum merges (`facts.autoMerge`). Null: nothing holds it. Else what act answers: a wait naming the hold, or a retry when a read failed (the next pass decides).
  * Every update-branch Pendulum makes asks it first: act's own, and a base wait's resume (base-wait.mjs resumeBaseWait).
  */
