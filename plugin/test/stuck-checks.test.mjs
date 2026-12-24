@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ACTIONS_APP_ID, decideExit, queueHangs, setSelf } from "../scripts/lib/logic.mjs";
 import { checkWaitSteps, statusRun } from "../scripts/lib/github.mjs";
-import { CHECKS_WAIT_MS, checkHungMs, endedSteps, hungChecks, jobReadDue, noProgressMarker, noProgressStuck, progressSteps, settleSteps, stuckWait } from "../scripts/lib/session.mjs";
+import { CHECKS_WAIT_MS, checkHungMs, endedSteps, headPastSteps, hungChecks, jobReadDue, noProgressMarker, noProgressStuck, progressSteps, settleSteps, stuckWait } from "../scripts/lib/session.mjs";
 import { checksNotStarted, filterSkips, sourceSteps } from "../scripts/lib/triage.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -404,4 +404,16 @@ test("on the local route no Actions job is read: a running required check is jud
   assert.equal(hungChecks(hung), "`quality` running 31 min");
   // The local route's wait hands hangsOn no Actions token.
   assert.match(SESSION, /hungMs: s\.hungMs, actionsToken: backend\(\)\.name === "local" \? null : checks\.actionsToken \|\| checks\.token,/);
+});
+
+test("#1663: a review's wait on a head ends once another push replaced it, never on GitHub still naming the head before it", async () => {
+  /** The head the wait ends for, and the reads made, when the PR names `head` and the branch is at `tip`. */
+  const poll = async (head, tip) => {
+    const r = await stepsOf(headPastSteps({ sha: head, ref: "pendulum/7" }, SHA), () => ({ head: tip }));
+    return [r.value, r.asked];
+  };
+  const tipRead = [{ read: "tip", branch: "pendulum/7" }];
+  assert.deepEqual(await poll(OLD, OLD), [OLD, tipRead], "pushed on top, or the branch rewritten");
+  assert.deepEqual(await poll(OLD, SHA), [null, tipRead], "the head before, still named");
+  assert.deepEqual(await poll(SHA, SHA), [null, []]);
 });

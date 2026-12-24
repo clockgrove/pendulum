@@ -2281,7 +2281,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (onPhase) await onPhase(`waiting for ${checks.what || "required checks"} (${checks.names.join(checks.request ? "; " : ", ")}) on ${sha.slice(0, 7)}`, (waitStep = { step: "ci", sha, wait: true, ...dispatched }));
     // A sibling's merge can make the PR conflict while its checks are awaited: GitHub then starts none, so the wait ends.
     // Read each poll, so conditionally (#715): with the wait's other reads' ETags (etags, below).
-    const conflicted = async () => conflictsAt(await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags }), sha);
+    // A review's wait (`endOnMove`) ends too once another push replaced the head (#1663): its checks may never report.
+    const moved = { to: null };
+    const conflicted = async () => {
+      const now = await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags });
+      if (checks.endOnMove) moved.to = await drive(headPastSteps(now.head, sha), (s) => branchState(checks.repo, s.branch, { token: checks.token }));
+      return !!moved.to || conflictsAt(now, sha);
+    };
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
     // then (endedSteps, classified as below); otherwise the not-started bound (idleMs) ends the wait.
     const endedSeen = { last: null };
@@ -2347,7 +2353,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     let r = await wait();
     if (signal?.aborted) return { aborted: true };
     const command = `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`;
-    if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+    if (r.conflict) return { green: false, ...(moved.to ? { moved: moved.to } : { conflict: true }), command, ranCommands: commandsNow };
     // The wait's end, or {stuck} when it ended unfinished and stayed so (settleSteps). `ignoreIds`: a triage rerun's
     // replaced runs.
     const settle = (x, ignoreIds = null) =>
@@ -2384,7 +2390,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       return { refused: a.refused ?? null };
     };
     r = await settle(r);
-    if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+    if (r.conflict) return { green: false, ...(moved.to ? { moved: moved.to } : { conflict: true }), command, ranCommands: commandsNow };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
     // On the head Pendulum's update made before the fix pass (#1353), only a red of the checks the pass was handed is that
     // red unchanged; other checks failing there are a new red the update's default branch brought (sameFailedChecks).
@@ -2412,7 +2418,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (a.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(a.ignoreIds), a.ignoreIds);
-        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+        if (r.conflict) return { green: false, ...(moved.to ? { moved: moved.to } : { conflict: true }), command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
         // Passing on a rerun is not proof of a flake, as after a triage rerun: said where a person reads it.
         if (r.green) {
@@ -2464,7 +2470,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (t.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after the triage rerun`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(t.ignoreIds), t.ignoreIds);
-        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+        if (r.conflict) return { green: false, ...(moved.to ? { moved: moved.to } : { conflict: true }), command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
         // Passing on a rerun is not proof of a flake (an intermittent defect passes too): said where a person reads it.
         if (r.green && onPhase) await onPhase(`triage rerun on ${sha.slice(0, 7)} turned green: ${(t.jobs || []).join(", ")} passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake`, { step: "triage", sha, outcome: "rerun-green", jobs: t.jobs || [] });
@@ -2478,7 +2484,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (i.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs: ${i.rerun.jobs.join(", ")} ${i.rerun.jobs.length > 1 ? "are" : "is"} intermittent on the default branch`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(i.rerun.ignoreIds), i.rerun.ignoreIds);
-        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+        if (r.conflict) return { green: false, ...(moved.to ? { moved: moved.to } : { conflict: true }), command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
         if (r.green && onPhase) await onPhase(`rerun on ${sha.slice(0, 7)} turned green: ${i.rerun.jobs.join(", ")} passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake`, { step: "triage", sha, outcome: "rerun-green", jobs: i.rerun.jobs });
       }
@@ -2845,6 +2851,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // `commandsGreen`: the repository's commands ran on this head and passed before its checks were awaited (a red from
     // them ends the pass before the wait), which outweighs a harness error as green validation does (logic.mjs
     // validationOutweighs).
+    if (v.moved) {
+      log(`${label} pass ${passes}: the PR's head moved to ${v.moved.slice(0, 7)}, a push Pendulum did not wait on; ending for a review of it`);
+      return { green: false, passes, lastOutput: "", command: v.command, usage, moved: v.moved };
+    }
     if (v.conflict) {
       log(`${label} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
       return { green: false, passes, lastOutput: "", command: v.command, usage, conflict: true, commandsGreen: !!v.ranCommands };
@@ -5258,6 +5268,17 @@ export function* progressSteps(runs, { names, sha, issue, memo = { hungMs: null,
     memo.waived.set(sha, headMarksOf(comments, issue, sha).noProgress);
   }
   return { running, hung: hung.length && !memo.waived.get(sha) ? hung : [] };
+}
+
+/**
+ * The head another push gave the PR, or null while it is `sha`, the head a wait's checks run on (#1663); `head` is the
+ * PR's as a poll of that wait reads it, `{sha, ref}`. Right after a push GitHub may still name the head before it on the
+ * PR, so another head counts only when the branch itself is there: `{read: "tip", branch}` (github.mjs branchState).
+ */
+export function* headPastSteps(head, sha) {
+  if (!head?.sha || head.sha === sha) return null;
+  const tip = yield { read: "tip", branch: head.ref };
+  return tip?.head === head.sha ? head.sha : null;
 }
 
 /**
