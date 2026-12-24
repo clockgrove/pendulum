@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.11](https://github.com/clockgrove/pendulum/releases/tag/v1.4.11) · 2026-12-24
+
+Finished pull requests merge sooner, and background work no longer holds new stages.
+
+##### Fixed
+- **A finished PR merges past one that can't merge yet** ([#1657](https://github.com/clockgrove/pendulum/issues/1657)). It waits only for a conflicting PR ahead that can merge now, never one that is red, in review, being fixed or rebased. A PR overtaken before it finished keeps its place, and that rebase doesn't count toward `rebase_limit`. `pendulum status` no longer shows a wait that is already over. A merge-order note can carry a new hidden `finished` record.
+- **Low-priority work counts as free CPU** ([#1658](https://github.com/clockgrove/pendulum/issues/1658)). Background jobs run with `nice` give way to a stage, so they no longer hold its start.
+
 ### [1.4.10](https://github.com/clockgrove/pendulum/releases/tag/v1.4.10) · 2026-12-24
 
 Local mode uses more of the machine: CPU holds new stages only when the threads are nearly all busy.
