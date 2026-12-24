@@ -15,7 +15,7 @@
 // removed (a name removed could be taken again by a loop that read the slot before), only the generations below it.
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { availableParallelism, homedir, loadavg, totalmem } from "node:os";
+import { availableParallelism, cpus as osCpus, homedir, loadavg, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { writeNew } from "./fsafe.mjs";
 import { SPENT_GUESS_MS } from "./holds.mjs";
@@ -30,10 +30,10 @@ export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "
 
 /**
  * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908). What stops new starts on a
- * loaded machine is measured, not guessed: saturation reads CPU and memory pressure (PSI, the load, the memory
- * available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
+ * loaded machine is measured, not guessed: saturation reads the busy CPU threads and the memory (its pressure, and what
+ * is available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
  * model or on GitHub, using no CPU, so a fixed share of the threads or of memory would hold starts on a machine with
- * room. This number bounds no burst: many stages can start inside one minute's pressure reading (#1361). The pace of
+ * room. This number bounds no burst: many stages can start inside one CPU reading (#1361). The pace of
  * starts, one per CPU reading, does (cpuRoom).
  */
 export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
@@ -70,7 +70,7 @@ function readMachine(home) {
 }
 
 /** machine.json's names for PRESSURE's limits (`available_gb` in GB, memAvailable in bytes), each a number above 0. */
-const PRESSURE_KEYS = { cpu_psi: "cpuPsi", load: "load", memory_psi: "memPsi", available_gb: "memAvailable" };
+const PRESSURE_KEYS = { memory_psi: "memPsi", available_gb: "memAvailable" };
 
 /**
  * The machine's limits a person owns, from machine.json beside `stages`: `pressure` (an object of PRESSURE_KEYS's
@@ -140,7 +140,7 @@ export const onlyNames = (env = {}, names = []) => Object.fromEntries(names.filt
 /** The limits in force as one line, for doctor: when the machine counts as saturated, and the no-reset guess's steps. */
 export function limitsLine({ pressure, guessMs }) {
   const h = (ms) => `${Number((ms / 3600_000).toFixed(2))} h`;
-  return `saturated at CPU pressure ${pressure.cpuPsi}% over a minute (without PSI, a load of ${pressure.load} per CPU thread), memory pressure ${pressure.memPsi}%, or under ${gb(pressure.memAvailable)} memory available; a usage limit with no reset passes its account over for ${guessMs.map(h).join(", ")} by how many in a row`;
+  return `saturated with fewer CPU threads idle than the square root of those busy, memory pressure ${pressure.memPsi}%, or under ${gb(pressure.memAvailable)} memory available; a usage limit with no reset passes its account over for ${guessMs.map(h).join(", ")} by how many in a row`;
 }
 
 /**
@@ -443,18 +443,11 @@ export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {},
 }
 
 /**
- * When the machine counts as saturated, so a loop holds new starts: CPU pressure (Linux PSI, `some` avg60, percent of
- * time a runnable task waited for a CPU over the last minute) at or above `cpuPsi`; without PSI, the 1-minute load
- * average at or above `load` per CPU thread; memory pressure (PSI `some` avg10) at or above `memPsi`; or less than
- * `memAvailable` bytes of memory available (Linux MemAvailable). CPU is judged on the minute, since a busy machine's
- * 10-second CPU pressure swings across any threshold from one tick to the next; and on `some`, the one CPU line the
- * kernel measures for a whole machine (its `full` there is always 0). `some` counts any wait: it is over the bar when
- * work comes in bursts that queue for a moment beside idle threads, so it says the machine's work is waiting now, at
- * any number of threads busy, and not how many threads the machine can keep busy. It also counts a thread
- * its own cgroup's CPU quota holds back, on an idle machine too: with a throttled group at the bar itself (quotaPressure),
- * the load judges CPU, which counts no such thread (#1620).
+ * When the machine's memory counts as saturated, so a loop holds new starts: memory pressure (Linux PSI, `some` avg10,
+ * the percent of time a task waited for memory) at or above `memPsi`, or less than `memAvailable` bytes available (Linux
+ * MemAvailable). CPU has no limit to set: cpuFull judges it.
  */
-export const PRESSURE = Object.freeze({ cpuPsi: 15, load: 0.9, memPsi: 10, memAvailable: 4 * GB });
+export const PRESSURE = Object.freeze({ memPsi: 10, memAvailable: 4 * GB });
 
 /** A PSI file's `some` line's average over `window` (avg10 or avg60), a percent; null when it cannot be read. */
 const psiSome = (file, window) => {
@@ -467,53 +460,12 @@ const psiSome = (file, window) => {
 };
 
 /**
- * The cgroup under `root` its own CPU quota holds back (cgroup v2) whose threads waited the most: `{group, psi}`, its
- * name and its own CPU pressure's `some` avg60, or null with none. A quota alone is not enough: on a full machine a
- * group well inside its quota waits too, and that wait is the machine's (throttled).
- */
-function quotaPressure(root) {
-  let most = null;
-  const walk = (dir) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return; // no cgroup v2 here, or a group that ended
-    }
-    if (throttled(dir)) {
-      const psi = psiSome(join(dir, "cpu.pressure"), "avg60");
-      if (psi !== null && psi > (most?.psi ?? -1)) most = { group: basename(dir), psi };
-    }
-    for (const e of entries) if (e.isDirectory()) walk(join(dir, e.name));
-  };
-  walk(root);
-  return most;
-}
-/** Each group's count of throttled periods when this process last read it (throttled). */
-const throttledPeriods = new Map();
-/**
- * Whether its quota is holding the group `dir` back: its cpu.stat's nr_throttled (always 0 without a quota) moved since
- * this process last read it, or, on the first read, ever did.
- */
-function throttled(dir) {
-  let count;
-  try {
-    count = Number(Object.fromEntries(readFileSync(join(dir, "cpu.stat"), "utf8").split("\n").map((line) => line.split(" "))).nr_throttled ?? 0);
-  } catch {
-    return false; // no cgroup v2 CPU controller, or a group that ended
-  }
-  const before = throttledPeriods.get(dir) ?? 0;
-  if (count > 0) throttledPeriods.set(dir, count);
-  return count > 0 && count !== before;
-}
-
-/**
  * The machine's load now, read from `root` (Linux's /proc; a test's own directory laid out the same):
- * `{cpuPsi, quota, memPsi, load, cpus, memAvailable}` (cpuPsi CPU pressure's avg60; quota quotaPressure's, from
- * `cgroups`; memPsi memory pressure's avg10), each null where it cannot be read. Without a loadavg file there, the
- * load is Node's (macOS); MemAvailable is read on Linux only, so elsewhere memory is not judged.
+ * `{memPsi, load, cpus, memAvailable}` (memPsi memory pressure's avg10), each null where it cannot be read. `load`, the
+ * 1-minute load average, is only said (pressureLine), never judged; without a loadavg file there it is Node's (macOS).
+ * MemAvailable is read on Linux only, so elsewhere memory is not judged.
  */
-export function readPressure({ root = "/proc", cgroups = root === "/proc" ? "/sys/fs/cgroup" : join(root, "cgroup"), cpus = availableParallelism() } = {}) {
+export function readPressure({ root = "/proc", cpus = availableParallelism() } = {}) {
   let load = null;
   try {
     load = Number(readFileSync(join(root, "loadavg"), "utf8").trim().split(/\s+/)[0]);
@@ -527,21 +479,24 @@ export function readPressure({ root = "/proc", cgroups = root === "/proc" ? "/sy
   } catch {
     // not Linux
   }
-  return { cpuPsi: psiSome(join(root, "pressure", "cpu"), "avg60"), quota: quotaPressure(cgroups), memPsi: psiSome(join(root, "pressure", "memory"), "avg10"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
+  return { memPsi: psiSome(join(root, "pressure", "memory"), "avg10"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
 }
 
 /**
  * The machine's CPU counters now, from `root`'s stat file (Linux /proc/stat's first line: clock ticks since boot, summed
  * over every thread): `{busy, idle, at}`, `idle` with iowait, `busy` everything else but the guest columns (user and
- * nice hold those already). Null where there is none (macOS), or it does not read.
+ * nice hold those already). Without that file (macOS) they are the sums of `threads`' times, Node's os.cpus() (none for
+ * a test's own `root`). Null when neither reads.
  */
-export function readCpu({ root = "/proc", now = Date.now() } = {}) {
+export function readCpu({ root = "/proc", now = Date.now(), threads = root === "/proc" ? osCpus : () => [] } = {}) {
   let fields;
   try {
     // The first line is the sum over every thread: "cpu", then its counters.
     fields = readFileSync(join(root, "stat"), "utf8").split("\n", 1)[0].trim().split(/\s+/);
   } catch {
-    return null;
+    const times = threads().map((t) => t.times);
+    const sum = (f) => times.reduce((n, t) => n + f(t), 0);
+    return times.length ? { busy: sum((t) => t.user + t.nice + t.sys + t.irq), idle: sum((t) => t.idle), at: now } : null;
   }
   const n = fields.slice(1, 9).map(Number);
   if (fields[0] !== "cpu" || n.length < 5 || n.some((v) => !Number.isFinite(v))) return null;
@@ -562,9 +517,8 @@ export function cpuReading(prev, cur, cpus) {
 }
 
 /**
- * The least time a CPU reading covers, in milliseconds: the one saturation judges CPU on (PSI avg60, the 1-minute load
- * average), so the next stage starts once the pressure covers a minute with the last one running. A reading may run
- * longer: it starts at a snapshot a loop left, and none may have been left for a while (windowBase).
+ * The least time a CPU reading covers, in milliseconds: a minute, which a busy machine's bursts even out over, so the
+ * next stage starts once a reading covers a minute with the last one running. A reading may run longer: it starts at a snapshot a loop left, and none may have been left for a while (windowBase).
  */
 export const CPU_WINDOW_MS = 60_000;
 
@@ -576,7 +530,7 @@ export const cpuFile = (home = homedir()) => join(home, ".cache", "pendulum", "c
 
 /**
  * The machine's CPU over the last window, from the snapshots every loop here leaves in cpuFile: `{cpu, shots}`, or
- * null where the counters do not read (readCpu: macOS), when a loop admits as it does without them.
+ * null where the counters do not read (readCpu), when a loop admits as it does without them.
  * `cpu` is the reading from windowBase's snapshot to now (cpuReading). Until a snapshot that old exists (the machine's
  * first loop, in its first minute; a reboot, by the boot the snapshots name), or when the two do not make a reading,
  * `cpu` is `{busy: null, idle: null, from, at}`: nothing is measured, and `from` is the oldest snapshot there is (now,
@@ -639,9 +593,9 @@ export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(
 
 /**
  * The pace of starts on this machine (#1361, #1623): `{busy, idle, seen, newer, starts, ms}`, or null without the
- * counters (`cpu`, cpuWindow's; not Linux), when nothing paces starts here. One stage starts per CPU reading, and none
+ * counters (`cpu`, cpuWindow's), when nothing paces starts here. One stage starts per CPU reading, and none
  * while any slot was taken since the reading began (`newer`, takenSince), by any loop: what that stage adds is not yet
- * in the pressure. Whether the machine has capacity is saturation's alone to say.
+ * in the reading. Whether the machine has capacity is saturation's alone to say.
  * `busy` and `idle`: the machine's threads over the reading, work outside Pendulum included, null with no window read;
  * `ms`: how long it ran; `seen`: the slots held all through it (`held` less `newer`).
  */
@@ -666,22 +620,25 @@ export function cpuLine(room, cpus) {
 const pct = (n) => `${Number(n.toFixed(1))}%`;
 const gb = (n) => `${(n / GB).toFixed(1)} GB`;
 
-/** Whether a group's own CPU quota accounts for the machine's CPU pressure by `limits`, so the load judges CPU instead (PRESSURE). */
-export const quotaHeld = (p, limits = PRESSURE) => (p.cpuPsi ?? 0) >= limits.cpuPsi && (p.quota?.psi ?? 0) >= limits.cpuPsi;
+/**
+ * Whether the machine's CPU is full by a reading (`cpu`: `{busy, idle}` threads, cpuRoom's or cpuWindow's `cpu`): fewer
+ * threads idle than the square root of those busy, the square-root staffing rule: with less to spare than that, work
+ * that arrives waits for a thread. It scales with the machine (about 20 busy of 24, 6 of 8), and counts what runs, never what
+ * waits: a job its own CPU quota or affinity holds back waits beside idle threads (#1620), and so does a burst (#1653).
+ * Not full without a reading: the pace of starts bounds those.
+ */
+export const cpuFull = (cpu) => Number.isFinite(cpu?.busy) && cpu.idle < Math.sqrt(cpu.busy);
 
-/** The machine's load as one line, for the tick line and doctor. */
-export function pressureLine(p, limits = PRESSURE) {
-  const cpu = quotaHeld(p, limits) ? `load ${p.load?.toFixed(1) ?? "unknown"} on ${p.cpus} CPU threads (CPU pressure ${pct(p.cpuPsi)} is not judged: ${p.quota.group} waits on its own CPU quota)` : p.cpuPsi !== null ? `CPU pressure ${pct(p.cpuPsi)} over a minute` : p.load !== null ? `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads` : "CPU load unknown";
+/** The machine's load as one line, for the tick line and doctor: the CPU by its reading (`cpu`, as cpuFull's), else by the load average. */
+export function pressureLine(p, cpu = null) {
+  const busy = Number.isFinite(cpu?.busy) ? `${threads(cpu.busy)} of ${p.cpus} CPU threads busy` : p.load !== null ? `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads` : "CPU load unknown";
   const mem = [p.memPsi !== null ? `memory pressure ${pct(p.memPsi)}` : "", p.memAvailable !== null ? `${gb(p.memAvailable)} memory available` : ""].filter(Boolean).join(", ");
-  return mem ? `${cpu}, ${mem}` : cpu;
+  return mem ? `${busy}, ${mem}` : busy;
 }
 
-/** Why the machine is saturated by PRESSURE (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not. */
-export function saturation(p, limits = PRESSURE) {
-  const psi = p.cpuPsi !== null && !quotaHeld(p, limits);
-  if (psi ? p.cpuPsi >= limits.cpuPsi : p.load !== null && p.load >= limits.load * p.cpus) {
-    return { code: "cpu", why: psi ? `CPU pressure ${pct(p.cpuPsi)} over a minute (at least ${limits.cpuPsi}%)` : `load ${p.load.toFixed(1)} on ${p.cpus} CPU threads (at least ${limits.load} per thread${quotaHeld(p, limits) ? `; CPU pressure is not judged, as ${p.quota.group} waits on its own CPU quota` : ""})` };
-  }
+/** Why the machine is saturated, by its CPU reading (cpuFull) or memory (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not. */
+export function saturation(p, limits = PRESSURE, cpu = null) {
+  if (cpuFull(cpu)) return { code: "cpu", why: `${threads(cpu.busy)} of ${p.cpus} CPU threads busy (${threads(cpu.idle)} idle, fewer than the square root of those busy)` };
   if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)` };
   if (p.memAvailable !== null && p.memAvailable < limits.memAvailable) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };
   return null;
@@ -694,12 +651,12 @@ export function saturation(p, limits = PRESSURE) {
  * so no loop waits forever behind the others or behind work outside Pendulum. `why` says what holds starts, or null.
  * `limits`: when the machine counts as saturated (machineLimits's `pressure`).
  * `cpu`: the machine's pace of starts (cpuRoom), or null where the CPU is not measured, when the room is as above.
- * With it, the room is no more than its `starts`: the pressure a start is judged on is a minute's average and a stage's
- * CPU builds after its start, so pressure alone admits a burst it has not seen (#1361). `limit` says so when that is
+ * With it, a full CPU holds starts (cpuFull), and the room is no more than its `starts`: a start is judged on a minute's
+ * average and a stage's CPU builds after its start, so the reading alone admits a burst it has not seen (#1361). `limit` says so when that is
  * what bounds this tick's starts short of the budget and the cap; it is `why` when it leaves none.
  */
 export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null }) {
-  const sat = saturation(pressure, limits);
+  const sat = saturation(pressure, limits, cpu);
   const free = Math.max(0, budget - held);
   const mine = Math.max(0, cap - running);
   const open = Math.min(free, mine);
