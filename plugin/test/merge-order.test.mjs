@@ -7,8 +7,8 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, finishedAt, gateSteps, orderNote, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { lastRecord, marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
+import { endDriveSteps, finishedAt, gateSteps, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
 import { act } from "../scripts/lib/act.mjs";
 import { Local } from "../scripts/local.mjs";
 import { rebaseSeen } from "../scripts/lib/session.mjs";
@@ -456,4 +456,22 @@ test("#1657: a run that sends its followed PR back for a rebase names that work 
   const loop = Object.assign(Object.create(Local.prototype), { work: async (issue, o) => (acts.push(o.lease === lease), { exit: "paused" }) });
   await loop.sendBack(40, 41, lease);
   assert.deepEqual(acts, ["work", true]);
+});
+
+test("#1661: a finished PR keeps its finished time across GitHub's own update of its branch, and loses it on any other push", async () => {
+  await asSelf(async () => {
+    const [head, from] = [sha("e"), SIBLINGS[60].head];
+    const update = { sha: head, parents: [{ sha: from }, { sha: sha("f") }], committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
+    const old = noteOf(60, { at: "2026-12-12T13:30:00Z" });
+    const reads = (commit) => (s) => ({ "order-comments": [old], "open-prs": [], "sibling-commit": commit, "sibling-on-default": true })[s.read] ?? null;
+    const args = { issue: 60, prNumber: 61, head, now: NOW };
+    // The finished time on the note each writer leaves at the new head: the merge gate, and the merge pass's end.
+    const since = async (steps, commit) => {
+      const said = (await stepsOf(steps, reads(commit))).asked.find((s) => s.write === "overlap");
+      return lastRecord(said.text, "finished")?.since ?? null;
+    };
+    for (const steps of [() => gateSteps({ ...args, tends: tendedHere }), () => orderSettleSteps({ ...args, how: "behind" })]) {
+      assert.deepEqual([await since(steps(), update), await since(steps(), { ...update, committer: { login: "kirk" } })], ["2026-12-12T13:30:00.000Z", null]);
+    }
+  });
 });

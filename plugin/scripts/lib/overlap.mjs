@@ -558,6 +558,15 @@ function* updateOfSteps(head, from) {
 }
 
 /**
+ * The head from which order note `old`'s finished time goes on to a note at `head`: `head` itself, or the note's own
+ * where GitHub's update of the branch made `head` of it (updateOfSteps, #1661): the same finished PR. Any other push ends it.
+ */
+function* finishedFromSteps(old, head) {
+  if (!old?.head || old.head === head || finishedSince(old, old.head) === null) return head;
+  return (yield* updateOfSteps(head, old.head)) ? old.head : head;
+}
+
+/**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
  * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
  * issue, pr}` (placeAt of that PR; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
@@ -677,9 +686,9 @@ const driveText = (k, prNumber) =>
  * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
  * (`last`, the newest exit record), else `now`. A `rebasing` note over a wait at the same head records what the PR
  * waited for (`waited`, orderWaitOn), and keeps that record while it stands; a note over a finished PR's at the same head records
- * since when it was finished (`finished`, finishedSince). `{kind, text, old}` to write, or null when the note says it already.
+ * since when it was finished (`finished`, finishedSince), and so does one at GitHub's update of that head (`from`, finishedFromSteps). `{kind, text, old}` to write, or null when the note says it already.
  */
-export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
+export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow(), from = head }) {
   const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "merging" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
   const [on, pr] = hold ? [hold.on, hold.pr] : [issue, prNumber];
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
@@ -687,7 +696,7 @@ export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = n
   const goesOn = same || (k === "queuewait" && old?.kind === k && old.head === head && Number.isFinite(old.since));
   const start = Math.floor((goesOn ? old.since : now) / 1000) * 1000;
   const mark = `${k}-${on}-${start / 1000}-${pr}-${head}`;
-  const finishedFrom = finishedSince(old, head);
+  const finishedFrom = finishedSince(old, from);
   const finishedHere = finishedFrom !== null && !(FINISHED_KINDS.includes(k) && finishedFrom === start);
   const waited = k === "rebasing" && old?.head === head ? (WAIT_KINDS.includes(old.kind) && old.on ? { issue: old.on, pr: old.pr } : old.kind === k ? lastRecord(old.body, "waited") : null) : null;
   const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}${finishedHere ? `\n${recordLine("finished", { head, since: new Date(finishedFrom).toISOString() })}` : ""}`;
@@ -727,7 +736,9 @@ export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, 
   }
   const hold = yield* orderSteps({ ...args, kind, note: comments && overlapOf(comments, args.issue) });
   if (!comments) return hold;
-  yield* writeNote(args.issue, orderNote({ issue: args.issue, prNumber: args.prNumber, head: prHead ?? args.head, hold, kind, old: overlapOf(comments, args.issue), last: lastExit(comments, args.issue), now }), log);
+  const old = overlapOf(comments, args.issue);
+  const at = prHead ?? args.head;
+  yield* writeNote(args.issue, orderNote({ issue: args.issue, prNumber: args.prNumber, head: at, hold, kind, old, last: lastExit(comments, args.issue), now, from: yield* finishedFromSteps(old, at) }), log);
   return hold;
 }
 
@@ -737,13 +748,13 @@ export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, 
  * for a wait on a person (PERSON_ANSWERS), the end of any note that said Pendulum drives it; for any other, nothing.
  * `{kind, text, old}` or null.
  */
-export function orderSettleNote({ issue, prNumber, head, how, merging = MERGING_ANSWERS.includes(how), comments, now = githubNow() }) {
+export function orderSettleNote({ issue, prNumber, head, how, merging = MERGING_ANSWERS.includes(how), comments, now = githubNow(), from = head }) {
   const old = overlapOf(comments, issue);
   if (PERSON_ANSWERS.has(how)) return endNote(issue, old);
   if (!merging) return null;
   const last = lastExit(comments, issue);
   if (DRIVE_KINDS.includes(old?.kind) && old.head === head && !endedSince(last, old.since)) return null;
-  return orderNote({ issue, prNumber, head, hold: null, old, last, now });
+  return orderNote({ issue, prNumber, head, hold: null, old, last, now, from });
 }
 
 /** orderSettleNote as steps: `{read: "order-comments", issue}`, then its write; a failed read or write decides nothing. */
@@ -755,7 +766,7 @@ export function* orderSettleSteps({ issue, prNumber, head, how, merging = MERGIN
   } catch {
     return;
   }
-  yield* writeNote(issue, orderSettleNote({ issue, prNumber, head, how, merging, comments, now }), log);
+  yield* writeNote(issue, orderSettleNote({ issue, prNumber, head, how, merging, comments, now, from: merging ? yield* finishedFromSteps(overlapOf(comments, issue), head) : head }), log);
 }
 
 // Each PR's place (placeAt), across calls of one process: GitHub keeps its events and reviews, so once known it never changes.
