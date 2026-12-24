@@ -95,6 +95,17 @@ test("#1623: one stage starts per CPU reading, whatever the stages running were 
   for (const s of [...held, ...got]) s?.release();
 });
 
+test("#1653: doctor judges the CPU by a running loop's reading, never by an average since a loop stopped hours ago", async () => {
+  const { machineChecks } = await import("../scripts/doctor.mjs");
+  const load = (ago) => {
+    const homeDir = home(24);
+    const at = Date.now() - ago;
+    saveCpu(homeDir, [{ at, busy: 5000, idle: 9000, boot: bootId() }], { busy: null, newer: 0 }, { from: at, at });
+    return machineChecks({ env: {}, local: true, home: homeDir, proc: stat(5000 + 2300, 9000 + 100, proc({})) }).find((c) => c.name === "machine load").status;
+  };
+  assert.deepEqual([load(CPU_WINDOW_MS + 5000), load(8 * 3600_000)], ["WARN", "PASS"]);
+});
+
 test("the CPU room: a stage taken up by a loop started again keeps its own start in its slot, so a reading counts it as held throughout", () => {
   const homeDir = home();
   const dir = slotsDir(homeDir);

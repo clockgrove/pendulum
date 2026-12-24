@@ -57,7 +57,7 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { cpuLine, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuLine, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -3096,8 +3096,10 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const holders = slotHolders(slotsDir(home), { reap: false });
   const pressure = readPressure({ root: proc });
   const limits = machineLimits({ home });
-  // Read against the snapshots the loops here left, and kept nowhere: doctor writes none.
-  const reading = cpuWindow({ home, root: proc, cpus: pressure.cpus })?.cpu ?? null;
+  // Read against the snapshots the loops here left, and kept nowhere: doctor writes none. With no loop running, the last
+  // one can be hours old, and an average since then is not the load now: past two windows it is no reading.
+  const since = cpuWindow({ home, root: proc, cpus: pressure.cpus })?.cpu;
+  const reading = since && since.at - since.from <= 2 * CPU_WINDOW_MS ? since : null;
   const sat = saturation(pressure, limits.pressure, reading);
   const problems = limits.problems.filter((p) => p !== budget.problem);
   // The guess: machine.json's, else the repository's guess_hours, as a local stage reads it (`settings`, serve's baseEnv).
