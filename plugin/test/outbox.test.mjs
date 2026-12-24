@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
-import { parsePointer } from "../scripts/lib/outbox.mjs";
+import { asPushed, parsePointer } from "../scripts/lib/outbox.mjs";
 import { gitError } from "../scripts/lib/inputs.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
@@ -72,6 +72,8 @@ test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pen
   assert.equal(box.took.kept, `refs/pendulum-dropped/pendulum/1/${tried}`);
   assert.equal(r.run(r.origin, "rev-parse", box.took.kept), tried);
   assert.equal(r.run(r.work, "rev-parse", "refs/pendulum/dropped"), tried);
+  // An answer that names the carried commit names it as GitHub holds it; the one left behind keeps its id.
+  assert.equal(asPushed(`Fixed in ${tried.slice(0, 8)} (${tried}), not ${conflicting}.`, box.took), `Fixed in ${head.slice(0, 8)} (${head}), not ${conflicting}.`);
   assert.equal(await box.takenSince(head), null);
   assert.equal((await box.takenSince(ours)).to, theirs, "a review that read the earlier head never read their push");
   // Nothing left to carry: the person's head is the branch, and nothing goes out.

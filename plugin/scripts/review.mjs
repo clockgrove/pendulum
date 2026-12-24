@@ -31,7 +31,7 @@ import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
-import { openOutbox } from "./lib/outbox.mjs";
+import { asPushed, openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
 import { routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
@@ -3525,14 +3525,15 @@ async function main() {
       const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
       if (pushed) pr = await publish(pr);
       if (pushed) answerTo = outbox.expected() || answerFrom;
+      const replies = asPushed(out["replies.json"], outbox.took);
       const replied = !landed
         ? 0
-        : await postReplies(repo, pr.number, issue, out["replies.json"], toAnswer.map((c) => c.id), token).catch((e) => {
+        : await postReplies(repo, pr.number, issue, replies, toAnswer.map((c) => c.id), token).catch((e) => {
             log(`replies: ${e.message.slice(0, 160)}`);
             return 0;
           });
       if (toAnswer.length) log(`${replied} of ${toAnswer.length} reviewer comment(s) answered`);
-      if (replied) repliesPosted = out["replies.json"];
+      if (replied) repliesPosted = replies;
       // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
       // A provider's refusal is not asked again: the answer Blocks with it.
       const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });

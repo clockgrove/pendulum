@@ -115,6 +115,18 @@ const refLine = (r, ref) => String(r?.stdout ?? "").split("\n").map((l) => l.spl
 export const pushOutage = (r, ref, down) => (down && gitTransport(r, ref) ? down : null);
 
 /**
+ * `text` with each commit id the agent wrote, whole or shortened, as the branch holds that commit: a push of someone
+ * else's that Pendulum's push took (`took`, box.took) gives the commits carried onto it new ids (`took.renamed`).
+ */
+export const asPushed = (text, took) =>
+  !text || !took?.renamed.size
+    ? text
+    : text.replace(/\b[0-9a-f]{7,64}\b/g, (id) => {
+        const sha = [...took.renamed.keys()].find((k) => k.startsWith(id));
+        return sha ? took.renamed.get(sha).slice(0, id.length) : id;
+      });
+
+/**
  * The log line of a push of `branch` that `r` ({code, stdout, stderr}) refused: GitHub's own text (its `remote:` lines,
  * the ref's porcelain line with its reason, git's errors), secrets redacted (log) before it is cut, so a cut never
  * leaves part of a held secret.
@@ -517,7 +529,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // tried to push, head: what it pushed instead (`to` with its own commits carried onto it), carried: how many,
     // dropped: [{sha, why, paths}] (carry's: each commit not carried and why), lost: those of the dropped that were
     // the work's and are on the branch no more (a conflict, a merge not of the default branch), kept: the ref on GitHub that holds
-    // `tried` when any was lost (droppedRef), or null}. `took`: the last push's, or null.
+    // `tried` when any was lost (droppedRef), or null, renamed: Map of each carried commit's id as the agent made it to
+    // its id on the branch (asPushed)}. `took`: the last push's, or null.
     taken: [],
     took: null,
   };
@@ -2539,6 +2552,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (!c) break;
       took = { from: took?.from ?? expected, to: c.now, tried: took?.tried ?? head, head: c.head, carried: c.carried + (took?.carried ?? 0), dropped: [...(took?.dropped ?? []), ...c.dropped] };
       took.lost = lostOf(took.dropped);
+      took.renamed = new Map([...first].map(([copy, sha]) => [sha, copy]));
+      for (const d of took.dropped) took.renamed.delete(d.sha);
       log(takenLine(branch, expected, c));
       expected = c.now;
       head = c.head;

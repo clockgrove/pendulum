@@ -5044,7 +5044,7 @@ export function recordResolution(repo, prNumber, issue, { from, to }, opts) {
 }
 
 /** The resolution record's line in Pendulum's records comment (recordResolution, resolutionOf). */
-export const resolutionLine = (issue, { from, to }) => `${RESOLUTION(issue)}${from}:${to} --> Pendulum: ${to.slice(0, 7)} merges the default branch into ${from.slice(0, 7)}, its conflicts resolved and validation made green with nothing else written; its review reads what the resolution changed.`;
+export const resolutionLine = (issue, { from, to }) => `${RESOLUTION(issue)}${from}:${to} --> Pendulum: ${to.slice(0, 7)} merges the default branch into ${from.slice(0, 7)}, its conflicts resolved and validation made green; its review reads what the resolution wrote.`;
 
 /** The resolution record (recordResolution) from the PR's `comments` as read: Pendulum's own records comment only; `{from, to}` or null. */
 export function resolutionOf(comments, issue) {

@@ -51,6 +51,9 @@ export const isObjective = (labels) => labels.includes(DEFAULTS.objective_label)
 /** Why a filing's flags contradict each other, or null: `untracked` opts out of the label `labels` ask for (#1597). */
 export const untrackedClash = (untracked, labels) => (untracked && isObjective(labels) ? `--untracked files an issue Pendulum does not follow: leave ${DEFAULTS.objective_label} out of --labels, or --untracked` : null);
 
+/** What `pendulum file-issue` tells whoever filed an Objective, before it starts: pendulum-file's Size it, in brief. */
+export const SIZE_CHECK = "before starting it, check it is one outcome: what someone would use without the rest is its own Objective, and so are the further places a \"works in every ...\" entry covers where they need work of their own. Its limits, storage, proof and docs stay with it. Split it now if not (the pendulum-file skill, Size it).";
+
 /**
  * The labels `pendulum file-issue` files with (#1597): in a repository Pendulum runs on (`runsHere`), an issue asked for
  * without the Objective label is made a draft Objective, so Pendulum follows it, unless the filer said `untracked`.

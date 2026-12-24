@@ -24,17 +24,21 @@ An Objective's sandboxes reach GitHub, the npm and Yarn registries and the hosts
 
 The unit is one outcome that merges on its own and that one review pass can judge, however many lines it takes. The draft is several Objectives when:
 
-- its acceptance entries cover outcomes that stand apart, such as a new capability and each place that adopts it;
+- its acceptance entries cover outcomes that stand apart, such as a new capability and each place that adopts it (one entry can hide several: "works in the editor, the API and the mobile app");
 - its entries need different kinds of proof, or a different maintainer step;
 - the title needs an "and";
 - its parts could merge in any order, or each would be useful alone;
 - the worker would have to split it into sequential PRs.
 
+Keep the set as small as those allow. Each Objective has its own plan, review and merge, and side-by-side ones that change the same code wait for each other. A piece nobody uses by itself (storage, a limit, a label) goes with the first outcome that needs it, and small outcomes in the same code go together.
+
 Parts of one Objective run one after another, one PR at a time, and whatever waits on the Objective waits on every part. Separate Objectives run side by side unless one blocks another. The worker's own split into sequential PRs is the fallback for what the author could not foresee, not the plan.
+
+For example, "export a report as a PDF" with entries for the PDF, a scheduled email of it, a template gallery, and "works for team workspaces too" is four: the PDF first, then the email, the gallery and team workspaces side by side. Its size limit, its storage, its error message and its test stay with the PDF.
 
 To split it:
 
-1. Cut it so parts can run side by side: the shared piece (a contract, fixture, harness or shared state) first, then one Objective per independent adopter. Block each only by the inputs its own work consumes, never by the story's order or by what an integration entry names. An entry saying X reaches every part becomes an early shared piece holding X (its state or contract), plus a "responds to X" entry on each part that consumes it. Start the longest parts as early as their inputs allow: they set when the set finishes. Within a wave, list the longest part first: the dispatcher starts ready Objectives by priority, then issue number, up to the concurrency limit, and file-plan files in plan order.
+1. Cut it so parts can run side by side: the shared piece (a contract, fixture, harness or shared state) first, as an Objective of its own only when several that could start at once need it, then one Objective per independent adopter. Block each only by the inputs its own work consumes, never by the story's order or by what an integration entry names. An entry saying X reaches every part becomes an early shared piece holding X (its state or contract), plus a "responds to X" entry on each part that consumes it. Start the longest parts as early as their inputs allow: they set when the set finishes. Within a wave, list the longest part first: the dispatcher starts ready Objectives by priority, then issue number, up to the concurrency limit, and file-plan files in plan order.
 2. Write each part as SKILL.md writes an Objective. Each documents its interface in its own module: none grows AGENTS.md, CLAUDE.md or another file every part would edit (AGENTS.md keeps rules, commands and pointers to other docs), or side-by-side parts conflict on its prose. A root file several parts need (the package manifest, test config) is created by exactly one Objective the others are blocked by: two side-by-side parts that each create it conflict. Each must be doable from the default branch once its blockers have merged.
 3. Show the whole set: titles, bodies, blockers and the order they will run in. Write nothing until the user says yes to the set.
 4. Create every part with both `pendulum:objective` and `pendulum:draft`, add each dependency (Blocking Objectives), then start the ones the user wants started. Never start a part before its dependency is recorded.
