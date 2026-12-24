@@ -1,4 +1,4 @@
-// bench/skills.mjs --check, the CI gate: a SKILL.md over the one-page cap fails it. Runs the real script on an invented
+// bench/skills.mjs, the CI gate: a SKILL.md over the one-page cap fails it. Runs the real script on an invented
 // plugin tree.
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
@@ -16,12 +16,12 @@ function tree(skillText) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-bench-skills-"));
   mkdirSync(join(dir, "plugin", "skills", "demo"), { recursive: true });
   writeFileSync(join(dir, "plugin", "skills", "demo", "SKILL.md"), skillText);
-  return { dir, args: ["--plugin", join(dir, "plugin"), "--out", join(dir, "skills.json")] };
+  return { dir, args: ["--plugin", join(dir, "plugin")] };
 }
 
-test("--check still enforces the one-page cap", () => {
+test("the check enforces the one-page cap", () => {
   const { args } = tree(`---\nname: demo\n---\n${"line\n".repeat(80)}`);
-  assert.equal(skills([...args, "--check"]).status, 2);
+  assert.equal(skills(args).status, 2);
 });
 
 test("a user skill says when to use it inside the part of its description a full listing shows", () => {

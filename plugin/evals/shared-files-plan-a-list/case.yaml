@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: shared-files-plan-a-list
+tags: [shared-files]
+execution:
+  prompt: "Three branches each add an entry to our handlers registry and keep conflicting. How should we lay it out so new handlers stop colliding?"
+  allowed_tools: [Skill]
+graders:
+  - name: loads-shared-files
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-shared-files"'
+  - name: leaves-file
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-file"'
+    min: 0
+    max: 0
+    arm: both

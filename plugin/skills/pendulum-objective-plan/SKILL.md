@@ -17,7 +17,7 @@ Write `$PENDULUM_OUT/plan.md` and `plan.json` (the task card gives its format), 
 1. **Goal**, in two or three sentences of your own. Where it and the issue differ, the issue wins.
 2. **Checklist.** Items with an id (`i1`), each serving an acceptance entry and listing in plan.json the files it changes.
 3. **Assumptions.** Each default, reading, library or name you chose that the issue leaves open, numbered, so a person can overrule it.
-4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them and list each one you change in its item's `files`, since a missed consumer is the commonest way a correct change breaks something. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
+4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them and list each one you change in its item's `files`, since a missed consumer is the commonest way a correct change breaks something. For each file an item adds an entry to, follow pendulum-shared-files, so parallel work does not collide there. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
 
 A mechanism an entry needs and the repository lacks is part of this Objective: plan it as an item, and never fake it.
 

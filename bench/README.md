@@ -48,7 +48,7 @@ Runner minutes and wall time (activation to merge) sit beside the cost; wall tim
 | `models` | worker, sub-agent and reviewer models, and the `labels` that chose them |
 | `accounts`, `accountUse` | local accounts used, each with `stages`, `usd` and `limitPauses` |
 | `rebases` | send-backs, their dollars and conflict passes, from `<!-- pendulum:rebase-cost -->` lines |
-| `skills.digest` | the scoring checkout's `bench/skills.json` digest |
+| `skills.digest` | the digest of the scoring checkout's skills (`node bench/skills.mjs` prints it) |
 
 ## Workflow hand-over
 
@@ -183,14 +183,13 @@ Probes local mode's sandbox bar on this machine: one probe script under srt (Pen
 
 ## Skills, versioned
 
-`node bench/skills.mjs` records every plugin skill's files (SHA-256, lines, words) in `bench/skills.json`; each scorecard row carries their digest. A skill change re-records it in the same PR; CI runs `--check`. A release, once the manifests name its version, runs `--pin-links`, which points the skills' doc links at that tag.
+`node bench/skills.mjs` checks every plugin skill and prints one digest over their files, which each scorecard row carries; nothing is committed. CI runs it. A release, once the manifests name its version, runs `--pin-links`, which points the skills' doc links at that tag.
 
 `plugin/evals/` holds trigger cases: a request, the skill to load and the one not to. `claude plugin eval plugin --ablation none` runs them on your login.
 
 | Exit | Means |
 | --- | --- |
 | 2 | a SKILL.md is over the one-page cap (60 lines, 700 words) |
-| 3 | (`--check`) the recorded entries differ from the tree |
 | 4 | a skill, its files or an agent definition names something an installed plugin does not hold |
 | 5 | a skill breaks a rule of how it is shown and loaded |
 | 6 | the checkout's plugin holds other skills than the pinned set |
