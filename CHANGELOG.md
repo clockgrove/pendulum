@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.9](https://github.com/clockgrove/pendulum/releases/tag/v1.4.9) · 2026-12-24
+
+A finished part no longer Blocks over reworded plan items, and work that others wait for starts sooner.
+
+##### Fixed
+- **A merged plan item stays as delivered** ([#1649](https://github.com/clockgrove/pendulum/issues/1649)). When a later part's plan reworded, dropped or left out an item an earlier PR had delivered, the finished work stage Blocked. Pendulum now keeps the recorded item and goes on. Work still to do on such an item goes under a new id, and the worker is asked for one.
+- **Work that others wait for starts at their priority** ([#1651](https://github.com/clockgrove/pendulum/issues/1651)). A P2 that P1 Objectives waited for, as a blocker or in the merge order, could be passed over by every other P1 while they could not move.
+
 ### [1.4.8](https://github.com/clockgrove/pendulum/releases/tag/v1.4.8) · 2026-12-24
 
 Pendulum's Claude defaults are now Opus 5.6 and Sonnet 5.6, and repositories follow them.
