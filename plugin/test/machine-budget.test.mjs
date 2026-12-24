@@ -138,9 +138,20 @@ test("the CPU room: a loop's first tick has no window to read, so one stage star
   assert.equal(cpuWindow({ home: homeDir, root, cpus: 24, now: now + 90_000, boot: "b2" }).cpu.busy, null);
 });
 
+test("#1658: niced background work leaves its threads free for a stage; the same threads at normal priority hold it", () => {
+  const at = (user, nice, idle, now) => {
+    const root = mkdtempSync(join(tmpdir(), "stat-"));
+    writeFileSync(join(root, "stat"), `cpu  ${user} ${nice} 0 ${idle} 0 0 0 0 0 0\n`);
+    return readCpu({ root, now });
+  };
+  // 21 of 24 threads at work: 13 of them niced, or none.
+  const start = (user, nice) => machineRoom({ running: 1, cap: 24, budget: 24, held: 1, pressure: calm, cpu: cpuRoom(cpuReading(at(0, 0, 0, 0), at(user, nice, 300, CPU_WINDOW_MS), 24), 1, 0) }).room;
+  assert.deepEqual([start(800, 1300), start(2100, 0)], [1, 0]);
+});
+
 test("the CPU room: without /proc/stat (macOS) the counters are the threads' own times; where none read, room is the budget's and the cap's", () => {
   const times = (user, idle) => ({ times: { user, nice: 1, sys: 2, idle, irq: 3 } });
-  assert.deepEqual(readCpu({ root: proc({}), now: 7, threads: () => [times(10, 100), times(20, 200)] }), { busy: 42, idle: 300, at: 7 });
+  assert.deepEqual(readCpu({ root: proc({}), now: 7, threads: () => [times(10, 100), times(20, 200)] }), { busy: 40, idle: 302, at: 7 });
   assert.equal(readCpu({ root: proc({}) }), null);
   assert.equal(cpuRoom(cpuReading(null, null, 24), 2, 0), null);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 24, budget: 24, held: 2, pressure: calm, cpu: null })), [22, false]);

@@ -484,8 +484,8 @@ export function readPressure({ root = "/proc", cpus = availableParallelism() } =
 
 /**
  * The machine's CPU counters now, from `root`'s stat file (Linux /proc/stat's first line: clock ticks since boot, summed
- * over every thread): `{busy, idle, at}`, `idle` with iowait, `busy` everything else but the guest columns (user and
- * nice hold those already). Without that file (macOS) they are the sums of `threads`' times, Node's os.cpus() (none for
+ * over every thread): `{busy, idle, at}`, `idle` with iowait and niced time, which gives way to
+ * a stage's own normal-priority work (#1658), `busy` everything else but the guest columns (user and nice hold those already). Without that file (macOS) they are the sums of `threads`' times, Node's os.cpus() (none for
  * a test's own `root`). Null when neither reads.
  */
 export function readCpu({ root = "/proc", now = Date.now(), threads = root === "/proc" ? osCpus : () => [] } = {}) {
@@ -496,11 +496,11 @@ export function readCpu({ root = "/proc", now = Date.now(), threads = root === "
   } catch {
     const times = threads().map((t) => t.times);
     const sum = (f) => times.reduce((n, t) => n + f(t), 0);
-    return times.length ? { busy: sum((t) => t.user + t.nice + t.sys + t.irq), idle: sum((t) => t.idle), at: now } : null;
+    return times.length ? { busy: sum((t) => t.user + t.sys + t.irq), idle: sum((t) => t.idle + t.nice), at: now } : null;
   }
   const n = fields.slice(1, 9).map(Number);
   if (fields[0] !== "cpu" || n.length < 5 || n.some((v) => !Number.isFinite(v))) return null;
-  const idle = n[3] + n[4];
+  const idle = n[1] + n[3] + n[4];
   return { busy: n.reduce((a, b) => a + b, 0) - idle, idle, at: now };
 }
 
