@@ -1217,6 +1217,31 @@ export const UNDECIDED = "undecided";
  */
 export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageError && (skipped || []).some((x) => x?.code === DAILY_CAP) ? nextUtcMidnight(now) : null);
 
+/** States a person has to end: what such an Objective waits for gains nothing by starting sooner. */
+const STOPPED = new Set(["Blocked", "Question", "Done"]);
+
+/**
+ * Each of `issues`' priority to start by (#1651), a Map by number: the highest of its own and of the Objectives among
+ * them that wait for it, directly or through others: blocked by it (`blockedBy`, open, in this `repo`), or waiting for
+ * its PR in the merge order (`waits`, {number: the number it waits for}). One in STOPPED lends nothing.
+ */
+export function startPriorities({ issues, repo = null, statuses = {}, waits = {} }) {
+  const best = new Map(issues.map((i) => [i.number, priorityOf(i)]));
+  const edges = issues
+    .filter((i) => !STOPPED.has(statuses[i.number]))
+    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number]].filter((n) => best.has(n)).map((n) => [i.number, n]));
+  // Until nothing moves: a priority only ever rises, so a cycle ends too.
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const [waiter, n] of edges) {
+      if (best.get(waiter) >= best.get(n)) continue;
+      best.set(n, best.get(waiter));
+      moved = true;
+    }
+  }
+  return best;
+}
+
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state, repo}],
@@ -1227,6 +1252,7 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
  *               today, usage.mjs UNKNOWN_WHY: shown beside the figure, never counted as dollars), billingToday (the
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
+ *  waits:      {number: the number whose PR it waits for in the merge order} (startPriorities)
  *  deferred:   {number: reason} for issues that wait before their next start (a vendor quota's backoff)
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
@@ -1234,7 +1260,7 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
  * those whose readiness this tick could not decide.
  */
-export function selectReady({ issues, repo = null, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -1268,7 +1294,8 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, max
     }
     candidates.push(issue);
   }
-  candidates.sort((a, b) => priorityOf(a) - priorityOf(b) || a.number - b.number);
+  const priority = startPriorities({ issues, repo, statuses, waits });
+  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || a.number - b.number);
   if (Number.isFinite(repoRunning)) running = repoRunning;
 
   if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {
