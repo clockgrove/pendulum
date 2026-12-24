@@ -587,7 +587,7 @@ test("#575: a review the merge path sends back to (code scanning's comment) that
   assert.equal((await followOf({ merge: "answer-threads", review: { exit: "delivered", next: true } })).value, "next");
   // The review stage ends on the follow's end when that is not a merge (local.mjs review): the pause is its end.
   const local = readFileSync(join(SCRIPTS, "local.mjs"), "utf8");
-  assert.match(local, /const merged = await this\.followToMerge\(issue, prNumber\);\n\s+if \(merged\.exit !== "delivered"\) return merged;/);
+  assert.match(local, /const merged = await this\.followToMerge\(issue, prNumber, lease\);\n\s+if \(merged\.exit !== "delivered"\) return merged;/);
 });
 
 test("#438 #752: local --wait follows a PR through a long merge queue while its entry moves, past any fixed bound; an entry that does not move, a person's thread or a PR out of the queue stops it at its bound", async () => {

@@ -3208,7 +3208,7 @@ export class Local {
       return left.end ? fn(lease) : { exit: "skipped" };
     };
     try {
-      const out = rec.stage === "review" ? await this.withLease(issue, "review", go(() => this.review(issue, rec.pr, { left, wait }))) : await this.withLease(issue, "work", go((lease) => this.work(issue, { left, wait, lease })));
+      const out = rec.stage === "review" ? await this.withLease(issue, "review", go((lease) => this.review(issue, rec.pr, { left, wait, lease }))) : await this.withLease(issue, "work", go((lease) => this.work(issue, { left, wait, lease })));
       if (left.ran || left.end) return out;
       if (!dead) {
         // Not taken (another holder's live lease, or this loop stopping): the stage runs under no lease of this loop's,
@@ -4370,13 +4370,13 @@ export class Local {
     // The one more try a 5xx got (serverVerdict) is only granted here: it is made when the stage's process starts
     // (tryStarted), so a resume skipped above, a lease that cannot be read or written, or a start that fails makes none.
     if (verdict?.once) off.server.tryGranted = true;
-    if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
+    if (next === "review") return this.withLease(issue, "review", (lease) => this.review(issue, pr.number, { wait, lease }));
     if (next === "work") return this.runObjective(issue, { wait });
     // A review this loop holds paused after its label came off (an outage met on its merge path: session.mjs outageFirst)
     // ends nothing by the label: the review runs again, and its exit or merge follows.
-    if (next === "merge" && off?.stage === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
+    if (next === "merge" && off?.stage === "review") return this.withLease(issue, "review", (lease) => this.review(issue, pr.number, { wait, lease }));
     // `run --wait` paused on its merge path (a send-back's rebase): following the merge goes on, as the run did.
-    if (next === "merge" && wait) return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
+    if (next === "merge" && wait) return this.withLease(issue, "merge", (lease) => this.followToMerge(issue, pr.number, lease));
     log(`#${issue}: no stage of it runs here now: ${resumeLeaves(decided, pr).text}; releasing the lease`);
     const held = await this.readLease(issue, 1, this.opts).catch(() => null);
     if (held?.commentId && sameMachineHolder(held.holder)) await rest(`repos/${this.repo.full}/issues/comments/${held.commentId}`, { ...this.opts, method: "DELETE" }).catch(() => {});
@@ -4409,13 +4409,13 @@ export class Local {
     // Waiting for a third-party reviewer (third-party-review.mjs): serve's dispatcher ticks put the label back. `run` and
     // `review`, which may have no serve behind them, do the same here, so the label is never left off with nothing to
     // put it back, and then review again.
-    if (!this.serving && review.exit === "waiting") return (await this.thirdPartyWait(issue, prNumber)) ? this.review(issue, prNumber, { wait, reruns }) : review;
+    if (!this.serving && review.exit === "waiting") return (await this.thirdPartyWait(issue, prNumber)) ? this.review(issue, prNumber, { wait, reruns, lease }) : review;
     if (wait && review.exit === "delivered") {
       // A maintainer commented during the review: it re-applied the label instead of arming the merge. Run it again,
       // at most twice here; after that the label stays and the next serve tick (or a `review` run) takes it.
       const pr = await getPr(this.repo, prNumber, this.opts).catch(() => null);
       if ((pr?.labels || []).some((l) => l.name === REVIEW_LABEL)) {
-        if (reruns < 2) return this.review(issue, prNumber, { wait, reruns: reruns + 1 });
+        if (reruns < 2) return this.review(issue, prNumber, { wait, reruns: reruns + 1, lease });
         log(`#${issue}: PR #${prNumber} still has comments arriving after ${reruns} review re-runs; left labelled ${REVIEW_LABEL} for the next serve tick`);
         // With --wait, delivered is merged: this one is not.
         return { exit: null };
@@ -4423,7 +4423,7 @@ export class Local {
       // Delivered only once merged (followToMerge): a stage of its merge path that ended paused (a review again, a
       // send-back's rebase) is this end, so the lease stays for its resume; any other end of the follow (Blocked at the
       // merge, stopped, held, closed, the follow's bound) is none.
-      const merged = await this.followToMerge(issue, prNumber);
+      const merged = await this.followToMerge(issue, prNumber, lease);
       if (merged.exit !== "delivered") return merged;
       if (merged.next) return { ...review, next: true };
     }
@@ -4760,18 +4760,18 @@ export class Local {
     const next = stageFor(resumeDecision(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }), this.holder)) ?? "work";
     if (next === "review") log(`#${issue}: PR #${pr.number} waits for its review; starting there`);
     if (next === "merge") log(`#${issue}: PR #${pr.number} has no review pending (reviewed, or waiting for its rebase); ${wait ? "following it to its merge" : "nothing to run here"}`);
-    if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
+    if (next === "review") return this.withLease(issue, "review", (lease) => this.review(issue, pr.number, { wait, lease }));
     if (next === "merge") {
       // Its review ended waiting for a third-party reviewer (a run stopped meanwhile, or a serve's): taken up here, the
       // label put back once the wait is over, then the review.
       const prComments = await gh.listComments(this.repo, pr.number, this.opts).catch(() => []);
       if (waitOf(prComments, issue)) {
         log(`#${issue}: PR #${pr.number}'s review waits for a third-party reviewer; waiting here, then reviewing`);
-        const resumed = await this.withLease(issue, "review", async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
+        const resumed = await this.withLease(issue, "review", async (lease) => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait, lease }) : null));
         if (resumed) return resumed;
       }
       if (!wait) return { exit: "delivered" };
-      return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
+      return this.withLease(issue, "merge", (lease) => this.followToMerge(issue, pr.number, lease));
     }
     return this.runObjective(issue, { wait });
   }
@@ -4780,8 +4780,8 @@ export class Local {
    * --wait on a reviewed PR: followMerge's answer as a stage's end. A stage of the merge path that ended paused is that
    * end; else delivered once merged (`next`: a split Objective's next part is queued), none otherwise.
    */
-  async followToMerge(issue, prNumber) {
-    return mergeEnd(await this.followMerge(issue, prNumber));
+  async followToMerge(issue, prNumber, lease = null) {
+    return mergeEnd(await this.followMerge(issue, prNumber, { lease }));
   }
 
   /**
@@ -4803,7 +4803,7 @@ export class Local {
     const issue = await this.reviewIssueOf(prNumber);
     const data = await getIssue(this.repo, issue, this.opts);
     await checkDraftRelease(this.repo, issue, this.objectiveLabel(), this.opts, data, "nothing to review");
-    return this.toEnd(issue, await this.withLease(issue, "review", () => this.review(issue, prNumber, { wait })), { wait, resumeWith, parts: false });
+    return this.toEnd(issue, await this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
   }
 
   /**
@@ -4982,9 +4982,10 @@ export class Local {
    * branch, waiting. `"retry"` when its delivery came without the review label (it conflicts again): followMerge's
    * next poll decides again, under the same rules.
    */
-  async sendBack(issue, prNumber) {
+  async sendBack(issue, prNumber, lease = null) {
+    await lease?.act("work");
     log(`#${issue}: PR #${prNumber} conflicts with its base after other PRs merged; sending it back to the worker to rebase`);
-    const r = await this.work(issue, { wait: true });
+    const r = await this.work(issue, { wait: true, lease });
     // Its rebase paused (an outage, a usage limit): followMerge ends on that pause.
     if (r.exit === "paused") return r;
     if (r.next) return "next";
@@ -5063,12 +5064,12 @@ export class Local {
    * the PR's queue entry per poll tells whether a person put it in the queue. It logs where the PR is whenever that
    * changes, and its stop line names the bound and what is still pending. Its decision is followSteps'; this makes its reads.
    */
-  async followMerge(issue, prNumber, { pollMs = 60_000 } = {}) {
+  async followMerge(issue, prNumber, { pollMs = 60_000, lease = null } = {}) {
     const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
     const cache = {};
     // Each poll's reads conditional (#715): an unchanged page answers 304, which the rate limit does not count.
     const reads = { ...this.opts, cache: new ReadCache() };
-    return drive(followSteps({ issue, prNumber, pollMs, inputs, now: () => (this.clock ?? Date.now)(), stopping: () => this.stopping }), (s) => {
+    return drive(followSteps({ issue, prNumber, pollMs, inputs, now: () => (this.clock ?? Date.now)(), stopping: () => this.stopping }), async (s) => {
       if ("wait" in s) return this.pause(s.wait);
       switch (s.read ?? s.write ?? s.run) {
         case "has-queue":
@@ -5076,14 +5077,16 @@ export class Local {
         case "queue-timeout":
           return queueTimeoutMin(this.repo, this.opts);
         case "merge":
+          // The lease names what runs under it: siblings wait for a merge, and pass a review or a rebase (overlap.mjs).
+          await lease?.act("merge");
           return this.mergePass(issue, prNumber, inputs, s, cache);
         // Its edit and comment checks outside a stage that no record carried: this loop's decisions comment.
         case "flush":
           return flushDecisionSpend(this.repo, this.opts, { role: "serve" });
         case "review":
-          return this.review(issue, prNumber, { wait: true });
+          return this.review(issue, prNumber, { wait: true, lease });
         case "send-back":
-          return this.sendBack(issue, prNumber);
+          return this.sendBack(issue, prNumber, lease);
         case "entry":
           return mergeQueueEntry(this.repo, prNumber, this.opts);
         case "pr":

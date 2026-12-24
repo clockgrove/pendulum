@@ -186,11 +186,11 @@ export function progressNowOf(comments, number, own) {
 /**
  * The newest send-back's count on a PR, from its notice of Pendulum's own (`own`) among the PR's `comments`
  * (session.mjs rebaseNotice's `sendback` record, updates.mjs sendBacksOf): `{n, limit}`, the n-th send-back of the `rebase_limit` window; null
- * when none records it.
+ * when none records it, or it counts toward none.
  */
 export function sendBackOf(comments, number, own) {
   const r = sendBacksOf(comments, number, own).at(-1);
-  return r ? { n: r.n, limit: r.limit } : null;
+  return r && !r.overtaken ? { n: r.n, limit: r.limit } : null;
 }
 
 /** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
@@ -285,7 +285,7 @@ const sibling = (w) => `#${w.on}${w.pr ? ` (PR #${w.pr})` : ""}`;
 /** What each merge-order wait holds, in words (Pendulum's overlap note records it). */
 const ORDER_WHY = {
   rebasewait: (w) => `its rebase waits for ${sibling(w)}, ready first, which its change conflicts with (Pendulum's overlap note)`,
-  queuewait: (w) => `its rebase waits for ${sibling(w)}, in the merge queue, which its change conflicts with (Pendulum's overlap note)`,
+  queuewait: (w) => `its rebase waits for ${sibling(w)}, which is merging and which its change conflicts with (Pendulum's overlap note)`,
   mergewait: (w) => `its merge waits for ${sibling(w)}, ready first, which its change conflicts with (Pendulum's overlap note)`,
   turnwait: (w) => `it waits its turn behind ${sibling(w)}, ready first: the default branch requires up-to-date branches and has no merge queue (Pendulum's overlap note)`,
 };
@@ -598,6 +598,8 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       f.pr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, sha: p.head.sha, base: p.base?.ref } : null) : prs;
       o.openPr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, openedAt: p.created_at ?? null } : null) : prs;
     }
+    // An order wait recorded at another head is over: a push since (a person's, say) cleared what it waited for (#1657).
+    if (p && orderWait(f.wait) && f.wait.head !== p.head.sha) f.wait = null;
     // A running rebase: the PR's newest send-back notice, for its count in the rebase_limit window.
     if (p && f.progress?.kind === "rebase") {
       const pcs = yield* getPages(budget, "pr-comments", `repos/${repo.full}/issues/${p.number}/comments`, { issue: p.number });

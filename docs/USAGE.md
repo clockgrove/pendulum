@@ -241,11 +241,11 @@ An Objective's known files are its open PR's and plan.json items' `files`; befor
 
 ### The merge order
 
-With `auto_merge`, PRs merge in order of first review request. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging, rebasing or waiting in the order at its current head, or GitHub's update of it. Other PRs are outside the order.
+With `auto_merge`, PRs merge in order of first review request. Other PRs are outside the order.
 
-- **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once, after conflicting queued PRs. A waiting rebase holds no merge.
-- **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
-- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
+- **A conflict:** a finished PR waits only for a conflicting sibling ahead that can merge now, never one that is red, in review, being fixed or rebased. A rebase waits for conflicting siblings ahead that Pendulum is working on, and any about to merge. A PR overtaken before it finished keeps its place, and its rebase doesn't count toward `rebase_limit`.
+- **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge singly; the turn-holder gets update-branch when behind.
+- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head; a merge's wait also when it goes back to work. Never on a timer.
 - **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review without a merge, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
 Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add a dependency or `max_concurrent: 1`.

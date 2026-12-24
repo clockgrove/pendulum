@@ -241,7 +241,9 @@ async function say(repo, n, old, kind, text, opts, log) {
   const c = await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
   commentCache.delete(`${repo.full}#${n}`);
   if (c?.id) written.set(`${repo.full}#${n}`, c);
-  if (DRIVE_KINDS.includes(old?.kind) && !DRIVE_KINDS.some((k) => kind.startsWith(`${k}-`))) released += 1;
+  // Another PR's wait on this one may be over: it is driven no more, or it was finished and goes back to work (canMerge).
+  const left = (kinds) => kinds.includes(old?.kind) && !kinds.some((k) => kind.startsWith(`${k}-`));
+  if (left(DRIVE_KINDS) || left(FINISHED_KINDS)) released += 1;
 }
 
 // This process's own overlap notes as written, by issue: a read made before the write (a tick's comments, read once at
@@ -338,19 +340,28 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 // Among Pendulum's PRs, the one that became ready first merges first. Ready is when the PR was first handed to
 // review (placeAt): GitHub keeps that event, so a rebase, a fix pass or a review again never moves the PR's place, and a
 // PR whose first review ended on a conflict, with nothing posted, has its place too (#1642). A PR
-// waits for a sibling ahead of it in that order only on positive, current evidence that Pendulum drives that sibling
-// (driving: a stage runs on it, Pendulum's own record says it is merging or rebasing it at its current head, or its
-// review is owed), and only when their heads conflict by a trial merge; where the default branch's rules require
-// up-to-date branches and it has no merge queue, every PR waits its turn (`turns`), conflict or not, since any merge puts
-// every other PR behind. Anything else holds nothing: a sibling that stopped (a Block, a Question, Draft, a restart, a
-// close), waits on a person or on the default branch, or is paused, and one whose state is unread or stale. Nor does a
-// sibling whose own rebase still waits for a PR ahead of it hold a merge (#1631): it owes that one rebase either way,
-// and what merges meanwhile goes into it. When its wait ends, the rebase waits for a conflicting PR already in the merge
-// queue (`queuewait`), and holds later merges from then on, so it is still one rebase. The worst
-// case is then a rebase the order would have spared, never a wait no fact ends. The order is total (ready, then the
-// issue number) and a queued PR waits on none, so no two PRs ever wait on each other. Every route decides by the same steps (gateSteps): the merge
-// pass before a merge or an enqueue (session.mjs mergeSteps, which then records what it decided: orderSettleSteps), and
-// act.mjs before every branch update and every send-back's rebase. PRs Pendulum did not open are outside the order.
+// waits for a sibling only on positive, current evidence, and only when their heads conflict by a trial merge; where the
+// default branch's rules require up-to-date branches and it has no merge queue, every PR waits its turn (`turns`),
+// conflict or not, since any merge puts every other PR behind.
+//
+// A merge waits only for a sibling ahead that can merge now (canMerge, #1657): Pendulum's own record says it is merging
+// it at its current head, or that it waits for one that no longer can. Two PRs that conflict cost one rebase whichever
+// goes first, so a finished PR gains nothing by waiting for one that is red, in review, being fixed or rebased, or that
+// itself waits for a third: each of those is overtaken, and one rebase later takes in everything merged meanwhile. An
+// overtaken PR keeps its place, and that rebase does not count toward rebase_limit (session.mjs rebaseSeen), so being
+// overtaken never Blocks it.
+//
+// A rebase waits for any conflicting sibling ahead that Pendulum drives (driving: a stage runs on it, its own record
+// says it is merging or rebasing it at its current head, or its review is owed), else it would be rebased again once
+// that one merged; and for a later conflicting one that is queued or can merge now, which goes into the one rebase; but for none that finished after that wait began.
+//
+// Anything else holds nothing: a sibling that stopped (a Block, a Question, Draft, a restart, a close), waits on a person
+// or on the default branch, or is paused, and one whose state is unread or stale. The worst case is then a rebase the
+// order would have spared, never a wait no fact ends. The order is total (ready, then the issue number). A merge waits
+// only for one ahead that can merge, and that one waits on none; a rebase that waits for a later PR waits for one whose
+// merge waits on no rebase. So no two PRs ever wait on each other. Every route decides by the same steps (gateSteps): the
+// merge pass before a merge or an enqueue (session.mjs mergeSteps, which then records what it decided: orderSettleSteps),
+// and act.mjs before every branch update and every send-back's rebase. PRs Pendulum did not open are outside the order.
 
 /** The overlap note's kinds that say the Objective waits in the merge order (orderNote); `pendulum status` reads them. */
 export const WAIT_KINDS = Object.freeze(["rebasewait", "queuewait", "mergewait", "turnwait"]);
@@ -490,15 +501,37 @@ const driveNote = (comments, n) => {
   return DRIVE_KINDS.includes(note?.kind) && !!note.head ? note : null;
 };
 
+/** The lease actions of a pass that merges the PR, or brings it up to date to merge (dispatch.mjs, act.mjs). */
+const MERGE_LEASES = new Set(["merge", "update branch"]);
+/** The order note's kinds that say the PR is finished: merging, or waiting for that in the order. */
+const FINISHED_KINDS = Object.freeze(["merging", "mergewait", "turnwait"]);
+
 /**
- * Whether sibling Objective `issue`'s rebase only waits in the merge order: no stage runs on it, and its note says, at
- * its PR's current head, that the rebase waits for a PR still among `open` (the open PRs ahead, `{issue}`). Once that
- * one is gone the rebase is about to start, so it waits no more, whatever the note still says.
+ * Whether Objective `issue`'s order note among `comments` says its PR was finished at `head`: reviewed and green, with
+ * Pendulum merging it or holding its merge in the order, or since then its rebase at that same head (orderNote's
+ * `finished` record). What a send-back's count reads (act.mjs, rebase_limit).
  */
-const rebaseWaits = ({ pr, issue, comments, now, open }) => {
+export const finishedAt = (comments, issue, head) => {
   const note = driveNote(comments || [], issue);
-  return note?.kind === "rebasewait" && note.head === pr.head.sha && open.some((o) => o.issue === note.on) && !leaseOf(comments, issue, now)?.live;
+  return note?.head === head && (FINISHED_KINDS.includes(note.kind) || lastRecord(note.body, "finished")?.head === head);
 };
+
+/**
+ * Whether sibling Objective `issue`'s open PR `pr` is finished and in Pendulum's hands to merge, on positive, current
+ * evidence only (driving's arguments): it can move (moving), no review of it is owed (the review label), and a live lease
+ * on it is a merge pass's (MERGE_LEASES: any other is a stage at work on it), or, with none, on an Objective the
+ * caller's loop tends, its note says so (FINISHED_KINDS) at the PR's head or the head `updatedFrom` is GitHub's update
+ * of, with no stage ended otherwise since.
+ */
+function finished({ pr, issue, comments, now, objectiveLabel, tends, updatedFrom = null }) {
+  if (!comments || !moving({ pr, issue }, objectiveLabel) || labelNames(pr).includes(REVIEW_LABEL)) return false;
+  const lease = leaseOf(comments, issue.number, now);
+  if (lease?.live) return MERGE_LEASES.has(lease.action);
+  if (!tends(issue)) return false;
+  const exits = exitsOf(comments, issue.number);
+  const note = driveNote(comments, issue.number);
+  return !exits.unread && FINISHED_KINDS.includes(note?.kind) && (note.head === pr.head?.sha || note.head === updatedFrom) && !endedSince(exits.records.at(-1) ?? null, note.since);
+}
 
 /**
  * Whether `head` is GitHub's update-branch merge of `from` (logic.mjs updateBranchHead: first parent `from`, second on
@@ -523,31 +556,53 @@ function* updateOfSteps(head, from) {
  * earliest first: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
  * the pair of heads), and only for one that conflicts, `{read: "sibling", n}` (issue n as GitHub has it) and `{read:
  * "sibling-comments", n, issue}` (its comments; with a drive note on an older head, updateOfSteps' reads of whether its
- * head is GitHub's update of that one). The first that conflicts with `head`, or under `turns` any, and that
- * Pendulum drives (driving, on this route's Objectives `tends`) holds it: `{on, pr, why, files}`, `why` "conflict" or "turn". Null: nothing ahead holds it. A
- * With `kind` "merge" and no `turns`, a sibling whose own rebase only waits (rebaseWaits) is passed over. With `kind`
- * "rebase" and nothing ahead, a later sibling that conflicts (`trial`) and is in the merge queue (`{read:
- * "sibling-queued", pr}`) holds it, `why` "queued": it lands first, and the rebase takes it in. A
- * read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
+ * head is GitHub's update of that one). The first that conflicts with `head`, or under `turns` any, and that can merge
+ * now (canMerge; for `kind` "rebase", that Pendulum drives: driving, on this route's Objectives `tends`) holds it: `{on,
+ * pr, why, files}`, `why` "conflict" or "turn". Null: nothing holds it. With `kind` "rebase" and nothing ahead, a later
+ * sibling that conflicts (`trial`) and is in the merge queue (`{read: "sibling-queued", pr}`) or can merge now holds it,
+ * `why` "merging": it lands first, and the rebase takes it in. `note`
+ * is this PR's own order note (overlapOf), which bounds that wait. A read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
  * throw, for the caller to wait on. A sibling that is a draft or was never handed to review is ahead of nothing.
  */
-export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone }) {
+export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone, note = null }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
-  const ranked = [];
+  const placed = [];
   for (const s of others) {
-    let r = null;
     try {
-      r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
+      const r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
+      if (r !== null) placed.push({ ...s, ready: r });
     } catch {
-      r = null;
+      // its place is unread: ahead of nothing
     }
-    if (r !== null && ahead({ issue: s.issue, ready: r }, me)) ranked.push({ ...s, ready: r });
   }
-  ranked.sort((a, b) => (ahead(a, b) ? -1 : 1));
-  for (const s of ranked) {
+  placed.sort((a, b) => (ahead(a, b) ? -1 : 1));
+  // `says` (driving, finished) of sibling `s`: at its head, or at the one Pendulum's note names where GitHub's update of
+  // the branch made its head since (act.mjs, a base wait's resume). A read that fails is no.
+  function* evidence(s, says) {
+    try {
+      const i = yield { read: "sibling", n: s.issue };
+      const comments = yield { read: "sibling-comments", n: s.issue, issue: i };
+      const facts = { pr: s.pr, issue: i, comments, now, objectiveLabel, tends };
+      const note = driveNote(comments, s.issue);
+      const yes = says(facts) || (!!note && note.head !== s.pr.head.sha && (yield* updateOfSteps(s.pr.head.sha, note.head)) && says({ ...facts, updatedFrom: note.head }));
+      return yes ? { note } : null;
+    } catch {
+      return null;
+    }
+  }
+  // Sibling `s`'s evidence if it can merge now, else null: finished, and not itself waiting for one ahead of it that can. That one's merge
+  // would send `s` back for a rebase, so nothing waits for `s` meanwhile.
+  function* canMerge(s) {
+    const at = yield* evidence(s, finished);
+    if (at?.note?.kind !== "mergewait") return at;
+    const on = placed.find((o) => o.issue === at.note.on && ahead(o, s));
+    return on && (yield* canMerge(on)) ? null : at;
+  }
+  const first = placed.filter((s) => ahead(s, me));
+  for (const s of first) {
     let hold = { on: s.issue, pr: s.pr.number, why: "turn", files: [] };
     if (!turns) {
       let t;
@@ -559,25 +614,19 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
       if (!t.conflict) continue;
       hold = { ...hold, why: "conflict", files: t.files || [] };
     }
-    let i;
-    let comments;
-    try {
-      i = yield { read: "sibling", n: s.issue };
-      comments = yield { read: "sibling-comments", n: s.issue, issue: i };
-    } catch {
-      continue;
-    }
-    if (kind === "merge" && !turns && rebaseWaits({ pr: s.pr, issue: s.issue, comments, now, open: ranked })) continue;
-    if (driving({ pr: s.pr, issue: i, comments, now, objectiveLabel, tends })) return hold;
-    // Pendulum's note names the head before GitHub's update of the branch (act.mjs, a base wait's resume): still driven.
-    const note = driveNote(comments, s.issue);
-    if (note && note.head !== s.pr.head.sha && (yield* updateOfSteps(s.pr.head.sha, note.head)) && driving({ pr: s.pr, issue: i, comments, now, objectiveLabel, tends, updatedFrom: note.head })) return hold;
+    if (kind === "rebase" ? yield* evidence(s, driving) : yield* canMerge(s)) return hold;
   }
-  if (kind !== "rebase") return null;
-  for (const s of others.filter((o) => !ranked.some((r) => r.issue === o.issue))) {
+  // This PR's own note at `head`: once its rebase is due (`rebasing`), or waits for a later PR (`queuewait`), no PR that
+  // finished since holds it, so it never waits for one later PR after another.
+  const mine = note?.head === head ? note : null;
+  if (kind !== "rebase" || mine?.kind === "rebasing") return null;
+  const waiting = mine?.kind === "queuewait" ? mine : null;
+  for (const s of others.filter((o) => !first.some((r) => r.issue === o.issue))) {
     try {
       const t = yield { read: "trial", head, other: s.pr.head.sha };
-      if (t.conflict && (yield { read: "sibling-queued", pr: s.pr.number })) return { on: s.issue, pr: s.pr.number, why: "queued", files: t.files || [] };
+      if (!t.conflict) continue;
+      if (waiting && s.issue !== waiting.on && !((yield* evidence(s, finished))?.note?.since <= waiting.since)) continue;
+      if ((yield { read: "sibling-queued", pr: s.pr.number }) || (yield* canMerge(s))) return { on: s.issue, pr: s.pr.number, why: "merging", files: t.files || [] };
     } catch {
       continue;
     }
@@ -588,40 +637,46 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
 /** What a trial merge found (`hold.files`), after the sibling a wait names. */
 const found = (hold) => (hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
 const stops = (on) => `once ${quietRef(on)} merges, or Pendulum stops driving it: it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
+/** What ends a finished PR's wait: as `stops`, and the sibling going back to work. */
+const yields = (on) => `once ${quietRef(on)} merges or can no longer merge now: its checks fail, it goes back for a review, a fix or a rebase, or it stops`;
 
 /** The overlap note's text for a wait of kind `k` (WAIT_KINDS) on `hold` (orderSteps), for PR `prNumber`. */
 export function orderWaitText(k, hold, prNumber) {
   const them = `${quietRef(hold.on)} (PR #${hold.pr})`;
-  if (k === "turnwait") return `Pendulum: PR #${prNumber} is ready and waits its turn: the default branch requires up-to-date branches and has no merge queue, so Pendulum's PRs merge one at a time, the one ready first first. ${them} was ready first; this PR merges ${stops(hold.on)}.`;
-  if (k === "queuewait") return `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for ${them}, which is in the merge queue${found(hold)}. It goes back for its rebase once that one merges or leaves the queue.`;
+  if (k === "turnwait") return `Pendulum: PR #${prNumber} is ready and waits its turn: the default branch requires up-to-date branches and has no merge queue, so Pendulum's PRs merge one at a time, the one ready first first. ${them} was ready first; this PR merges ${yields(hold.on)}.`;
+  if (k === "queuewait") return `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for ${them}, which is merging${found(hold)}. It goes back for its rebase once that one merges or can no longer merge now.`;
   if (k === "rebasewait") return `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for ${them}, which was ready first${found(hold)}. Rebased now, it would need another rebase once that one merged; it goes back for its rebase ${stops(hold.on)}.`;
-  return `Pendulum: PR #${prNumber} is ready, and its merge waits for ${them}, which was ready first${found(hold)}. It merges ${stops(hold.on)}; a conflict that merge leaves sends it back for one rebase.`;
+  return `Pendulum: PR #${prNumber} is ready, and its merge waits for ${them}, which was ready first${found(hold)}. It merges ${yields(hold.on)}; a conflict that merge leaves sends it back for one rebase.`;
 }
 
 /** The merge order's wait in a log line or a merge pass's reason (`kind` "merge" or "rebase"). */
-export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind ${quietRef(hold.on)} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for ${quietRef(hold.on)} (PR #${hold.pr}), ${hold.why === "queued" ? "in the merge queue" : "ready first"}${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
+export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind ${quietRef(hold.on)} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for ${quietRef(hold.on)} (PR #${hold.pr}), ${hold.why === "merging" ? "which is merging" : "ready first"}${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
 
 /** The text of a note that says Pendulum drives the PR, with nothing ahead of it (`merging`, `rebasing`). */
 const driveText = (k, prNumber) =>
   k === "rebasing"
-    ? `Pendulum: PR #${prNumber} goes back for a rebase; no PR ahead of it in the merge order conflicts with it. Later PRs that conflict with it wait for it while Pendulum drives it.`
-    : `Pendulum: merging PR #${prNumber}; no PR ahead of it in the merge order holds it. Later PRs that conflict with it, or wait their turn, wait for it while Pendulum drives it.`;
+    ? `Pendulum: PR #${prNumber} goes back for a rebase; no PR it conflicts with is ahead of it or merging. Finished PRs may merge meanwhile; later rebases that conflict with it wait for it.`
+    : `Pendulum: merging PR #${prNumber}; no PR ahead of it in the merge order holds it. Later PRs that conflict with it, or wait their turn, wait for it while it can merge.`;
 
 /**
  * The issue's overlap note for what Pendulum decided of the PR at `head` (pure): with a wait (`hold`, orderSteps), the
- * note naming it, of kind `turnwait` or `queuewait` (a queued PR), else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`; with none,
+ * note naming it, of kind `turnwait` or `queuewait` (a later PR that is merging), else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`; with none,
  * `rebasing` (a send-back) or `merging`. Its marker carries the sibling (or the Objective itself), the start, that
  * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
  * (`last`, the newest exit record), else `now`. A `rebasing` note over a wait at the same head records what the PR
- * waited for (`waited`, orderWaitOn), and keeps that record while it stands. `{kind, text, old}` to write, or null when the note says it already.
+ * waited for (`waited`, orderWaitOn), and keeps that record while it stands; a rebase's note over a finished PR's at the same head records
+ * that it was (`finished`, finishedAt). `{kind, text, old}` to write, or null when the note says it already.
  */
 export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
-  const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "queued" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
+  const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "merging" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
   const [on, pr] = hold ? [hold.on, hold.pr] : [issue, prNumber];
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
-  const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
+  // A rebase's wait for later PRs is one wait, whichever of them it names now (orderSteps' `waiting`).
+  const goesOn = same || (k === "queuewait" && old?.kind === k && old.head === head && Number.isFinite(old.since));
+  const mark = `${k}-${on}-${Math.floor((goesOn ? old.since : now) / 1000)}-${pr}-${head}`;
+  const finishedHere = ["rebasing", "rebasewait", "queuewait"].includes(k) && old?.head === head && (FINISHED_KINDS.includes(old.kind) || lastRecord(old.body, "finished")?.head === head);
   const waited = k === "rebasing" && old?.head === head ? (WAIT_KINDS.includes(old.kind) && old.on ? { issue: old.on, pr: old.pr } : old.kind === k ? lastRecord(old.body, "waited") : null) : null;
-  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}`;
+  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}${finishedHere ? `\n${recordLine("finished", { head })}` : ""}`;
   return storedOf(old) === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 
@@ -656,7 +711,7 @@ export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, 
   } catch {
     comments = null;
   }
-  const hold = yield* orderSteps({ ...args, kind });
+  const hold = yield* orderSteps({ ...args, kind, note: comments && overlapOf(comments, args.issue) });
   if (!comments) return hold;
   yield* writeNote(args.issue, orderNote({ issue: args.issue, prNumber: args.prNumber, head: prHead ?? args.head, hold, kind, old: overlapOf(comments, args.issue), last: lastExit(comments, args.issue), now }), log);
   return hold;

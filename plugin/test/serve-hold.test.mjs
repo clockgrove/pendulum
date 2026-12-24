@@ -360,9 +360,9 @@ test("#575: run --wait exits 0 only once its PR merged: a merge follow that ends
   assert.equal(runExit(mergeEnd(false)), 1);
   assert.deepEqual(mergeEnd("next"), { exit: "delivered", next: true });
   assert.equal(mergeEnd(true).next, false);
-  assert.match(source("local.mjs"), /async followToMerge\(issue, prNumber\) \{\n\s+return mergeEnd\(await this\.followMerge\(issue, prNumber\)\);/);
+  assert.match(source("local.mjs"), /async followToMerge\(issue, prNumber, lease = null\) \{\n\s+return mergeEnd\(await this\.followMerge\(issue, prNumber, \{ lease \}\)\);/);
   assert.equal(runExit(mergeEnd({ exit: "paused", stage: "review" })), PAUSED_EXIT);
-  assert.match(source("local.mjs"), /const merged = await this\.followToMerge\(issue, prNumber\);\n\s+if \(merged\.exit !== "delivered"\) return merged;/);
+  assert.match(source("local.mjs"), /const merged = await this\.followToMerge\(issue, prNumber, lease\);\n\s+if \(merged\.exit !== "delivered"\) return merged;/);
 });
 
 test("#575: run --wait resumes nothing for an Objective stopped while paused (its claim goes, as a stopped stage's does), nor for one whose claim another loop took", () => {

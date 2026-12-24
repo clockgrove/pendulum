@@ -82,7 +82,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -5493,7 +5493,7 @@ export function rebaseBlock({ issue, pr, why, record = null, since = null, notif
  * recovery starts the count over): the marker comments Pendulum left and the worker's records of the rebases that
  * conflicted (logic.mjs ontoRecord). `effective` counts the markers whose send-back pushed (one that names the PR's
  * head now produced no push: its worker never ran or died, so it is sent again), `recent` those of the last
- * REBASE_WINDOW_MS (staleDecision's bound); `already` says a marker names the head now, so no second comment is posted
+ * REBASE_WINDOW_MS (staleDecision's bound) but for the overtaken ones (rebaseNotice); `already` says a marker names the head now, so no second comment is posted
  * for it. `record` is the newest rebase record of a pass that pushed, and `stuck` that record when the PR still needs
  * a rebase and the default branch is still the base it was made onto: the conflict came back after its resolution,
  * with nothing merged since (a failed read of the branch leaves `stuck` null: the send-back goes ahead, and the worker
@@ -5543,7 +5543,7 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
   const markers = comments.filter((c) => (c.body || "").includes(prefix));
   const here = (c) => (c.body || "").includes(`${prefix}:${pr.head?.sha} -->`);
   const pushed = markers.filter((c) => !here(c));
-  const recent = pushed.filter((c) => now - Date.parse(c.created_at) < REBASE_WINDOW_MS).length;
+  const recent = pushed.filter((c) => now - Date.parse(c.created_at) < REBASE_WINDOW_MS && lastRecord(c.body, "sendback")?.overtaken !== true).length;
   const record = comments.map((c) => parseOnto(issue, c.body)).filter((r) => r && r.from !== pr.head?.sha).at(-1) ?? null;
   let stuck = null;
   if (record && ["behind", "dirty"].includes(pr.mergeable_state)) {
@@ -5566,12 +5566,14 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
  * The send-back's notice on the PR: its marker (naming the head it saw), why the worker rebases it, and which of the
  * `limit` send-backs in 24 h (rebase_limit) this is (`recent`, rebaseMarkers: the ones before it that pushed), also as
  * its `sendback` record `{n, limit, on, from, after}` (`on` what the PR waited on: "conflict" or "behind"; `from` its
- * head; `after` the sibling the merge order held it for until now, `{issue, pr}`, overlap.mjs orderWaitOn), which
+ * head; `after` the sibling the merge order held it for until now, `{issue, pr}`, overlap.mjs orderWaitOn; `overtaken`
+ * when the PR was not finished at that head, overlap.mjs finishedAt: it counts toward no limit, #1657), which
  * `pendulum status` and the count of Pendulum's updates of the PR read (updates.mjs sendBacksOf).
  */
-export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null) {
+export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null, overtaken = false) {
+  const count = overtaken ? "other PRs merged while this one was not ready to, so it does not count toward the rebase limit" : `rebase ${recent + 1} of at most ${limit} in 24 h`;
   const dirty = pr.mergeable_state === "dirty";
-  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${dirty ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (rebase ${recent + 1} of at most ${limit} in 24 h; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + 1, limit, on: dirty ? "conflict" : "behind", from: pr.head.sha, ...(after ? { after } : {}) })}`;
+  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${dirty ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (${count}; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + (overtaken ? 0 : 1), limit, on: dirty ? "conflict" : "behind", from: pr.head.sha, ...(after ? { after } : {}), ...(overtaken ? { overtaken } : {}) })}`;
 }
 
 /**

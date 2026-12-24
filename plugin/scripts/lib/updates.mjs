@@ -31,7 +31,7 @@ const nowIso = () => new Date(githubNow()).toISOString();
 
 /**
  * The send-back notices of Pendulum's own (`own`) on Objective `issue`'s PR among the PR's `comments` (session.mjs
- * rebaseNotice), oldest first: `{at, n, limit, on, from, after}` from each one's `sendback` record, `at` the notice's posting.
+ * rebaseNotice), oldest first: `{at, n, limit, on, from, after, overtaken}` from each one's `sendback` record, `at` the notice's posting.
  */
 export function sendBacksOf(comments, issue, own = ownDefault) {
   const prefix = marker(issue, "rebase").replace(" -->", ":");
@@ -39,7 +39,7 @@ export function sendBacksOf(comments, issue, own = ownDefault) {
     .filter((c) => own(c) && startsWith(c, prefix) && isoOk(c.created_at))
     .map((c) => ({ c, r: lastRecord(c.body, "sendback") }))
     .filter(({ r }) => Number.isInteger(r?.n) && Number.isInteger(r?.limit))
-    .map(({ c, r }) => ({ at: c.created_at, n: r.n, limit: r.limit, on: MOVE_ON.includes(r.on) ? r.on : null, from: typeof r.from === "string" ? r.from : null, after: afterOf(r.after) }))
+    .map(({ c, r }) => ({ at: c.created_at, n: r.n, limit: r.limit, on: MOVE_ON.includes(r.on) ? r.on : null, from: typeof r.from === "string" ? r.from : null, after: afterOf(r.after), overtaken: r.overtaken === true }))
     .sort(byAt);
 }
 
