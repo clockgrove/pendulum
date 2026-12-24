@@ -34,6 +34,13 @@ test("--preset first-run renders max_usd 5, max_concurrent 1 and auto-merge off;
   assert.equal(rendered(withPreset({ preset: "first-run", max_usd: "8" })).PENDULUM_MAX_USD, "8");
 });
 
+test("#1646: setup writes a worker or sub-agent model only as the owner gave it, so an unset one follows Pendulum's default", () => {
+  const models = (explicit) => (({ PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL }) => [PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL])(rendered(explicit));
+  assert.deepEqual(models({}), ["", ""]);
+  assert.deepEqual(models({ harness: "codex" }), ["", ""]);
+  assert.deepEqual(models({ model: "claude-x", subagent_model: "claude-y" }), ["claude-x", "claude-y"]);
+});
+
 test("required checks: a candidate from a passed pull request is never applied on its own, and nothing inferred reaches the workflow file", () => {
   const none = { ciChecks: [] };
   assert.deepEqual(protectionChecksOf({ explicit: {}, inputs: none, required: [] }), { checks: [], from: "" }, "no checks named and none required: none applied");

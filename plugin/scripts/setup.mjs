@@ -682,8 +682,10 @@ export function workflowText({ template, inputs, args, explicit = args, before =
   const ids = [...new Set([...maintainerIds([notify, ...inputs.maintainers]).split(",").filter(Boolean), ...keptIds.map(String)])];
   const values = {
     harness: inputs.harness,
-    model: inputs.model,
-    subagent_model: inputs.subagentModel,
+    // Models only as an owner set them (a flag, or the existing file's): a written default would hold the repository on
+    // the model of the day setup ran, whatever Pendulum's default moves to.
+    model: inputs.modelSet.model,
+    subagent_model: inputs.modelSet.subagentModel,
     // The reviewer's model only as an owner set it (a flag, or the existing file's): a written default would name the
     // reviewer, keeping it off Pendulum's default reviewer harness (choice.mjs reviewerHarnessOf).
     reviewer_model: inputs.reviewerSet.model,

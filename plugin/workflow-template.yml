@@ -79,8 +79,8 @@ on:
 #   PENDULUM_AUTO_ACCOUNT: "1"  a stage with no account label starts on one no usage limit holds
 env:
   PENDULUM_HARNESS: {{harness}} # claude | codex | copilot
-  PENDULUM_MODEL: {{model}}
-  PENDULUM_SUBAGENT_MODEL: {{subagent_model}}
+  PENDULUM_MODEL: {{model}} # empty: Pendulum's default for the harness, which its releases keep current
+  PENDULUM_SUBAGENT_MODEL: {{subagent_model}} # empty: the same
   PENDULUM_REVIEWER_MODEL: {{reviewer_model}} # empty: the reviewer harness's default; set, it is PENDULUM_REVIEWER_HARNESS's (empty: PENDULUM_HARNESS's)
   PENDULUM_REVIEWER_HARNESS: {{reviewer_harness}} # the reviewer's harness; empty: PENDULUM_HARNESS with a reviewer model or effort set, else codex on a ChatGPT login (local mode; never an API key), else PENDULUM_HARNESS
   PENDULUM_CREDENTIAL: {{credential}} # api; plan only for your own repository

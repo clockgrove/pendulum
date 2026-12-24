@@ -26,7 +26,7 @@ import { COPILOT_CREDIT_USD } from "./usage.mjs";
  * sub-agents keep the CLI's default (Claude's: the session's effort); an owner sets one with subagent_effort.
  */
 export const MODEL_DEFAULTS = {
-  claude: { model: "claude-opus-5-5", subagent_model: "claude-sonnet-5-5", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-5", reviewer_fallback_effort: "xhigh", effort: "medium" },
+  claude: { model: "claude-opus-5-6", subagent_model: "claude-sonnet-5-6", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-6", reviewer_fallback_effort: "xhigh", effort: "medium" },
   codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
@@ -821,6 +821,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     reviewerHarness: get("reviewer_harness").trim().toLowerCase(),
     model: own("model") || md.model || "",
     effort: own("effort") || md.effort || "",
+    // The worker's and sub-agents' models as set, never a default (setup.mjs workflowText writes these).
+    modelSet: { model: String(own("model") ?? "").trim(), subagentModel: String(own("subagent_model") ?? "").trim() },
     compactionWindow: get("compaction_window").trim(),
     resumePolicy: (get("resume_policy") || "fresh").trim().toLowerCase() === "fix-passes" ? "fix-passes" : "fresh",
     // Whether a public repository's usage artifacts carry the transcript and the event stream readable: `true` only.
