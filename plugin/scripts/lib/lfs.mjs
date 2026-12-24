@@ -343,7 +343,8 @@ export const noReplace = (env = process.env) => ({ ...env, GIT_NO_REPLACE_OBJECT
 
 /**
  * The merge-base of HEAD and the default branch as origin has it now, read from the server (ls-remote), not from
- * refs/remotes/origin/*, which sandboxed code can move or forge. Null when origin cannot be read.
+ * refs/remotes/origin/*, which sandboxed code can move or forge: `{base, tip}`, `tip` that branch's head. Null when origin
+ * cannot be read.
  */
 export async function serverBase(checkout, env = process.env) {
   const ls = await exec("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: checkout, env: noReplace(env) });
@@ -352,7 +353,7 @@ export async function serverBase(checkout, env = process.env) {
   if (ls.code !== 0 || !tip || !ref) return null;
   if ((await exec("git", ["cat-file", "-e", `${tip}^{commit}`], { cwd: checkout, env: noReplace(env) })).code !== 0) await exec("git", ["fetch", "-q", "origin", ref], { cwd: checkout, env: noReplace(env) });
   const mb = await exec("git", ["merge-base", tip, "HEAD"], { cwd: checkout, env: noReplace(env) });
-  return mb.code === 0 && mb.stdout.trim() ? mb.stdout.trim() : null;
+  return mb.code === 0 && mb.stdout.trim() ? { base: mb.stdout.trim(), tip } : null;
 }
 
 /**

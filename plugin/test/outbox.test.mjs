@@ -509,6 +509,30 @@ test("outbox: a default branch that changed a workflow file during the run is me
   assert.deepEqual((await box.delta()).files, ["app.txt"]);
 });
 
+test("#1667 outbox: a branch on GitHub that conflicts with a default branch which changed a workflow file is pushed with that file's current version", async () => {
+  const r = repos();
+  const ci = ".github/workflows/ci.yml";
+  const first = await withWorkflow(r);
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await first.push(), true, first.error);
+  const box = await open(r, { protectedList: [".github/"] });
+  r.put(r.work, "app.txt", "v3\n");
+  r.run(r.work, "commit", "-q", "-m", "more");
+  const work = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, ci, "on: push # v2\n");
+  r.put(r.other, "app.txt", "theirs\n");
+  r.run(r.other, "commit", "-q", "-m", "ci v2, and a conflict");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.push(), true, box.error);
+  const head = r.run(r.origin, "rev-parse", "pendulum/1");
+  assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1), [work], "one commit on the work, no merge");
+  assert.equal(r.run(r.origin, "diff", "--name-only", work, head), ci, "nothing else of the work changed");
+  assert.equal(r.run(r.origin, "show", `${head}:${ci}`), "on: push # v2");
+  assert.deepEqual((await box.delta()).files, ["app.txt"], "the file is not the stage's change");
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), head, "the checkout builds on it");
+});
+
 test("outbox: Pendulum records its own catch-up merge, and a red on it goes on to a fix pass (#10)", async () => {
   const { validationLoop } = await import("../scripts/lib/session.mjs");
   const r = repos();

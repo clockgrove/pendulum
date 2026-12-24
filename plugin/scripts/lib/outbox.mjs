@@ -1758,6 +1758,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * A branch already on GitHub whose merge of the default branch conflicts (catchUp `caught`), for the push (#1667): a
+   * commit of Pendulum's on `head` that takes the default branch's version of each workflow file it changed and the
+   * branch did not, so GitHub takes the push and the conflict is left to the PR's next rebase. {head, paths}, or null when
+   * there is none to take.
+   */
+  const takeWorkflows = async (head, { tip, conflict }) => {
+    const own = new Set(await names([`${tip}...${head}`]));
+    const paths = conflict.paths.filter((f) => !own.has(f));
+    if (!paths.length) return null;
+    const env = { ...gitEnv(), GIT_INDEX_FILE: join(scratch, "workflows-index") };
+    await must(["read-tree", head], { env });
+    for (const f of paths) {
+      const mode = await modeAt(tip, f);
+      await must(mode ? ["update-index", "--add", "--cacheinfo", mode, await must(["rev-parse", `${tip}:${f}`]), f] : ["update-index", "--force-remove", "--", f], { env });
+    }
+    const tree = await must(["write-tree"], { env });
+    const { name, email } = box.author;
+    const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+    return { head: await must(["commit-tree", tree, "-p", head, "-m", `Take ${defaultBranch}'s ${paths.join(", ")}\n\n${defaultBranch} conflicts with this branch elsewhere, so it is not merged here.`], { env: { ...gitEnv(), ...who } }), paths };
+  };
+
+  /**
    * The agent's `head` on top of Pendulum's own unsynced merge (`unsynced`): the merge itself when the checkout made
    * nothing since, else the agent's new commits merged onto it (merge-tree, Pendulum's identity), so the pushed branch
    * only moves forward. Null when `head` is not built on what the merge was made from, or the merge conflicts: the
@@ -2062,8 +2084,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const since = await names([fence.since, h]);
     if (!since.length) return [];
     // Only the branch's own changes: a file the default branch changed and the branch took in a rebase is not the pass's.
+    // Nor is one the branch has as the default branch has it now (takeWorkflows).
     const own = new Set(await names([`${base}...${h}`]));
-    const mine = since.filter((f) => own.has(f));
+    const beside = new Set(await names([base, h]));
+    const mine = since.filter((f) => own.has(f) && beside.has(f));
     const moved = await scriptsMoved(mine, fence.since, h, toolchain.scripts ?? []);
     const judged = await fenceJudged([...(await outsideFiles(mine, h)), ...moved], h);
     // A pass fenced to the Objective's own files (`ownOnly`): every other file it changed stays refused.
@@ -2394,7 +2418,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass finishes it and
-    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
+    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes with the default branch's workflow files (takeWorkflows), and its PR's conflict takes the send-back path.
     const caught = await catchUp(head).catch(() => ({ head }));
     // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
     // Pendulum's draft merge of it, so its media is in the checkout's store first.
@@ -2407,10 +2431,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       box.error = why;
       return false;
     }
-    head = caught.head;
+    const only = caught.conflict ? await takeWorkflows(head, caught).catch((e) => log(`${defaultBranch}'s workflow files could not be taken: ${String(e?.message || e).slice(0, 160)}`)) : null;
+    if (only) log(`${defaultBranch} changed ${only.paths.join(", ")} and conflicts with ${branch}: Pendulum pushes ${branch} with ${defaultBranch}'s version, and the conflict is left to its next rebase`);
+    head = only?.head ?? caught.head;
     box.head = head;
     box.merged = caught.merged || null;
-    if (caught.merged) {
+    if (caught.merged || only) {
       await must(["update-ref", "refs/heads/incoming", head]);
       await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
     }
@@ -2600,7 +2626,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     // The agent's checkout takes Pendulum's merge, so its next commits build on it (sync). A push of a commit Pendulum
     // made (`sha`, its rebase) leaves the checkout to the caller, which re-points it.
-    else if ((caught.merged || onto) && !sha) await sync(head, agentHead);
+    else if ((caught.merged || only || onto) && !sha) await sync(head, agentHead);
     else unsynced = null;
     // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
     // move, read from git: Pendulum's own update pushed as `sha` (its rebase, or its clean merge: two parents), its
