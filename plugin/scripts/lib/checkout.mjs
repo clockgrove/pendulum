@@ -402,7 +402,7 @@ export function pinEffort(text, harness, effort) {
  * The paths a stage changed: those that differ between `start` and HEAD, less those the branch took from the default
  * branch by a rebase or merge. A path is taken from the default branch when HEAD has it as the default branch has it
  * (at HEAD's merge-base with origin's tip, read from the server: lfs.mjs serverBase) and the branch had not changed it
- * by `start`, or as origin's tip has it now (#1667: a workflow file Pendulum took from it). `start` is the commit Pendulum read before any harness ran, so what a maintainer or an earlier stage pushed
+ * by `start`. `start` is the commit Pendulum read before any harness ran, so what a maintainer or an earlier stage pushed
  * is not the stage's, and commit authors play no part; a stage that reverts such a change made that change. Neither is
  * a path HEAD has exactly as git's own merge of `start` and the default branch leaves it (#1451: a file a person's
  * commit on the branch and the default branch both changed, merged cleanly by Pendulum's update, is neither side's
@@ -418,14 +418,12 @@ export async function stageChanges(checkout, start, env = process.env) {
   };
   const changed = await names(start, "HEAD");
   if (!changed.length) return [];
-  const server = await serverBase(checkout, env).catch(() => null);
-  const taken = server?.base;
+  const taken = await serverBase(checkout, env).catch(() => null);
   const mb = taken ? await exec("git", ["merge-base", start, taken], { cwd: checkout, env: safe }) : null;
   const startBase = mb?.code === 0 ? mb.stdout.trim() : "";
   if (!startBase) return changed;
   const own = new Set([...(await names(taken, "HEAD")), ...(await names(startBase, start))]);
-  const beside = new Set(server.tip === taken ? changed : await names(server.tip, "HEAD"));
-  const mine = changed.filter((f) => own.has(f) && beside.has(f));
+  const mine = changed.filter((f) => own.has(f));
   if (!mine.length || startBase === taken) return mine;
   // git's merge of the two sides, as a tree (written to the object store, no work tree), only when it is clean (exit
   // 0). One with a conflict leaves some files as one side has them, with no marker (a delete against a change, a
