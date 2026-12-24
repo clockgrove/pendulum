@@ -484,8 +484,9 @@ export function readPressure({ root = "/proc", cpus = availableParallelism() } =
 
 /**
  * The machine's CPU counters now, from `root`'s stat file (Linux /proc/stat's first line: clock ticks since boot, summed
- * over every thread): `{busy, idle, at}`, `idle` with iowait, `busy` everything else but the guest columns (user and
- * nice hold those already). Without that file (macOS) they are the sums of `threads`' times, Node's os.cpus() (none for
+ * over every thread): `{busy, idle, nice, at}`, `idle` with iowait, `busy` everything else but the guest columns (user and
+ * nice hold those already), `nice` the part of `busy` at low priority (cpuReading). Loops of different releases share
+ * the snapshots (cpuFile), so `busy` and `idle` keep that meaning. Without that file (macOS) they are the sums of `threads`' times, Node's os.cpus() (none for
  * a test's own `root`). Null when neither reads.
  */
 export function readCpu({ root = "/proc", now = Date.now(), threads = root === "/proc" ? osCpus : () => [] } = {}) {
@@ -496,22 +497,22 @@ export function readCpu({ root = "/proc", now = Date.now(), threads = root === "
   } catch {
     const times = threads().map((t) => t.times);
     const sum = (f) => times.reduce((n, t) => n + f(t), 0);
-    return times.length ? { busy: sum((t) => t.user + t.nice + t.sys + t.irq), idle: sum((t) => t.idle), at: now } : null;
+    return times.length ? { busy: sum((t) => t.user + t.nice + t.sys + t.irq), idle: sum((t) => t.idle), nice: sum((t) => t.nice), at: now } : null;
   }
   const n = fields.slice(1, 9).map(Number);
   if (fields[0] !== "cpu" || n.length < 5 || n.some((v) => !Number.isFinite(v))) return null;
   const idle = n[3] + n[4];
-  return { busy: n.reduce((a, b) => a + b, 0) - idle, idle, at: now };
+  return { busy: n.reduce((a, b) => a + b, 0) - idle, idle, nice: n[1], at: now };
 }
 
 /**
  * The CPU reading between two readCpu samples on a machine of `cpus` threads: `{busy, idle, from, at}`, the threads
- * busy and idle on average from `from` to `at`. Null without both samples, or when no tick passed between them.
+ * busy and idle on average from `from` to `at`. Niced work counts as idle: it gives way to a stage's own (#1658). Null without both samples, or when no tick passed between them.
  */
 export function cpuReading(prev, cur, cpus) {
   if (!prev || !cur) return null;
-  const busy = cur.busy - prev.busy;
-  const all = busy + cur.idle - prev.idle;
+  const all = cur.busy - prev.busy + cur.idle - prev.idle;
+  const busy = cur.busy - prev.busy - (cur.nice - prev.nice);
   if (!(all > 0) || busy < 0 || busy > all) return null;
   return { busy: (busy / all) * cpus, idle: (1 - busy / all) * cpus, from: prev.at, at: cur.at };
 }
@@ -543,7 +544,7 @@ export function cpuWindow({ home = homedir(), root = "/proc", cpus = availablePa
   let kept = [];
   try {
     const file = JSON.parse(readFileSync(cpuFile(home), "utf8"));
-    kept = (Array.isArray(file.shots) ? file.shots : []).filter((s) => s?.boot === boot && [s.at, s.busy, s.idle].every(Number.isFinite) && s.at <= now);
+    kept = (Array.isArray(file.shots) ? file.shots : []).filter((s) => s?.boot === boot && [s.at, s.busy, s.idle, s.nice].every(Number.isFinite) && s.at <= now);
   } catch {
     // none yet
   }

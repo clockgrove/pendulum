@@ -66,7 +66,7 @@ test("the CPU room: a reading starts from the newest snapshot a whole window old
   const homeDir = home();
   const root = stat(1000, 1000);
   const boot = "b1";
-  saveCpu(homeDir, [{ at: now - 70_000, busy: 400, idle: 400, boot }, { at: now - 30_000, busy: 990, idle: 400, boot }], { starts: 1 }, { from: 0, at: 0 });
+  saveCpu(homeDir, [{ at: now - 70_000, busy: 400, idle: 400, nice: 0, boot }, { at: now - 30_000, busy: 990, idle: 400, nice: 0, boot }], { starts: 1 }, { from: 0, at: 0 });
   const win = cpuWindow({ home: homeDir, root, cpus: 24, now, boot });
   assert.deepEqual([win.cpu.busy, win.cpu.idle, win.cpu.from, win.shots.map((s) => s.at)], [12, 12, now - 70_000, [now - 70_000, now - 30_000, now]]);
 });
@@ -79,7 +79,7 @@ test("#1623: one stage starts per CPU reading, whatever the stages running were 
   const held = Array.from({ length: 6 }, () => takeSlot({ dir, budget: 24 }));
   for (const s of held) s.assign({ since: new Date(from - 1000).toISOString() });
   const box = ({ busy, used }) => {
-    const shot = { at: from, busy: 5000, idle: 9000, boot: bootId() };
+    const shot = { at: from, busy: 5000, idle: 9000, nice: 0, boot: bootId() };
     saveCpu(homeDir, [shot], { busy: null, newer: 0 }, { from, at: from });
     const root = stat(shot.busy + busy * 100, shot.idle + (24 - busy) * 100, proc({}));
     const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir, proc: root }, stagePeaks: { "1:1": used / 24 } });
@@ -100,7 +100,7 @@ test("#1653: doctor judges the CPU by a running loop's reading, never by an aver
   const load = (ago) => {
     const homeDir = home(24);
     const at = Date.now() - ago;
-    saveCpu(homeDir, [{ at, busy: 5000, idle: 9000, boot: bootId() }], { busy: null, newer: 0 }, { from: at, at });
+    saveCpu(homeDir, [{ at, busy: 5000, idle: 9000, nice: 0, boot: bootId() }], { busy: null, newer: 0 }, { from: at, at });
     return machineChecks({ env: {}, local: true, home: homeDir, proc: stat(5000 + 2300, 9000 + 100, proc({})) }).find((c) => c.name === "machine load").status;
   };
   assert.deepEqual([load(CPU_WINDOW_MS + 5000), load(8 * 3600_000)], ["WARN", "PASS"]);
@@ -138,9 +138,28 @@ test("the CPU room: a loop's first tick has no window to read, so one stage star
   assert.equal(cpuWindow({ home: homeDir, root, cpus: 24, now: now + 90_000, boot: "b2" }).cpu.busy, null);
 });
 
+test("#1658: niced background work leaves its threads free for a stage; the same threads at normal priority hold it", () => {
+  const at = (user, nice, idle, now) => {
+    const root = mkdtempSync(join(tmpdir(), "stat-"));
+    writeFileSync(join(root, "stat"), `cpu  ${user} ${nice} 0 ${idle} 0 0 0 0 0 0\n`);
+    return readCpu({ root, now });
+  };
+  // 21 of 24 threads at work: 13 of them niced, or none.
+  const start = (user, nice) => machineRoom({ running: 1, cap: 24, budget: 24, held: 1, pressure: calm, cpu: cpuRoom(cpuReading(at(0, 0, 0, 0), at(user, nice, 300, CPU_WINDOW_MS), 24), 1, 0) }).room;
+  assert.deepEqual([start(800, 1300), start(2100, 0)], [1, 0]);
+  // A snapshot an older release's loop left, with no niced time, starts no reading.
+  const homeDir = mkdtempSync(join(tmpdir(), "home-"));
+  const now = Date.now();
+  const window = (shot) => {
+    saveCpu(homeDir, [{ busy: 0, idle: 0, at: now - CPU_WINDOW_MS, boot: "b1", ...shot }], {}, { from: now, at: now });
+    return cpuWindow({ home: homeDir, root: stat(2100, 300), cpus: 24, now, boot: "b1" }).cpu.busy;
+  };
+  assert.deepEqual([window({}), window({ nice: 0 })], [null, 21]);
+});
+
 test("the CPU room: without /proc/stat (macOS) the counters are the threads' own times; where none read, room is the budget's and the cap's", () => {
   const times = (user, idle) => ({ times: { user, nice: 1, sys: 2, idle, irq: 3 } });
-  assert.deepEqual(readCpu({ root: proc({}), now: 7, threads: () => [times(10, 100), times(20, 200)] }), { busy: 42, idle: 300, at: 7 });
+  assert.deepEqual(readCpu({ root: proc({}), now: 7, threads: () => [times(10, 100), times(20, 200)] }), { busy: 42, idle: 300, nice: 2, at: 7 });
   assert.equal(readCpu({ root: proc({}) }), null);
   assert.equal(cpuRoom(cpuReading(null, null, 24), 2, 0), null);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 24, budget: 24, held: 2, pressure: calm, cpu: null })), [22, false]);
