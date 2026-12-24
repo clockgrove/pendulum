@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, partsBlock, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
+import { doneIn, ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, partsBlock, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
@@ -88,8 +88,19 @@ test("plan revision: a part adds items and drops open ones with a reason; a book
   assert.equal(next.fault, "");
   assert.deepEqual(next.ledger.revisions.at(-1), { at: "2026-12-05T00:00:00Z", pr: 41, added: ["i4"], changed: ["i2"], dropped: [{ id: "i3", reason: "i2 covers it" }] });
   assert.deepEqual(next.ledger.items.map((i) => [i.id, i.pr ?? i.dropped ?? "open"]), [["i1", 40], ["i2", "open"], ["i3", "i2 covers it"], ["i4", "open"]]);
-  assert.match(revised({ items: PLAN.items.slice(1), drop: [{ id: "i1", reason: "x" }] }).fault, /item i1 is booked by PR #40 and cannot be dropped/);
-  assert.match(revised({ items: [{ ...PLAN.items[0], text: "redo" }, ...PLAN.items.slice(1), item("i4", ["B"])] }).fault, /item i1 is booked by PR #40 and cannot change/);
+  // #1649: a merged item stays as delivered however the plan changes it, and the rest of the plan stands.
+  const rest = [...PLAN.items.slice(1), item("i4", ["B"])];
+  for (const [items, drop] of [[[{ ...PLAN.items[0], text: "redo" }, ...rest]], [[{ ...PLAN.items[0], done: 39 }, ...rest]], [rest], [rest, [{ id: "i1", reason: "x" }]]]) {
+    const end = revised({ items, drop }, ["i2"]);
+    assert.deepEqual([end.fault, end.kept, end.delivers], ["", ["i1"], ["i2"]]);
+    assert.deepEqual(end.ledger.items[0], was.items[0]);
+    assert.deepEqual(end.ledger.proofs, was.proofs, "an entry only i1 serves keeps its proof when the plan states none");
+    assert.deepEqual(end.ledger.revisions.at(-1).added, ["i4"]);
+  }
+  // Moved to a later part it is work still to do, which a kept item would lose: the session is asked for a new id.
+  assert.deepEqual([revised({ items: [{ ...PLAN.items[0], text: "finish i1", part: 3 }, ...rest] }, ["i2"])].map((r) => [r.kind, r.write]), [["plan", false]]);
+  assert.deepEqual([doneIn(text({ items: [{ ...PLAN.items[0], done: 7 }, { ...PLAN.items[1], done: 41 }] }), was), doneIn(text({ items: [{ ...PLAN.items[0], done: 7 }] }))], [[41], [7]]);
+  assert.deepEqual(same.kept, []);
   assert.match(revised({ items: [PLAN.items[0], PLAN.items[1], item("i4", ["B"])] }).fault, /item i3 is missing from plan\.json: keep it, or drop it with a reason/);
   assert.match(revised({ items: PLAN.items, drop: [{ id: "i2", reason: "" }] }).fault, /drops item i2 with no reason/);
 });

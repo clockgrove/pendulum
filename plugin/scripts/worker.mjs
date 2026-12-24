@@ -51,7 +51,7 @@ import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, planExit, planProofsIn } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -1806,7 +1806,7 @@ async function main() {
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
         const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
-        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
+        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, ledger, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
       };
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       const reask = async (prompt) => {
@@ -1827,6 +1827,7 @@ async function main() {
         return true;
       };
       const end = await planCheckAtExit(decision, check, entries, asker ? reask : null);
+      if (end?.kept?.length) log(keptLine(end.kept));
       // A plan the re-ask made stand states proofs the plan-time check never saw: one no stage here can run is that
       // Question still, asked on the issue with the PR left a draft, never a delivery (proofs.mjs reaskedUnprovable).
       lateUnproved = changed || rebaseMode ? [] : reaskedUnprovable({ reasked, end, plan: planProofsIn(io.files()[PLAN_FILE]), entries: proofEntries, facts });
