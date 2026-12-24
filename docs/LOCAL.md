@@ -291,7 +291,7 @@ A pass ending on its subscription's usage limit is no crash; no other model runs
 - A known reset within `PENDULUM_LOCAL_WAIT_MINUTES` is waited out in place, at most `usage_limit_waits` times (2).
 - A later reset ends the stage `paused`, and the loop posts a pause notice naming free accounts ([Accounts](#accounts)).
 - No reported reset Blocks with External cause `provider-quota`, unless automatic choice picked the account.
-- One model's own limit (Fable's weekly one) moves reviewer and decision calls to the fallback reviewer (Claude: Opus 5.5).
+- One model's own limit (Fable's weekly one) moves reviewer and decision calls to the fallback reviewer (Claude: Opus 5.6).
 
 **The hold.** The limit holds the account until the reset: no `serve` on the machine starts a stage on it.
 With one account per harness, the harness stops.

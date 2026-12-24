@@ -821,8 +821,6 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     reviewerHarness: get("reviewer_harness").trim().toLowerCase(),
     model: own("model") || md.model || "",
     effort: own("effort") || md.effort || "",
-    // The worker's and sub-agents' models as set, never a default (setup.mjs workflowText writes these).
-    modelSet: { model: String(own("model") ?? "").trim(), subagentModel: String(own("subagent_model") ?? "").trim() },
     compactionWindow: get("compaction_window").trim(),
     resumePolicy: (get("resume_policy") || "fresh").trim().toLowerCase() === "fix-passes" ? "fix-passes" : "fresh",
     // Whether a public repository's usage artifacts carry the transcript and the event stream readable: `true` only.

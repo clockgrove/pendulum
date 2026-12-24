@@ -20,9 +20,9 @@ const RELEASE =
 const DEPLOY = "on:\n  workflow_call:\npermissions:\n  contents: write\njobs:\n  ship:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./ship.sh\n";
 
 /** setup --apply workflow's first render (no file yet) of the command line `explicit`: the rendered env block. */
-function rendered(explicit) {
+function rendered(explicit, env = {}) {
   const args = { ...keptArgs(null, explicit, template), ...explicit };
-  return workflowSettings(workflowText({ template, inputs: resolveInputs({ args, env: {} }), args, explicit, before: null, latest: "v0.10.1", notify: "", runsOn: pickRunner(args.runs_on, {}, {}).runsOn, ciWorkflow: "CI", defaultBranch: "main" })).env;
+  return workflowSettings(workflowText({ template, inputs: resolveInputs({ args, env }), args, explicit, before: null, latest: "v0.10.1", notify: "", runsOn: pickRunner(args.runs_on, {}, {}).runsOn, ciWorkflow: "CI", defaultBranch: "main" })).env;
 }
 
 /** Workflow files as read: each path to its parsed text, or to the HTTP status its read failed with. */
@@ -35,9 +35,10 @@ test("--preset first-run renders max_usd 5, max_concurrent 1 and auto-merge off;
 });
 
 test("#1646: setup writes a worker or sub-agent model only as the owner gave it, so an unset one follows Pendulum's default", () => {
-  const models = (explicit) => (({ PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL }) => [PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL])(rendered(explicit));
+  const models = (explicit, env) => (({ PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL }) => [PENDULUM_MODEL, PENDULUM_SUBAGENT_MODEL])(rendered(explicit, env));
   assert.deepEqual(models({}), ["", ""]);
   assert.deepEqual(models({ harness: "codex" }), ["", ""]);
+  assert.deepEqual(models({}, { PENDULUM_MODEL: "claude-shell", PENDULUM_SUBAGENT_MODEL: "claude-shell" }), ["", ""], "a local loop's own models are this machine's, not the repository's");
   assert.deepEqual(models({ model: "claude-x", subagent_model: "claude-y" }), ["claude-x", "claude-y"]);
 });
 

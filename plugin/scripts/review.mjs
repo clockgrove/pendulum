@@ -2917,7 +2917,7 @@ async function main() {
   if (overlap?.ends()) return overlapEnded();
   // A pass that missed (handoff.mjs reviewMissed: the call failed, as a crash, a non-zero exit, a cap or an idle kill
   // does; its answer held no JSON; or it judged none of the issue's acceptance entries) reruns once in a fresh session,
-  // on every harness: on the fallback reviewer where the harness has one (Claude's Opus 5.5 at xhigh), else on the same
+  // on every harness: on the fallback reviewer where the harness has one (Claude's Opus 5.6 at xhigh), else on the same
   // model (reviewRetry). A pass runHarness gave up on as cut off (usage.mjs cutOffStands) is not run again, and the Block
   // is the provider's (cause `outage`) when every call that ran was so. A provider's refusal is not run again: a
   // subscription's usage limit (usage.mjs usageLimited) would meet the fallback too, since every model of the subscription
