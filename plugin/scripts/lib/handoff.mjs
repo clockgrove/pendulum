@@ -1569,12 +1569,12 @@ export async function mergedParts(repo, issue, opts) {
 }
 
 /**
- * What GitHub says of each PR plan.json's text marks `done` (ledger.mjs doneIn), for revise to check: `{[n]: {merged,
+ * What GitHub says of each PR plan.json's text marks `done` on an item `ledger` has not booked (ledger.mjs doneIn), for revise to check: `{[n]: {merged,
  * head}}`. A read that fails throws (the exit step's failure), so no PR counts as unmerged on a failed read.
  */
-export async function donePrs(repo, planText, opts) {
+export async function donePrs(repo, planText, ledger, opts) {
   const out = {};
-  for (const n of doneIn(planText)) {
+  for (const n of doneIn(planText, ledger)) {
     const p = await getPr(repo, n, opts);
     out[n] = { merged: !!p?.merged_at, head: p?.head?.ref ?? null };
   }

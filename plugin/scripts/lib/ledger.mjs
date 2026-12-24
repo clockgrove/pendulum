@@ -172,10 +172,14 @@ export function doneFault(id, n, { issue, merged = {}, followed = [] }) {
   return "";
 }
 
-/** The PR numbers plan.json's items mark `done`, for the caller to read before planExit; [] for a plan that does not parse. */
-export const doneIn = (text) => {
+/**
+ * The PR numbers plan.json's items mark `done`, for the caller to read before planExit; [] for a plan that does not
+ * parse. An item `ledger` has booked is left out: revise never asks what its `done` names.
+ */
+export const doneIn = (text, ledger = null) => {
   const p = parsePlan(text);
-  return p.error ? [] : [...new Set(p.items.map((i) => i.done).filter(Boolean))];
+  const booked = new Set((ledger?.items ?? []).filter((i) => i.pr).map((i) => i.id));
+  return p.error ? [] : [...new Set(p.items.filter((i) => !booked.has(i.id)).map((i) => i.done).filter(Boolean))];
 };
 
 /** The part (the PR, in order) that delivers an item: its `part`, 1 when the plan gives none. */
@@ -223,7 +227,8 @@ export function partsBlock({ ledger = null, planText, parts = 0, maxParts }) {
  * revision), against the issue's acceptance `entries` (logic.mjs acceptanceEntries; [] when the issue has no Acceptance
  * section, so no entry can be checked). An item a merge booked stays as the ledger has it, whatever the plan says of it
  * (`kept`: the ids it reworded, left out, dropped or marked done by another PR), since what merged is no longer the
- * plan's to change (#1649). An open one may change, and leaves only by `drop` with a reason; a dropped id never comes
+ * plan's to change (#1649); moved to another part, it is an error, as the work left needs an id of its own. An entry
+ * only merged items serve keeps its recorded proof when the plan states none. An open one may change, and leaves only by `drop` with a reason; a dropped id never comes
  * back. A new id is an added item. Every open item lists its `files`. Every live item names only entries the issue has (none when it has no Acceptance section);
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
@@ -252,6 +257,8 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
       continue;
     }
     if (old.pr) {
+      // Moved to another part, it is work the plan still wants done: kept as merged, that work would be lost.
+      if (now?.part && !now.done && now.part !== partOf(old)) return { error: `item ${old.id} is delivered by merged PR #${old.pr} and cannot move to part ${now.part}; add the work left under a new id` };
       if (!now || dropping.has(old.id) || !same(old, now) || (now.done && now.done !== old.pr)) kept.push(old.id);
       items.push(old);
       continue;
@@ -302,6 +309,11 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
     if (proofs.some((x) => x.entry === id)) return { error: `plan.json gives acceptance entry ${id} two proofs` };
     proofs.push({ ...p, entry: id });
   }
+  const open = new Set(items.filter((i) => !i.pr && !i.dropped).flatMap((i) => i.acceptance.map(entryKey)));
+  for (const p of ledger?.proofs ?? []) {
+    const id = keys.get(entryKey(p.entry));
+    if (id !== undefined && !open.has(entryKey(id)) && !proofs.some((x) => x.entry === id)) proofs.push({ ...p, entry: id });
+  }
   // In the issue's order, so another order of the same proofs is no change.
   proofs.sort((a, b) => entries.findIndex((e) => e.id === a.entry) - entries.findIndex((e) => e.id === b.entry));
   const unproved = entries.filter((e) => !proofs.some((p) => p.entry === e.id)).map((e) => e.id);
@@ -321,8 +333,8 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   // The ledger line and the files line must fit the plan comment: past it, no write of the plan could stand. The files
   // line is what the comment writes (planJsonFiles: plan.json's items not marked done), a booked item included when the
   // session took its `done` off.
-  const open = [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
-  if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(open)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
+  const files = [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
+  if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(files)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
   return { ledger: next, changed: !!any || reproved || refiled, kept };
 }
 
