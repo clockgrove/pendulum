@@ -1,6 +1,6 @@
 {
   "name": "pendulum",
-  "version": "1.4.7",
+  "version": "1.4.8",
   "description": "Label a GitHub issue and walk away: a coding agent (Claude Code, Codex or Copilot CLI) plans, builds and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
   "author": {
     "name": "Kirk Marple",
