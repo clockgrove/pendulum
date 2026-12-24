@@ -9,6 +9,7 @@ A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, 
 - **No reflex limits.** A cap on size, concurrency or count names beside it the measured cause that makes more fail; fix the mechanism first.
 - **GitHub is the database.** Objective state lives in issues, labels, Pendulum's own marker comments, PRs and checks; no server, store or local file becomes authoritative.
 - **Fix the cause:** prefer one decision every path goes through over a branch for one more path.
+- **No shared lists.** A change adds no entry to a file that unrelated changes also add to when the item can carry it itself. A list that must exist is sorted and checked against what it lists.
 - **Harness parity.** Claude Code, Codex and Copilot are peers: build and test a harness feature for all three, or say in the PR why one cannot have it.
 - **Libraries first.** Use an official SDK or a maintained library before hand-writing protocol or format code; if none fits, say in the PR what you looked at.
 - **Docs describe Pendulum as it is now:** no logs, dated narratives or ledgers. File issues with `pendulum file-issue`.

@@ -82,7 +82,7 @@ When the user picks Claude and has no Anthropic API key, offer `--credential pla
 
 ## Skills in the repository
 
-Offer to commit the skills Pendulum's workers load and the agent definitions, which only vendors' cloud sessions need: copy the five worker and reviewer skill directories, whole, from `<plugin root>/skills/` (`pendulum-objective-plan`, `pendulum-implement-split`, `pendulum-prove-acceptance`, `pendulum-deliver-pr` and `pendulum-review-pr`; no other skill runs in a worker) to `.agents/skills/` and `.claude/skills/`, and `<plugin root>/agents/<harness>/*` to `.claude/agents/`, `.codex/agents/` or `.github/agents/`, then commit. Say plainly: committed copies override the plugin's and never update; copy again on every upgrade.
+Offer to commit the skills Pendulum's workers load and the agent definitions, which only vendors' cloud sessions need: copy the six skill directories, whole, from `<plugin root>/skills/` (`pendulum-objective-plan`, `pendulum-implement-split`, `pendulum-prove-acceptance`, `pendulum-deliver-pr`, `pendulum-review-pr` and `pendulum-shared-files`; no other skill runs in a worker) to `.agents/skills/` and `.claude/skills/`, and `<plugin root>/agents/<harness>/*` to `.claude/agents/`, `.codex/agents/` or `.github/agents/`, then commit. Say plainly: committed copies override the plugin's and never update; copy again on every upgrade.
 
 ## Several accounts
 

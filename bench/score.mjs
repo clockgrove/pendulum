@@ -78,8 +78,7 @@ import { downloadArtifact, ghApi, ghGraphql, restQuotaLeft } from "./lib/gh.mjs"
 import { HANDOVER_DEFAULT, HANDOVER_SCORING, markdownTable, OBJECTIVE_LABEL, scoreObjective, STALL_MINUTES } from "./lib/objective.mjs";
 import { pooledStreak, pooledTable, streaks, streakTable, tagTime } from "./lib/streak.mjs";
 import { branchPullsUpdated, escapesStale, oldestRead, p1Issues, reusable, withFreshEscapes } from "./lib/reuse.mjs";
-import { skillsDigest } from "./skills.mjs";
-import { existsSync as fileExists } from "node:fs";
+import { recordSkills, skillsDigest } from "./skills.mjs";
 
 /** An escape's identity: the `owner/name#N` its `issue` field names, else the whole entry. */
 export const escapeKey = (e) => (typeof e?.issue === "string" ? e.issue : JSON.stringify(e));
@@ -202,9 +201,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const bots = new Set(values.bot ?? []);
   const label = values.label ?? OBJECTIVE_LABEL;
   const token = values.token ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? null;
-  // The skills the rows ran on: the digest of bench/skills.json's entries (node bench/skills.mjs records them).
-  const skillsFile = resolve(import.meta.dirname, "skills.json");
-  const skills = fileExists(skillsFile) ? { digest: skillsDigest(JSON.parse(readFileSync(skillsFile, "utf8")).skills) } : null;
+  // The skills the rows ran on: the digest of this checkout's.
+  const skills = { digest: skillsDigest(recordSkills(resolve(import.meta.dirname, "..", "plugin"))) };
 
   const calls = {};
   const live = (path, opts) => ghApi(path, { ...opts, token });
