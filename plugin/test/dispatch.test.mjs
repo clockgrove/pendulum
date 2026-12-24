@@ -20,6 +20,18 @@ test("priority: P0 before P1 before P2 before unlabelled, then by number", () =>
   assert.equal(priorityOf(issue(1, ["P2", "P0"])), 0);
 });
 
+test("#1651: an Objective starts at the highest priority waiting for it, through a blocker or the merge order; a stopped one lends nothing", () => {
+  const by = (...on) => ({ blockedBy: on.map((number) => ({ number, state: "open" })) });
+  const start = (rest, waits) => selectReady({ issues: [issue(1, ["P1"]), issue(9, ["P2"]), ...rest], waits, maxConcurrent: 10, dailyUsd: 100 }).ready;
+  assert.deepEqual(start([]), [1, 9]);
+  assert.deepEqual(start([issue(20, ["P0"], "", by(9))]), [9, 1], "blocked by it");
+  assert.deepEqual(start([issue(20, ["P0", "pendulum:in-review"])], { 20: 9 }), [9, 1], "its PR waits for it");
+  assert.deepEqual(start([issue(20, ["P2", "pendulum:in-review"]), issue(21, ["P0"], "", by(20))], { 20: 9 }), [9, 1], "through another");
+  assert.deepEqual(start([issue(20, ["P0", "pendulum:blocked"], "", by(9))]), [1, 9], "a person has to act first");
+  assert.deepEqual(start([issue(20, ["P0"], "", { blockedBy: [{ number: 9, state: "open", repo: "other/repo" }] })]), [1, 9], "another repository's #9");
+  assert.deepEqual(start([issue(20, ["P2"], "", by(21)), issue(21, ["P0"], "", by(20))]), [1, 9], "a cycle ends");
+});
+
 test("#1157: only a summary counting no blocker at all skips the relations; GitHub's lagging open count never starts a blocked Objective", () => {
   const summary = (open, total) => ({ issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
   // #1: no blocker at all, nothing read; #2: just blocked (GitHub's open count still 0), its blocker open; #3: its one

@@ -6,7 +6,7 @@
 // (GitHub's issue dependencies only; relations it cannot read keep the issue
 // unpicked); drop Running, Blocked, Question and In review
 // (Project card Status, falling back to the pendulum:* labels the worker also sets);
-// order P0, P1, P2, then number; cap at max_concurrent minus running; start
+// order P0, P1, P2 (its own or a waiting one's), then number; cap at max_concurrent minus running; start
 // nothing when today's spend (usage artifacts uploaded today) has reached
 // daily_usd. In-review PRs merge, update and go back for their rebase in the
 // merge order (lib/overlap.mjs).
@@ -35,7 +35,7 @@ import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait }
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
@@ -2410,9 +2410,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       s.retry ? retry(s.retry) : s.trust ? goTrust(events, n, mayGo)(s.trust.actor ?? null, s.trust) : refuseGo(n, events, s.refuse, "Queued"),
     );
   };
+  // What each Objective's own note says it waits for in the merge order, for the priority that lends (startPriorities).
+  const waits = Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue]));
   const pick = () =>
     selectReady({
       deferred,
+      waits,
       issues: wanted,
       repo: repo.full,
       running,
