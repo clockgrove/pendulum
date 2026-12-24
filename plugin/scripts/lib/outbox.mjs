@@ -115,16 +115,22 @@ const refLine = (r, ref) => String(r?.stdout ?? "").split("\n").map((l) => l.spl
 export const pushOutage = (r, ref, down) => (down && gitTransport(r, ref) ? down : null);
 
 /**
- * `text` with each commit id the agent wrote, whole or shortened, as the branch holds that commit: a push of someone
- * else's that Pendulum's push took (`took`, box.took) gives the commits carried onto it new ids (`took.renamed`).
+ * The answer pass's replies.json (`text`) with each commit id its bodies name, whole or shortened, as the branch holds
+ * that commit: a push of someone else's that Pendulum's push took (`took`, box.took) gives the commits carried onto it
+ * new ids (`took.renamed`). Text that is no JSON stays as it is.
  */
-export const asPushed = (text, took) =>
-  !text || !took?.renamed.size
-    ? text
-    : text.replace(/\b[0-9a-f]{7,64}\b/g, (id) => {
-        const sha = [...took.renamed.keys()].find((k) => k.startsWith(id));
-        return sha ? took.renamed.get(sha).slice(0, id.length) : id;
-      });
+export const asPushed = (text, took) => {
+  if (!text || !took?.renamed.size) return text;
+  const named = (id) => {
+    const sha = [...took.renamed.keys()].find((k) => k.startsWith(id));
+    return sha ? took.renamed.get(sha).slice(0, id.length) : id;
+  };
+  try {
+    return JSON.stringify(JSON.parse(text, (key, v) => (key === "body" && typeof v === "string" ? v.replace(/\b[0-9a-f]{7,64}\b/g, named) : v)));
+  } catch {
+    return text;
+  }
+};
 
 /**
  * The log line of a push of `branch` that `r` ({code, stdout, stderr}) refused: GitHub's own text (its `remote:` lines,
@@ -2553,7 +2559,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       took = { from: took?.from ?? expected, to: c.now, tried: took?.tried ?? head, head: c.head, carried: c.carried + (took?.carried ?? 0), dropped: [...(took?.dropped ?? []), ...c.dropped] };
       took.lost = lostOf(took.dropped);
       took.renamed = new Map([...first].map(([copy, sha]) => [sha, copy]));
-      for (const d of took.dropped) took.renamed.delete(d.sha);
+      // One the person's push already held is named as that push, which has its change.
+      for (const d of took.dropped) d.why === "held" ? took.renamed.set(d.sha, took.to) : took.renamed.delete(d.sha);
       log(takenLine(branch, expected, c));
       expected = c.now;
       head = c.head;

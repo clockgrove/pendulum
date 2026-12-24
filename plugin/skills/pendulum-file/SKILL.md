@@ -5,7 +5,7 @@ description: "File an issue, or write, refine or start a Pendulum Objective, on 
 
 # File, refine or start an issue
 
-A worker builds from the issue alone, unattended. Write it with the user; don't start. Write to GitHub only on a yes.
+A worker builds from the issue alone, unattended. Write it with the user; don't do the work. Write to GitHub only on a yes.
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
@@ -23,13 +23,13 @@ Ask only for what the issue needs; elsewhere write the simplest reading and say 
 
 ## Size it
 
-One Objective is one outcome that merges on its own and that one review pass can judge, at any size. Before showing a draft, new or refined, test it:
+One Objective is one outcome that merges on its own and that one review pass can judge, at any size. Test a draft before showing it:
 
-- **Useful alone?** What someone would use without the rest is its own Objective. An outcome's limits, warnings, storage, proof and docs stay with it.
-- **"Works in every…"?** Name the places. The first stays; the others that need work of their own are one more Objective.
-- **Fewest that pass.** A piece nobody uses by itself goes with the first outcome that needs it.
+- **Useful alone?** What someone would use alone is its own Objective. An outcome's limits, warnings, storage, proof and docs stay with it.
+- **"Works in every…"?** Name the places. The first stays; others needing their own work are one more Objective.
+- **Fewest that pass.** A piece nobody uses by itself goes with the first outcome that needs it; small outcomes in the same code stay together.
 
-Link several ([reference.md](reference.md), Sizing) and show the whole set.
+Link several ([reference.md](reference.md), Sizing); show the whole set.
 
 ## Check it
 

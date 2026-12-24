@@ -5036,7 +5036,7 @@ const RESOLUTION = (issue) => `<!-- pendulum:${issue}:resolution:`;
  * Record on the PR the head a send-back's conflict stage delivered (#1315): Pendulum merged the default branch into
  * `from`, the PR's head when the stage started, its conflict pass resolved the files that conflicted and its fix passes
  * made validation green, as `to`. Only the worker's rebase stage writes it (that stage runs no other pass), and one
- * stands at a time. Its review is told nothing else was written when `from` is the head Pendulum's review covers and
+ * stands at a time. Its review reads what the resolution wrote when `from` is the head Pendulum's review covers and
  * `to` the head it reviews (reviewScope, conflictOnly).
  */
 export function recordResolution(repo, prNumber, issue, { from, to }, opts) {
