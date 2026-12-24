@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.12](https://github.com/clockgrove/pendulum/releases/tag/v1.4.12) · 2026-12-24
+
+Reviews no longer wait on a commit that has been replaced.
+
+##### Fixed
+- **A review stops waiting for checks once another push replaced the commit** ([#1663](https://github.com/clockgrove/pendulum/issues/1663)). The checks on a replaced commit may never report, and the review held its slot for an hour or more. It now ends at once and runs again on the new head.
+- **A finished PR keeps its place in a waiting rebase when GitHub updates its branch** ([#1661](https://github.com/clockgrove/pendulum/issues/1661)). Where branches must be up to date and there is no merge queue, an earlier PR could rebase just before a finished one merged, and then need a second rebase.
+
 ### [1.4.11](https://github.com/clockgrove/pendulum/releases/tag/v1.4.11) · 2026-12-24
 
 Finished pull requests merge sooner, and background work no longer holds new stages.
