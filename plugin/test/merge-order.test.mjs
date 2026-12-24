@@ -438,6 +438,12 @@ test("#1657: a rebase waits for the later PRs that were finished when its wait b
     const waiting = waitNote(50, "queuewait", 60);
     const hold = (await rebase(waiting, early)).value;
     assert.deepEqual([holder(hold), (await rebase(waiting, late)).value, (await rebase(noteOf(50, { kind: "rebasing" }), early)).value], [[70, "merging"], null, null]);
+    // 70 was finished by then, waiting for 50 itself; its note turned to merging since: it still holds 50.
+    const was = { ...waitNote(70, "mergewait", 50), body: noteOf(70, { kind: "mergewait", at: early }).body };
+    const turned = orderNote({ issue: 70, prNumber: 71, head: sha("7"), hold: null, old: overlapOf([was], 70), now: T(late) });
+    const merging = { ...noteOf(70, { at: late }), body: `${overlapMarker(70, turned.kind)}\n${turned.text}` };
+    const again = await stepsOf(orderSteps({ issue: 50, prNumber: 51, head: sha("5"), kind: "rebase", now: NOW, tends: tendedHere, note: overlapOf([waiting], 50) }), world({ open: [50, 70], trial, comments: { 70: [merging] } }));
+    assert.deepEqual([overlapOf([merging], 70).since, holder(again.value)], [T(late), [70, "merging"]]);
     // The wait on 70 is the same wait: its start stays.
     const next = orderNote({ issue: 50, prNumber: 51, head: sha("5"), hold, kind: "rebase", old: overlapOf([waiting], 50), now: NOW });
     assert.equal(overlapOf([{ ...waiting, body: `${overlapMarker(50, next.kind)}\n${next.text}` }], 50).since, T("2026-12-12T14:00:00Z"));

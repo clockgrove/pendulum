@@ -507,14 +507,22 @@ const MERGE_LEASES = new Set(["merge", "update branch"]);
 const FINISHED_KINDS = Object.freeze(["merging", "mergewait", "turnwait"]);
 
 /**
+ * Since when (ms) order note `note` (overlapOf) says its PR was finished at `head`: its `finished` record's time, which
+ * goes on as the note changes at that head (orderNote), else a finished note's own start; null when it says no such thing.
+ */
+const finishedSince = (note, head) => {
+  if (!note || note.head !== head) return null;
+  const r = lastRecord(note.body, "finished");
+  if (r?.head === head && Number.isFinite(Date.parse(r.since))) return Date.parse(r.since);
+  return FINISHED_KINDS.includes(note.kind) ? note.since : null;
+};
+
+/**
  * Whether Objective `issue`'s order note among `comments` says its PR was finished at `head`: reviewed and green, with
  * Pendulum merging it or holding its merge in the order, or since then its rebase at that same head (orderNote's
  * `finished` record). What a send-back's count reads (act.mjs, rebase_limit).
  */
-export const finishedAt = (comments, issue, head) => {
-  const note = driveNote(comments || [], issue);
-  return note?.head === head && (FINISHED_KINDS.includes(note.kind) || lastRecord(note.body, "finished")?.head === head);
-};
+export const finishedAt = (comments, issue, head) => finishedSince(driveNote(comments || [], issue), head) !== null;
 
 /**
  * Whether sibling Objective `issue`'s open PR `pr` is finished and in Pendulum's hands to merge, on positive, current
@@ -625,7 +633,11 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
     try {
       const t = yield { read: "trial", head, other: s.pr.head.sha };
       if (!t.conflict) continue;
-      if (waiting && s.issue !== waiting.on && !((yield* evidence(s, finished))?.note?.since <= waiting.since)) continue;
+      if (waiting && s.issue !== waiting.on) {
+        const at = (yield* evidence(s, finished))?.note;
+        const since = at ? finishedSince(at, at.head) : null;
+        if (since === null || since > waiting.since) continue;
+      }
       if ((yield { read: "sibling-queued", pr: s.pr.number }) || (yield* canMerge(s))) return { on: s.issue, pr: s.pr.number, why: "merging", files: t.files || [] };
     } catch {
       continue;
@@ -664,8 +676,8 @@ const driveText = (k, prNumber) =>
  * `rebasing` (a send-back) or `merging`. Its marker carries the sibling (or the Objective itself), the start, that
  * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
  * (`last`, the newest exit record), else `now`. A `rebasing` note over a wait at the same head records what the PR
- * waited for (`waited`, orderWaitOn), and keeps that record while it stands; a rebase's note over a finished PR's at the same head records
- * that it was (`finished`, finishedAt). `{kind, text, old}` to write, or null when the note says it already.
+ * waited for (`waited`, orderWaitOn), and keeps that record while it stands; a note over a finished PR's at the same head records
+ * since when it was finished (`finished`, finishedSince). `{kind, text, old}` to write, or null when the note says it already.
  */
 export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
   const k = hold ? (hold.why === "turn" ? "turnwait" : hold.why === "merging" ? "queuewait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
@@ -673,10 +685,12 @@ export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = n
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
   // A rebase's wait for later PRs is one wait, whichever of them it names now (orderSteps' `waiting`).
   const goesOn = same || (k === "queuewait" && old?.kind === k && old.head === head && Number.isFinite(old.since));
-  const mark = `${k}-${on}-${Math.floor((goesOn ? old.since : now) / 1000)}-${pr}-${head}`;
-  const finishedHere = ["rebasing", "rebasewait", "queuewait"].includes(k) && old?.head === head && (FINISHED_KINDS.includes(old.kind) || lastRecord(old.body, "finished")?.head === head);
+  const start = Math.floor((goesOn ? old.since : now) / 1000) * 1000;
+  const mark = `${k}-${on}-${start / 1000}-${pr}-${head}`;
+  const finishedFrom = finishedSince(old, head);
+  const finishedHere = finishedFrom !== null && !(FINISHED_KINDS.includes(k) && finishedFrom === start);
   const waited = k === "rebasing" && old?.head === head ? (WAIT_KINDS.includes(old.kind) && old.on ? { issue: old.on, pr: old.pr } : old.kind === k ? lastRecord(old.body, "waited") : null) : null;
-  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}${finishedHere ? `\n${recordLine("finished", { head })}` : ""}`;
+  const text = `${hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber)}${waited ? `\n${recordLine("waited", waited)}` : ""}${finishedHere ? `\n${recordLine("finished", { head, since: new Date(finishedFrom).toISOString() })}` : ""}`;
   return storedOf(old) === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 
