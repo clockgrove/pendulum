@@ -509,6 +509,40 @@ test("outbox: a default branch that changed a workflow file during the run is me
   assert.deepEqual((await box.delta()).files, ["app.txt"]);
 });
 
+test("#1667 outbox: a branch on GitHub that conflicts with the default branch takes it up to its last workflow change", async () => {
+  const r = repos();
+  const ci = ".github/workflows/ci.yml";
+  const first = await withWorkflow(r);
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await first.push(), true, first.error);
+  const box = await open(r, { protectedList: [".github/"] });
+  /** The agent's next commit, then a default branch that changes the workflow and, after it, what the branch changed. */
+  const round = async (n) => {
+    r.put(r.work, "app.txt", `work ${n}\n`);
+    r.run(r.work, "commit", "-q", "-m", "more");
+    const work = r.run(r.work, "rev-parse", "HEAD");
+    r.put(r.other, ci, `on: push # ${n}\n`);
+    r.run(r.other, "commit", "-q", "-m", "ci");
+    const pin = r.run(r.other, "rev-parse", "HEAD");
+    r.put(r.other, "app.txt", `theirs ${n}\n`);
+    r.run(r.other, "commit", "-q", "-m", "a conflict");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    return { work, pin, pushed: await box.push() };
+  };
+  const one = await round("v2");
+  assert.equal(one.pushed, true, box.error);
+  const head = r.run(r.origin, "rev-parse", "pendulum/1");
+  assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1), [one.work, one.pin]);
+  assert.deepEqual([r.run(r.origin, "show", `${head}:${ci}`), r.run(r.origin, "show", `${head}:app.txt`)], ["on: push # v2", "work v2"]);
+  assert.deepEqual((await box.delta()).files, ["app.txt"], "the workflow file is not the stage's change");
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), head, "the checkout builds on it");
+  // The next workflow change sits behind the first conflict: no part of the default branch that has it merges cleanly.
+  const two = await round("v3");
+  assert.equal(two.pushed, true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), two.work, "pushed as it is");
+});
+
 test("outbox: Pendulum records its own catch-up merge, and a red on it goes on to a fix pass (#10)", async () => {
   const { validationLoop } = await import("../scripts/lib/session.mjs");
   const r = repos();

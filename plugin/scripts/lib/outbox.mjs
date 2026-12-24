@@ -1720,7 +1720,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * base. GitHub refuses a token without the Workflows permission (the local token, the App) a branch whose workflow
    * files are a version no branch on GitHub has any more, which is what a run cut before such a change carries (#2579).
    * Pendulum merges in its own mirror (git merge-tree, no worktree, no hooks) with its own identity. Returns {head} (no
-   * change), {head, merged} (the merge commit) or {head, conflict} (the merge conflicts; head unchanged). A default
+   * change), {head, merged} (the merge commit) or {head, conflict} (the merge conflicts; head unchanged). A branch already on
+   * GitHub that conflicts takes the default branch only up to its last workflow change where that merges cleanly (#1667):
+   * its workflow files are then the newest, and the conflict is left to the PR's next rebase. A default
    * branch that cannot be read or merged changes nothing: the push goes as it would have.
    */
   const catchUp = async (head) => {
@@ -1747,14 +1749,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     await must(["update-ref", `refs/remotes/origin/${defaultBranch}`, tip]);
     base = tip;
     box.base = tip;
-    const m = await git(["merge-tree", "--write-tree", head, tip]);
-    if (m.code === 1) return { head, tip, conflict: { default: tip, paths } };
+    let to = tip;
+    let m = await git(["merge-tree", "--write-tree", head, tip]);
+    const conflict = m.code === 1 ? { default: tip, paths } : null;
+    if (conflict && expected) {
+      to = await must(["log", "-1", "--first-parent", "--format=%H", `${mb}..${tip}`, "--", WORKFLOWS_DIR]);
+      if (to && to !== tip) m = await git(["merge-tree", "--write-tree", head, to]);
+    }
+    if (m.code === 1) return { head, tip, conflict };
     const tree = m.code === 0 ? m.stdout.split("\n")[0].trim() : "";
     if (!SHA.test(tree)) return { head, tip };
     const { name, email } = box.author;
     const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
-    const sha = await must(["commit-tree", tree, "-p", head, "-p", tip, "-m", `Merge ${defaultBranch} into ${branch}\n\n${defaultBranch} changed ${paths.join(", ")} since this branch's base.`], { env: { ...gitEnv(), ...who } });
-    return { head: sha, tip, merged: { default: tip, paths } };
+    const sha = await must(["commit-tree", tree, "-p", head, "-p", to, "-m", `Merge ${defaultBranch} into ${branch}\n\n${defaultBranch} changed ${paths.join(", ")} since this branch's base.`], { env: { ...gitEnv(), ...who } });
+    return { head: sha, tip, merged: { default: to, paths } };
   };
 
   /**
@@ -2394,7 +2402,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass finishes it and
-    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
+    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes with what catchUp could merge, and its PR's conflict takes the send-back path.
     const caught = await catchUp(head).catch(() => ({ head }));
     // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
     // Pendulum's draft merge of it, so its media is in the checkout's store first.
