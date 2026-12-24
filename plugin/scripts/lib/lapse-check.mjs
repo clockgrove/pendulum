@@ -54,16 +54,16 @@ export function logTail(file) {
 /**
  * One lapse's facts, as lapseInput shows them: {stage, end, setup, code, log, pressure}. `end`: the exit code or signal;
  * `setup`: whether Pendulum's set-up threw (and `code` its error code), `log` the end of the stage's log, `pressure` the
- * machine's load (machine.mjs readPressure), judged by its `limits` (machineLimits), or null.
+ * machine's load (machine.mjs readPressure), or null.
  */
-export function lapseFacts({ result = null, failure = null, pressure = null, limits }) {
+export function lapseFacts({ result = null, failure = null, pressure = null }) {
   return {
     stage: result?.stage || failure?.stageSetup || "local",
     end: result ? (result.signal ? `signal ${result.signal}` : `exit code ${result.code ?? "none"}`) : "none (it threw before or around its process)",
     setup: !!failure?.stageSetup,
     code: failure ? (typeof failure.code === "string" ? failure.code : "none") : null,
     log: logTail(result?.log),
-    pressure: pressure ? pressureLine(pressure, limits) : null,
+    pressure: pressure ? pressureLine(pressure) : null,
   };
 }
 

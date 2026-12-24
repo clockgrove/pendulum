@@ -24,42 +24,38 @@ const home = (stages = null) => {
 const proc = (load) => fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
 
 test("machineRoom: the budget's free slots and the loop's cap; nothing new while saturated, but one stage for a loop holding none", () => {
-  const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
-  const busy = { ...calm, cpuPsi: 40 };
+  const calm = { memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
+  const busy = { ...calm, memPsi: 40 };
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 2, pressure: calm })), [3, false]);
   assert.deepEqual(pick(machineRoom({ running: 1, cap: 2, budget: 5, held: 1, pressure: calm })), [1, false]);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 5, budget: 5, held: 5, pressure: calm })), [0, false]);
   assert.match(machineRoom({ running: 2, cap: 5, budget: 5, held: 5, pressure: calm }).why, /5 of 5 stage\(s\) held on this machine/);
   assert.deepEqual(pick(machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: busy })), [0, false]);
-  assert.match(machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: busy }).why, /the machine is saturated: CPU pressure 40%/);
+  assert.match(machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: busy }).why, /the machine is saturated: memory pressure 40%/);
   // A loop that holds none always starts one, saturated or with the budget full.
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 1, pressure: busy })), [1, true]);
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 5, pressure: calm })), [1, true]);
 });
 const pick = (r) => [r.room, r.force];
 
-test("#1620: a job its own CPU quota holds back does not make the machine saturated; the load then judges it", () => {
-  const room = (load) => pick(machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root: proc(load), cpus: 24 }) }));
-  assert.deepEqual(room({ cpu: 57, load: 8, quota: 60 }), [4, false], "the pressure is the capped job's own");
-  assert.deepEqual(room({ cpu: 57, load: 23, quota: 60 }), [0, false], "the machine is full as well");
-  assert.deepEqual(room({ cpu: 57, load: 8, quota: 2 }), [0, false], "the capped job hardly waits: the pressure is the machine's");
-  assert.deepEqual(room({ cpu: 57, load: 8 }), [0, false], "no capped job");
-  assert.deepEqual(room({ cpu: 40, load: 18, quota: 20, throttled: 0 }), [0, false], "a capped job inside its quota waits for the machine");
-  // Read again: the quota holds the job back now only when its count of throttled periods moved.
-  const dir = proc({ cpu: 57, load: 8, quota: 60, throttled: 100 });
-  const held = () => readPressure({ root: dir, cpus: 24 }).quota?.group ?? null;
-  assert.equal(held(), "capped.service");
-  assert.equal(held(), null, "throttled once, not since");
-  fakeProc(dir, { cpu: 57, load: 8, quota: 60, throttled: 140 });
-  assert.equal(held(), "capped.service");
-});
-
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.
-const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
+const calm = { memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
 /** A /proc of a 24-thread machine whose counters stand at `user` busy and `idle` idle ticks. */
 const stat = (user, idle, dir = mkdtempSync(join(tmpdir(), "stat-"))) => (writeFileSync(join(dir, "stat"), `cpu  ${user} 0 0 ${idle} 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\n`), dir);
 /** A reading with `busy` of 24 threads busy, from two /proc/stat files a window apart as readCpu reads them. */
 const reading = (busy, from = 1_000_000) => cpuReading(readCpu({ root: stat(5000, 9000), now: from }), readCpu({ root: stat(5000 + busy * 100, 9000 + (24 - busy) * 100), now: from + CPU_WINDOW_MS }), 24);
+
+test("#1653: the CPU holds starts only with fewer threads idle than the square root of those busy, whatever waits beside idle ones", () => {
+  const room = (busy, { running = 1, load = 1, threads = 24 } = {}) => {
+    const cpu = busy === null ? { busy: null, idle: null, from: 0, at: 0 } : { busy, idle: threads - busy, from: 0, at: CPU_WINDOW_MS };
+    return pick(machineRoom({ running, cap: 5, budget: 5, held: 1, pressure: { ...calm, load, cpus: threads }, cpu: cpuRoom(cpu, 1, 0) }));
+  };
+  assert.deepEqual([room(13.5), room(19), room(20)], [[1, false], [1, false], [0, false]]);
+  assert.deepEqual(room(4, { load: 60 }), [1, false], "#1620: a job its own quota holds back waits beside idle threads");
+  assert.deepEqual(room(20, { running: 0 }), [1, true], "a loop holding none starts one");
+  assert.deepEqual(room(null), [1, false], "no window read yet: the pace alone");
+  assert.deepEqual([room(0.9, { threads: 2 }), room(1.1, { threads: 2 })], [[1, false], [0, false]]);
+});
 
 test("the CPU room: a reading starts from the newest snapshot a whole window old, whichever loop left it", () => {
   const now = 10_000_000;
@@ -75,24 +71,24 @@ test("the CPU room: a reading starts from the newest snapshot a whole window old
   assert.deepEqual([win.cpu.busy, win.cpu.idle, win.cpu.from, win.shots.map((s) => s.at)], [12, 12, now - 70_000, [now - 70_000, now - 30_000, now]]);
 });
 
-test("#1623: one stage starts per CPU reading, whatever the stages running were read to use; none beside one started since, and none over the pressure bar", () => {
+test("#1623: one stage starts per CPU reading, whatever the stages running were read to use; none beside one started since, and none on a full CPU", () => {
   // Six slots held all through a reading of 24 threads, and a loop holding them whose stages used `used` threads each.
   const homeDir = home(24);
   const dir = slotsDir(homeDir);
   const from = Date.now() - CPU_WINDOW_MS - 1000;
   const held = Array.from({ length: 6 }, () => takeSlot({ dir, budget: 24 }));
   for (const s of held) s.assign({ since: new Date(from - 1000).toISOString() });
-  const box = ({ busy, used, cpu = 0 }) => {
+  const box = ({ busy, used }) => {
     const shot = { at: from, busy: 5000, idle: 9000, boot: bootId() };
     saveCpu(homeDir, [shot], { busy: null, newer: 0 }, { from, at: from });
-    const root = stat(shot.busy + busy * 100, shot.idle + (24 - busy) * 100, proc({ cpu }));
+    const root = stat(shot.busy + busy * 100, shot.idle + (24 - busy) * 100, proc({}));
     const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir, proc: root }, stagePeaks: { "1:1": used / 24 } });
     return loop.machineBox(6);
   };
   assert.equal(box({ busy: 9, used: 16 }).room, 1, "a heavy stage holds nothing on a half-idle machine");
   const light = box({ busy: 7.8, used: 0.47 });
   assert.equal(light.room, 1, "light stages admit no burst");
-  assert.equal(box({ busy: 7.8, used: 0.47, cpu: 15 }).room, 0, "pressure at the bar");
+  assert.equal(box({ busy: 20, used: 0.47 }).room, 0, "a full CPU");
   // Two loops that read the machine together: one stage between them, and none at the next look.
   const got = [1, 2].map(() => takeSlot({ dir, budget: 24, fits: light.fits }));
   assert.deepEqual([got.map(Boolean), box({ busy: 7.8, used: 0.47 }).room], [[true, false], 0]);
@@ -131,7 +127,9 @@ test("the CPU room: a loop's first tick has no window to read, so one stage star
   assert.equal(cpuWindow({ home: homeDir, root, cpus: 24, now: now + 90_000, boot: "b2" }).cpu.busy, null);
 });
 
-test("the CPU room: where the CPU counters do not read (macOS), room is the budget's and the cap's, as without it", () => {
+test("the CPU room: without /proc/stat (macOS) the counters are the threads' own times; where none read, room is the budget's and the cap's", () => {
+  const times = (user, idle) => ({ times: { user, nice: 1, sys: 2, idle, irq: 3 } });
+  assert.deepEqual(readCpu({ root: proc({}), now: 7, threads: () => [times(10, 100), times(20, 200)] }), { busy: 42, idle: 300, at: 7 });
   assert.equal(readCpu({ root: proc({}) }), null);
   assert.equal(cpuRoom(cpuReading(null, null, 24), 2, 0), null);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 24, budget: 24, held: 2, pressure: calm, cpu: null })), [22, false]);

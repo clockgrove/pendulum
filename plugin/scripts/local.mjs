@@ -3564,7 +3564,7 @@ export class Local {
     } catch {
       // unknown: the check is told so
     }
-    const facts = lapseFacts({ result, failure, pressure, limits: machineLimits({ home: this.machinePlaces().home }).pressure });
+    const facts = lapseFacts({ result, failure, pressure });
     // Opened for each lapse, so a key file or decision route set since serve started is read (`lapseCheck`: a test's own).
     const check = this.lapseCheck ?? openLapseCheck({ inputs: resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }), env: this.baseEnv() });
     const verdict = await check.judge(lapseInput(facts, before?.facts ?? null), { issue, repo: this.repoFull }).catch(() => null);
