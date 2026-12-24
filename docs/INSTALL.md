@@ -183,7 +183,7 @@ The caps count every figure whatever its billing.
 | Input | What it does |
 | --- | --- |
 | `effort`, `rebase_effort` | The worker's effort, then its rebase passes' (empty: `effort`). Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
-| `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex: `medium` and `high`; Claude Code and Copilot: the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
+| `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex: `medium` and `high`; Claude Code and Copilot: the CLI's. A missed Claude review reruns on `claude-opus-5-6` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
 | `decision_route` | Who answers decision calls (red-check triage, the drift advisory). `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else OpenRouter with `openrouter_api_key`, else the stage's harness and credential. `gateway`: those only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). File. |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when plan.json's `files` or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. File. |

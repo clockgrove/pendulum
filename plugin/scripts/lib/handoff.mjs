@@ -112,7 +112,7 @@ export const reviewRerun = ({ missed, rec, retryTimeout }) => !!missed && !rec?.
 
 /**
  * The one rerun of a pass that missed (reviewMissed), in a fresh session: on the harness's fallback reviewer where it
- * has one (Claude's: Opus 5.5 at xhigh), else on the same model and effort. Every harness gets it.
+ * has one (Claude's: Opus 5.6 at xhigh), else on the same model and effort. Every harness gets it.
  */
 export function reviewRetry({ model, effort, fallback = null }) {
   return fallback ? { model: fallback.model, effort: fallback.effort, label: "review-fallback" } : { model, effort, label: "review-retry" };

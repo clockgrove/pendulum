@@ -1275,7 +1275,7 @@ const limitedModels = new Set();
 const STAND_IN = { stage: false };
 /**
  * The stand-in {model, effort} for a call of `harness` refused on `model`'s own usage limit: the harness's fallback
- * reviewer (inputs.mjs MODEL_DEFAULTS `reviewer_fallback`: Claude's Opus 5.5 at xhigh), never the refused model itself;
+ * reviewer (inputs.mjs MODEL_DEFAULTS `reviewer_fallback`: Claude's Opus 5.6 at xhigh), never the refused model itself;
  * null for a harness with none. Whatever model the repository, a label or a split reviewer chose: the limit is the
  * model's, and the fallback is the harness's.
  */

@@ -12,6 +12,7 @@ import { reviewMissed, reviewRerun } from "../scripts/lib/handoff.mjs";
 import { LIMIT_PASS_PROMPT, USAGE_LIMIT, runDecision, runHarness, stageLimits } from "../scripts/lib/harness.mjs";
 import { stageMoves } from "../scripts/lib/accounts.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
+import { MODEL_DEFAULTS } from "../scripts/lib/inputs.mjs";
 
 // #254: a harness pass that ends on its subscription's usage limit is read from the harness's structured fields, never
 // as a crash; no other model of the same subscription runs it; a known reset is waited for (in place, or paused locally
@@ -114,7 +115,7 @@ test("reviewer path, real, fake claude: a usage limit never runs the fallback mo
     assert.equal(rec.refusal?.code, "usage_limit_reached");
     const missed = reviewMissed({ ok: rec.ok, review: { parsed: false }, entries: ["a"] });
     assert.equal(missed, true);
-    assert.equal(reviewRerun({ missed, rec, retryTimeout: 10 * 60_000 }), false, "no rerun on claude-opus-5-5: the same subscription's limit");
+    assert.equal(reviewRerun({ missed, rec, retryTimeout: 10 * 60_000 }), false, "no rerun on the fallback model: the same subscription's limit");
     assert.equal(refusalCause(rec.refusal), "provider-quota");
     assert.match(refusalReason(rec.refusal), new RegExp(`resets at ${whenText(RESET)}`));
     // In a stage, past the bound: the stage ends on it before review.mjs could pick a fallback.
@@ -261,23 +262,23 @@ test("a limit the model has to itself (usageScopes.claimed at its limit) moves r
       // Within the stage's in-place bound, yet no wait: the reviewer call runs again at once on Opus 5.5 at xhigh.
       const rec = await runHarness(pass(bin, { label: "review", reviewer: true, agent: "reviewer", effort: "high", maxUsd: 5 }));
       assert.equal(waits.length, 0);
-      assert.deepEqual(calls().map((c) => [modelOf(c), effortOf(c)]), [["claude-fable-5-2", "high"], ["claude-opus-5-5", "xhigh"]]);
+      assert.deepEqual(calls().map((c) => [modelOf(c), effortOf(c)]), [["claude-fable-5-2", "high"], [MODEL_DEFAULTS.claude.reviewer_fallback, "xhigh"]]);
       assert.equal(rec.ok, true);
       assert.deepEqual(rec.modelLimited, ["claude-fable-5-2"], "the refused run stays in the pass's record");
       assert.equal(Math.round(rec.usd * 100), 26, "its spend too: 0.25 + 0.01");
       // A later reviewer call of the process on that model: straight to the fallback.
       await runHarness(pass(bin, { label: "finding-check", reviewer: true, agent: "reviewer" }));
-      assert.equal(modelOf(calls()[2]), "claude-opus-5-5");
+      assert.equal(modelOf(calls()[2]), MODEL_DEFAULTS.claude.reviewer_fallback);
       // A decision call on that model: the same stand-in.
       const decided = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: envOf(bin) });
-      assert.equal(modelOf(calls()[3]), "claude-opus-5-5");
-      assert.equal(decided.model, "claude-opus-5-5");
+      assert.equal(modelOf(calls()[3]), MODEL_DEFAULTS.claude.reviewer_fallback);
+      assert.equal(decided.model, MODEL_DEFAULTS.claude.reviewer_fallback);
     });
     // A decision call refused on the model's own limit asks the fallback, keeping the refused call as `earlier`.
     stageLimits({});
     const dec = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
     const asked = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: envOf(dec.bin) });
-    assert.deepEqual(dec.calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5"]);
+    assert.deepEqual(dec.calls().map(modelOf), ["claude-fable-5-2", MODEL_DEFAULTS.claude.reviewer_fallback]);
     assert.equal(asked.earlier?.model, "claude-fable-5-2");
     // The subscription's limit on a reviewer call: no fallback, as before.
     stageLimits({});

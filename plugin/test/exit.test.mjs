@@ -416,8 +416,8 @@ test("inputs: flag, then with:, then workflow env, then default; booleans and li
   assert.equal(r.model, "gpt-6.3-astra", "an empty model takes the harness default");
   assert.equal(r.reviewerModel, "gpt-6.3-astra", "reviewer_model defaults to the harness's reviewer default");
   const c = resolveInputs({ env: { GITHUB_REPOSITORY: "o/r" }, args: {} });
-  assert.deepEqual([c.model, c.subagentModel, c.reviewerModel], ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"], "Claude: Opus worker, Sonnet implementers, Fable reviewer");
-  assert.deepEqual(c.reviewerFallback, { model: "claude-opus-5-5", effort: "xhigh" });
+  assert.deepEqual([c.model, c.subagentModel, c.reviewerModel], ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"], "Claude: Opus worker, Sonnet implementers, Fable reviewer");
+  assert.deepEqual(c.reviewerFallback, { model: "claude-opus-5-6", effort: "xhigh" });
   assert.equal(c.effort, "medium", "the worker's effort is pinned to the harness default, not left to the CLI");
 });
 

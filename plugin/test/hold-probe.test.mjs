@@ -15,7 +15,7 @@ mkdirSync(join(root, "scripts"));
 writeFileSync(join(root, "scripts", "worker.mjs"), 'import { appendFileSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nconst a = process.argv;\nappendFileSync(process.env.FAKE_RAN, "ran\\n");\nwriteFileSync(join(a[a.indexOf("--usage-dir") + 1], "result.json"), process.env.FAKE_RESULT);\n');
 process.env.PENDULUM_PLUGIN_ROOT = root;
 const { RETRY } = await import("../scripts/lib/github.mjs");
-const { logTo } = await import("../scripts/lib/inputs.mjs");
+const { MODEL_DEFAULTS, logTo } = await import("../scripts/lib/inputs.mjs");
 const { HOLD_MAX_MS, PROBE_EVERY_MS, PROBE_NEAR_MS, accountHolds, holdsDir } = await import("../scripts/lib/holds.mjs");
 const { Local, holderId, machineIdentity } = await import("../scripts/local.mjs");
 const { accountsFile } = await import("../scripts/lib/accounts.mjs");
@@ -162,7 +162,7 @@ test("#613: a usage limit lifted before the reset it named is released at the ne
     assert.equal(other.limitHold(["pendulum:objective"], 9, null), null, "new work starts on it");
     // The probe's cost, as the harness reported it, in the account's probe record and the log.
     const probe = JSON.parse(readFileSync(join(holdsDir(h), "alpha.probe.json"), "utf8"));
-    assert.deepEqual(probe, { harness: "claude", account: "alpha", at: t, outcome: "answered", usd: 0.012, billing: "unknown", model: "claude-opus-5-5", released: t });
+    assert.deepEqual(probe, { harness: "claude", account: "alpha", at: t, outcome: "answered", usd: 0.012, billing: "unknown", model: MODEL_DEFAULTS.claude.model, released: t });
     assert.ok(lines.some((l) => /claude account alpha: answered a probe before its usage limit's reset .*its hold is released, as `pendulum hold release alpha` does; .*\(the probe: \$0\.0120\)/.test(l)), lines.join(""));
     // The next tick resumes the paused Objective, and says whose release it was.
     t += 30_000;
@@ -189,7 +189,7 @@ test("#613: a probe still refused for the usage limit keeps the hold, as does a 
     assert.equal(loop.calls().length, 1);
     assert.equal(loop.limitUntil({ key: "alpha", shared: true }), reset, "the hold stands");
     assert.deepEqual(readdirSync(holdsDir(h)).filter((f) => f !== "alpha.probe.json"), files, "no release record");
-    assert.deepEqual(JSON.parse(readFileSync(join(holdsDir(h), "alpha.probe.json"), "utf8")), { harness: "claude", account: "alpha", at: probedAt, outcome: "limited", usd: 0, billing: "subscription", model: "claude-opus-5-5" });
+    assert.deepEqual(JSON.parse(readFileSync(join(holdsDir(h), "alpha.probe.json"), "utf8")), { harness: "claude", account: "alpha", at: probedAt, outcome: "limited", usd: 0, billing: "subscription", model: MODEL_DEFAULTS.claude.model });
     // Any other failure (the harness exits with no result): the hold stands, its cost unknown and said so, never a figure.
     loop.says("", 1);
     t += PROBE_EVERY_MS;

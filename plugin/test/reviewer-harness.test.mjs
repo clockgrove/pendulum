@@ -8,7 +8,7 @@ import { installReviewer } from "../scripts/objective-harness.mjs";
 import { meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
 import { routeLimits } from "../scripts/lib/route-holds.mjs";
 import { defaultsCheck, reviewerCredentialChecks } from "../scripts/doctor.mjs";
-import { resolveInputs } from "../scripts/lib/inputs.mjs";
+import { MODEL_DEFAULTS, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,10 +35,10 @@ test("#1050 chosenInputs: the reviewer's model, effort and fallback are its own 
   const split = chosenInputs({ env: ENV, ready: () => true });
   assert.deepEqual(reviewer(split.inputs), { harness: "claude", reviewerHarness: "codex", reviewerFrom: "default", reviewerModel: "gpt-6.3-astra", reviewerEffort: "high", workReviewerModel: "claude-fable-5-2" });
   assert.equal(split.inputs.reviewerFallback, null, "Codex has no fallback reviewer");
-  assert.equal(split.inputs.model, "claude-opus-5-5", "the fix and answer passes keep the work harness's model");
+  assert.equal(split.inputs.model, MODEL_DEFAULTS.claude.model, "the fix and answer passes keep the work harness's model");
   const back = chosenInputs({ env: ENV, ready: () => false });
   assert.deepEqual(reviewer(back.inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
-  assert.equal(back.inputs.reviewerFallback.model, "claude-opus-5-5");
+  assert.equal(back.inputs.reviewerFallback.model, MODEL_DEFAULTS.claude.reviewer_fallback);
   // A stage that runs no reviewer: the work harness's reviewer, the reviewer's own choice still checked.
   assert.deepEqual(reviewer(chosenInputs({ env: ENV, reviewing: false }).inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
   // A reviewer model label on a named reviewer harness is checked against that harness, not the work's.
@@ -108,7 +108,7 @@ test("#1050 local mode hands the reviewer's own setup over as an overlay no chil
   assert.equal(reviewerStageEnv(child, env).CODEX_HOME, "/h/.codex-b");
   assert.deepEqual(reviewerStageEnv({ A: "1" }), { A: "1" }, "no overlay (a runner): the env as it is");
   // The work account's quota is ranked on what the work harness runs in the review stage.
-  assert.deepEqual(stageModels(chosenInputs({ env: ENV, ready: () => true }).inputs, "review"), ["claude-fable-5-2", "claude-opus-5-5"]);
+  assert.deepEqual(stageModels(chosenInputs({ env: ENV, ready: () => true }).inputs, "review"), ["claude-fable-5-2", MODEL_DEFAULTS.claude.reviewer_fallback]);
 });
 
 test("#1050 each harness's passes are billed by their own credential", () => {
@@ -221,7 +221,7 @@ test("#1050 the work harness's reviewer model is never a model label written for
   const work = chosenInputs({ env: ENV, choice, reviewing: false }).inputs;
   assert.deepEqual([work.reviewerHarness, work.reviewerModel, work.workReviewerModel], ["claude", "claude-fable-5-2", "claude-fable-5-2"]);
   // Local mode ranks the work account's quota on it, not on the other harness's id.
-  assert.deepEqual(stageModels(review, "review"), ["claude-fable-5-2", "claude-opus-5-5"]);
+  assert.deepEqual(stageModels(review, "review"), ["claude-fable-5-2", MODEL_DEFAULTS.claude.reviewer_fallback]);
 });
 
 test("#1050 the work harness's route limits pass a refusal of the reviewer's harness over", async () => {
