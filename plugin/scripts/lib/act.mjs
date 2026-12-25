@@ -173,10 +173,20 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
   return true;
 }
 
+/** The actions the merge order may hold (ordered): each takes the lease itself, once nothing does. */
+const ORDERED = new Set(["update branch", "send back"]);
+/**
+ * Whether act asks for the Objective's lease itself (`ctx.lease`) on the way to `action`'s first write: a merge, and
+ * what the merge order may hold. Any other action that writes is done under a lease its caller holds; one that writes
+ * nothing needs none.
+ */
+export const leasesItself = (action) => action === "merge" || ORDERED.has(action) || !writes(action);
+
 /**
  * Do what reconcile named, for the actions that are the same on every route. The caller holds the Objective's lease,
- * or, for a merge, gives `ctx.lease`: an async function that takes it when first called (true once held), which the
- * merge call asks before its first write and this asks before any write that follows the merge's answer.
+ * or, for a merge, a branch update or a send-back, gives `ctx.lease`: an async function that takes it when first called
+ * (true once held), which the merge call asks before its first write and this asks before any other: a PR the merge
+ * order holds is read under no lease (#1681).
  *  - "merge": the one merge call (session.mjs mergeReadyOne, `ctx.merge` its options). Its answer goes back into the
  *    facts and reconcile says what it means: a wait, the review again, a branch update, a send-back, a Block. A merged
  *    PR is read again, and its merge followed (the next part, the finish).
@@ -228,12 +238,13 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const d = reconcile(next);
       // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
       if (d.action === "merge") return { ...out, action: "wait", how, report };
-      if (writes(d.action) && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", report };
+      if (!leasesItself(d.action) && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", report };
       return act(repo, issue, next, d, ctx, opts).then((r) => ({ ...r, how, report }));
     }
     case "update branch": {
       const held = await ordered(repo, issue, facts, ctx, "merge", opts);
       if (held) return { ...out, ...held };
+      if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
       try {
         await updatePrBranch(repo, facts.pr.number, opts);
         log(`  #${issue}: PR #${facts.pr.number} was behind its base; branch updated by GitHub`);
@@ -254,6 +265,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.deferSendBack) return { ...out, dirty: true };
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
+      if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
       // Overtaken: another PR merged while this one was not finished (overlap.mjs), so this rebase counts toward no limit.
       const read = facts.read?.comments ?? null;
       const overtaken = !!read && !finishedAt(read, issue, facts.pr.head);

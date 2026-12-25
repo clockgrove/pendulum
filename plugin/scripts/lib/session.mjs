@@ -5521,9 +5521,9 @@ export function rebaseBlock({ issue, pr, why, record = null, since = null, notif
  * Blocks a conflict it cannot resolve itself). Only Pendulum's own comments count (isSelf).
  * `unread` means the recovery time, Pendulum's login or the comments could not be read.
  */
-export async function rebaseMarkers(repo, { issue, pr, objectiveLabel }, opts, now = Date.now()) {
+export async function rebaseMarkers(repo, { issue, pr, objectiveLabel, events = undefined }, opts, now = Date.now()) {
   return drive(rebaseSeen({ issue, pr }, now), (s) =>
-    s.read === "since" ? readRecoveryEpoch(repo, issue, objectiveLabel, opts) : s.read === "self" ? selfLogin() || primeSelf(opts) : s.read === "comments" ? listComments(repo, pr.number, opts) : branchState(repo, s.branch, opts),
+    s.read === "since" ? readRecoveryEpoch(repo, issue, objectiveLabel, opts, { events }) : s.read === "self" ? selfLogin() || primeSelf(opts) : s.read === "comments" ? listComments(repo, pr.number, opts) : branchState(repo, s.branch, opts),
   );
 }
 
