@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, unstartStep } from "../scripts/local.mjs";
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
-import { cutToRoom, jobMayReview, rebaseOrder, stopStep } from "../scripts/dispatch.mjs";
+import { heldStarts, jobMayReview, rebaseOrder, roomHold, stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
@@ -441,7 +441,7 @@ test("#1352 serve: one stage per Objective here: a resume whose stage has no rec
     },
     async cleanup() {},
     async recheckStarts() {},
-    machineBox: () => ({ room: 4, cap: 4, budget: 4, why: null, dir: join(home, "slots") }),
+    machineBox: (running) => ({ room: 4 - running, cap: 4, budget: 4, why: null, dir: join(home, "slots") }),
     slotFor: () => ({ assign() {}, release() {} }),
     async machineWait() {
       return {};
@@ -475,12 +475,12 @@ test("#1352 serve: one stage per Objective here: a resume whose stage has no rec
   assert.deepEqual(lines.filter((l) => l.includes("no review start beside it")), []);
   // Any path's second start on an Objective whose stage runs here (a take-up, a resume, a review, a pick).
   const running = new Map();
-  const slots = loop.takeSlots({ room: 2, dir: join(home, "slots") }, running);
+  const slots = loop.takeSlots(loop.machineBox(0), running);
   slots.take(2);
   const ran = [];
   slots.start(7, "review", () => (ran.push("take-up"), new Promise(() => {})), 9);
   slots.start(7, "resume", () => (ran.push("resume"), Promise.resolve()));
-  assert.deepEqual([ran, running.size, slots.left()], [["take-up"], 1, 1]);
+  assert.deepEqual([ran, running.size, slots.left()], [["take-up"], 1, 3]);
 });
 
 /** One tick of a loop on a machine with `room` starts, three reviews due and `owed` rebases the last tick had no start for: the reviews it starts. */
@@ -527,8 +527,23 @@ test("#1628 serve: a rebase the last tick had no start for keeps a start from th
 test("#1628 dispatch: a rebase others wait for starts first, and the rebases a full machine cut are owed", () => {
   const ready = [...rebaseOrder([4, 9], new Set([9])), 2];
   assert.deepEqual(ready, [9, 4, 2]);
-  assert.deepEqual(cutToRoom(ready, 0, [4, 9]), { ready: [], owed: 2 });
-  assert.deepEqual(cutToRoom(ready, 2, [4, 9]), { ready: [9, 4], owed: 0 });
+  const cut = (room) => {
+    const picked = { ready, skipped: [], reason: "" };
+    return [roomHold(picked, room, "full", [4, 9]), picked.ready];
+  };
+  assert.deepEqual([cut(0), cut(2)], [[2, []], [0, [9, 4]]]);
+});
+
+test("#1685 dispatch: every Queued Objective a tick could start and did not is held with its reason, one a full machine cut included; one with an open blocker is not", () => {
+  const picked = { ready: [4, 1, 2], skipped: [{ number: 3, reason: "backoff" }, { number: 5, reason: "blocked by #1" }, { number: 6, reason: "In review" }], reason: "" };
+  roomHold(picked, 1, "full", []);
+  const statuses = { 1: "Queued", 2: "Queued", 3: "Queued", 4: "Queued", 5: "Queued", 6: "In review" };
+  const issues = [1, 2, 3, 4, 5, 6].map((number) => ({ number, blockedBy: number === 5 ? [{ number: 1, state: "open" }] : [] }));
+  const held = heldStarts(picked.skipped, { issues, statuses });
+  assert.deepEqual(held, [{ number: 3, reason: "backoff" }, { number: 1, reason: "full" }, { number: 2, reason: "full" }]);
+  assert.deepEqual(heldLines(held), [{ why: "backoff", issues: [3] }, { why: "full", issues: [1, 2] }]);
+  // The CPU's pace is what cut them, not the budget's count above it.
+  assert.equal(startsHeld({ limit: "pace", why: "budget has room", force: false }), "pace");
 });
 
 test("#1628 serve: a PR owed its review that conflicts with its base is no review due; one that merges cleanly, or that GitHub has not judged yet, is", () => {

@@ -343,7 +343,7 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
 - **No loop starves:** a loop holding none starts one stage regardless.
-- The tick line and `pendulum doctor` say what holds starts.
+- The tick line and `pendulum doctor` say what holds starts; the tick line names each Queued Objective held.
 
 ### Settings and repins while `serve` runs
 

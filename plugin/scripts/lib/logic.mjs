@@ -1202,6 +1202,8 @@ export function closedCardTidies(closed, { repo, objectiveLabel, now }) {
  */
 export const doneRecord = (labels) => `Pendulum: this Objective is closed, so its state label is cleared and its card moves to Done.\nremoved: ${labels.join(" ")}`;
 
+/** The `code` of a pick skipped for want of room to start it: max_concurrent's or a local loop's machine's (dispatch.mjs roomHold). */
+export const NO_ROOM = "no-room";
 /** The `code` of a selectReady skip daily_usd made: the queued work it held starts when the UTC day turns. */
 export const DAILY_CAP = "daily-cap";
 /**
