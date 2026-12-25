@@ -60,4 +60,15 @@ export const SIZE_CHECK = "before starting it, check it is one outcome: what som
  */
 export const filedLabels = (labels, { runsHere, untracked = false }) => (runsHere && !untracked && !isObjective(labels) ? [...new Set([...labels, DEFAULTS.objective_label, DRAFT_LABEL])] : labels);
 
+/**
+ * What `pendulum file-issue` says of an issue filed as a draft (`labels`: those it was filed with), or null for any
+ * other (#1678): nothing starts it, and `start`, the command that does, with what it needs first: the Objective
+ * label, and an acceptance list (`accepted`: its body has one).
+ */
+export function draftNote(labels, { start, accepted }) {
+  if (!labels.includes(DRAFT_LABEL)) return null;
+  const first = [...(isObjective(labels) ? [] : [`the ${DEFAULTS.objective_label} label`]), ...(accepted ? [] : ["a ## Acceptance list"])];
+  return `a draft, which nothing starts by itself; on the user's yes, \`${start}\` starts it${first.length ? `, once it has ${first.join(" and ")}` : ""}`;
+}
+
 export const metaOf = (issue) => ({ type: typeof issue?.type?.name === "string" ? issue.type.name : null, labels: issue?.labels || [] });
