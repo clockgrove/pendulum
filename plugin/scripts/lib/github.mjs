@@ -1719,12 +1719,39 @@ export async function getPr(repo, number, opts) {
 }
 
 /**
+ * The repository's open PRs as GitHub has them now, by number, in one GraphQL point: what prUnchanged compares. A PR
+ * past the first 100 is not in it, and is read.
+ */
+export async function openPrStates(repo, { token, noRateWait }) {
+  const d = await graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100) { nodes { number updatedAt isDraft headRefOid baseRefOid baseRefName mergeable mergeStateStatus } } } }", { owner: repo.owner, name: repo.name }, { token, noRateWait });
+  return new Map((d?.repository?.pullRequests?.nodes ?? []).filter(Boolean).map((p) => [p.number, p]));
+}
+
+/**
+ * Whether `pr`, a PR as REST gave it, is still as GitHub has it now (`now`, openPrStates). GitHub moves `updated_at` for
+ * its title, text, labels, reviews and comments; its commits, base and whether it merges are compared themselves. The
+ * page's ETag cannot say this: the PR's page carries the repository's own `pushed_at`, so a push to any branch changes
+ * every PR's (#1681). One GitHub is still working out (`UNKNOWN`) is never unchanged.
+ */
+export const prUnchanged = (pr, now) =>
+  !!pr && !!now && pr.state === "open" && pr.updated_at === now.updatedAt && pr.draft === now.isDraft && pr.head?.sha === now.headRefOid && pr.base?.sha === now.baseRefOid && pr.base?.ref === now.baseRefName && pr.mergeable === { MERGEABLE: true, CONFLICTING: false }[now.mergeable] && pr.mergeable_state !== "unknown" && pr.mergeable_state === now.mergeStateStatus?.toLowerCase();
+
+/** PR `number` as `opts.cache` keeps its last read, when that is how GitHub has it now (prUnchanged); else null. */
+async function keptPr(repo, number, opts, now) {
+  if (!now || !opts.cache) return null;
+  const kept = opts.cache.get(readKey(`${API()}/repos/${repo.full}/pulls/${number}`, { token: await currentToken(opts.token) }));
+  const pr = kept ? JSON.parse(kept.text) : null;
+  return prUnchanged(pr, now) ? pr : null;
+}
+
+/**
  * The PR once GitHub has worked out whether it still merges. Right after a sibling merges its state is `unknown`
  * for a few seconds (the read starts the computation); a decision on that would miss the conflict, and on Actions
- * nothing else wakes the dispatcher. Gives up after `tries` and returns the last answer.
+ * nothing else wakes the dispatcher. Gives up after `tries` and returns the last answer. With `now` (openPrStates' of
+ * it), the copy `opts.cache` keeps is the answer while it is still current (keptPr).
  */
-export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 2500 } = {}) {
-  let pr = await getPr(repo, number, opts);
+export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 2500, now = null } = {}) {
+  let pr = (await keptPr(repo, number, opts, now)) ?? (await getPr(repo, number, opts));
   for (let i = 1; i < tries && pr && !pr.merged && pr.state === "open" && (pr.mergeable === null || pr.mergeable_state === "unknown"); i += 1) {
     goingQuiet();
     await new Promise((r) => setTimeout(r, waitMs));

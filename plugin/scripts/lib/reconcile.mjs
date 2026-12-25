@@ -963,6 +963,21 @@ export async function keptGiven(repo, kept, issue, opts) {
 }
 
 /**
+ * An issue's timeline for a pass that decides on it whatever its facts read: the one in `keptBy` (keptOf's, by number)
+ * while the listing shows `issue` unchanged (keptGiven), else `read()`'s, kept beside the comments of the same listing.
+ * Its ETag alone would not do: a PR that mentions the issue is on its timeline with the repository's own `pushed_at`, so
+ * a push to any branch changes the page (#1681). Throws when the read does.
+ */
+export async function keptTimeline(repo, keptBy, issue, opts, read) {
+  const { events } = await keptGiven(repo, keptBy.get(issue.number), issue, opts);
+  if (events) return events;
+  const made = await read();
+  const kept = keptBy.get(issue.number);
+  if (keptReads(kept, issue)) keptBy.set(issue.number, { ...kept, events: made });
+  return made;
+}
+
+/**
  * The kept reads after this loop's own edit of one of its comments (`c`, GitHub's answer to the PATCH): that comment as
  * edited, and the issue's `updated_at` moved to the edit's, which is what GitHub moves it to. So the loop's own lease
  * renewal is never read back. Only for kept reads a listing found current after the loop's last write (local.mjs
