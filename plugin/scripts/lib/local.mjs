@@ -3349,6 +3349,14 @@ export function cloneRepo(dir, repo = null) {
   if (!full) throw new Error(`the origin remote of the clone at ${top} is no github.com repository; pass --repo OWNER/NAME`);
   return full;
 }
+/** Clone `checkout` when its origin is `repoFull`, else null: a clone of another repository runs no serve of this one. */
+export function cloneOf(checkout, repoFull) {
+  try {
+    return checkout && cloneRepo(checkout).toLowerCase() === repoFull.toLowerCase() ? checkout : null;
+  } catch {
+    return null;
+  }
+}
 /** The permissions local mode's token needs, as the set-up and every message that asks for them name them. */
 export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read";
 /**

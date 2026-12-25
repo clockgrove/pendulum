@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, blockedByRelations, permissionRefused, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, blockedByRelations, permissionRefused, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, listRulesets, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -33,14 +33,16 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneOf, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
 import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, rebaseEffortProblem, rebaseEffortSet, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
-import { PROJECTION } from "./lib/reconcile.mjs";
+import { noServeOf } from "./lib/attention.mjs";
+import { PROJECTION, leaseOf } from "./lib/reconcile.mjs";
+import { objectiveState } from "./lib/status.mjs";
 import { TRIAGE_MODEL, pendulumKeys } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
@@ -3148,6 +3150,33 @@ export async function objectiveHostChecks({ inputs, repo, token, list = () => re
 }
 
 /**
+ * The started pendulum:local Objectives no loop holds while no serve of the repository runs on this machine
+ * (attention.mjs noServeOf, as `pendulum status` tells them): one WARN naming them with the command that starts one, none
+ * when there are none. `serve`: local.mjs repoServe's; `checkout`: the clone, null when it is not this repository's. The
+ * open Objectives are read only when no serve runs here, and an Objective's `lease` only when it may wait for one.
+ * `list` and `lease` are a test's own.
+ */
+export async function localServeChecks({ inputs, repo, token, serve, checkout, list = () => rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { token, paginate: true }), lease = async (n) => leaseOf(await listComments(repo, n, { token }), n, githubNow(), { writersKnown: await primeWriters(repo, { token }) }) }) {
+  const here = { repo: repo.full, serve, checkout };
+  if (!noServeOf({ local: true }, here)) return [];
+  const waiting = [];
+  let none = null;
+  try {
+    for (const issue of await list()) {
+      const started = { local: hasLocalLabel(issue), state: objectiveState(issue) };
+      if (issue.pull_request || !noServeOf(started, here)) continue;
+      const a = noServeOf({ ...started, lease: await lease(issue.number) }, here);
+      if (!a) continue;
+      none = a;
+      waiting.push(`#${issue.number}`);
+    }
+  } catch (e) {
+    return [WARN("local serve", `whether a started ${LOCAL_LABEL} Objective waits for a serve could not be read (${String(e?.message || e).slice(0, 160)})`, "run doctor again once GitHub answers")];
+  }
+  return none ? [WARN("local serve", `${waiting.join(", ")} started, held by no loop: ${none.reason}`, none.command)] : [];
+}
+
+/**
  * Whether a declared account's login works, by its CLI's own login status (exit code only; its output, which can name the
  * person, is never read): `claude auth status` and `codex login status` on the account's folder. True, false, or null
  * when the CLI is not on PATH or did not answer.
@@ -3433,6 +3462,11 @@ async function main() {
   if (!local) results.push(...(await holdsIssueChecks({ repo, opts: token ? { token } : {}, accounts, auto: autoAccount, self: app?.appSlug ? `${app.appSlug}[bot]` : selfLogin() })));
   results.push(...(await githubChecks({ inputs, repo, token, ownToken: linked ? null : ownToken, app, local, accounts })));
   results.push(...(await objectiveHostChecks({ inputs, repo, token })));
+  if (local && !process.env.GITHUB_ACTIONS) {
+    const { repoServe } = await import("./local.mjs");
+    const own = cloneOf(checkout, repo.full);
+    results.push(...(await localServeChecks({ inputs, repo, token: varsToken, serve: repoServe({ checkout: own, repo: repo.full }), checkout: own })));
+  }
   results.push(...(await sandboxStorageChecks({ inputs, repo, token })));
   results.push(vercelSdkCheck());
   results.push(...(await repositoryChecks({ inputs, checkout, runSetup: !!args["run-setup"], local, wf })));

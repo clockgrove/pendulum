@@ -21,8 +21,8 @@ import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
 import { sendBacksOf } from "./updates.mjs";
 import { githubNow, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
-import { attentionOf, attentionText, draftedOf } from "./attention.mjs";
-import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
+import { attentionOf, attentionText, draftedOf, noServeOf } from "./attention.mjs";
+import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { heldOf, holdFix } from "./cap-hold.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
@@ -52,7 +52,7 @@ const refused = (e) =>
   !(e instanceof BudgetStop) && !e?.rateLimited && !e?.transport && (e?.status === 403 || e?.status === 404 || (e?.status === 0 && Array.isArray(e?.body?.errors) && e.body.errors.length > 0 && e.body.errors.every((x) => x?.type === "NOT_FOUND" || x?.type === "FORBIDDEN")));
 
 /** An open issue's Pendulum state as its label shows it (the projection reconcile.mjs draws; this view decides nothing): Draft, its state label's, or Queued; closed: Done. */
-const objectiveState = (i) => (i.state === "closed" ? "Done" : names(i).includes(DRAFT_LABEL) ? "Draft" : (STATE_LABELS[names(i).find((n) => STATE_LABELS[n])] ?? "Queued"));
+export const objectiveState = (i) => (i.state === "closed" ? "Done" : names(i).includes(DRAFT_LABEL) ? "Draft" : (STATE_LABELS[names(i).find((n) => STATE_LABELS[n])] ?? "Queued"));
 
 /** Whether an issue is an Objective: it carries `objectiveLabel`, or the Draft label. */
 const objectiveBy = (objectiveLabel) => (i) => names(i).includes(objectiveLabel) || names(i).includes(DRAFT_LABEL);
@@ -331,7 +331,9 @@ function queuedNow(f) {
 /**
  * Read the view of `repo` ({owner, name, full}) within `maxCalls` GitHub calls: `token`, `appId` (Pendulum's App, whose
  * notices count as Pendulum's own beside the token's login), `objectiveLabel`, `maxParts` and `settings` (auto_merge and the
- * claim pause, reconcile.mjs stateSettings) as the repository sets them (local.mjs repoSettings, #1312). A call budget stop keeps what was read
+ * claim pause, reconcile.mjs stateSettings) as the repository sets them (local.mjs repoSettings, #1312), and `here`, the
+ * serve of the repository on this machine and its clone (`{serve, checkout}`: attention.mjs noServeOf; null: not
+ * looked for). A call budget stop keeps what was read
  * and leaves the rest unknown (`stoppedAt`). Every request is a GET or a GraphQL query: statusReads' steps, made on
  * GitHub (report.mjs githubReads).
  */
@@ -346,7 +348,7 @@ export function readStatus(repo, { token, ...o } = {}) {
  * comments; with its `path`, or a linked-PR query's `query` and `variables`; `standing`, the owed hand-overs' check, no
  * request). Returns readStatus's view.
  */
-export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), settings = {}, maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), settings = {}, here = null, maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
   // Pendulum's App, whose records (the lease, the exit records) count as Pendulum's beside the token's own login.
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
@@ -449,7 +451,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       }
     }
     // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
-    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings });
+    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings, here });
     yield* owedReads(repo, view, { budget, own, commentsOf });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
@@ -568,9 +570,10 @@ function* baseWaitReads(repo, wait, budget) {
  * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
  * branch's activity); for a Queued or Waiting one, its open dependencies, then with none its comments (a spend cap's hold note,
  * cap-hold.mjs) and the repository's max_concurrent (once: the default branch's workflow, under the repository
- * variable). Sets each row's `now`.
+ * variable). Sets each row's `now`, and its `attention`: a stall (attentionRead), else for a local Objective that
+ * `here` has no serve for, that (attention.mjs noServeOf), under no lease its comments show.
  */
-function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings }) {
+function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings, here }) {
   const byNumber = new Map(open.map((i) => [i.number, i]));
   const running = objectives.filter((o) => o.state === "Running").length;
   const required = new Map();
@@ -679,6 +682,12 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
     o.now = nowOf(f);
     // A Running or In-review one may have stalled: its facts from these reads, reconciled (attentionRead).
     if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts, settings });
+    const started = { local: o.route === "local", state: o.state };
+    if (here && !o.attention && noServeOf(started, { repo: repo.full, ...here })) {
+      // A queued one with an open or unread dependency holds no stage, so its comments are not read for a lease: no call beyond the reads above.
+      const cs = queued && (unread(f.blockers) || f.blockers?.length) ? [] : yield* commentsOf(repo.full, n);
+      o.attention = noServeOf({ ...started, lease: Array.isArray(cs) ? leaseOf(cs, n, githubNow(), { writersKnown: false }) : { unread: true } }, { repo: repo.full, ...here });
+    }
   }
 }
 

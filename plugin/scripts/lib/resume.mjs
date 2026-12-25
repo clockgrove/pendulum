@@ -9,6 +9,7 @@
 // and the go counts only when they show it. Decided on structure only: labels, exit records, the lease, timeline events
 // and the Blocked notice's record.
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
+import { noServeOf } from "./attention.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, blockedByRelations, getIssue, inMergeQueue, permissionRefused, removeLabel, rest } from "./github.mjs";
@@ -89,16 +90,16 @@ export function resumeVerdict(facts, { next = null } = {}) {
 export const resumeCounted = (after, verdict) => !!after && !after.issue.draft && (!verdict.needsGo || !!after.go);
 
 /**
- * What a command that sends local Objective `r` on (`verb`: "runs", "restarts") says of the serve that takes it up,
- * from `serve` (local.mjs repoServe: this clone's serve, else a live one of the repository from another checkout on
- * this machine; null when none ran in this clone and none runs here; undefined when run outside a clone and none runs
- * here): while one runs or may from another checkout, where (`pendulum status` there shows its stage); while one runs
- * or may in this clone, nothing; else `pendulum serve`, in the clone `checkout` names when known.
+ * What a command that sends local Objective `r` on says of the serve that takes it up, from `serve` (local.mjs repoServe:
+ * this clone's serve, else a live one of the repository from another checkout on this machine): while one runs or may
+ * from another checkout, where (`pendulum status` there shows its stage); while one runs or may in this clone, nothing;
+ * else attention.mjs noServeOf's reason and command, for the Objective's `state` and `lease` when given.
  */
-export function serveNext(r, { serve = undefined, checkout = null } = {}, verb = "runs") {
+export function serveNext(r, { serve = undefined, checkout = null, state = null, lease = null } = {}) {
   if (r.route !== "local") return [];
   if (serve && serve.running !== false) return serve.checkout && serve.checkout !== checkout ? [{ why: `the serve of ${r.repo} on this machine ${serve.running ? "runs" : "probably runs"} from ${serve.checkout} and takes it up`, command: `pendulum status ${r.issue} --checkout ${serve.checkout}` }] : [];
-  return [{ why: serve === undefined ? `a local Objective ${verb} only under a serve of ${r.repo} on its machine: start one in a clone there if none runs` : `no serve of ${r.repo} runs on this machine, and a local Objective ${verb} only under one`, command: checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve" }];
+  const none = noServeOf({ local: true, state, lease }, { repo: r.repo, serve, checkout });
+  return none ? [{ why: none.reason, command: none.command }] : [];
 }
 
 /**

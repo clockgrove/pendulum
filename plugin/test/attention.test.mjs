@@ -10,6 +10,8 @@ import { setPendulumApp, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
 import { endLease } from "../scripts/lib/act.mjs";
 import { stintUnended } from "../scripts/dispatch.mjs";
 import { renderStatus, statusReads } from "../scripts/lib/status.mjs";
+import { haltNext } from "../scripts/lib/stop-restart.mjs";
+import { localServeChecks } from "../scripts/doctor.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 
@@ -211,4 +213,27 @@ test("review-unlabelled: a delivered PR whose review label a person took off, un
   assert.deepEqual([a.kind, a.since, a.evidence.pr], ["review-unlabelled", at(0), 77]);
   assert.equal(attention([exitsC([delivered])], { pr: openPr({ labels: [{ name: "pendulum:review-trigger" }] }), now: 40 }), null);
   assert.equal(attention([exitsC([delivered, { ...delivered, stage: "review", at: at(9) }])], { now: 40 }), null);
+});
+
+test("a started local Objective with no serve here: start, status and doctor give one reason and the serve to start; a serve here or a live lease gives none (#1677)", async () => {
+  const repo = { owner: "acme", name: "widgets", full: REPO };
+  const checkout = "/src/widgets";
+  const local = { ...issue(["pendulum:objective", "pendulum:local"]), title: "Add sync", html_url: `https://github.com/${REPO}/issues/${N}`, created_at: at(-60), assignees: [], sub_issues_summary: { total: 0 } };
+  const held = leaseC({ holder: "box:1:n:m:b", route: "local", action: "work", since: new Date().toISOString(), renewed: new Date().toISOString() });
+  const told = async (serve, lease = null) => {
+    const world = { issues: [local], comments: lease ? [{ ...lease, issue_url: `https://api.github.com/repos/${REPO}/issues/${N}` }] : [], pulls: [], issueTypes: [] };
+    const view = (await driveWith(world, statusReads(repo, { here: { serve, checkout } }), { login: "pendulum[bot]" })).value;
+    setSelf("pendulum[bot]");
+    const { attention } = view.objectives[0];
+    const rows = await localServeChecks({ inputs: {}, repo, serve, checkout, list: async () => [local], lease: async () => lease && { live: true } });
+    const next = haltNext({ kind: "start", outcome: "already", route: "local", repo: REPO, issue: N, to: { state: "Queued" }, stage: lease && { holder: "box" } }, { serve, checkout }).filter((x) => x.command.startsWith("pendulum serve"));
+    return { status: attention && [attention.reason, attention.command], start: next.map((x) => [x.why, x.command]), doctor: rows };
+  };
+  const { status, start, doctor } = await told(null);
+  assert.equal(status[1], `pendulum serve --checkout ${checkout}`);
+  assert.deepEqual(start, [status]);
+  assert.deepEqual([doctor.length, doctor[0].status, doctor[0].fix, doctor[0].detail.includes(`#${N}`), doctor[0].detail.endsWith(status[0])], [1, "WARN", status[1], true, true]);
+  const quiet = { status: null, start: [], doctor: [] };
+  assert.deepEqual(await told({ running: true, checkout }), quiet, "a serve runs here");
+  assert.deepEqual(await told(null, held), quiet, "a loop holds its lease");
 });
