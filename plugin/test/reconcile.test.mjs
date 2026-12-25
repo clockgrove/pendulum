@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { afterMerge, closeSteps, startVerdict } from "../scripts/lib/act.mjs";
@@ -15,7 +15,7 @@ import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
-import { classicUnseen } from "../scripts/lib/github.mjs";
+import { classicUnseen, prUnchanged } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
@@ -896,6 +896,29 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
   const before = keptOf(issue, { comments });
   const after = keptStamp(answered, { comments }, { given: true, listedAt: 1 }) ?? before;
   assert.equal(keptReads(after, answered), null);
+});
+
+test("#1681: a kept timeline is read again only once its issue's listing changed, and a kept PR only once what GitHub has of it did", async () => {
+  const issue = { number: 7, updated_at: "2026-12-10T10:00:00Z", comments: 0, labels: [] };
+  const keptBy = new Map([[7, keptOf(issue, { comments: [] })]]);
+  let reads = 0;
+  const timeline = (listed) => keptTimeline({ full: "acme/app" }, keptBy, listed, {}, async () => [{ event: "labeled", at: (reads += 1) }]);
+  await timeline(issue);
+  assert.deepEqual([await timeline(issue), reads], [[{ event: "labeled", at: 1 }], 1]);
+  const changed = { ...issue, updated_at: "2026-12-10T10:01:00Z" };
+  await timeline(changed);
+  assert.equal(reads, 2);
+  // With no kept comments of this listing beside it, it is not kept alone.
+  const none = new Map();
+  await keptTimeline({ full: "acme/app" }, none, issue, {}, async () => []);
+  assert.equal(none.size, 0);
+
+  const pr = { state: "open", updated_at: "2026-12-10T10:00:00Z", draft: false, mergeable: true, mergeable_state: "clean", head: { sha: "a", repo: { pushed_at: "1" } }, base: { sha: "b", ref: "main" } };
+  const now = { updatedAt: pr.updated_at, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: "a", baseRefOid: "b", baseRefName: "main" };
+  assert.equal(prUnchanged(pr, now), true);
+  for (const change of [{ updatedAt: "2026-12-10T10:00:01Z" }, { isDraft: true }, { mergeable: "CONFLICTING" }, { mergeStateStatus: "BEHIND" }, { headRefOid: "c" }, { baseRefOid: "c" }, { baseRefName: "next" }]) assert.equal(prUnchanged(pr, { ...now, ...change }), false, JSON.stringify(change));
+  assert.equal(prUnchanged({ ...pr, mergeable: null, mergeable_state: "unknown" }, { ...now, mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }), false);
+  assert.equal(prUnchanged(pr, undefined), false);
 });
 
 test("#1393: a Block made before its stage's harness started is resumed by Pendulum itself, once per Pendulum version; any other Block waits for a person", () => {

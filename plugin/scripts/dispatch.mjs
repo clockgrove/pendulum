@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
@@ -41,7 +41,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -1289,6 +1289,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const timelines = {};
   // Split parts whose merge was followed this tick: the next part is Queued.
   const nextParts = [];
+  const timelineHere = (issue) => keptTimeline(repo, keptReadsOf, issue, cached, () => timelineOf(repo, issue.number, reads)).catch(() => null);
   const draftHeld = async (n, events) => {
     const hold = await draftActivationHold(events, n, inputs.objectiveLabel, mayGo);
     if (!hold) return false;
@@ -2018,13 +2019,19 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // read after a PR of this tick merged (landed).
     const owed = (issue) => backend().trigger.routes(issue) && !restarting[issue.number] && statuses[issue.number] === "In review" && !!recon[issue.number];
     const pre = new Map();
-    await pooled(issues.filter(owed), RELATION_READS, async (issue) => {
+    const owing = issues.filter(owed);
+    // Which PRs are as a loop's last tick read them (getPrSettled `now`): one query for all, asked only with a cache an
+    // earlier tick may have filled. Unread, each PR is read.
+    const prsNow = readCache && owing.length ? await openPrStates(repo, { ...opts, noRateWait: true }).catch(() => new Map()) : new Map();
+    await pooled(owing, RELATION_READS, async (issue) => {
       try {
-        timelines[issue.number] ??= await timelineOf(repo, issue.number, reads).catch(() => null);
+        timelines[issue.number] ??= await timelineHere(issue);
+        // The open PR as the tick's one listing has it (prFinder); one merged or closed since is no open PR.
         let prRead = true;
-        const open = await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
-        const pr = open ? await getPrSettled(repo, open.number, opts).catch(() => null) : null;
-        const marks = open ? await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts) : null;
+        let open = await openPrOf(issue.number).catch(() => ((prRead = false), null));
+        const pr = open ? await getPrSettled(repo, open.number, opts, { now: prsNow.get(open.number) }).catch(() => null) : null;
+        if (pr && pr.state !== "open") open = null;
+        const marks = open ? await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel, events: timelines[issue.number] ?? undefined }, opts) : null;
         pre.set(issue.number, { prRead, open, pr, marks });
       } catch {
         // Read again in the loop, where a failure is said.
@@ -2042,7 +2049,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A restart waiting for its stage to stop: nothing merges, updates or sends it back meanwhile.
         if (restarting[issue.number]) continue;
         if (statuses[issue.number] !== "In review" || !recon[issue.number]) continue;
-        timelines[issue.number] ??= await timelineOf(repo, issue.number, reads).catch(() => null);
+        timelines[issue.number] ??= await timelineHere(issue);
         if (await draftHeld(issue.number, timelines[issue.number])) continue;
         // Prefetched before any merge: once a PR of this tick has merged, the default branch moved, and what was read
         // against the old one (a rebase marker's `stuck`, a PR's mergeable state) is read again.
@@ -2297,9 +2304,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           hungMs = queueHungMs(queueTimeout);
         }
         const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, deferNotice: true, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
-        // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
-        // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
-        const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
+        // All but a Block take the lease only when they come to a write (reconcile.mjs lazyLease): a PR that waits (its
+        // checks, the merge queue, a person, a sibling ahead of its merge, update or rebase) is read under none, so a
+        // waiting PR writes nothing a tick.
+        const lazy = d.action === "block" ? null : lazyLease(repo, n, { ...me, action: d.action }, opts);
         const done = lazy ? await act(repo, n, facts, d, { ...ctx, lease: lazy.take }, opts).finally(() => lazy.release()) : await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));
         if (!done) continue;
         const how = done.how ?? null;
