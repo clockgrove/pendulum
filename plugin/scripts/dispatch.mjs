@@ -40,7 +40,7 @@ import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
-import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
+import { act, bookClosingMerge, leasesItself, ordered } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
@@ -2304,10 +2304,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           hungMs = queueHungMs(queueTimeout);
         }
         const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, deferNotice: true, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
-        // All but a Block take the lease only when they come to a write (reconcile.mjs lazyLease): a PR that waits (its
-        // checks, the merge queue, a person, a sibling ahead of its merge, update or rebase) is read under none, so a
-        // waiting PR writes nothing a tick.
-        const lazy = d.action === "block" ? null : lazyLease(repo, n, { ...me, action: d.action }, opts);
+        // A merge, an update and a rebase take the lease only when they come to a write (act.mjs leasesItself, reconcile.mjs
+        // lazyLease): a PR that waits (its checks, the merge queue, a person, a sibling ahead of it) is read under none,
+        // so a waiting PR writes nothing a tick. Every other write is made under the lease from the start.
+        const lazy = leasesItself(d.action) ? lazyLease(repo, n, { ...me, action: d.action }, opts) : null;
         const done = lazy ? await act(repo, n, facts, d, { ...ctx, lease: lazy.take }, opts).finally(() => lazy.release()) : await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));
         if (!done) continue;
         const how = done.how ?? null;

@@ -175,6 +175,12 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
 
 /** The actions the merge order may hold (ordered): each takes the lease itself, once nothing does. */
 const ORDERED = new Set(["update branch", "send back"]);
+/**
+ * Whether act asks for the Objective's lease itself (`ctx.lease`) on the way to `action`'s first write: a merge, and
+ * what the merge order may hold. Any other action that writes is done under a lease its caller holds; one that writes
+ * nothing needs none.
+ */
+export const leasesItself = (action) => action === "merge" || ORDERED.has(action) || !writes(action);
 
 /**
  * Do what reconcile named, for the actions that are the same on every route. The caller holds the Objective's lease,
@@ -232,7 +238,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const d = reconcile(next);
       // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
       if (d.action === "merge") return { ...out, action: "wait", how, report };
-      if (writes(d.action) && !ORDERED.has(d.action) && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", report };
+      if (!leasesItself(d.action) && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", report };
       return act(repo, issue, next, d, ctx, opts).then((r) => ({ ...r, how, report }));
     }
     case "update branch": {

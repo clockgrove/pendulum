@@ -9,11 +9,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lastRecord, marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
 import { endDriveSteps, finishedAt, gateSteps, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
-import { act } from "../scripts/lib/act.mjs";
+import { act, leasesItself } from "../scripts/lib/act.mjs";
 import { Local } from "../scripts/local.mjs";
 import { rebaseSeen } from "../scripts/lib/session.mjs";
 import { sentBackAt } from "../scripts/lib/updates.mjs";
-import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
+import { ACTIONS, exitsBody, leaseBody, writes } from "../scripts/lib/reconcile.mjs";
 import { baseRefresh, orderWaitOf, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
@@ -153,6 +153,9 @@ test("#1681: a send-back the merge order holds takes no lease; one that goes on 
     const other = await send(false, true);
     assert.deepEqual([other.action, other.how, other.sentBack], ["wait", "lease", undefined]);
   });
+  // Every other action that writes is done under a lease its caller holds from the start.
+  assert.deepEqual(ACTIONS.filter((a) => writes(a) && leasesItself(a)).sort(), ["merge", "send back", "update branch"]);
+  assert.deepEqual(ACTIONS.filter((a) => !writes(a) && !leasesItself(a)), []);
 });
 
 test("#1101: a sibling holds a rebase only on positive, current evidence that Pendulum drives it; one waiting on the default branch, paused, stopped, unread or at a new head holds nothing", async () => {
