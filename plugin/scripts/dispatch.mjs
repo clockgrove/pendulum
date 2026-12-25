@@ -23,7 +23,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -387,7 +387,7 @@ const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process
  */
 export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
 
-const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], closed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
+const nothingDispatched = () => ({ ready: [], skipped: [], held: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], closed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
  * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
@@ -411,12 +411,27 @@ export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.merge
 export const rebaseOrder = (sentBack, waitedOn) => [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n))];
 
 /**
- * The picks `ready` cut to the `room` this machine has: `{ready, owed}`, `owed` how many of the `rebases` among them
- * found none. serve keeps that many of its next tick's starts from its reviews, which it starts before the dispatch.
+ * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded NO_ROOM. Changes `picked` in
+ * place; returns how many of the `rebases` found no room: serve keeps that many of its next tick's starts from its
+ * reviews, which it starts before the dispatch.
  */
-export function cutToRoom(ready, room, rebases) {
-  const kept = ready.slice(0, Math.max(0, room));
-  return { ready: kept, owed: ready.slice(kept.length).filter((n) => rebases.includes(n)).length };
+export function roomHold(picked, room, why, rebases) {
+  const cut = picked.ready.slice(Math.max(0, room));
+  if (!cut.length) return 0;
+  picked.ready = picked.ready.slice(0, Math.max(0, room));
+  picked.skipped = [...picked.skipped, ...cut.map((n) => ({ number: n, reason: why, code: NO_ROOM }))];
+  picked.reason = picked.reason || why;
+  return cut.filter((n) => rebases.includes(n)).length;
+}
+
+/**
+ * The starts a tick held, each `{number, reason}` of its `skipped`: every Queued Objective with no open blocker, and
+ * every pick there was no room for (NO_ROOM), a rebase's included. serve's tick line names each, so none waits
+ * unsaid (local.mjs heldLines); a Waiting one's own label and comment say what it waits for.
+ */
+export function heldStarts(skipped, { issues, statuses }) {
+  const free = new Set(issues.filter((i) => statuses[i.number] === "Queued" && !openBlockersOf(i).count).map((i) => i.number));
+  return skipped.filter((s) => s.code === NO_ROOM || free.has(s.number)).map(({ number, reason }) => ({ number, reason }));
 }
 
 /**
@@ -878,7 +893,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -2481,7 +2496,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
-    picked.ready = [...rebaseOrder(sentBack, waitedOn), ...picked.ready.filter((n) => !sentBack.includes(n))].slice(0, slots);
+    picked.ready = [...rebaseOrder(sentBack, waitedOn), ...picked.ready.filter((n) => !sentBack.includes(n))];
+    roomHold(picked, slots, "max_concurrent reached", []);
   }
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
@@ -2508,25 +2524,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const quotaWhy = quotaHold(picked, spent);
   if (quotaWhy) log(quotaWhy);
   // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
-  // Running idle. localSlots: that room as the loop read it; localFull: what holds the rest (the machine's budget or
-  // load, the loop's own cap, or a switch to a new pinned release). localTake(n): the loop takes the slots of its machine's budget for n picks now, before
-  // any is labelled, and answers how many it got (fewer when another loop on the machine took the last ones meanwhile).
+  // Running idle. localTake(n): the loop reads that room and takes the slots of its machine's budget for n picks now,
+  // before any is labelled, and answers how many it got (`got`) and what holds the rest (`why`: the machine's budget or
+  // load, the loop's own cap, or a switch to a new pinned release).
   let rebasesOwed = 0;
-  const cut = (room) => {
-    const { ready, owed } = cutToRoom(picked.ready, room, sentBack);
-    picked.ready = ready;
-    rebasesOwed += owed;
-  };
-  if (Number.isFinite(localSlots) && picked.ready.length > localSlots) {
-    cut(localSlots);
-    picked.reason = picked.reason || localFull || `this box is full (PENDULUM_LOCAL_MAX_CONCURRENT)`;
-  }
   if (localTake && picked.ready.length) {
-    const taken = localTake(picked.ready.length);
-    if (taken < picked.ready.length) {
-      cut(taken);
-      picked.reason = picked.reason || "this machine's budget is full: another loop here took its last slots";
-    }
+    const { got, why } = localTake(picked.ready.length);
+    rebasesOwed = roomHold(picked, got, why, sentBack);
   }
   // The launch locks (lib/lock.mjs) a launcher left behind (a job cut off mid-call) or someone else made: released here,
   // compare-and-swap on what was read, so a live holder's lock is never dropped.
@@ -2837,7 +2841,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

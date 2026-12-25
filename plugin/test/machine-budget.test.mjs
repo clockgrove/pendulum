@@ -95,6 +95,25 @@ test("#1623: one stage starts per CPU reading, whatever the stages running were 
   for (const s of [...held, ...got]) s?.release();
 });
 
+test("#1685: a start taken after a long dispatch is judged by the machine then, not by the reading the tick began with", () => {
+  const homeDir = home(24);
+  const dir = slotsDir(homeDir);
+  const began = Date.now() - 4 * CPU_WINDOW_MS;
+  const shot = { at: began, busy: 5000, idle: 9000, nice: 0, boot: bootId() };
+  const keep = (shots) => saveCpu(homeDir, shots, null, { from: began, at: began });
+  keep([shot]);
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir, proc: stat(5000 + 300, 9000 + 2100, proc({})) } });
+  const slots = loop.takeSlots(loop.machineBox(1), new Map([[1, null]]));
+  // While the dispatch reads GitHub, another loop starts a stage, and a whole reading passes with it running.
+  const other = takeSlot({ dir, budget: 24, holder: { repo: "o/other" } });
+  other.assign({ since: new Date(began + CPU_WINDOW_MS).toISOString() });
+  keep([shot, { ...shot, at: began + 2 * CPU_WINDOW_MS, busy: 5100, idle: 9700 }]);
+  assert.equal(slots.take(7), 1);
+  assert.equal(slots.take(7), 0, "still one start per reading");
+  slots.spare();
+  other.release();
+});
+
 test("#1653: doctor judges the CPU by a running loop's reading, never by an average since a loop stopped hours ago", async () => {
   const { machineChecks } = await import("../scripts/doctor.mjs");
   const load = (ago) => {
