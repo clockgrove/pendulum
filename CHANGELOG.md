@@ -4,6 +4,15 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.14](https://github.com/clockgrove/pendulum/releases/tag/v1.4.14) · 2026-12-25
+
+A local loop needs far fewer GitHub requests, and Pendulum says when nothing will start an Objective.
+
+##### Fixed
+- **Blockers are read in one query for all Objectives** ([#1681](https://github.com/clockgrove/pendulum/issues/1681)). A loop read them one Objective at a time on every pass. With 66 blocked Objectives that was over a third of an account's hourly GitHub requests; it is now two points a pass of the separate GraphQL quota.
+- **A started local Objective that no loop serves is named** ([#1677](https://github.com/clockgrove/pendulum/issues/1677)). `pendulum start`, `status` and `doctor` say that no serve for the repository runs on this machine, with the command that starts one.
+- **Filing a draft says that nothing starts it** ([#1678](https://github.com/clockgrove/pendulum/issues/1678)), and gives the command that does.
+
 ### [1.4.13](https://github.com/clockgrove/pendulum/releases/tag/v1.4.13) · 2026-12-24
 
 Smaller Objectives, fewer files that every branch edits, and no finished rebase lost to a changed workflow file.
