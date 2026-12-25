@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
+import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, mergeStepWrites, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
 import { HOLD_LABEL, PLACEHOLDER_MARKER, REBASE_LIMIT, REVIEW_LABEL, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local, followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
@@ -647,17 +647,29 @@ test("#1637: a review that ended on a conflict runs again once the conflict is g
   await asSelf(async () => {
     // The review stage delivered with the PR conflicting, so it recorded no commit; then a person pushed the merge.
     const review = { kind: "delivered", stage: "review", pr: 12 };
-    const pass = (pr, exits) => mergeOf({}, { pr: prOf({ mergeable: true, ...pr }), recorded: null, ledger: [{ ledger: null, exits }], unlabel: null, label: null });
+    const pass = (pr, exits, then = exits) => mergeOf({}, { pr: prOf({ mergeable: true, ...pr }), recorded: null, ledger: [{ ledger: null, exits }, { ledger: null, exits: then }], unlabel: null, label: null });
     const writes = (r) => r.names.filter((n) => ["unlabel", "label", "merge"].includes(n));
 
     const owed = await pass({}, [review]);
     assert.deepEqual([owed.value, writes(owed)], ["re-review", ["unlabel", "label"]]);
 
-    // Not while GitHub has yet to say it merges cleanly, a review is already asked for, or the last stage was no review of this PR.
+    // Delivered, and its review label came off with no review run (#1683).
+    const work = { kind: "delivered", stage: "work", pr: 12 };
+    const dropped = await pass({}, [review, work]);
+    assert.deepEqual([dropped.value, writes(dropped)], ["re-review", ["label"]]);
+    // A review stage that takes the label off to wait records that wait before its lease goes: seen at once, or, when it
+    // ended after the first read, by the read made under the lease.
+    for (const event of ["third-party", "checks", "base", "account-labels", "account", "usage-limit"]) {
+      const wait = { kind: event === "usage-limit" ? "paused" : "waiting", stage: "review", pr: 12, event };
+      for (const r of [await pass({}, [work, wait]), await pass({}, [work], [work, wait])]) assert.deepEqual([r.value, writes(r)], ["not-recorded", []], event);
+    }
+    assert.equal(mergeStepWrites(dropped.asked.filter((s) => s.read === "ledger").at(-1)), true, "the records it rests on are read under the lease");
+
+    // Not while GitHub has yet to say it merges cleanly, a review is already asked for, or the last stage delivered another PR.
     for (const [pr, exits] of [
       [{ mergeable: null }, [review]],
       [{ labels: [{ name: REVIEW_LABEL }] }, [review]],
-      [{}, [review, { kind: "delivered", stage: "work", pr: 12 }]],
+      [{}, [{ kind: "delivered", stage: "work", pr: 11 }]],
       [{}, [{ ...review, pr: 11 }]],
       [{}, [{ ...review, kind: "waiting" }]],
       [{}, []],

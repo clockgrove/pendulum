@@ -1987,7 +1987,7 @@ async function main() {
   // The review label applied by someone who cannot push (triage access is enough to label) starts no review: it comes
   // off, and a writer's application, or a person's ready mark, asks for one (stop.mjs reviewCueTrusted).
   if (!readyMark({ action: eventAction(), sender: eventSender() })) {
-    const cue = await timelineOf(repo, pr.number, token).then((events) => reviewCueTrusted(events, labelTrust(repo, token)), () => "unread");
+    const cue = await timelineOf(repo, pr.number, token).then((events) => reviewCueTrusted(events, labelTrust(repo, token), () => listComments(repo, issue, token)), () => "unread");
     if (cue !== true) {
       const why = cue === "unread" ? "who applied the review label could not be read" : "the review label was applied by someone who cannot push";
       log(`PR #${pr.number}: ${why}; no review`);

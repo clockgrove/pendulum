@@ -6653,10 +6653,44 @@ function* relabelSteps() {
 }
 
 /**
- * The review a PR with no commit recorded as mergeable is owed (#1637): its last stage was a delivered review, which
- * records none when the PR conflicts, for the review after the rebase to go on from. A conflict cleared by anyone
- * but Pendulum's rebase stage brings no such review, so the review label goes back on here. Returns whether it did: not
- * while GitHub has yet to say the PR merges cleanly, while the label is on, or with the exit records unread.
+ * Whether PR `pr` waits for a review nobody will start (#1683): its last stage (`last`, an exit record) is the work that
+ * delivered it, which puts the review label on, and the label is off with no review's record since. A review stage
+ * takes the label off and starts nothing when someone who cannot push applied it. One that began and takes it off holds
+ * the lease until its own record is written (act.mjs endLease), a wait's too (for a third-party reviewer, the checks, the
+ * default branch, an account): so this holds only as read under the lease (droppedReviewSteps).
+ */
+export const reviewDropped = (last, pr) => last?.kind === "delivered" && last.stage === "work" && Number(last.pr) === Number(pr?.number) && !(pr.labels || []).some((l) => (l?.name ?? l) === REVIEW_LABEL);
+
+/**
+ * A dropped review (reviewDropped) asked for again: `{read: "ledger", leased: true}`, the exit records as they are under
+ * the Objective's lease, since a review stage may have ended on a wait after the caller read them, then `{write:
+ * "label"}`. Returns whether it asked.
+ */
+export function* droppedReviewSteps({ issue, prNumber, pr }) {
+  let last;
+  try {
+    last = (yield { read: "ledger", leased: true }).exits.at(-1);
+  } catch (e) {
+    if (e === LEASE_HELD) throw e;
+    log(`#${issue}: the exit records could not be read for PR #${prNumber}'s dropped review (${errCode(e)}); next tick`);
+    return false;
+  }
+  if (!reviewDropped(last, { number: prNumber, labels: pr.labels })) return false;
+  yield { write: "label" };
+  log(`#${issue}: PR #${prNumber} was delivered and its review label is off with no review since; the review is asked for again`);
+  return true;
+}
+
+/** droppedReviewSteps on GitHub, for a pass that holds the Objective's lease. */
+export const askDroppedReview = (repo, { issue, pr }, opts) =>
+  drive(droppedReviewSteps({ issue, prNumber: pr.number, pr }), (s) => (s.read ? listComments(repo, issue, { ...opts, fresh: true }).then((c) => ({ exits: exitsOf(c, issue).records ?? [] })) : addLabels(repo, pr.number, [REVIEW_LABEL], opts)));
+
+/**
+ * The review a PR with no commit recorded as mergeable is owed: its last stage was a delivered review, which records
+ * none when the PR conflicts, for the review after the rebase to go on from (#1637), and a conflict cleared by anyone
+ * but Pendulum's rebase stage brings no such review; or its delivery's review was dropped (reviewDropped). The review
+ * label goes back on here. Returns whether it did: not while GitHub has yet to say the PR merges cleanly, while the
+ * label is on, or with the exit records unread.
  */
 function* reviewOwedSteps({ issue, prNumber, pr }) {
   if (pr.mergeable !== true || (pr.labels || []).some((l) => (l?.name ?? l) === REVIEW_LABEL)) return false;
@@ -6667,6 +6701,7 @@ function* reviewOwedSteps({ issue, prNumber, pr }) {
     log(`#${issue}: the exit records could not be read for PR #${prNumber}'s owed review (${errCode(e)}); next tick`);
     return false;
   }
+  if (reviewDropped(last, { number: prNumber, labels: pr.labels })) return yield* droppedReviewSteps({ issue, prNumber, pr });
   if (last?.kind !== "delivered" || last.stage !== "review" || Number(last.pr) !== Number(prNumber)) return false;
   yield* relabelSteps();
   log(`#${issue}: PR #${prNumber} no longer conflicts and its last review recorded no commit to merge; the review runs again`);
@@ -6778,9 +6813,10 @@ const LEASE_HELD = Symbol("lease held");
 /**
  * Whether a merge step (mergeSteps) writes to GitHub: every `write` but the merge order's note on the issue (overlap.mjs
  * gateSteps, written by whichever pass decides, as the dispatcher's overlap notes are), the pause after a refused merge,
- * and "cleared" (the comment check's read record). The lease is asked for before the first of them (mergeReadyOne's `lease`).
+ * and "cleared" (the comment check's read record). The lease is asked for before the first of them (mergeReadyOne's
+ * `lease`), and before a read a write rests on (`leased`).
  */
-export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") || "wait" in s || s.read === "cleared";
+export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") || "wait" in s || s.read === "cleared" || s.leased === true;
 
 /**
  * Merge the PR when, and only when, its head is the one recorded as mergeable (or GitHub's signed update-branch merge
@@ -6964,7 +7000,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "progress":
         return progressReporter(repo, issue, opts, { stage: "merge", runId: s.runId, soFar: null })(s.line, { step: "note" });
       case "ledger":
-        return listComments(repo, issue, opts).then((c) => ({ ledger: ledgerOf(c, issue), exits: exitsOf(c, issue).records ?? [] }));
+        // Read under the lease, from GitHub: a kept copy may miss the record of the stage that just released it.
+        return listComments(repo, issue, s.leased ? { ...opts, fresh: true } : opts).then((c) => ({ ledger: ledgerOf(c, issue), exits: exitsOf(c, issue).records ?? [] }));
       case "merge":
         return merge(s);
       case "pr-settled":

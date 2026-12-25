@@ -11,7 +11,7 @@ import { blockedByRelations, collaboratorPermission, permissionRefused, dequeueP
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -96,12 +96,23 @@ export const pendulumEvent = (e) => !!e?.actor && (isSelf({ user: e.actor }) || 
 /**
  * Whether the review stage may run on PR timeline `events` (#1376): the review label's latest change is Pendulum's own or a
  * writer's application (`trusted`, labelTrust), else true when it has none. GitHub lets anyone with triage access apply
- * labels, and a review on a stranger's cue would run past a Question or a Block no writer answered. Returns true,
- * false, or "unread" when that actor's permission could not be read.
+ * labels, and a review on a stranger's cue would run past a Question or a Block no writer answered. GitHub names no App
+ * on a label's event, so a process writing as a person knows Pendulum's App there by its bot login, which a comment
+ * through the App of that id shows (learnPendulumApp): `comments` reads the Objective's, asked only for a Bot's label
+ * before that login is known (#1683). Returns true, false, or "unread" when those or that actor's permission could not
+ * be read.
  */
-export async function reviewCueTrusted(events, trusted) {
+export async function reviewCueTrusted(events, trusted, comments = async () => []) {
   const e = lastLabelChange(events, REVIEW_LABEL);
   if (!e || e.event !== "labeled" || pendulumEvent(e)) return true;
+  if (e.actor?.type === "Bot" && pendulumAppId() !== null && !pendulumAppBotKnown()) {
+    try {
+      learnPendulumApp(await comments());
+    } catch {
+      return "unread";
+    }
+    if (pendulumEvent(e)) return true;
+  }
   return e.actor ? trusted(e.actor) : false;
 }
 
