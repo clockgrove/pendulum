@@ -1507,6 +1507,34 @@ export async function blockedByRelationsAll(issues, opts, { note = log } = {}) {
   }
 }
 
+const WATCH_QUERY = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { number state updatedAt comments { totalCount } labels(first: 100) { totalCount nodes { name } } blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } } } } }";
+
+/**
+ * WATCH_QUERY's issue as REST gives the fields a stage's watch decides on (stop.mjs stopCause, objectiveReader;
+ * noteIssueRead), its blockers on it (`blockedBy`), or null when GitHub did not answer it whole (no issue, a label or
+ * blocker the token may not see, more than one page): unknown here, never none.
+ */
+export function watchedIssue(i) {
+  const whole = (c) => Array.isArray(c?.nodes) && c.nodes.length === c.totalCount && c.nodes.every(Boolean);
+  if (!i?.state || !Number.isInteger(i.comments?.totalCount) || !whole(i.labels) || !whole(i.blockedBy)) return null;
+  return { number: i.number, state: i.state.toLowerCase(), updated_at: i.updatedAt, comments: i.comments.totalCount, labels: i.labels.nodes.map((l) => ({ name: l.name })), blockedBy: i.blockedBy.nodes.map((b) => ({ number: b.number, state: b.state.toLowerCase(), repo: b.repository.nameWithOwner })) };
+}
+
+/**
+ * A stage's own issue as its watch reads it every minute, blockers included, for one GraphQL point and none of the core
+ * quota (#1688). REST's pages of the two are charged at nearly every read though nothing the watch looks for changed:
+ * the issue's carries the `updated_at` each edit of the stage's own progress comment moves, and the blockers' the
+ * repository's `pushed_at`. The query goes once, with no retry or wait; unanswered or not whole (watchedIssue), REST's
+ * read of the issue decides, so a spent GraphQL quota hides no stop.
+ */
+export async function readWatched(repo, number, opts) {
+  const d = await graphql(WATCH_QUERY, { owner: repo.owner, name: repo.name, number }, { token: opts.token, noRateWait: true, deadlineAt: Date.now() }).catch(() => null);
+  const issue = watchedIssue(d?.repository?.issue);
+  if (!issue) return getIssue(repo, number, opts);
+  noteIssueRead(`repos/${repo.full}/issues/${number}`, issue);
+  return { ...issue, repository_url: `${API()}/repos/${repo.full}` };
+}
+
 export async function addLabels(repo, number, labels, opts) {
   return rest(`repos/${repo.full}/issues/${number}/labels`, { ...opts, method: "POST", body: { labels } });
 }

@@ -21,7 +21,7 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -516,11 +516,11 @@ async function main() {
   };
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
-  // Read once a minute for the stage's life, through the stage's reads (#715, #1021): an unchanged issue answers 304.
+  // Read once a minute for the stage's life, the issue and its blockers in one query (github.mjs readWatched).
   // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
   // say when someone else changed it (github.mjs mirrorComments, #1021).
   mirrorComments(repo, issue);
-  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
+  const readObjective = objectiveReader({ read: () => readWatched(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
   await readObjective.prime();
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
