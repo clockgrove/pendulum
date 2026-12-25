@@ -33,7 +33,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
-import { applyExit, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
+import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -2308,9 +2308,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
         // With auto_merge off no merge pass looks at this PR, and that is where a dropped review is asked for again.
-        if (d.action === "nothing" && !inputs.autoMerge && reviewDropped(facts.exits.at(-1), pr)) {
-          await under(n, "review label", () => addLabels(repo, pr.number, [REVIEW_LABEL], opts).then(() => log(`  #${n}: PR #${pr.number} was delivered and its review label is off with no review since; the review is asked for again`)));
-        }
+        if (d.action === "nothing" && !inputs.autoMerge && reviewDropped(facts.exits.at(-1), pr)) await under(n, "review label", () => askDroppedReview(repo, { issue: n, pr }, opts));
         if (!["update branch", "send back", "block", "merge"].includes(d.action)) continue;
         // The action, under the Objective's lease (act.mjs): a behind branch updated by GitHub (no worker, no model;
         // GitHub's signed merge commit is the one new head the merge pass accepts without another review), a rebase
