@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
@@ -1035,17 +1035,22 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Read with the job token where there is one (#1023), authors checked with the App's.
   const spend = todaysSpend(repo, inputs, { token: reads.token, authors: opts, fallback: reads === opts ? null : opts, now, cache: opts.cache });
 
-  // Blocking: an issue the listing's dependency summary counts no blocker on needs no read (#895); any other's REST
+  // Blocking: an issue the listing's dependency summary counts no blocker on needs no read (#895); any other's
   // relations decide, since the summary's open count lags a just-added dependency (#1157, logic.mjs noBlockersCounted,
-  // openBlockersOf). Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
-  // few read at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Relations not read are
+  // openBlockersOf). They are read in one query for all of them (#1681), and from REST for each issue that query did not
+  // answer whole, a few at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Only GitHub's
+  // dependency data blocks, never the issue's text. Recorded per issue. Relations not read are
   // unknown, never none (logic.mjs relationFacts): rate limited, the issue waits for the next tick; refused (no issue
   // dependencies on this host, or a token that may not read them), it waits with the cause and the fix named, and
   // doctor's `issue dependencies` row FAILs with the same.
   let relationSource = "none";
   if (wanted.some(noBlockersCounted)) relationSource = "issue dependency counts";
-  await pooled(wanted.filter((i) => !noBlockersCounted(i)), RELATION_READS, async (issue) => {
-    // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
+  const counted = wanted.filter((i) => !noBlockersCounted(i));
+  // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
+  const together = await blockedByRelationsAll(counted, { ...opts, noRateWait: true });
+  if (together.size) relationSource = "GraphQL blockedBy";
+  for (const issue of counted) if (together.has(issue.number)) issue.blockedBy = together.get(issue.number);
+  await pooled(counted.filter((i) => !together.has(i.number)), RELATION_READS, async (issue) => {
     const read = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).then(
       (relations) => ({ relations }),
       (error) => ({ error }),

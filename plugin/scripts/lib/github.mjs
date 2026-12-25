@@ -1450,9 +1450,61 @@ export async function listIssuesByLabel(repo, label, opts) {
  * decides what it means (logic.mjs relationFacts, dependenciesRefused). Never "none" for a read that did not answer.
  */
 export async function blockedByRelations(repo, number, opts) {
-  const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, opts);
+  const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, { ...opts, paginate: true });
   if (!Array.isArray(items)) throw Object.assign(new Error("blocked_by answered no list"), { status: 0 });
   return items.map((i) => ({ number: i.number, state: i.state, repo: issueRepo(i), title: i.title ?? null, labels: (i.labels || []).map((l) => (typeof l === "string" ? l : l?.name)), closedAt: i.closed_at ?? null, stateReason: i.state_reason ?? null }));
+}
+
+/** The ids one relations query names: GitHub's most for `nodes(ids:)`. */
+const NODES_MAX = 100;
+// The blockers' labels are a query of their own: asked for inside the first, GitHub counts them once per relation, at
+// dozens of points where the two cost one each.
+const RELATIONS_QUERY = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on Issue { id blockedBy(first: 100, orderBy: {field: DEPENDENCY_ADDED_AT, direction: ASC}) { totalCount nodes { id number state stateReason(enableDuplicate: true) title closedAt repository { nameWithOwner } } } } } }";
+const BLOCKER_LABELS_QUERY = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on Issue { id labels(first: 100) { totalCount nodes { name } } } } }";
+
+/**
+ * The blocked-by relations of many issues at once (#1681), as steps (steps.mjs): `{read: "relations", ids}` for each
+ * NODES_MAX of `issues` (as listed: `number`, `node_id`), then `{read: "labels", ids}` for the blockers they name, each
+ * answered with the query's `nodes`. Returns a Map by issue number of the relations as blockedByRelations gives them.
+ * An issue GitHub did not answer whole (no node, a blocker or its labels the token may not see, more than one page) is
+ * left out, for blockedByRelations to read: unknown here, never none.
+ */
+export function* relationsSteps(issues) {
+  const chunks = function* (read, ids) {
+    const byId = new Map();
+    for (let i = 0; i < ids.length; i += NODES_MAX) for (const n of (yield { read, ids: ids.slice(i, i + NODES_MAX) }) ?? []) if (n?.id) byId.set(n.id, n);
+    return byId;
+  };
+  const whole = (c) => Array.isArray(c?.nodes) && c.nodes.length === c.totalCount && c.nodes.every(Boolean);
+  const read = yield* chunks("relations", issues.map((i) => i.node_id).filter(Boolean));
+  const answered = issues.map((i) => ({ number: i.number, blockedBy: read.get(i.node_id)?.blockedBy })).filter((i) => whole(i.blockedBy));
+  const labels = yield* chunks("labels", [...new Set(answered.flatMap((i) => i.blockedBy.nodes.map((b) => b.id)))]);
+  return new Map(
+    answered
+      .filter((i) => i.blockedBy.nodes.every((b) => whole(labels.get(b.id)?.labels)))
+      .map((i) => [i.number, i.blockedBy.nodes.map((b) => ({ number: b.number, state: b.state.toLowerCase(), repo: b.repository.nameWithOwner, title: b.title ?? null, labels: labels.get(b.id).labels.nodes.map((l) => l.name), closedAt: b.closedAt ?? null, stateReason: b.stateReason?.toLowerCase() ?? null }))]),
+  );
+}
+
+/**
+ * relationsSteps on GitHub: a point of the GraphQL quota for each query, and none of the core quota. An answer with
+ * errors on some nodes keeps the rest. A query that fails (a host without the field, a refusal, a spent limit) answers
+ * for no issue, with why on `note`: blockedByRelations reads each then.
+ */
+export async function blockedByRelationsAll(issues, opts, { note = log } = {}) {
+  if (!issues.length) return new Map();
+  const { token, noRateWait } = opts;
+  try {
+    return await drive(relationsSteps(issues), ({ read, ids }) =>
+      graphql(read === "relations" ? RELATIONS_QUERY : BLOCKER_LABELS_QUERY, { ids }, { token, noRateWait }).then(
+        (d) => d.nodes,
+        (e) => (Array.isArray(e?.body?.data?.nodes) ? e.body.data.nodes : Promise.reject(e)),
+      ),
+    );
+  } catch (e) {
+    note(`blocked-by relations: the one query for all of them failed (${String(e?.message || e).slice(0, 160)}); each issue's are read`);
+    return new Map();
+  }
 }
 
 export async function addLabels(repo, number, labels, opts) {

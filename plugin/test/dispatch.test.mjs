@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { relationsSteps } from "../scripts/lib/github.mjs";
 import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
@@ -123,6 +124,28 @@ test("blocking: an issue whose REST relations were rate limited is not picked th
   const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(ready, [6]);
   assert.match(skipped.find((s) => s.number === 4).reason, /rate limited\); next tick$/);
+});
+
+test("#1681: one query gives every issue's blockers with the facts a read of each gives; an issue not answered whole is left to its own read", () => {
+  const blocker = (number, more = {}) => ({ id: `B${number}`, number, state: "OPEN", stateReason: null, title: `t${number}`, closedAt: null, repository: { nameWithOwner: "o/r" }, ...more });
+  const page = (nodes, totalCount = nodes.length) => ({ totalCount, nodes });
+  const far = blocker(9, { state: "CLOSED", stateReason: "COMPLETED", closedAt: "2026-12-24T00:00:00Z", repository: { nameWithOwner: "o/other" } });
+  const answers = {
+    relations: [{ id: "I1", blockedBy: page([blocker(3), far]) }, { id: "I2", blockedBy: page([blocker(3)], 101) }, { id: "I4", blockedBy: page([null, blocker(3)]) }, null, { id: "I6", blockedBy: page([blocker(8)]) }, { id: "I7", blockedBy: page([]) }],
+    labels: [{ id: "B3", labels: page([{ name: "pendulum:running" }]) }, { id: "B9", labels: page([]) }, null],
+  };
+  const steps = relationsSteps([1, 2, 4, 5, 6, 7].map((number) => ({ number, node_id: `I${number}` })));
+  const asked = [];
+  let r = steps.next();
+  while (!r.done) {
+    asked.push(r.value);
+    r = steps.next(answers[r.value.read]);
+  }
+  assert.deepEqual(asked, [{ read: "relations", ids: ["I1", "I2", "I4", "I5", "I6", "I7"] }, { read: "labels", ids: ["B3", "B9", "B8"] }]);
+  assert.deepEqual([...r.value], [
+    [1, [{ number: 3, state: "open", repo: "o/r", title: "t3", labels: ["pendulum:running"], closedAt: null, stateReason: null }, { number: 9, state: "closed", repo: "o/other", title: "t9", labels: [], closedAt: "2026-12-24T00:00:00Z", stateReason: "completed" }]],
+    [7, []],
+  ]);
 });
 
 test("#970: a refused blocked_by read keeps the issue unpicked with its cause and fix: 404/410 unavailable, 403 a permission, never a next tick", () => {
