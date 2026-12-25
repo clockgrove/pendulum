@@ -4,6 +4,17 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.16](https://github.com/clockgrove/pendulum/releases/tag/v1.4.16) · 2026-12-25
+
+A review that GitHub refused to label is no longer lost, and running stages ask far less of GitHub's hourly limit.
+
+##### Fixed
+- **A pull request whose review label came from Pendulum's own App is reviewed** ([#1683](https://github.com/clockgrove/pendulum/issues/1683)). A local loop didn't trust that label and passed the review by. It also asks again for a review that was dropped.
+- **A running stage's watch costs nothing of the core limit** ([#1688](https://github.com/clockgrove/pendulum/issues/1688)). Each stage read its issue and blockers every minute, and GitHub charged most of those reads though nothing had changed. One query now answers both, and a stop is noticed as soon as before.
+
+##### Docs
+- How several loops on one machine share its processor equally ([#1691](https://github.com/clockgrove/pendulum/issues/1691)).
+
 ### [1.4.15](https://github.com/clockgrove/pendulum/releases/tag/v1.4.15) · 2026-12-25
 
 A local loop that shares its machine with others starts the work it has room for, and asks GitHub for far less.
