@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
-import { filedLabels, labelsGiven, untrackedClash } from "../scripts/lib/issue-meta.mjs";
+import { draftNote, filedLabels, labelsGiven, untrackedClash } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -233,4 +233,10 @@ test("#1597: an issue filed where Pendulum runs is a draft Objective unless the 
   assert.ok(untrackedClash(true, labelsGiven(["bug, pendulum:objective"])));
   assert.equal(untrackedClash(true, labelsGiven(["bug"])), null);
   assert.equal(untrackedClash(false, ["pendulum:objective"]), null);
+});
+
+test("#1678: an issue filed with the draft label is told with the command that starts it; one filed without it is not", () => {
+  const start = "pendulum start 7 --repo acme/app";
+  assert.ok(draftNote(["P1", "pendulum:objective", "pendulum:draft"], { start, accepted: true }).includes(`\`${start}\``));
+  assert.equal(draftNote(["P1", "pendulum:objective"], { start, accepted: true }), null);
 });
