@@ -106,12 +106,12 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
         ...(r.runsUnread ? [{ why: "rules out an earlier run first, with Pendulum's App id (its App settings page shows it)", command: `${haltCommand("start", r.issue, repo)} --check --app <ID>` }] : []),
         { why: "only on the user's yes: starts it, which spends", command: run },
       ];
-    if (r.outcome === "started" || r.outcome === "already") return [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...serveNext(r, { serve, checkout }), ...(r.runsUnread ? [saveApp] : [])];
+    if (r.outcome === "started" || r.outcome === "already") return [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...serveNext(r, { serve, checkout, state: r.to?.state, lease: r.stage && { live: true } }), ...(r.runsUnread ? [saveApp] : [])];
   }
   if (r.outcome === "checked") return [{ why: "only on the user's yes: applies the restart, which discards what is listed", command: haltCommand(r.kind, r.issue, repo) }];
   if (r.outcome === "restarted") {
     const held = r.to?.state === "Draft" ? [{ why: "Draft holds it, and the restart waits for Draft's removal: remove it on the user's yes", command: haltCommand("start", r.issue, repo) }] : [];
-    const local = serveNext(r, { serve, checkout }, "restarts");
+    const local = serveNext(r, { serve, checkout });
     return [...held, wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...local];
   }
   if (r.outcome === "unconfirmed" || r.outcome === "failed") return [again("reads the facts again and writes only what is still missing")];

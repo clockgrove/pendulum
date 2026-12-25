@@ -95,6 +95,22 @@ export function attentionOf(facts, decision, { repo = null } = {}) {
   return null;
 }
 
+/** The states an Objective waits for a person in, whatever loop runs. */
+const PERSON_STATES = new Set(["Draft", "Blocked", "Question"]);
+
+/**
+ * Whether a started Objective waits for a local loop that is not here, as `pendulum start`, `status` and `doctor` tell
+ * it: null, or an attention of kind `no-serve`, whose `command` starts a serve in `checkout` (a clone of `repo`, null
+ * when none is known). `local`: it is labelled pendulum:local; `state`: its state; `lease`: its lease (reconcile.mjs
+ * leaseOf); `serve`: the serve of `repo` on this machine (local.mjs repoServe). Null while a serve runs or may here, and
+ * under a live lease, which some machine's loop holds, or one that cannot be read. A serve on another machine cannot be
+ * seen from here, so the reason speaks of this machine alone.
+ */
+export function noServeOf({ local, state, lease = null }, { repo, serve = null, checkout = null }) {
+  if (!local || PERSON_STATES.has(state) || lease?.live || lease?.unread || (serve && serve.running !== false)) return null;
+  return { kind: "no-serve", reason: `no serve for ${repo} runs on this machine, so nothing here takes up a local Objective`, since: null, until: null, evidence: {}, command: `pendulum serve --checkout ${checkout ?? "<CLONE>"}` };
+}
+
 /** One stall (attentionOf) as status prints it: `#42 needs attention: <reason>. Run: <command>`. */
 export const attentionText = (n, a) => `#${n} needs attention: ${a.reason}. Run: ${a.command}${a.kind === "loop-away" && a.evidence?.host ? ` on ${a.evidence.host}` : ""}`;
 
