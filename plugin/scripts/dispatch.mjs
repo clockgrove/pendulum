@@ -2297,10 +2297,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           hungMs = queueHungMs(queueTimeout);
         }
         const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, deferNotice: true, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
-        // All but a Block take the lease only when they come to a write (reconcile.mjs lazyLease): a PR that waits (its
-        // checks, the merge queue, a person, a sibling ahead of its merge, update or rebase) is read under none, so a
-        // waiting PR writes nothing a tick.
-        const lazy = d.action === "block" ? null : lazyLease(repo, n, { ...me, action: d.action }, opts);
+        // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
+        // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
+        const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
         const done = lazy ? await act(repo, n, facts, d, { ...ctx, lease: lazy.take }, opts).finally(() => lazy.release()) : await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));
         if (!done) continue;
         const how = done.how ?? null;
