@@ -164,6 +164,18 @@ test("#1376: the review label starts a review only when Pendulum or a writer app
     setPendulumApp(7);
     const viaApp = (id, slug) => [{ ...by(`${slug}[bot]`, "Bot")[0], performed_via_github_app: { id, slug } }];
     assert.deepEqual([await reviewCueTrusted(viaApp(8, "other-app"), writer), await reviewCueTrusted(viaApp(7, "pendulum-app"), writer)], [false, true]);
+    // GitHub names no App on the event itself (#1683): the App's comment on the Objective shows its bot, and no other's.
+    const said = (id, slug) => async () => [{ user: { login: `${slug}[bot]`, type: "Bot" }, performed_via_github_app: { id, slug }, body: "" }];
+    const cue = (login, comments) => (setPendulumApp(7), reviewCueTrusted(by(login, "Bot"), writer, comments));
+    assert.deepEqual(
+      [
+        await cue("pendulum-app[bot]", said(7, "pendulum-app")),
+        await cue("other-app[bot]", said(7, "pendulum-app")),
+        await cue("other-app[bot]", said(8, "other-app")),
+        await cue("pendulum-app[bot]", async () => Promise.reject(new Error("HTTP 502"))),
+      ],
+      [true, false, false, "unread"],
+    );
   } finally {
     setSelf(null);
     setPendulumApp(null);

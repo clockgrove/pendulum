@@ -6653,10 +6653,18 @@ function* relabelSteps() {
 }
 
 /**
- * The review a PR with no commit recorded as mergeable is owed (#1637): its last stage was a delivered review, which
- * records none when the PR conflicts, for the review after the rebase to go on from. A conflict cleared by anyone
- * but Pendulum's rebase stage brings no such review, so the review label goes back on here. Returns whether it did: not
- * while GitHub has yet to say the PR merges cleanly, while the label is on, or with the exit records unread.
+ * Whether PR `pr` waits for a review nobody will start (#1683): its last stage (`last`, an exit record) is the work that
+ * delivered it, which puts the review label on, and the label is off with no review's record since. A review stage
+ * takes the label off and starts nothing when someone who cannot push applied it.
+ */
+export const reviewDropped = (last, pr) => last?.kind === "delivered" && last.stage === "work" && Number(last.pr) === Number(pr?.number) && !(pr.labels || []).some((l) => (l?.name ?? l) === REVIEW_LABEL);
+
+/**
+ * The review a PR with no commit recorded as mergeable is owed: its last stage was a delivered review, which records
+ * none when the PR conflicts, for the review after the rebase to go on from (#1637), and a conflict cleared by anyone
+ * but Pendulum's rebase stage brings no such review; or its delivery's review was dropped (reviewDropped). The review
+ * label goes back on here. Returns whether it did: not while GitHub has yet to say the PR merges cleanly, while the
+ * label is on, or with the exit records unread.
  */
 function* reviewOwedSteps({ issue, prNumber, pr }) {
   if (pr.mergeable !== true || (pr.labels || []).some((l) => (l?.name ?? l) === REVIEW_LABEL)) return false;
@@ -6667,9 +6675,10 @@ function* reviewOwedSteps({ issue, prNumber, pr }) {
     log(`#${issue}: the exit records could not be read for PR #${prNumber}'s owed review (${errCode(e)}); next tick`);
     return false;
   }
-  if (last?.kind !== "delivered" || last.stage !== "review" || Number(last.pr) !== Number(prNumber)) return false;
+  const dropped = reviewDropped(last, { number: prNumber, labels: pr.labels });
+  if (!dropped && (last?.kind !== "delivered" || last.stage !== "review" || Number(last.pr) !== Number(prNumber))) return false;
   yield* relabelSteps();
-  log(`#${issue}: PR #${prNumber} no longer conflicts and its last review recorded no commit to merge; the review runs again`);
+  log(`#${issue}: PR #${prNumber} ${dropped ? "was delivered and its review label is off with no review since; the review is asked for again" : "no longer conflicts and its last review recorded no commit to merge; the review runs again"}`);
   return true;
 }
 

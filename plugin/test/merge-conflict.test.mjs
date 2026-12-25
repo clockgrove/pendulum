@@ -653,11 +653,15 @@ test("#1637: a review that ended on a conflict runs again once the conflict is g
     const owed = await pass({}, [review]);
     assert.deepEqual([owed.value, writes(owed)], ["re-review", ["unlabel", "label"]]);
 
-    // Not while GitHub has yet to say it merges cleanly, a review is already asked for, or the last stage was no review of this PR.
+    // Delivered, and its review label came off with no review run (#1683).
+    const dropped = await pass({}, [review, { kind: "delivered", stage: "work", pr: 12 }]);
+    assert.deepEqual([dropped.value, writes(dropped)], ["re-review", ["unlabel", "label"]]);
+
+    // Not while GitHub has yet to say it merges cleanly, a review is already asked for, or the last stage delivered another PR.
     for (const [pr, exits] of [
       [{ mergeable: null }, [review]],
       [{ labels: [{ name: REVIEW_LABEL }] }, [review]],
-      [{}, [review, { kind: "delivered", stage: "work", pr: 12 }]],
+      [{}, [{ kind: "delivered", stage: "work", pr: 11 }]],
       [{}, [{ ...review, pr: 11 }]],
       [{}, [{ ...review, kind: "waiting" }]],
       [{}, []],
