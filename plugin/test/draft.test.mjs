@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { DRAFT_ACTIVATION_REFUSED, DRAFT_LABEL, DRAFT_REMOVAL_UNREAD, RESTART_LABEL, draftActivationHold, goTrust, isDraft, labelVouches, requeuedIn, restartMarker, restartRecord, stopCause, stopText, watchObjective } from "../scripts/lib/stop.mjs";
 import { selectReady, setSelf } from "../scripts/lib/logic.mjs";
 import { draftSplit, startSteps } from "../scripts/dispatch.mjs";
+import { watchedIssue } from "../scripts/lib/github.mjs";
 import { mergeSteps } from "../scripts/lib/session.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 
@@ -18,6 +19,18 @@ const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const SCRIPTS = join(import.meta.dirname, "..", "scripts");
 const OBJ = "pendulum:objective";
 const issue = (labels, state = "open", number = 7, extra = {}) => ({ number, state, labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" }, ...extra });
+
+test("#1688: a stage's one watch query gives the stop REST's reads of its issue and blockers give; an answer not whole gives none", () => {
+  const page = (nodes, totalCount = nodes.length) => ({ totalCount, nodes });
+  const blocker = (state) => ({ number: 3, state, repository: { nameWithOwner: "acme/lib" } });
+  const node = (more = {}) => ({ number: 7, state: "OPEN", updatedAt: "2026-12-25T09:00:00Z", comments: { totalCount: 4 }, labels: page([{ name: OBJ }]), blockedBy: page([blocker("CLOSED")]), ...more });
+  const cause = (more) => stopCause(watchedIssue(node(more)), OBJ);
+  assert.deepEqual([cause(), cause({ state: "CLOSED" }), cause({ labels: page([{ name: OBJ }, { name: DRAFT_LABEL }]) }), cause({ labels: page([]) }), cause({ blockedBy: page([blocker("OPEN")]) })], [null, "closed", "draft", "unlabeled", "blocked"]);
+  // What the stage's kept comments are judged by (github.mjs noteIssueRead).
+  const { comments, updated_at } = watchedIssue(node());
+  assert.deepEqual([comments, updated_at], [4, "2026-12-25T09:00:00Z"]);
+  assert.deepEqual([null, node({ blockedBy: page([null]) }), node({ blockedBy: page([], 1) }), node({ labels: page([null]) })].map(watchedIssue), [null, null, null, null]);
+});
 
 test("stopCause: a draft never runs, its Objective label on or not, and a draft label wins over a restart; closed is still closed", () => {
   assert.equal(stopCause(issue([OBJ, DRAFT_LABEL]), OBJ), "draft", "both labels: a draft");
