@@ -64,7 +64,7 @@ When the user wants another harness or model than the workflow's for this Object
 
 ## Refine a draft
 
-A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.4.14/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `pendulum stop <issue> --repo OWNER/NAME` (the pendulum-stop skill), which ends a running stage.
+A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v1.4.15/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `pendulum stop <issue> --repo OWNER/NAME` (the pendulum-stop skill), which ends a running stage.
 
 Refine it as SKILL.md writes an Objective: the title, `## Goal`, `## Acceptance`, `## Context`, and its checks. Change only what you discussed. Then show the whole new title and body, and say what changed. Write nothing to GitHub without a yes; on a no, keep discussing or leave the issue as it is. On a yes:
 
