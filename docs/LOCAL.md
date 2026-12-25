@@ -334,7 +334,6 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 Every Pendulum loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
-  `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
 - **Pace:** one stage starts per CPU reading (a minute or more), across every loop, and none while a stage started since the reading began holds a slot; only the limits below judge capacity.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
@@ -343,6 +342,7 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
 - **No loop starves:** a loop holding none starts one stage regardless.
+- **Equal CPU per loop** (Linux, systemd): use `systemd-run --user --scope -p CPUWeight=100 pendulum serve`; loops share a full CPU equally, however many threads each runs.
 - The tick line and `pendulum doctor` say what holds starts; the tick line names each Queued Objective held.
 
 ### Settings and repins while `serve` runs
