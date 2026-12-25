@@ -4,6 +4,16 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.15](https://github.com/clockgrove/pendulum/releases/tag/v1.4.15) · 2026-12-25
+
+A local loop that shares its machine with others starts the work it has room for, and asks GitHub for far less.
+
+##### Fixed
+- **Queued Objectives no longer wait while the machine has room** ([#1685](https://github.com/clockgrove/pendulum/issues/1685)). A loop judged its room by a reading from the start of its pass, minutes old by the time it started work. A start by another loop in between made every start fail. The room is now read when a slot is taken.
+- **The loop names what it holds and why** ([#1685](https://github.com/clockgrove/pendulum/issues/1685)). It said "nothing ready" when it had work it could not start. The line now lists each Queued Objective it held, with the reason.
+- **A push to one branch no longer makes the loop read every pull request again** ([#1681](https://github.com/clockgrove/pendulum/issues/1681)). One query says which pull requests changed, and only those are read.
+- **A pull request that waits for its rebase costs nothing** ([#1681](https://github.com/clockgrove/pendulum/issues/1681)). The loop posted and deleted a comment for it on every pass.
+
 ### [1.4.14](https://github.com/clockgrove/pendulum/releases/tag/v1.4.14) · 2026-12-25
 
 A local loop needs far fewer GitHub requests, and Pendulum says when nothing will start an Objective.
