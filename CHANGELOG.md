@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.17](https://github.com/clockgrove/pendulum/releases/tag/v1.4.17) · 2026-12-26
+
+- **Open pull requests go first.** Among Objectives of the same priority, one that already has an open pull request now starts before new work, the older pull request first. One that was stopped and resumed no longer waits behind new builds (#1696).
+- **Proof that needs a run after the merge** is a task of its own: `pendulum-file` keeps it out of an Objective's acceptance list, so no Objective closes with such an entry open or waits as a draft for it (#1695).
+
 ### [1.4.16](https://github.com/clockgrove/pendulum/releases/tag/v1.4.16) · 2026-12-25
 
 A review that GitHub refused to label is no longer lost, and running stages ask far less of GitHub's hourly limit.
