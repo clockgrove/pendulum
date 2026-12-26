@@ -399,10 +399,15 @@ test("#1657: a PR that waits for one ahead that can merge holds nothing; once th
   });
 });
 
-test("#1631: a rebase waits for a PR ahead that is still to rebase", async () => {
+test("#1720: a rebase waits for no PR ahead whose own rebase waits; for one a stage works on or that is due its rebase, it does", async () => {
   await asSelf(async () => {
     const trial = [[sha("4"), sha("5"), ["a.mjs"]], [sha("5"), sha("6"), ["b.json"]]];
-    assert.deepEqual(holder(await order(60, { open: [40, 50, 60], trial, comments: { 50: [waitNote(50, "rebasewait", 40)] } }, { kind: "rebase" })), [50, "conflict"]);
+    const at60 = async (of50, pr = 50) => holder(await order(60, { open: [40, pr, 60], trial, comments: { 50: of50 } }, { kind: "rebase" }));
+    for (const kind of ["rebasewait", "queuewait"]) assert.equal(await at60([waitNote(50, kind, 40)]), null, kind);
+    // Its review label may still be on: a conflicting PR's review does not start.
+    assert.equal(await at60([waitNote(50, "rebasewait", 40)], { n: 50, pr: prFor(50, { labels: [{ name: "pendulum:review-trigger" }] }) }), null);
+    const working = [waitNote(50, "rebasewait", 40), leaseOf_(50, "2026-12-12T14:58:00Z")];
+    assert.deepEqual([await at60(working), await at60([noteOf(50, { kind: "rebasing" })]), await at60([noteOf(50)])], Array(3).fill([50, "conflict"]));
   });
 });
 

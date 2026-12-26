@@ -242,9 +242,10 @@ async function say(repo, n, old, kind, text, opts, log) {
   const c = await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
   commentCache.delete(`${repo.full}#${n}`);
   if (c?.id) written.set(`${repo.full}#${n}`, c);
-  // Another PR's wait on this one may be over: it is driven no more, or it was finished and goes back to work (canMerge).
+  // Another PR's wait on this one may be over: it is driven no more (driving: its own rebase now waits, say), or it was
+  // finished and goes back to work (canMerge).
   const left = (kinds) => kinds.includes(old?.kind) && !kinds.some((k) => kind.startsWith(`${k}-`));
-  if (left(DRIVE_KINDS) || left(FINISHED_KINDS)) released += 1;
+  if (left(DRIVE_KINDS.filter((k) => !REBASE_WAITS.includes(k))) || left(FINISHED_KINDS)) released += 1;
 }
 
 // This process's own overlap notes as written, by issue: a read made before the write (a tick's comments, read once at
@@ -359,7 +360,8 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 // says it is merging or rebasing it at its current head, or its review is owed), else it would be rebased again once
 // that one merged; and for a later conflicting one, of a lower priority too, that is queued or can merge now, which goes
 // into the one rebase; but for none that finished after that wait began. So a PR never waits for one of a lower priority
-// that is being worked on, reviewed or fixed.
+// that is being worked on, reviewed or fixed. One ahead whose own rebase waits in the order holds nothing (REBASE_WAITS,
+// #1720): it conflicts, and nothing works on it until that wait ends. Its one rebase then takes in what merged meanwhile.
 //
 // Anything else holds nothing: a sibling that stopped (a Block, a Question, Draft, a restart, a close), waits on a person
 // or on the default branch, or is paused, and one whose state or labels are unread or stale. The worst case is then a rebase the
@@ -368,7 +370,7 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 // merge waits on no rebase. So on one reading of the labels no PRs wait on each other. Every pass reads the labels again,
 // so a changed priority counts from each PR's next pass on. Where two passes read them on either side of a change, a PR
 // ahead by the new labels may still have the note that it waits for this one, by the old: it then holds nothing here
-// (driving, finished: `asker`), and its own next pass lets it go. Every route decides by the same steps (gateSteps): the
+// (REBASE_WAITS, `asker`), and its own next pass lets it go. Every route decides by the same steps (gateSteps): the
 // merge pass before a merge or an enqueue (session.mjs mergeSteps, which then records what it decided: orderSettleSteps),
 // and act.mjs before every branch update and every send-back's rebase. PRs Pendulum did not open are outside the order.
 
@@ -410,6 +412,9 @@ export const MERGING_ANSWERS = Object.freeze(["queued", "in-queue", "queue-wait"
  * label and its stage, a fix pass its stage and exit record, a conflict the send-back's note (act.mjs).
  */
 const PERSON_ANSWERS = new Set(["held", "person-threads", "red-wait"]);
+
+/** The order note's kinds that say the PR conflicts and its rebase waits in the order: Pendulum's, but idle, so it holds no other PR (driving). */
+const REBASE_WAITS = Object.freeze(["rebasewait", "queuewait"]);
 
 /** The exit records (reconcile.mjs EXIT_KINDS) after which Pendulum still drives the Objective: any other one (paused, waiting, blocked, ...) ends what came before it. */
 const GOING_EXITS = new Set(["delivered", "answered", "followed", "resumed"]);
@@ -485,15 +490,15 @@ export const stageTends = (env = process.env) => (backend(env).name !== "local" 
  * - on an Objective the caller's loop tends (`tends`, tendedHere; none by default: its ticks end what stops being true), Pendulum's order
  *   note (overlapOf) of a DRIVE_KINDS kind names the PR's current head, or the head `updatedFrom` is GitHub's
  *   update-branch merge of (orderSteps reads that), and no stage ended otherwise than delivered since it was written
- *   (endedSince);
+ *   (endedSince); such a note that its rebase waits (REBASE_WAITS) says the opposite: nothing works on it, or will
+ *   before that wait ends, whatever its review label says;
  * - on an Objective this route tends, the review label is on the PR (a review owed or running), and the Objective's
  *   newest stage did not end otherwise.
  * Anything else is no evidence: unread, stale, a stage paused or waiting (on the default branch, an account, a usage
  * limit, a third-party reviewer), a merge waiting on a person, a note or label another route wrote and may have left
- * behind. Such a sibling holds nothing. Nor does the note of one whose rebase waits for `asker`, the Objective behind it
- * that asks: written before a priority changed, it would have the two wait on each other.
+ * behind. Such a sibling holds nothing.
  */
-export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective", tends = tendsNone, updatedFrom = null, asker = null }) {
+export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective", tends = tendsNone, updatedFrom = null }) {
   if (!comments || !moving({ pr, issue }, objectiveLabel)) return false;
   const n = issue.number;
   if (leaseOf(comments, n, now)?.live) return true;
@@ -502,8 +507,7 @@ export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel
   if (exits.unread) return false;
   const last = exits.records.at(-1) ?? null;
   const note = driveNote(comments, n);
-  const waitsForAsker = note?.kind === "rebasewait" && note.on === asker;
-  if (note && !waitsForAsker && (note.head === pr.head?.sha || note.head === updatedFrom) && !endedSince(last, note.since)) return true;
+  if (note && (note.head === pr.head?.sha || note.head === updatedFrom) && !endedSince(last, note.since)) return !REBASE_WAITS.includes(note.kind);
   return labelNames(pr).includes(REVIEW_LABEL) && !endedSince(last, -Infinity);
 }
 
@@ -541,7 +545,8 @@ export const finishedAt = (comments, issue, head) => finishedSince(driveNote(com
  * evidence only (driving's arguments): it can move (moving), no review of it is owed (the review label), and a live lease
  * on it is a merge pass's (MERGE_LEASES: any other is a stage at work on it), or, with none, on an Objective the
  * caller's loop tends, its note says so (FINISHED_KINDS) at the PR's head or the head `updatedFrom` is GitHub's update
- * of, with no stage ended otherwise since. A note that its merge waits for `asker` counts for nothing, as in driving.
+ * of, with no stage ended otherwise since. A note that its merge waits for `asker`, the
+ * Objective behind it that asks, counts for nothing: written before a priority changed, it would have the two wait on each other.
  */
 function finished({ pr, issue, comments, now, objectiveLabel, tends, updatedFrom = null, asker = null }) {
   if (!comments || !moving({ pr, issue }, objectiveLabel) || labelNames(pr).includes(REVIEW_LABEL)) return false;
@@ -646,7 +651,7 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
       if (!t.conflict) continue;
       hold = { ...hold, why: "conflict", files: t.files || [] };
     }
-    if (kind === "rebase" ? yield* evidence(s, driving, issue) : yield* canMerge(s, issue)) return hold;
+    if (kind === "rebase" ? yield* evidence(s, driving) : yield* canMerge(s, issue)) return hold;
   }
   // This PR's own note at `head`: once its rebase is due (`rebasing`), or waits for a later PR (`queuewait`), no PR that
   // finished since holds it, so it never waits for one later PR after another.
@@ -672,7 +677,7 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
 
 /** What a trial merge found (`hold.files`), after the sibling a wait names. */
 const found = (hold) => (hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
-const stops = (on) => `once ${quietRef(on)} merges, or Pendulum stops driving it: it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
+const stops = (on) => `once ${quietRef(on)} merges, or Pendulum stops driving it: its own rebase waits, it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
 /** What ends a finished PR's wait: as `stops`, and the sibling going back to work. */
 const yields = (on) => `once ${quietRef(on)} merges or can no longer merge now: its checks fail, it goes back for a review, a fix or a rebase, or it stops`;
 
