@@ -4,6 +4,12 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.23](https://github.com/clockgrove/pendulum/releases/tag/v1.4.23) · 2026-12-26
+
+- A review sees a hand-over, or any other push, that arrives while it runs: it starts no fix pass on the old head and doesn't stop as Blocked over it; the new head gets its own review (#1724).
+- A rebase no longer waits for a pull request whose own rebase waits, so conflicting pull requests no longer line up one behind the other (#1720).
+- The labels that say why a draft waits have no space after the colon: `waiting:<reason>` (#1722).
+
 ### [1.4.22](https://github.com/clockgrove/pendulum/releases/tag/v1.4.22) · 2026-12-26
 
 - On a busy machine, `serve` gives each free slot to the highest priority that waits for one. Within a priority, a paused stage goes first, then a rebase, a review and new work. A waiting review no longer loses its slot to new work, and a P0's review no longer waits behind a newer P2's (#1717).
