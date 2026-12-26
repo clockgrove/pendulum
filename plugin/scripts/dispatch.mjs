@@ -23,7 +23,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -407,13 +407,22 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
  */
 export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
 
-/** The PRs sent back this tick in the order their rebases start: one a sibling waits for in the merge order (`waitedOn`) first. */
-export const rebaseOrder = (sentBack, waitedOn) => [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n))];
+/**
+ * The Objectives a tick starts, in order: by priority (logic.mjs startPriorities, over `issues`, `repo`, `statuses` and
+ * `waits`), and within one the PRs sent back to rebase first, being nearest to merged (`sentBack`, those a sibling waits
+ * for before the rest), then the other `ready` ones in the order they came. `heldOn` is what this tick itself held in the
+ * merge order, {number: the number it waits for}: newer than the notes `waits` was read from.
+ */
+export function startOrder({ sentBack, heldOn, ready, issues, repo = null, statuses = {}, waits = {} }) {
+  const waitedOn = new Set(Object.values(heldOn));
+  const priority = startPriorities({ issues, repo, statuses, waits: { ...waits, ...heldOn } });
+  return [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n)), ...ready.filter((n) => !sentBack.includes(n))].sort((a, b) => priority.get(a) - priority.get(b));
+}
 
 /**
  * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded NO_ROOM. Changes `picked` in
- * place; returns how many of the `rebases` found no room: serve keeps that many of its next tick's starts from its
- * reviews, which it starts before the dispatch.
+ * place; returns how many of the `rebases` come next, before any other pick with no room: serve keeps that many of its
+ * next tick's starts from its reviews, which it starts before the dispatch. One behind other work would not get them.
  */
 export function roomHold(picked, room, why, rebases) {
   const cut = picked.ready.slice(Math.max(0, room));
@@ -421,7 +430,8 @@ export function roomHold(picked, room, why, rebases) {
   picked.ready = picked.ready.slice(0, Math.max(0, room));
   picked.skipped = [...picked.skipped, ...cut.map((n) => ({ number: n, reason: why, code: NO_ROOM }))];
   picked.reason = picked.reason || why;
-  return cut.filter((n) => rebases.includes(n)).length;
+  const other = cut.findIndex((n) => !rebases.includes(n));
+  return other < 0 ? cut.length : other;
 }
 
 /**
@@ -2013,7 +2023,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // The Objectives the merge order holds this tick (a merge, a branch update or a send-back's rebase).
   const orderHeld = [];
   // The Objectives those wait for.
-  const waitedOn = new Set();
+  const heldOn = {};
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
   // Their notices not on the PR yet, by Objective (act.mjs `deferNotice`): each is posted as its rebase starts (#1642).
@@ -2338,7 +2348,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (done.held || how === "order-wait") {
           orderHeld.push(n);
           const on = (done.held ?? done.report?.order)?.on;
-          if (on) waitedOn.add(on);
+          if (on) heldOn[n] = on;
         }
         if (done.retry) retry(`#${n}'s ${done.retry}`);
         if (done.report?.watch) queueWatch.push(open.number);
@@ -2539,10 +2549,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
   const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
-  // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
+  // A PR sent back to rebase takes a slot before other work of its priority.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
-    picked.ready = [...rebaseOrder(sentBack, waitedOn), ...picked.ready.filter((n) => !sentBack.includes(n))];
+    picked.ready = startOrder({ sentBack, heldOn, ready: picked.ready, issues: wanted, repo: repo.full, statuses, waits });
     roomHold(picked, slots, "max_concurrent reached", []);
   }
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
