@@ -54,7 +54,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -705,7 +705,7 @@ export const COMMANDS = {
   run: { args: ["issue"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `one Objective, from the stage its state calls for (with --wait, to merged, waiting out a network pause as serve does); exits 0 delivered (with --wait, merged), ${PAUSED_EXIT} paused and resumable (its last line names the command), 1 otherwise` },
   resume: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `a stopped Objective (Blocked, a Question, In review, waiting, paused or made a draft) back to its work stage, from its branch and PR: \`pendulum:draft\` added if absent, then removed, as the person this token is; Pendulum's App id from --app, else as serve reads it; refused with nothing written when a stage still holds it, its stage was lost with Draft off (with Draft on, Draft is only removed and the lost-stage rule takes it), a restart is pending, its Blocked notice says only a restart gets past it, its PR is in the merge queue, this person cannot push, or off the local route no App id is known; --json for ${RESUME_SCHEMA}, the log on stderr; exits 0 once the go counts, 1 refused, 2 written but not yet counted` },
   start: { args: ["issue"], flags: { ...WHERE, check: "bool", sha: { value: "SHA" }, json: "bool", app: { value: "ID", number: true } }, about: `start a draft Objective, as the person this token is: \`pendulum:draft\` removed once the issue's author, last editor and latest title renamer are each seen to be able to push (or a maintainer the workflow names); names them and the open issues it then waits on (--check: names them with the text's \`sha\` and writes nothing; --sha: refused when the text is no longer that one); refused with nothing written when that check fails, the issue is closed or no Objective, it is a draft a stage has run on (pendulum resume lets it go on) or still holds it, or this person cannot push; --json for ${HALT_SCHEMA.start}, the log on stderr; exits 0 once Draft is off (or was already), 1 refused, 2 written but not yet shown` },
-  stop: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `put an Objective on hold, as the person this token is: \`pendulum:draft\` applied, its labels, branch and PR kept (the PR out of the merge queue and a draft), and a running stage ends within two minutes; prints the state it left and the way back (pendulum resume); refused with nothing written, as resume is, when the issue is closed or no Objective, a restart is pending, this person cannot push, or off the local route no App id is known; --json for ${HALT_SCHEMA.stop}, the log on stderr; exits 0 once Draft shows (or was on already), 1 refused, 2 written but not yet shown` },
+  stop: { args: ["issue"], flags: { ...WHERE, waiting: { value: "REASON" }, json: "bool", app: { value: "ID", number: true } }, check: (f) => waitingProblem(f.waiting), about: `put an Objective on hold, as the person this token is: \`pendulum:draft\` applied (--waiting: with the label \`waiting: REASON\`, on a draft too; a start or a resume takes it off), its labels, branch and PR kept (the PR out of the merge queue and a draft), and a running stage ends within two minutes; prints the state it left and the way back (pendulum resume); refused with nothing written, as resume is, when the issue is closed or no Objective, a restart is pending, this person cannot push, or off the local route no App id is known; --json for ${HALT_SCHEMA.stop}, the log on stderr; exits 0 once Draft shows (or was on already), 1 refused, 2 written but not yet shown` },
   restart: { args: ["issue"], flags: { ...WHERE, check: "bool", json: "bool", app: { value: "ID", number: true } }, about: `start an Objective over from its issue's current text, as the person this token is: names what it discards (its open PR, out of the merge queue and closed; the pendulum/<issue> branch at its head, with the command that keeps its commits; its plan comment) before it writes (--check: names them and writes nothing), then applies \`pendulum:restart\`, which the dispatcher acts on once no stage runs (with Draft on, once Draft is removed); refused with nothing written as stop is; --json for ${HALT_SCHEMA.restart}, the log on stderr; exits 0 once the label shows, 1 refused, 2 written but not yet shown` },
   serve: { args: [], flags: { ...WHERE, once: "bool", all: "bool", interval: { value: "SECONDS", number: true }, verbose: "bool" }, about: "a loop: the dispatcher's rules every --interval seconds (30); --verbose also names every setting left at Pendulum's defaults" },
   review: { args: ["pr"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `a review re-run (with --wait, to merged, waiting out a network pause as serve does); exits as run does` },
@@ -741,9 +741,9 @@ export const COMMANDS = {
   },
   "file-issue": {
     args: [],
-    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, untracked: "bool" },
-    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : untrackedClash(f.untracked === true, labelsGiven(f.labels))),
-    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow); prints its URL, and for an Objective the size check to make before starting it (#918)",
+    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, waiting: { value: "REASON" }, untracked: "bool" },
+    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : (untrackedClash(f.untracked === true, labelsGiven(f.labels)) ?? waitingProblem(f.waiting) ?? waitingClash(f.waiting, labelsGiven(f.labels)))),
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow; --waiting: what it waits for, as the label `waiting: REASON`); prints its URL, and for an Objective the size check to make before starting it (#918)",
   },
   "file-plan": {
     args: ["plan"],
@@ -7058,7 +7058,7 @@ function filedWhole(i, types, cmd) {
 }
 
 /**
- * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B] [--untracked]` (#918): one issue, with its native
+ * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B] [--waiting REASON] [--untracked]` (#918): one issue, with its native
  * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
  * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
  * its URL alone on stdout. In a repository with Pendulum's workflow the issue is a draft Objective by default
@@ -7075,7 +7075,7 @@ async function fileIssueCommand(flags) {
   }
   const { repo, opts } = sessionClone(flags);
   const types = await ownerIssueTypes(repo, opts);
-  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...labelsGiven(flags.labels)])];
+  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...labelsGiven(flags.labels), ...(flags.waiting === undefined ? [] : [waitingLabel(flags.waiting)])])];
   const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
   if (problems.length) {
     process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
@@ -7593,7 +7593,7 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
   const c = await objectiveCommandContext(flags, env);
   const show = (d) => (flags.json ? log(discardsText(issue, d).trimEnd()) : out(discardsText(issue, d)));
-  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, show });
+  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, waiting: flags.waiting === undefined ? null : waitingLabel(flags.waiting), show });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : haltText(r));
   return r.exit;
 }

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
-import { draftNote, filedLabels, labelsGiven, untrackedClash } from "../scripts/lib/issue-meta.mjs";
+import { draftNote, filedLabels, labelsGiven, unexplained, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -239,4 +239,13 @@ test("#1678: an issue filed with the draft label is told with the command that s
   const start = "pendulum start 7 --repo acme/app";
   assert.ok(draftNote(["P1", "pendulum:objective", "pendulum:draft"], { start, accepted: true }).includes(`\`${start}\``));
   assert.equal(draftNote(["P1", "pendulum:objective"], { start, accepted: true }), null);
+});
+
+test("#1712: a waiting reason is any text a label holds, on a draft or a plain issue and never a started Objective, and a draft without one is listed", () => {
+  const fits = "x".repeat(41);
+  assert.deepEqual([undefined, "art", fits, " ", `${fits}x`].map((r) => waitingProblem(r) === null), [true, true, true, false, false]);
+  assert.equal(waitingLabel(fits).length, 50);
+  assert.deepEqual([["pendulum:objective"], ["pendulum:objective", "pendulum:draft"], ["P1"]].map((l) => waitingClash("art", l) === null), [false, true, true]);
+  const issue = (number, ...labels) => ({ number, labels: labels.map((name) => ({ name })) });
+  assert.deepEqual(unexplained([issue(1, "pendulum:draft"), issue(2, "pendulum:draft", waitingLabel("art")), issue(3, "pendulum:objective")]).map((i) => i.number), [1]);
 });

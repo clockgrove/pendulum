@@ -3,6 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { unwaitSteps } from "../scripts/lib/resume.mjs";
 import { haltSteps } from "../scripts/lib/stop-restart.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
@@ -89,4 +90,29 @@ test("start takes Draft off only for a draft whose text people who can push vouc
 
   const changed = start(trusted, { sha: "s0" });
   assert.deepEqual([changed.result.refused.code, wrote(changed), start(trusted, { sha: "s1" }).result.outcome], ["changed", 0, "started"]);
+});
+
+test("#1712: a stop puts its reason on with Draft, on a draft too, and a start takes every reason off, a refused one costing nothing", () => {
+  const stop = (on) => {
+    let reads = 0;
+    const steps = haltSteps("stop", 7, { repo: "acme/app", waiting: "waiting: art", readBack: { tries: 1, pauseMs: 1 } });
+    const made = [];
+    let r = steps.next();
+    while (!r.done) {
+      if (r.value.write) made.push(r.value.labels);
+      r = steps.next(r.value.read === "app" ? 42 : r.value.read === "user" ? ME : r.value.read === "facts" ? { url: "u", facts: { ...facts(reads++ ? { draft: true } : { draft: on.includes("pendulum:draft") }), labels: on } } : r.value.read === "permission");
+    }
+    return [r.value.outcome, made];
+  };
+  assert.deepEqual(stop([]), ["stopped", [["pendulum:draft", "waiting: art"]]]);
+  assert.deepEqual(stop(["pendulum:draft"]), ["already", [["waiting: art"]]]);
+  assert.deepEqual(stop(["pendulum:draft", "waiting: art"]), ["already", []]);
+  const off = [];
+  const steps = unwaitSteps(["pendulum:local", "waiting: art", "waiting: a quiet moment"]);
+  let r = steps.next();
+  while (!r.done) {
+    off.push(r.value.label);
+    r = off.length === 1 ? steps.throw(new Error("HTTP 502")) : steps.next();
+  }
+  assert.deepEqual(off, ["waiting: art", "waiting: a quiet moment"]);
 });

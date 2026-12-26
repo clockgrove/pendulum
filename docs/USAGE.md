@@ -5,7 +5,7 @@ How to write an Objective, follow it, and act on its Blocks and Questions. [INST
 ## Glossary
 
 - **Objective:** a GitHub issue labelled `pendulum:objective`. Its text is the whole specification.
-- **Draft:** an Objective held by `pendulum:draft`. Add Draft to hold or stop it; remove it to start.
+- **Draft:** an Objective held by `pendulum:draft`. Add it to hold or stop; remove it to start.
 - **Harness:** the coding agent that runs the model: Claude Code, Codex or GitHub Copilot CLI.
 - **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; one that reported none is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
@@ -131,17 +131,17 @@ Every 30 minutes Pendulum checks each running harness; one silent that long is k
 - **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
 
-State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; the PR also has one status. Waiting adds `pendulum:after:<N>` and a comment per open blocker. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Waiting adds `pendulum:after:<N>` and a comment per open blocker. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
-| PR status | Labels |
+| Status | Labels |
 |---|---|
-| Working (green) | `pendulum:building`, `pendulum:fixing` (after delivery), `pendulum:reviewing` |
-| Waiting (yellow) | `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging` |
+| Working (green) | `pendulum:building`, `pendulum:fixing`, `pendulum:reviewing` |
+| Waiting (yellow) | `pendulum:queued`, `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging` |
 | Needs a person (orange) | `pendulum:needs-person` (merge it or settle its hold), `pendulum:paused`, `pendulum:question`, `pendulum:blocked` |
 
 ## An Objective's lifecycle
 
-- **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
+- **Draft.** File with both labels, even to start at once. A `waiting: <reason>` label (`--waiting`, filing or stopping) says why; starting removes it.
 - **Start.** `pendulum start <issue>` checks who wrote it, then removes `pendulum:draft` (`--check` writes nothing); removing it by hand starts unchecked. It starts at the next tick with capacity.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments don't feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. A held Objective's restart waits for Draft's removal.

@@ -35,14 +35,15 @@ import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait }
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { showStatus, showsActive, tidyActive } from "./lib/active.mjs";
+import { draftStatus, showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
+import { waitingLabels } from "./lib/issue-meta.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -2905,19 +2906,34 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (!dryRun) {
     const left = new Set([...listed, ...byState, ...recent].filter((i) => showsActive(i) && tends(i) && (recon[i.number] || sweep)).map((i) => i.number));
     for (const n of left) await tidyActive(repo, n, recon[n]?.facts.lease, opts);
-    // Each open PR's status label, against the ones the tick's one PR listing shows on it (prFact `status`): written when
-    // it differs. Not a PR whose stage starts now: that stage writes its own.
+    // Each Objective's status label, on its issue and its open PR, against the ones the tick's listings show on them:
+    // written when it differs. Not one whose stage starts now: that stage writes its own. A started one's reasons to
+    // wait (issue-meta.mjs waitingLabels) come off with it, since a person who takes Draft off by hand leaves them on.
     const starting = new Set([...picked.ready, ...relaunch]);
-    for (const issue of issues) {
+    const shows = [];
+    for (const issue of issues.filter(tends)) {
       const n = issue.number;
-      const r = recon[n];
-      if (!r?.facts.pr || starting.has(n) || !tends(issue)) continue;
-      await showStatus(repo, r.facts.pr.number, r.facts.pr.status, prStatus(r.facts, ...(prDone[n] ?? [r.decision])), opts);
+      const r = starting.has(n) ? null : recon[n];
+      const pr = r?.facts.pr?.state === "open" ? r.facts.pr : null;
+      shows.push({ issue: n, labels: labelNames(issue), pr, want: r ? prStatus(r.facts, ...(prDone[n] ?? [r.decision])) : null, ran: stageRuns(r?.facts.lease), off: waitingLabels(issue.labels) });
     }
     // A stopped Objective is read by no pass: its PR is a draft by then (stop.mjs applyStop), in the same listing.
-    if (listed.length || stopped.length) {
-      for (const { issue: n, pr } of await openPrOf.all().catch(() => [])) if (pr.draft && !open.some((i) => i.number === n)) await showStatus(repo, pr.number, prFact(pr).status, "pendulum:paused", opts);
+    const prs = listed.length || stopped.length ? await openPrOf.all().catch(() => null) : [];
+    for (const { issue, pr } of prs ?? []) if (pr.draft && !open.some((i) => i.number === issue)) shows.push({ issue, pr: prFact(pr), want: draftStatus(pr) });
+    if (prs) for (const i of listed) if (drafts.includes(i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: draftStatus(prs.find((p) => p.issue === i.number)?.pr) });
+    // None on a closed one, or on one whose Objective label a person took off: found as it was stopped, by this tick's
+    // event, or, for one a loop's last tick read, by one read of it once no listing has it.
+    const gone = [...recent, ...byState.filter((i) => stopped.includes(i.number))];
+    if (event?.name === "issues" && event.payload?.action === "unlabeled" && event.payload.label?.name === inputs.objectiveLabel) gone.push(event.payload.issue);
+    for (const n of [...keptReadsOf.keys()].filter((k) => !listed.some((i) => i.number === k))) {
+      const issue = gone.some((i) => i.number === n) ? null : await getIssue(repo, n, opts).catch(() => undefined);
+      if (issue === undefined) continue;
+      keptReadsOf.delete(n);
+      if (issue) gone.push(issue);
     }
+    for (const i of gone) if (!listed.some((x) => x.number === i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: "" });
+    // At most WAITING_DRAWS a tick, a few at a time: a plan released at once is dozens of them.
+    await pooled(shows.filter(statusOwed).slice(0, WAITING_DRAWS), RELATION_READS, (x) => showStatus(repo, x, opts));
   }
 
   if (!dryRun && (afterRemoved || afterDeletePending)) await deleteUnusedAfter(repo, listed, opts);

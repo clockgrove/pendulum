@@ -10,6 +10,7 @@
 // and the Blocked notice's record.
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { noServeOf } from "./attention.mjs";
+import { waitingLabels } from "./issue-meta.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, blockedByRelations, getIssue, inMergeQueue, permissionRefused, removeLabel, rest } from "./github.mjs";
@@ -18,6 +19,20 @@ import { GO_AFTER, exitedUnder, readFacts, reconcile, shownState, stateSettings 
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
 import { drive } from "./steps.mjs";
+
+/**
+ * Why a draft waited, off once Draft is: `{write: "unwait", label}` for each waiting label among `labels`. One GitHub
+ * refuses costs nothing: the dispatcher's tick takes it off a started Objective.
+ */
+export function* unwaitSteps(labels) {
+  for (const label of waitingLabels(labels)) {
+    try {
+      yield { write: "unwait", label };
+    } catch {
+      // the tick's
+    }
+  }
+}
 
 /** The JSON schema of `pendulum resume --json`: its name and major version. */
 export const RESUME_SCHEMA = "pendulum-resume/1";
@@ -214,7 +229,7 @@ export function* shownSteps(f, counted, repo) {
  * lease and notices count as Pendulum's own; null when none is known, which refuses off the local route: code `app`), `{read: "facts"}` (`{facts, url, counted}`: reconcile.mjs readFacts, the issue's link and its `issue_dependencies_summary`), `{read: "blockers"}` (its Blocked-by relations,
  * github.mjs blockedByRelations: read once the go shows it Queued, unless GitHub counts no blocker on it), `{read:
  * "permission", actor}` (stop.mjs labelTrust's answer for the caller: true, false or "unread"), `{read: "queue", pr}`
- * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
+ * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), unwaitSteps', `{pause: ms}` (before
  * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses, nothing written: `token` when GitHub
  * refused the token (the facts and permission reads throw that refusal, labelTrust's `refusals`), else `unread`
  * (unreadRefusal, with `tokenFrom`); one after the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
@@ -283,6 +298,7 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
     }
     out.writes.push({ op, label: DRAFT_LABEL });
   }
+  yield* unwaitSteps(facts.labels);
   let after = null;
   for (let k = 0; k < readBack.tries && !resumeCounted(after, v); k += 1) {
     try {
@@ -328,6 +344,7 @@ export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId 
     if (s.read === "blockers") return blockedByRelations(repo, n, opts);
     if (s.write === "add") return addLabels(repo, n, [DRAFT_LABEL], opts);
     if (s.write === "remove") return removeLabel(repo, n, DRAFT_LABEL, opts);
+    if (s.write === "unwait") return removeLabel(repo, n, s.label, opts);
     if (s.pause) return sleep(s.pause);
     throw new Error(`resume: no such step ${JSON.stringify(s)}`);
   };

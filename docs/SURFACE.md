@@ -125,7 +125,7 @@ Any other `PENDULUM_*` name is Pendulum's own and reaches no command.
 
 ## Labels
 
-Setup makes the first 25; Pendulum makes the others when it first uses them.
+Setup makes the first 26; Pendulum makes the others when it first uses them.
 
 | Label | Meaning |
 | --- | --- |
@@ -134,16 +134,17 @@ Setup makes the first 25; Pendulum makes the others when it first uses them.
 | `pendulum:in-review` | Pendulum PR open, reviewer pass pending or done |
 | `pendulum:waiting` | Waiting on an open Blocked-by dependency; starts by itself when it closes |
 | `pendulum:active` | A Pendulum stage is working on this now |
-| `pendulum:building` | PR: a worker is building it |
-| `pendulum:fixing` | PR: a worker is changing it after its delivery (findings, a conflict, checks) |
-| `pendulum:reviewing` | PR: its review, or the answer to its findings, is running |
-| `pendulum:review-queued` | PR: its review has not started yet, or is paused; it starts by itself |
-| `pendulum:fix-queued` | PR: a worker takes it next, once a slot is free or its pause is over |
-| `pendulum:conflict` | PR: conflicts with the default branch; its rebase waits for another PR |
-| `pendulum:checks` | PR: waits for CI, its own or the default branch's |
-| `pendulum:merging` | PR: reviewed; in the merge queue or waiting its turn to merge |
-| `pendulum:needs-person` | PR: ready, and a person has to merge it or settle what holds it |
-| `pendulum:paused` | PR: stopped by a person, or by an open issue it is blocked by |
+| `pendulum:queued` | Started; a worker takes it once a slot is free or its pause is over |
+| `pendulum:building` | A worker is building it |
+| `pendulum:fixing` | A worker is changing its PR after its delivery (findings, a conflict, checks) |
+| `pendulum:reviewing` | Its PR's review, or the answer to its findings, is running |
+| `pendulum:review-queued` | Its PR's review has not started yet, or is paused; it starts by itself |
+| `pendulum:fix-queued` | A worker takes its PR next, once a slot is free or its pause is over |
+| `pendulum:conflict` | Its PR conflicts with the default branch; its rebase waits for another PR |
+| `pendulum:checks` | Its PR waits for CI, its own or the default branch's |
+| `pendulum:merging` | Its PR is reviewed; in the merge queue or waiting its turn to merge |
+| `pendulum:needs-person` | Its PR is ready, and a person has to merge it or settle what holds it |
+| `pendulum:paused` | Its PR is stopped by a person, or by an open issue it is blocked by |
 | `pendulum:question` | Pendulum opened a draft PR with a question |
 | `pendulum:blocked` | Pendulum stopped; see the Blocked comment |
 | `pendulum:review-trigger` | Applied by the Pendulum App to trigger the review job |
@@ -172,6 +173,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 | `pendulum:reviewer-harness:<name>` | its reviewer's harness |
 | `pendulum:reviewer-model:<id>` | its reviewer's model |
 | `pendulum:subagent-model:<id>` | its sub-agent model |
+| `waiting: <reason>` | why a draft waits, in free text (`--waiting`); shown only, and off once it starts |
 
 ## Commands
 
@@ -181,7 +183,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 pendulum run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
 pendulum resume <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
 pendulum start <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--sha SHA] [--json] [--app ID]
-pendulum stop <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
+pendulum stop <issue> [--repo OWNER/NAME] [--checkout CLONE] [--waiting REASON] [--json] [--app ID]
 pendulum restart <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--json] [--app ID]
 pendulum serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS] [--verbose]
 pendulum review <pr> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
@@ -194,7 +196,7 @@ pendulum post-review <pr> <findings.json> [--repo OWNER/NAME] [--checkout CLONE]
 pendulum handover <issue> [--repo OWNER/NAME] [--checkout CLONE] [--push] [--app ID] [--timeout SECONDS] [--json]
 pendulum wait [<issue>...] [--repo OWNER/NAME] [--checkout CLONE] [--since CURSOR] [--on KINDS] [--follow] [--interval SECONDS] [--timeout SECONDS]
 pendulum accept-merge <issue> [--repo OWNER/NAME] [--checkout CLONE] [--accept SHA] [--json] [--app ID]
-pendulum file-issue [--repo OWNER/NAME] [--checkout CLONE] [--title TITLE] [--body FILE] [--type TYPE] [--priority P0|P1|P2] [--labels NAME[,NAME...]] [--untracked]
+pendulum file-issue [--repo OWNER/NAME] [--checkout CLONE] [--title TITLE] [--body FILE] [--type TYPE] [--priority P0|P1|P2] [--labels NAME[,NAME...]] [--waiting REASON] [--untracked]
 pendulum file-plan <plan> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--release] [--json]
 pendulum report [--repo OWNER/NAME] [--checkout CLONE] [--since DATE] [--until DATE] [--issue N[,N...]] [--label NAME] [--parent N] [--compare NAME[,NAME]] [--compare-label LABEL] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--app ID] [--self LOGIN] [--findings] [--context] [--artifacts]
 pendulum status [<issue>...] [--repo OWNER/NAME] [--checkout CLONE] [--json] [--max-calls N] [--app ID]

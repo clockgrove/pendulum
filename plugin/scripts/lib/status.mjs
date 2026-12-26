@@ -14,7 +14,7 @@ import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
-import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
+import { issueTypesOf, metaOf, metaProblems, unexplained } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
 import { baseWaitRead, baseWaitRecord, jobEvidence } from "./base-wait.mjs";
 import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
@@ -352,7 +352,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
   // Pendulum's App, whose records (the lease, the exit records) count as Pendulum's beside the token's own login.
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
-  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
+  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], unexplained: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
@@ -388,6 +388,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     const rows = statusRows(open, { repoFull: repo.full, objectiveLabel });
     for (const k of ["needsOwner", "assigned", "objectives"]) view[k].push(...rows[k]);
     view.incomplete.push(...metaRows(open, types));
+    view.unexplained.push(...unexplained(open).map((i) => ({ number: i.number, title: plain(i.title), url: i.html_url })));
     blocked = rows.blocked;
     const prs = new Map(rows.ordinary.map((n) => [n, null]));
     if (open.some((i) => !i.sub_issues_summary)) view.unknown.push("sub-issues of the issues GitHub gave no sub-issue summary for");
@@ -835,6 +836,8 @@ export function renderStatus(v) {
   section(v.assigned, (r) => `- ${link(r)}: assigned to ${r.assignees.join(", ")}; ${prsText(r.linkedPrs)}${titled(r)}`);
   out.push("", "## Missing type or priority", "");
   section(v.incomplete, (r) => `- ${link(r)}: needs ${r.lacks.join("; ")}${titled(r)}`);
+  out.push("", "## Drafts with no reason", "");
+  section(v.unexplained, (r) => `- ${link(r)}: a draft with no waiting label${titled(r)}`);
   out.push("", "## Objectives", "");
   section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}`);
   out.push("", "## Owed hand-overs", "");

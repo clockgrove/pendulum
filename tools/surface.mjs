@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { APP_OPTIONAL_PERMISSIONS, APP_PERMISSIONS, PROJECT_PERMISSION_KEYS } from "../plugin/scripts/lib/app-token.mjs";
 import { PENDULUM_CHILD_KEYS } from "../plugin/scripts/lib/harness.mjs";
 import { APP_ID_VARIABLE, LOCAL_WORKFLOW_SETTINGS, MACHINE_SETTINGS, OTHER_ROUTE_SETTINGS, PER_RUN_INPUTS, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS } from "../plugin/scripts/lib/inputs.mjs";
+import { waitingLabel } from "../plugin/scripts/lib/issue-meta.mjs";
 import { BLOCK_CAUSES, BLOCK_NEXT } from "../plugin/scripts/lib/logic.mjs";
 import { parseYaml } from "../plugin/scripts/lib/yaml.mjs";
 import { COMMANDS, HOST_ONLY, usage } from "../plugin/scripts/local.mjs";
@@ -105,6 +106,7 @@ function labels() {
     const [value, about] = noted("label family", n, FAMILY_NOTES);
     return `| ${tick(`${n}<${value}>`)} | ${about} |`;
   });
+  families.push(`| ${tick(waitingLabel("<reason>"))} | why a draft waits, in free text (${tick("--waiting")}); shown only, and off once it starts |`);
   return { rows, families };
 }
 

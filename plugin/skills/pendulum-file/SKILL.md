@@ -41,18 +41,18 @@ Link several ([reference.md](reference.md), Sizing); show the whole set.
 
 ## Create it
 
-Show it and its labels. On a yes, put `pendulum zone` and a blank line above the body and create it with both labels (untracked: none of these):
+Show it and its labels. On a yes, put `pendulum zone` and a blank line above the body and create it (untracked: no labels, no zone):
 
-`pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft`
+`pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft --waiting <reason>`
 
-It refuses an issue lacking type or priority; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, agreed harness, model or host labels, and dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives).
+`<reason>`: what it waits for, in a word or two; omitted when starting now. Never use `gh issue create`. While Draft is on, add `pendulum:local` if chosen, agreed harness, model or host labels, and dependencies ([reference.md](reference.md), Blocking Objectives).
 
 ## An existing issue
 
 Show it (`gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels`). Closed: say so and stop. As asked:
 
 - **Refine it:** as Write the issue, keeping text that fits; save on a yes ([reference.md](reference.md), Refine a draft). A started one (`pendulum:objective`, no `pendulum:draft`) Blocks on a non-wording edit after its plan: say so first.
-- **Start it:** `pendulum start <issue> --check`, show it, and on a yes start it ([reference.md](reference.md#start-a-draft)). One that ran and stopped: pendulum-resume, or pendulum-restart to start over.
+- **Start it:** `pendulum start <issue> --check`, show it, and on a yes start it ([reference.md](reference.md#start-a-draft)). One that ran and stopped: pendulum-resume or pendulum-restart.
 
 ## After
 
