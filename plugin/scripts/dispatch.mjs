@@ -422,18 +422,15 @@ export function startOrder({ sentBack, heldOn, ready, issues, repo = null, statu
 }
 
 /**
- * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded NO_ROOM. Changes `picked` in
- * place; returns how many of the `rebases` come next, before any other pick with no room: serve keeps that many of its
- * next tick's starts from its reviews, which it starts before the dispatch. One behind other work would not get them.
+ * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded
+ * NO_ROOM. Changes `picked` in place.
  */
-export function roomHold(picked, room, why, rebases) {
+export function roomHold(picked, room, why) {
   const cut = picked.ready.slice(Math.max(0, room));
-  if (!cut.length) return 0;
+  if (!cut.length) return;
   picked.ready = picked.ready.slice(0, Math.max(0, room));
   picked.skipped = [...picked.skipped, ...cut.map((n) => ({ number: n, reason: why, code: NO_ROOM }))];
   picked.reason = picked.reason || why;
-  const other = cut.findIndex((n) => !rebases.includes(n));
-  return other < 0 ? cut.length : other;
 }
 
 /**
@@ -2557,11 +2554,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
   const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
   // A PR sent back to rebase takes a slot before other work of its priority.
-  if (sentBack.length && !inputs.issue) {
-    const slots = Math.max(0, inputs.maxConcurrent - running);
-    picked.ready = startOrder({ sentBack, heldOn, ready: picked.ready, issues: wanted, repo: repo.full, statuses, waits });
-    roomHold(picked, slots, "max_concurrent reached", []);
-  }
+  if (!inputs.issue) picked.ready = startOrder({ sentBack, heldOn, ready: picked.ready, issues: wanted, repo: repo.full, statuses, waits });
+  if (sentBack.length && !inputs.issue) roomHold(picked, Math.max(0, inputs.maxConcurrent - running), "max_concurrent reached");
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
   // refusal streak began (logic.mjs vendorEvidence): one that started since says the vendor serves others, and that
@@ -2587,13 +2581,17 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const quotaWhy = quotaHold(picked, spent);
   if (quotaWhy) log(quotaWhy);
   // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
-  // Running idle. localTake(n): the loop reads that room and takes the slots of its machine's budget for n picks now,
-  // before any is labelled, and answers how many it got (`got`) and what holds the rest (`why`: the machine's budget or
-  // load, the loop's own cap, or a switch to a new pinned release).
-  let rebasesOwed = 0;
+  // Running idle. localTake(stages, priorities): the loop reads that room, takes slots of its machine's budget now, before
+  // any pick is labelled, for the picks and its own waiting reviews in one order (local.mjs slotOrder), and answers how
+  // many of the picks got one (`got`) and what holds the rest (`why`: the machine's budget or load, the loop's own cap, or
+  // a switch to a new pinned release). `noRoom`: the picks it had none for, which its next tick weighs against its reviews.
+  const priorities = localTake ? startPriorities({ issues: wanted, repo: repo.full, statuses, waits: { ...waits, ...heldOn } }) : null;
+  let noRoom = [];
   if (localTake && picked.ready.length) {
-    const { got, why } = localTake(picked.ready.length);
-    rebasesOwed = roomHold(picked, got, why, sentBack);
+    const stages = picked.ready.map((n) => ({ issue: n, kind: sentBack.includes(n) ? "rebase" : "work", priority: priorities.get(n) }));
+    const { got, why } = localTake(stages, priorities);
+    noRoom = stages.slice(got);
+    roomHold(picked, got, why);
   }
   // The launch locks (lib/lock.mjs) a launcher left behind (a job cut off mid-call) or someone else made: released here,
   // compare-and-swap on what was read, so a live holder's lock is never dropped.
@@ -2943,7 +2941,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, priorities, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

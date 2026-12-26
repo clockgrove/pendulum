@@ -51,7 +51,7 @@ import { HALT_SCHEMA, discardsText, haltCommand, haltObjective, haltText } from 
 import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, olderKeptRef } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
@@ -67,7 +67,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, priorityOf, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -941,8 +941,17 @@ export const reusableReads = (reads, { before = [], started = [], running = [] }
   return new Map([...(reads || [])].filter(([n]) => !skip.has(n)));
 };
 
-/** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every review this loop owes (`pending`) and each stage running here (`running`). */
-export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
+/** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every paused stage (`paused`) and review (`pending`) this loop owes, and each stage running here (`running`). */
+export const heldHere = ({ starts, paused = [], pending, running }) => ({ ...starts, ...Object.fromEntries(paused.map((n) => [n, "its paused stage resumes on this box"])), ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
+
+/** The kinds of stage a slot goes to, in their order within one priority: the nearer to merged, the sooner. */
+const SLOT_KINDS = ["resume", "rebase", "review", "work"];
+
+/**
+ * Who takes serve's slots, in order (#1717), whatever starts it: `stages`, each `{issue, kind, priority, since?}`, by
+ * priority (0 first), then by kind (SLOT_KINDS), then by `since`, when it became due. Those equal in all keep the order they came in.
+ */
+export const slotOrder = (stages) => [...stages].sort((a, b) => a.priority - b.priority || SLOT_KINDS.indexOf(a.kind) - SLOT_KINDS.indexOf(b.kind) || String(a.since ?? "").localeCompare(String(b.since ?? "")));
 
 /**
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
@@ -4242,6 +4251,11 @@ export class Local {
     return due;
   }
 
+  /** serve's dispatch, or a test's own. */
+  dispatchTick(inputs, given) {
+    return dispatch(inputs, given);
+  }
+
   /** Whether an Objective this loop holds paused on an outage (`off`) is due to resume at `now` (outageDue). */
   async outageDue(off, now) {
     return outageDue(off, now);
@@ -5054,9 +5068,10 @@ export class Local {
         if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) {
           // The listing does not say whether a PR conflicts with its base, and a review of one that does ends at once: read
           // here, so no start goes to it. This loop still owes it (`waits`: heldHere) while the dispatcher sends it back or
-          // holds it in the merge order. One that cannot be read waits a tick.
-          const now = await getPr(this.repo, pr.number, this.opts).catch(() => null);
-          due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null, waits: !now || !reviewAsked(facts, now) };
+          // holds it in the merge order. One that cannot be read waits a tick. `since`: when its review label went on.
+          const [now, since] = await Promise.all([getPr(this.repo, pr.number, this.opts).catch(() => null), timelineOf(this.repo, pr.number, cached).then((list) => labeledAtIn(list || [], REVIEW_LABEL), () => null)]);
+          const waits = !now ? "GitHub to answer for it" : reviewAsked(facts, now) ? null : now.mergeable_state === "dirty" ? "its rebase" : "the next read of it";
+          due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null, since: since ?? pr.created_at ?? null, waits };
         }
       } catch {
         // A read that failed is no review due: the next tick reads again.
@@ -5512,7 +5527,7 @@ export class Local {
     let now = box;
     const held = [];
     const look = () => (now = this.machineBox(running.size + held.length));
-    // Held slots no start was promised (reclaim): a take hands these out before it takes new ones.
+    // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
     const take = (n, { force: must = false } = {}) => {
@@ -5562,10 +5577,10 @@ export class Local {
       unclaimed = 0;
       for (const slot of held.splice(0)) slot.release();
     };
-    // A dispatch that threw after taking slots (serve's tick, run again on a 401 GitHub took back): its slots, not yet
-    // started, go to the next take, so the dispatch run again has the tick's full room.
-    const reclaim = () => {
-      unclaimed = held.length;
+    // The slots held beyond the `promised` starts still to come go to the next take: those of a dispatch that threw
+    // (serve's tick, run again on a 401 GitHub took back), and those a finished one took and did not use.
+    const reclaim = (promised = 0) => {
+      unclaimed = Math.max(0, held.length - promised);
     };
     return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim };
   }
@@ -5904,7 +5919,6 @@ export class Local {
       slots.take(left.length, { force: true });
       // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
       for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
-      // This machine's paused work resumes first, then rebases owed a start, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
@@ -5923,31 +5937,53 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       const paused = holdAll ? [] : await this.pausedHere(busy);
-      const resumes = paused.slice(0, slots.take(paused.length));
-      for (const n of resumes) {
-        log(`#${n}: resuming (this machine held it when it went away)`);
-        slots.start(n, "resume", () => track(n, this.resume(n)).catch((e) => log(`#${n} resume failed: ${e.message.slice(0, 200)}`)));
-        // Its stage has no record until the resume's reads end: never reviewed beside it (#1352).
-        busy.add(n);
-      }
       // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
       // reviews this tick starts join them below, ended by the dispatch or not.
       const readWhile = new Set(running.keys());
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
       const pending = (await this.pendingReviews()).filter((r) => !busy.has(r.issue) && !liveStage(this.ws(r.issue)));
+      const starts = this.startHolds();
+      // An issue's priority to start by: its own, or the one the last dispatch found lent to it (startPriorities).
+      const rank = (issue, n) => Math.min(priorityOf(issue), this.priorities?.get(n) ?? Infinity);
+      // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (slotOrder).
+      const due = new Map([
+        ...paused.map((n) => [n, { issue: n, kind: "resume", priority: rank(this.listing?.issues.get(n) ?? {}, n) }]),
+        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", priority: rank(r, r.issue) }])),
+      ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
-      const free = pending.filter((r) => !r.waits && !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
-      // Each review starts as soon as its slot is taken, as resumes do: never a slot held idle through the dispatch.
-      // A rebase the last tick had no start for goes before them: other PRs may wait for it in the merge order.
-      const owed = waitLine ? 0 : (this.rebasesOwed ?? 0);
-      const reviews = holdAll ? [] : free.slice(0, slots.take(Math.min(free.length, Math.max(0, slots.left() - owed))));
-      // The room those takes found, for what the rest are said to wait for.
-      const reviewBox = slots.box();
-      for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withLease(r.issue, "review", () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
-      // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
+      const able = () => [...due.values()].filter((x) => x.kind === "resume" || !this.limitHold(x.labels, x.issue, x.updatedAt ?? null));
+      const reviews = [];
+      const begin = (x) => {
+        due.delete(x.issue);
+        // Its stage has no record until its first reads end: never picked, or started again, beside it (#1352).
+        busy.add(x.issue);
+        if (x.kind === "resume") {
+          log(`#${x.issue}: resuming (this machine held it when it went away)`);
+          slots.start(x.issue, "resume", () => track(x.issue, this.resume(x.issue)).catch((e) => log(`#${x.issue} resume failed: ${e.message.slice(0, 200)}`)));
+          return;
+        }
+        reviews.push(x);
+        slots.start(x.issue, "review", () => track(x.issue, this.withLease(x.issue, "review", () => this.review(x.issue, x.pr))).catch((e) => log(`PR #${x.pr} review failed: ${e.message.slice(0, 200)}`)), x.pr);
+      };
+      // Starts each of them whose turn it is, a slot left free for each of `others` that goes before it.
+      const startDue = (others) => {
+        const mine = able();
+        if (!mine.length) return;
+        const turns = slotOrder([...mine, ...others]).slice(0, slots.left()).filter((x) => due.has(x.issue));
+        for (const x of turns.slice(0, slots.take(turns.length))) begin(x);
+      };
+      // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
+      const adopt = this.stopping ? false : (await this.actionState().catch(() => null)) === "none";
+      // What the dispatch may start, as far as is known before it: the picks the last one had no room for, and the
+      // listing's Queued Objectives. One whose turn comes first keeps its slot through the dispatch, which says whether it starts.
+      const queued = [...(this.listing?.issues.values() ?? [])].filter((i) => !stopCause(i, this.objectiveLabel()) && !(i.labels || []).some((l) => STATE_LABELS[typeof l === "string" ? l : l.name]) && (adopt || BACKENDS.local.trigger.routes(i, this.baseEnv())) && !this.limitHold(i.labels, i.number, i.updated_at ?? null));
+      const expected = new Map([...queued.map((i) => ({ issue: i.number, kind: "work", priority: rank(i, i.number) })), ...(this.noRoom ?? [])].map((x) => [x.issue, x]));
+      const owed = new Set([...busy, ...due.keys(), ...stopped.keys(), ...Object.keys(starts).map(Number)]);
+      startDue(waitLine ? [] : [...expected.values()].filter((x) => !owed.has(x.issue)));
+      // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every stage this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
-      const localHeld = heldHere({ starts: this.startHolds(), pending, running: [...busy] });
+      const localHeld = heldHere({ starts, paused, pending, running: [...busy] });
       const given = new Map(stopped);
       const localStopped = Object.fromEntries([...given].map(([n, s]) => [n, s.why]));
       // Stopping: no dispatch starts (it would mark picks Running).
@@ -5960,14 +5996,14 @@ export class Local {
       // localMarked: each pick the dispatch marks Running, named before its write, so a stop puts back even those of a
       // dispatch that threw midway.
       const marked = [];
-      // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
-      const adopt = (await this.actionState().catch(() => null)) === "none";
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
-      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (n) => {
-          const got = waitLine ? 0 : slots.take(n);
-          if (got < n) waiting = true;
+      const tick = (fresh = false) => this.dispatchTick(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (picks) => {
+          // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
+          const order = slotOrder([...able(), ...(waitLine ? [] : picks)]);
+          const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
+          if (got < picks.length) waiting = true;
           return { got, why: waitLine || startsHeld(slots.box()) };
         }, localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
@@ -6016,7 +6052,8 @@ export class Local {
         return { ...r, ready: [], halted: true };
       });
       const result = await this.dispatching;
-      this.rebasesOwed = result.rebasesOwed ?? 0;
+      this.noRoom = result.noRoom ?? [];
+      this.priorities = result.priorities ?? null;
       if (result.halted) {
         slots.spare();
         break;
@@ -6044,16 +6081,22 @@ export class Local {
         this.offline?.delete(n);
       }
       const picks = (result.ready || []).filter((n) => !running.has(n) && !reviews.some((r) => r.issue === n));
-      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for ${reviewBox.limit ? `the next start on this machine (${reviewBox.limit})` : "a free slot on this machine"}`);
+      // What the dispatch left: the slots it took for this loop's own, those of a pick it then did not start, and any freed meanwhile.
+      slots.reclaim(picks.length);
+      startDue(waitLine ? [] : this.noRoom);
+      // Each review still due, by what it waits for.
+      const unstarted = pending.filter((r) => !busy.has(r.issue) && !picks.includes(r.issue));
+      const slotWait = unstarted.length && (slots.left() && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
+      const waits = heldLines(unstarted.map((r) => ({ number: r.pr, reason: r.waits || (holdAll ? waitLine : this.limitHold(r.labels, r.issue, r.updatedAt ?? null)) || slotWait })));
       // Every Queued Objective with nothing left to wait for on GitHub that this tick did not start, by what holds it; and
       // what holds new starts on this machine, said once: here, unless one of those says it already.
       const held = heldLines(result.held);
-      const said = [result.reason, ...held.map((h) => h.why)];
+      const said = [result.reason, ...held.map((h) => h.why), ...(waits.some((w) => w.why === slotWait) ? [startsHeld(slots.box())] : [])];
       const room = slots.box();
       const hold = room.why && !said.includes(startsHeld(room)) && !said.includes(room.why) ? `; holding new starts: ${room.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
