@@ -2673,6 +2673,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return null;
   };
 
+  /**
+   * The branch's head on GitHub now when another push put it there since this stage last read or pushed it (#1724), else
+   * null. GitHub's reads lag a push at times, so a head this stage started on, pushed or built on is never a move.
+   */
+  box.movedTo = async () => {
+    const now = await serverHead(branch);
+    if (!now || now === expected || now === start || written.has(now)) return null;
+    return expected && (await git(["merge-base", "--is-ancestor", now, expected])).code === 0 ? null : now;
+  };
+
   /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */
   box.caughtUp = (sha) => catchUps.has(sha);
 

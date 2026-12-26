@@ -577,6 +577,40 @@ test("outbox: Pendulum records its own catch-up merge, and a red on it goes on t
   assert.equal(box.caughtUp(fix), false);
 });
 
+test("#1724 a hand-over pushed while a review validates a red gets no fix pass on the head before it, and no Block after one", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  /** The loop's end on a red branch whose hand-over is pushed by the red command itself, or by the fix pass (`during`). */
+  const loop = async (during) => {
+    const r = repos();
+    const box = await open(r);
+    r.put(r.work, "app.txt", "v2\n");
+    r.run(r.work, "commit", "-q", "-m", "work");
+    assert.equal(await box.push(), true, box.error);
+    r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+    r.run(r.other, "checkout", "-q", "-b", "pendulum/1", "origin/pendulum/1");
+    r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+    r.run(r.other, "commit", "-q", "-m", "the change Pendulum handed over");
+    const push = `git -C ${r.other} push -q origin pendulum/1`;
+    // A fake Codex that commits nothing.
+    const bin = join(r.root, "bin");
+    const calls = join(r.root, "calls");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\ncat > /dev/null\necho run >> ${calls}\n${during === "pass" ? push : ":"}\necho '{"type":"thread.started","thread_id":"t"}'\necho '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'\n`, { mode: 0o755 });
+    writeFileSync(calls, "");
+    const env = { ...process.env, ...quiet, PATH: `${bin}:${process.env.PATH}`, CODEX_HOME: join(r.root, "codex") };
+    const path = process.env.PATH;
+    process.env.PATH = env.PATH;
+    try {
+      const v = await validationLoop({ checkout: r.work, commands: [during === "command" ? `${push}; false` : "false"], harness: "codex", model: "m", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "", env, deadlineAt: Date.now() + 120_000, eventsFile: join(r.root, "events.jsonl"), outbox: box, checks: { names: [], endOnMove: true } });
+      return { moved: v.moved === r.run(r.other, "rev-parse", "HEAD"), stalled: v.stalled, fixPasses: readFileSync(calls, "utf8").split("\n").length - 1 };
+    } finally {
+      process.env.PATH = path;
+    }
+  };
+  assert.deepEqual(await loop("command"), { moved: true, stalled: undefined, fixPasses: 0 });
+  assert.deepEqual(await loop("pass"), { moved: true, stalled: undefined, fixPasses: 1 });
+});
+
 // The agent's sandboxed clone after a mid-stage merge of a default branch that trimmed a read-only file (#869): HEAD and
 // the index moved, the old bytes stayed, since the sandbox could not write the path. `extra`: the outbox's options.
 async function staleSkill(extra = {}) {

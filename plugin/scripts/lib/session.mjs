@@ -2008,7 +2008,24 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
 export async function validationLoop(args) {
   const kept = { paths: [] };
   const out = await validationPasses({ ...args, kept });
+  // A red's end is on the head it was read on: nothing ends on it once another push replaced that head (#1724).
+  const ended = out.green || out.aborted || out.handedOff || out.fixed || out.scope || out.moved || args.outbox?.failed;
+  const to = ended || !args.checks?.endOnMove ? null : await pushedOver(args.outbox, args.label);
+  if (to) return { green: false, passes: out.passes, lastOutput: out.lastOutput, command: out.command, usage: out.usage, moved: to };
   return !out.green && kept.paths.length ? { ...out, kept: kept.paths } : out;
+}
+
+/**
+ * The head another push (a hand-over's, a person's) gave the branch since the stage last read or pushed it (outbox.mjs
+ * movedTo), else null. A review (`checks.endOnMove`) reads it before each fix pass on a red and at a red's end (#1724): a settled red is read with no wait, so the wait's own reading of the head (#1663) never sees that push.
+ */
+export async function pushedOver(outbox, label = "validation") {
+  const to = await outbox.movedTo().catch((e) => {
+    log(`${label}: the branch's head could not be read again: ${String(e?.message || e).slice(0, 160)}`);
+    return null;
+  });
+  if (to) log(`${label}: the PR's head moved to ${to.slice(0, 7)}, a push Pendulum did not make; ending for a review of it`);
+  return to;
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
@@ -2696,6 +2713,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
    * ends here, else null (the next pass validates what it committed).
    */
   const fixPass = async (red, { fresh = false } = {}) => {
+    const to = checks?.endOnMove ? await pushedOver(outbox, label) : null;
+    if (to) return { green: false, passes, lastOutput: red.tail, command: red.command, usage, moved: to };
     const stage = `${label}-${fresh ? "fresh" : "fix"}-${red.passes}`;
     // The new session reads $PENDULUM_IN afresh: the red's whole outputs again, as Pendulum holds them in memory.
     if (fresh && io) await io.beforeFix(red.failures, { diff: red.detail?.diff ?? null });
@@ -3009,6 +3028,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (up.updated) {
         const { sha, how, onto, took } = up.updated;
         log(took ? `${label} pass ${passes}: the branch's update with the default branch at ${onto.slice(0, 7)} was not pushed: the branch moved to ${took.to.slice(0, 7)}, a push Pendulum did not make, which the fix pass goes on from` : `${label} pass ${passes}: GitHub merged the head with the default branch at ${onto.slice(0, 7)}, which the branch lacked: Pendulum brought it in (${how}) to ${sha.slice(0, 7)} before the fix pass`);
+        // A review goes on from a person's push the update met in a review of that head (#1724).
+        if (took && checks.endOnMove) return { green: false, passes, lastOutput: tail, command: failed.command, usage, moved: took.to };
         // A person's push the update met (#1348) is theirs, never validated: the fix pass's red stays on the head it was seen on.
         if (!took) {
           fixFrom = sha;
