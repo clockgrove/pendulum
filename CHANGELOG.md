@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.19](https://github.com/clockgrove/pendulum/releases/tag/v1.4.19) · 2026-12-26
+
+- A higher-priority Objective starts before a rebase of a lower one when there is room for only one start.
+- An Objective stopped in review goes back to its review when resumed, instead of through another work stage. A work stage still starts when its PR conflicts, has open review threads or a failing required check, or when the issue changed since the stop (#1706).
+
 ### [1.4.18](https://github.com/clockgrove/pendulum/releases/tag/v1.4.18) · 2026-12-26
 
 - **Claude Opus reviews at `xhigh`.** A repository or label that picks Opus as the reviewer no longer gets Claude Code's default effort. `reviewer_effort` still overrides it (#1700).
