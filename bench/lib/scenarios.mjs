@@ -2188,7 +2188,8 @@ export const SCENARIOS = [
   },
   {
     name: "local-slots",
-    // Never selected for a release check, for local-checks' reason: it runs `pendulum serve` on this machine.
+    // Never selected for a release check, for local-checks' reason: it runs `pendulum serve` on this machine, which needs
+    // a local-mode token scoped to its repository.
     selectable: false,
     issues: "#1717",
     minutes: 60,
@@ -2222,14 +2223,14 @@ export const SCENARIOS = [
       // One tick with one slot, and the stages it ran: its output, once they ended.
       const tick = async () => {
         const r = await c.write("pendulum serve --once (one slot)", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", join(dir, "clone")], { timeout: 28 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PENDULUM_LOCAL_MAX_CONCURRENT: "1" } }).then((x) => x, (e) => e));
-        return { code: r.code, out: String(r.stdout || "") };
+        return { code: r.code, out: String(r.stdout || ""), err: String(r.stderr || "") };
       };
       // The stages with an exit on record.
       const stages = async (n) => (await c.issueComments(n)).flatMap((x) => exitRecordsIn(x.body)).map((x) => x.stage);
       try {
         await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
         const one = await tick();
-        if (one.code) return c.fail(`the first pendulum serve --once exited ${one.code}: ${one.out.trim().split("\n").at(-1)}`);
+        if (one.code) return c.fail(`the first pendulum serve --once exited ${one.code}: ${one.err.trim().slice(-300)}`);
         if ((await stages(p1.issue)).includes("review")) return c.fail(`PR #${p1.pr}, a P1's, was reviewed on the one slot before the P0's PR #${p0.pr}`);
         if (!(await stages(p0.issue)).includes("review")) return c.notExercised(`no review of PR #${p0.pr} ran in the first tick`);
         const labels = (await c.pull(p1.pr)).labels.map((l) => l.name);
@@ -2240,7 +2241,7 @@ export const SCENARIOS = [
         await c.gh("issue", "close", String(p0.issue), "-R", c.repo);
         const added = await c.file(fresh);
         const two = await tick();
-        if (two.code) return c.fail(`the second pendulum serve --once exited ${two.code}: ${two.out.trim().split("\n").at(-1)}`);
+        if (two.code) return c.fail(`the second pendulum serve --once exited ${two.code}: ${two.err.trim().slice(-300)}`);
         if ((await stages(p1.issue)).includes("review")) return c.fail(`PR #${p1.pr}, a P1's, was reviewed on the one slot before the P0 #${added.number}'s new work`);
         if (!(await stages(added.number)).includes("work")) return c.notExercised(`no work stage of #${added.number} ran in the second tick`);
         return c.pass(`with one slot, PR #${p0.pr} (P0) was reviewed first and #${added.number} (P0) built next, both before the review of PR #${p1.pr} (P1), which waited as pendulum:review-queued`);
