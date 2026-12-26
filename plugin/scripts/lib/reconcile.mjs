@@ -58,26 +58,28 @@ const WORKING = "0E8A16";
 const WAITS = "FBCA04";
 const PERSON = "D93F0B";
 /**
- * The status labels of an Objective's open PR: one at a time, saying where it stands (prStatus), as `{label: {color,
- * description}}`. The colour says who has it: a stage works on it, it waits and goes on by itself, or a person is needed.
+ * The status labels of a started Objective, on its issue and its open PR: one at a time, saying where it stands
+ * (prStatus), as `{label: {color, description}}`. The colour says who has it: a stage works on it, it waits and goes on by
+ * itself, or a person is needed. On the issue the two that are state labels too (STATE_LABELS) are `project`'s to write.
  * Shown only: nothing is decided by one, and none starts a stage or a workflow job.
  */
 export const PR_STATUS = Object.freeze({
-  "pendulum:building": { color: WORKING, description: "PR: a worker is building it" },
-  "pendulum:fixing": { color: WORKING, description: "PR: a worker is changing it after its delivery (findings, a conflict, checks)" },
-  "pendulum:reviewing": { color: WORKING, description: "PR: its review, or the answer to its findings, is running" },
-  "pendulum:review-queued": { color: WAITS, description: "PR: its review has not started yet, or is paused; it starts by itself" },
-  "pendulum:fix-queued": { color: WAITS, description: "PR: a worker takes it next, once a slot is free or its pause is over" },
-  "pendulum:conflict": { color: WAITS, description: "PR: conflicts with the default branch; its rebase waits for another PR" },
-  "pendulum:checks": { color: WAITS, description: "PR: waits for CI, its own or the default branch's" },
-  "pendulum:merging": { color: WAITS, description: "PR: reviewed; in the merge queue or waiting its turn to merge" },
-  "pendulum:needs-person": { color: PERSON, description: "PR: ready, and a person has to merge it or settle what holds it" },
-  "pendulum:paused": { color: PERSON, description: "PR: stopped by a person, or by an open issue it is blocked by" },
+  "pendulum:queued": { color: WAITS, description: "Started; a worker takes it once a slot is free or its pause is over" },
+  "pendulum:building": { color: WORKING, description: "A worker is building it" },
+  "pendulum:fixing": { color: WORKING, description: "A worker is changing its PR after its delivery (findings, a conflict, checks)" },
+  "pendulum:reviewing": { color: WORKING, description: "Its PR's review, or the answer to its findings, is running" },
+  "pendulum:review-queued": { color: WAITS, description: "Its PR's review has not started yet, or is paused; it starts by itself" },
+  "pendulum:fix-queued": { color: WAITS, description: "A worker takes its PR next, once a slot is free or its pause is over" },
+  "pendulum:conflict": { color: WAITS, description: "Its PR conflicts with the default branch; its rebase waits for another PR" },
+  "pendulum:checks": { color: WAITS, description: "Its PR waits for CI, its own or the default branch's" },
+  "pendulum:merging": { color: WAITS, description: "Its PR is reviewed; in the merge queue or waiting its turn to merge" },
+  "pendulum:needs-person": { color: PERSON, description: "Its PR is ready, and a person has to merge it or settle what holds it" },
+  "pendulum:paused": { color: PERSON, description: "Its PR is stopped by a person, or by an open issue it is blocked by" },
   "pendulum:question": { color: PERSON, description: "Pendulum opened a draft PR with a question" },
   "pendulum:blocked": { color: PERSON, description: "Pendulum stopped; see the Blocked comment" },
 });
 
-/** The status of a PR a `stage` runs on: a worker's first delivery of PR `n`, its later change, or a review. `exits`: the Objective's records. */
+/** The status while a `stage` runs: a worker's first delivery of PR `n` (null before it opens one), its later change, or a review. `exits`: the Objective's records. */
 export const stageStatus = (stage, exits, n) => (stage === "review" ? "pendulum:reviewing" : exits.some((x) => x.kind === "delivered" && x.pr === n) ? "pendulum:fixing" : "pendulum:building");
 
 /** What a wait of an Objective in review shows, by its event; any other is a review that starts by itself. Null: a passing wait, which leaves what is shown. */
@@ -90,16 +92,24 @@ const WAIT_STATUS = {
 };
 
 /**
- * The one PR_STATUS label Objective `f`'s open PR shows, from its facts and reconcile's decision `d`; null leaves what is
- * shown as it is (no open PR, or nothing said yet: a merge not tried, a passing wait). `done`: what act answered for `d`
- * this pass, when it did it (`{state, action, how, held, updated}`).
+ * The one PR_STATUS label Objective `f` shows, on its issue and on its open PR, from its facts and reconcile's decision
+ * `d`: "" for none (no PR, and stopped or waiting on a blocker, which its Draft or Waiting label says), null to leave what
+ * is shown as it is (nothing said yet: a merge not tried, a passing wait). `done`: what act answered for `d` this pass,
+ * when it did it (`{state, action, how, held, updated}`).
  */
 export function prStatus(f, d, done = null) {
-  if (f.pr?.state !== "open" || !f.issue.open || f.issue.restart || done?.how === "merged") return null;
-  if (stageRuns(f.lease)) return stageStatus(f.lease.action, f.exits, f.pr.number);
+  if (!f.issue.open || f.issue.restart || done?.how === "merged") return null;
+  const open = f.pr?.state === "open";
+  if (stageRuns(f.lease)) return stageStatus(f.lease.action, f.exits, open ? f.pr.number : null);
   const state = done?.state ?? d.state;
   if (state === "Blocked") return "pendulum:blocked";
   if (state === "Question") return "pendulum:question";
+  if (!open) {
+    if (d.stops || f.issue.blocked?.length) return "";
+    // A lease another pass holds, or one unread, is a start or a stage about to say its own.
+    const settled = !f.lease?.live && !f.lease?.unread && !f.issue.blockersUnread;
+    return settled && (state === "Queued" || state === "Running") ? "pendulum:queued" : null;
+  }
   if (d.stops || f.issue.blocked?.length) return "pendulum:paused";
   if (state === "Queued" || state === "Running") return "pendulum:fix-queued";
   if (state !== "In review") return null;
@@ -115,6 +125,9 @@ export function prStatus(f, d, done = null) {
   if (!event) return null;
   return event in WAIT_STATUS ? WAIT_STATUS[event] : "pendulum:review-queued";
 }
+
+/** The status labels among `labels` that prStatus' writer may take off an issue: not its state label. */
+export const issueStatus = (labels) => (labels ?? []).filter((l) => l in PR_STATUS && !STATE_LABELS.includes(l));
 
 /**
  * The column `state`'s card sits in on `board` (a project as findProject reads it, its Status options in `field`): its
@@ -1007,8 +1020,12 @@ export const keptOf = (issue, read) => ({ at: issue?.updated_at ?? null, count: 
  */
 export const keptStamp = (issue, read, { given = false, listedAt }) => (given ? null : { ...keptOf(issue, read), checked: listedAt });
 
-/** An issue's label names, sorted, as one string. */
-export const labelsKey = (issue) => names(issue).sort().join("\n");
+/** An issue's label names, sorted, as one string; its status labels (issueStatus) left out, which no reader decides by. */
+export const labelsKey = (issue) => {
+  const all = names(issue);
+  const shown = issueStatus(all);
+  return all.filter((l) => !shown.includes(l)).sort().join("\n");
+};
 
 /**
  * The kept reads (keptOf) still current for `issue` as a listing gives it now, as readFacts takes them (`{comments,

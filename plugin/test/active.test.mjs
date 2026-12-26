@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeStage, bareOf, leftSteps, offSteps, statusSteps } from "../scripts/lib/active.mjs";
+import { activeStage, bareOf, draftStatus, leftSteps, offSteps, statusOwed, statusSteps, tickSteps } from "../scripts/lib/active.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 
 const lease = (o = {}) => ({ holder: "run:1:work:7", action: "work", live: true, ...o });
@@ -84,4 +84,57 @@ test("#1709: a PR's status goes on in the one write that marks it active, before
 test("#1709: a label its first use made bare is told from one setup or a person made", () => {
   const answer = [{ name: "pendulum:checks", color: "ededed", description: null }, { name: "pendulum:active", color: "0E8A16", description: "" }, { name: "docs", color: "ededed", description: null }];
   assert.deepEqual(bareOf(answer, ["pendulum:active", "pendulum:checks"]), ["pendulum:checks"]);
+});
+
+/** tickSteps driven with who holds the Objective at each read (`holders`, the last one repeated) and what GitHub answers each add in turn (`answers`). */
+function tick(shows, { holders = [null], answers = [] } = {}) {
+  const wrote = [];
+  let reads = 0;
+  const steps = tickSteps({ issue: 7, ...shows });
+  let r = steps.next();
+  while (!r.done) {
+    const s = r.value;
+    if (s.write) wrote.push([s.write, s.number, ...(s.labels ?? [s.label])]);
+    const answer = s.read ? { lease: holders[Math.min(reads++, holders.length - 1)], exits: [] } : s.write === "on" ? answers.shift()?.map((name) => ({ name })) : undefined;
+    r = steps.next(answer);
+  }
+  return { wrote, reads };
+}
+const review = lease({ action: "review" });
+
+test("#1712: a tick whose facts are older than the stage that runs now writes that stage's status, never its own, and takes off one its listing did not show", () => {
+  // clockgrove#2342: its review began and wrote its status while the tick, which had read a review still to start, went on.
+  const pr = { number: 70, status: [] };
+  const answer = ["pendulum:active", "pendulum:reviewing"];
+  assert.deepEqual(tick({ labels: ["pendulum:in-review"], pr, want: "pendulum:review-queued" }, { holders: [review], answers: [answer, [...answer, "pendulum:review-queued"]] }).wrote, [["on", 7, "pendulum:reviewing"], ["on", 70, "pendulum:reviewing"], ["off", 70, "pendulum:review-queued"]]);
+  // clockgrove#2414: the stage it had read as running has ended.
+  assert.deepEqual(tick({ labels: [], pr, want: "pendulum:reviewing", ran: true }).wrote, []);
+  assert.deepEqual(tick({ labels: [], pr, want: "pendulum:review-queued" }, { holders: [{ unread: true }] }).wrote, []);
+});
+
+test("#1712: a stage that begins between the tick's read and its write keeps its status, alone", () => {
+  const { wrote } = tick({ pr: { number: 70, status: ["pendulum:checks"] }, want: "pendulum:merging" }, { holders: [null, review], answers: [["pendulum:checks", "pendulum:reviewing", "pendulum:merging"], ["pendulum:merging", "pendulum:reviewing"]] });
+  assert.deepEqual(wrote, [["on", 70, "pendulum:merging"], ["off", 70, "pendulum:checks"], ["off", 70, "pendulum:reviewing"], ["on", 70, "pendulum:reviewing"], ["off", 70, "pendulum:merging"]]);
+});
+
+test("#1712: a tick shows an issue the status of its PR, leaves its state label to the projection, and reads and writes nothing where all is shown", () => {
+  const pr = { number: 70, status: ["pendulum:checks"] };
+  assert.deepEqual(tick({ labels: ["pendulum:in-review", "pendulum:merging", "P1"], pr, want: "pendulum:checks" }).wrote, [["on", 7, "pendulum:checks"], ["off", 7, "pendulum:merging"]]);
+  assert.deepEqual(tick({ labels: ["pendulum:blocked", "pendulum:building"], want: "pendulum:blocked" }).wrote, [["off", 7, "pendulum:building"]]);
+  assert.deepEqual(tick({ labels: ["pendulum:queued", "waiting: art"], want: "", off: ["waiting: art"] }).wrote, [["off", 7, "pendulum:queued"], ["off", 7, "waiting: art"]]);
+  const quiet = [{ labels: ["pendulum:checks"], pr, want: "pendulum:checks" }, { labels: ["pendulum:checks"], pr, want: null }, { labels: ["pendulum:blocked"], want: "pendulum:blocked" }, { labels: ["pendulum:draft"], want: draftStatus(null) }];
+  assert.deepEqual(quiet.map((x) => [tick(x).reads, statusOwed({ issue: 7, ...x })]), quiet.map(() => [0, false]));
+});
+
+test("#1712: a stage puts its status on its issue in the write that marks it active, and takes the queued one off", async () => {
+  const { wrote, perform } = github({ held: lease() });
+  const s = activeStage(7, "run:1:work:7", perform, undefined, { status: "pendulum:building", shown: ["pendulum:queued"] });
+  await s.end();
+  assert.deepEqual(wrote, [["on", 7, "pendulum:building"], ["off", 7, "pendulum:queued"], ["off", 7]]);
+});
+
+test("#1712: a tick that read no stage leaves pendulum:active on one that has begun since", async () => {
+  const { wrote, perform } = github({ held: review, prs: [70] });
+  await drive(leftSteps(7, null), perform);
+  assert.deepEqual(wrote, []);
 });

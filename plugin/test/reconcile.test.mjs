@@ -938,6 +938,9 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
     [keptReads(kept, issue)?.comments, keptReads(kept, now), keptReads(renewed, now)?.events[0].body, keptReads(renewed, { ...now, comments: 3 }), keptReads(renewed, { ...now, labels: [] })],
     [comments, null, "lease renewed", null, null],
   );
+  // A status label is no change a reader looks for (#1712).
+  const status = { ...issue, labels: [...issue.labels, { name: "pendulum:checks" }] };
+  assert.deepEqual([keptReads(kept, status)?.comments, keptReads(kept, { ...issue, labels: [...issue.labels, { name: "pendulum:in-review" }] })], [comments, null]);
   // An answer posted after another reader's earlier read: this listing shows it, so those older comments are not kept as
   // its, and the next tick reads them again.
   const answered = { ...issue, updated_at: "2026-12-10T10:01:00Z", comments: 3 };
@@ -1062,6 +1065,18 @@ test("a Question whose notice never reached the issue is posted whole from its r
   // A question too long for the record comment never keeps the record itself, or the ones before it, from being written.
   const long = exitRecordsIn(exitsBody(7, [record, { ...record, question: "x".repeat(70_000) }], { env: {} }));
   assert.deepEqual(long.map((r) => r.question), [undefined, undefined]);
+});
+
+test("#1712: an Objective with no open PR shows queued while a slot is all it waits for, its stage's status while one runs, and none once stopped or behind a blocker", () => {
+  const shows = (more = {}, on = {}) => {
+    const f = facts({ ...more, issue: { ...facts().issue, ...on } });
+    return prStatus(f, reconcile(f));
+  };
+  assert.deepEqual([shows(), shows({ exits: [exit("blocked", -5)], go: at(-1) })], ["pendulum:queued", "pendulum:queued"]);
+  assert.deepEqual([shows({ lease: lease() }), shows({ exits: [exit("blocked", -5)] })], ["pendulum:building", "pendulum:blocked"]);
+  assert.deepEqual([shows({}, { blocked: ["#3"] }), shows({}, { draft: true })], ["", ""]);
+  // Not known, or about to be said by another: what it shows stays.
+  assert.deepEqual([shows({}, { blockersUnread: true }), shows({ lease: lease({ action: "start work" }) }), shows({ lease: { unread: true } }), shows({}, { open: false })], [null, null, null, null]);
 });
 
 test("#1709: an open PR shows one status, from who holds it, reconcile's decision and what the merge pass did", () => {

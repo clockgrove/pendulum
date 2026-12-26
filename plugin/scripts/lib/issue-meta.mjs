@@ -45,11 +45,31 @@ export function metaProblems({ type = null, labels = [] }, types) {
 /** The label names a repeated `--labels A,B` flag gives. */
 export const labelsGiven = (flag) => (flag ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
 
+/** The start of the label that says why a draft waits; its reason after it is free text. Shown only: nothing is decided by it. */
+const WAITING_PREFIX = "waiting: ";
+/** GitHub's longest label name. */
+const LABEL_MAX = 50;
+/** The label for a `--waiting` reason. */
+export const waitingLabel = (reason) => `${WAITING_PREFIX}${reason.trim()}`;
+/** The waiting labels among `labels` (names or GitHub's label objects). */
+export const waitingLabels = (labels) => labelNames(labels).filter((n) => n.startsWith(WAITING_PREFIX));
+/** Why a `--waiting` reason makes no label, or null (none given included). */
+export function waitingProblem(reason) {
+  if (reason === undefined) return null;
+  if (!reason.trim()) return "--waiting needs a reason: what it waits for, in a word or two";
+  return waitingLabel(reason).length > LABEL_MAX ? `--waiting takes at most ${LABEL_MAX - WAITING_PREFIX.length} characters (GitHub's limit on a label): what it waits for, in a word or two` : null;
+}
+/** The drafts among the `open` issues with no waiting label. */
+export const unexplained = (open) => open.filter((i) => labelNames(i.labels).includes(DRAFT_LABEL) && !waitingLabels(i.labels).length);
+
 /** Whether `labels` make an issue an Objective. */
 export const isObjective = (labels) => labels.includes(DEFAULTS.objective_label);
 
 /** Why a filing's flags contradict each other, or null: `untracked` opts out of the label `labels` ask for (#1597). */
 export const untrackedClash = (untracked, labels) => (untracked && isObjective(labels) ? `--untracked files an issue Pendulum does not follow: leave ${DEFAULTS.objective_label} out of --labels, or --untracked` : null);
+
+/** Why a `--waiting` reason cannot go with the `labels` a filing asks for, or null: an Objective filed started is no draft. */
+export const waitingClash = (reason, labels) => (reason !== undefined && isObjective(labels) && !labels.includes(DRAFT_LABEL) ? `--waiting says why a draft waits: add ${DRAFT_LABEL} to --labels, or leave --waiting out` : null);
 
 /** What `pendulum file-issue` tells whoever filed an Objective, before it starts: pendulum-file's Size it, in brief. */
 export const SIZE_CHECK = "before starting it, check it is one outcome: what someone would use without the rest is its own Objective, unless small and in the same code, and the further places a \"works in every ...\" entry covers are one more where they need work of their own. Its limits, storage, tests and docs stay with it. Split it now if not (the pendulum-file skill, Size it).";

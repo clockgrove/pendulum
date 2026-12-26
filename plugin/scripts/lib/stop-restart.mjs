@@ -15,7 +15,7 @@ import { planHomeIn } from "./ledger.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { readFacts, reconcile, stateSettings } from "./reconcile.mjs";
 import { authorFix, objectiveTrusted } from "./objective-trust.mjs";
-import { READ_BACK, serveNext, shownSteps, tokenNext, unreadBlockersText, unreadRefusal, waitsText } from "./resume.mjs";
+import { READ_BACK, serveNext, shownSteps, tokenNext, unreadBlockersText, unreadRefusal, unwaitSteps, waitsText } from "./resume.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
 
@@ -147,7 +147,9 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
  * reads `{read: "trust"}` (objective-trust.mjs objectiveTrusted) and, for the state it then shows, `{read: "blockers"}`
  * (resume.mjs shownSteps), before its write; with no App id known off the local route, first `{read: "head"}` and
  * `{read: "pulls"}` (every PR from its branch), either of which shows a stage ran. `sha`: the text the user said yes to
- * (objective-trust.mjs objectiveSha, a check's own `sha`); a start on another text is refused (`changed`). A read
+ * (objective-trust.mjs objectiveSha, a check's own `sha`); a start on another text is refused (`changed`). `waiting`: the
+ * label a stop puts on beside Draft (issue-meta.mjs waitingLabel), also on one that is a draft already; a start takes
+ * every such label off (resume.mjs unwaitSteps). A read
  * that fails before any write refuses (`unread`). Returns `{schema, kind, repo, issue, url, checkout, app, outcome,
  * exit, refused, from, stage, pr, discards, people, sha, blockers, blockersUnread, runsUnread, writes, to, route, error, next}`: `pr`, its open PR (`{number, queued}`:
  * whether it is in the merge queue, which the label takes it out of; null unread), else null; `people`, who vouches for a started issue's text (`{role, login}`), `sha` that text's, `blockers` the open issues it
@@ -156,7 +158,7 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
  * with Draft on, a start with it off: nothing written), checked (`check`: what a restart discards or a start's readiness, nothing written), refused, unconfirmed (written, the label not read back) or failed (a write failed);
  * `stage`, the stage the label ends (haltVerdict); `to`, its state after the write.
  */
-export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, sha = null, readBack = READ_BACK, tokenFrom = null }) {
+export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, sha = null, waiting = null, readBack = READ_BACK, tokenFrom = null }) {
   const out = { schema: HALT_SCHEMA[kind], kind, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, stage: null, pr: null, discards: null, people: null, sha: null, blockers: null, blockersUnread: null, runsUnread: null, writes: [], to: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: HALT_EXIT[outcome] };
@@ -208,6 +210,14 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
     out.pr = { number: facts.pr.number, queued };
   }
   if (kind === "start" && recordsUnread) out.runsUnread = "Pendulum's App id is unknown here, so its records of an earlier run, if there was one, could not be read";
+  if (v.already && waiting && !facts.labels.includes(waiting)) {
+    try {
+      yield { write: "apply", labels: [waiting] };
+    } catch (e) {
+      return done("failed", { error: `applying \`${waiting}\` failed: ${String(e?.message || e).slice(0, 200)}` });
+    }
+    out.writes.push({ op: "add", label: waiting });
+  }
   if (v.already) return done("already", kind === "start" ? yield* shownSteps(facts, counted, repo) : { to: stateOf(facts) });
   if (kind === "start") {
     if (recordsUnread && !facts.issue.restart) {
@@ -247,14 +257,16 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
     if (check) return done("checked", { to: stateOf(facts) });
   }
   const label = LABEL[kind];
+  const labels = [label, ...(waiting ? [waiting] : [])];
   for (const op of kind === "restart" ? ["label", "apply"] : ["apply"]) {
     try {
-      yield { write: op };
+      yield op === "apply" ? { write: op, labels } : { write: op };
     } catch (e) {
       return done("failed", { error: `${op === "label" ? "making" : kind === "start" ? "removing" : "applying"} \`${label}\` failed: ${String(e?.message || e).slice(0, 200)}` });
     }
-    if (op === "apply") out.writes.push({ op: kind === "start" ? "remove" : "add", label });
+    if (op === "apply") out.writes.push(...labels.map((l) => ({ op: kind === "start" ? "remove" : "add", label: l })));
   }
+  if (kind === "start") yield* unwaitSteps(facts.labels);
   const shows = (f) => !!f && (kind === "start" ? !f.issue.draft : kind === "stop" ? f.issue.draft : f.issue.restart);
   let after = null;
   for (let k = 0; k < readBack.tries && !shows(after); k += 1) {
@@ -307,7 +319,8 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
     }
     if ("show" in s) return show(s.show);
     if (s.write === "label") return ensureLabel(repo, RESTART_LABEL, RESTART_LABEL_SPEC.color, RESTART_LABEL_SPEC.description, opts);
-    if (s.write === "apply") return kind === "start" ? removeLabel(repo, n, LABEL[kind], opts) : addLabels(repo, n, [LABEL[kind]], opts);
+    if (s.write === "apply") return kind === "start" ? removeLabel(repo, n, LABEL[kind], opts) : addLabels(repo, n, s.labels, opts);
+    if (s.write === "unwait") return removeLabel(repo, n, s.label, opts);
     if (s.pause) return new Promise((r) => setTimeout(r, s.pause));
     throw new Error(`${kind}: no such step ${JSON.stringify(s)}`);
   };
@@ -318,10 +331,10 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
  * on GitHub (haltIO; `io`, a test's own steps). Its caller's own login (logic.mjs setSelf) is saved before and restored
  * after, as resume.mjs resumeObjective does. Returns haltSteps' result.
  */
-export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, sha = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
+export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, sha = null, waiting = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
+    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, waiting, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
   } finally {
     setSelf(self);
   }
@@ -356,7 +369,7 @@ export function haltText(r) {
     case "checked":
       return `#${r.issue} not restarted (--check): nothing written.${stage}${then}\n`;
     case "already":
-      return `#${r.issue} is stopped already (\`${label}\` on): ${to}; nothing written.${then}\n`;
+      return `#${r.issue} is stopped already (\`${label}\` on): ${to}; ${r.writes.length ? `\`${r.writes[0].label}\` added` : "nothing written"}.${then}\n`;
     case "refused":
       return `#${r.issue} not ${r.kind === "stop" ? "stopped" : "restarted"}, nothing written: ${r.refused.reason} (${r.refused.code}).${then}\n`;
     case "unconfirmed":

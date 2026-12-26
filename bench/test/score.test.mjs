@@ -614,7 +614,7 @@ test("#589: the scorecard reads progress comments with the card over their log a
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
 });
 
-test("#1484: local mode: what Pendulum writes as the operator (its Waiting and active labels, a stage's pushes before its card is posted again at its end) is no human action, and time Waiting is not idle; the operator's own Draft label is a human action", () => {
+test("#1484: local mode: what Pendulum writes as the operator (its Waiting, active and status labels, a stage's pushes before its card is posted again at its end) is no human action, and time Waiting is not idle; the operator's own Draft label is a human action", () => {
   const c = localMerge(63);
   // Activated an hour early and held Waiting on a blocker, then a slot wait to the first run (01:01).
   c.issueTimeline[0] = { ...c.issueTimeline[0], created_at: "2031-03-01T23:00:00Z" };
@@ -631,6 +631,9 @@ test("#1484: local mode: what Pendulum writes as the operator (its Waiting and a
     // On while its work stage ran.
     { event: "labeled", label: { name: "pendulum:active" }, actor: OPERATOR, created_at: "2031-03-02T01:01:05Z" },
     { event: "unlabeled", label: { name: "pendulum:active" }, actor: OPERATOR, created_at: "2031-03-02T01:40:00Z" },
+    // Its status, and why it waited as a draft, taken off after its start.
+    { event: "labeled", label: { name: "pendulum:checks" }, actor: OPERATOR, created_at: "2031-03-02T01:50:30Z" },
+    { event: "unlabeled", label: { name: "waiting: art" }, actor: OPERATOR, created_at: "2031-03-01T23:00:20Z" },
     { event: "labeled", label: { name: "pendulum:draft" }, actor: OPERATOR, created_at: "2031-03-02T02:29:45Z" },
   );
   // Its PR's status label.

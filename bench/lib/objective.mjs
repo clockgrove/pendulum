@@ -22,11 +22,11 @@
 //              its minutes from --owner-minutes, apart from the operator's.
 //   cost       lib/cost.mjs (the plugin's cost-join.mjs), with unit and basis per harness.
 //   wall       activation to merged; runner minutes from the job log.
-import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
+import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds, showsOnly } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
 import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
-import { exitRecordsIn, PROJECTION, PR_STATUS, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
+import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
@@ -376,6 +376,8 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
       push(e.created_at, issue, "comment", e.user ?? e.actor, (e.body || "").slice(0, 80), null, i);
       continue;
     }
+    // Its status label is Pendulum's view of it, its waiting label a person's note on why it is a draft: no input.
+    if (showsOnly(e)) continue;
     push(e.created_at, issue, e.event === "labeled" || e.event === "unlabeled" ? `${e.event} ${e.label?.name ?? ""}` : e.event, e.actor, "", e.id ?? null, i);
   }
   for (const c of collected.issueComments || []) if (!/<!-- pendulum:/.test(c.body || "")) push(c.created_at, issue, "comment", c.user, (c.body || "").slice(0, 80));
@@ -389,7 +391,7 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
       if (["mentioned", "subscribed", "cross-referenced", "connected", "referenced", "commented", "committed", "reviewed", "review_requested"].includes(e.event)) continue;
       if (mergeConsequence(e.event, e.created_at, mergedTimes)) continue;
       // A PR's status label is Pendulum's own view of it, under the operator's login in local mode.
-      if (e.label?.name in PR_STATUS) continue;
+      if (showsOnly(e, true)) continue;
       push(e.created_at, where, e.label ? `${e.event} ${e.label.name}` : e.event, e.actor);
     }
     // Pendulum's own PR comments carry a marker; in local mode they are its own, posted as the operator.
@@ -552,7 +554,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
   };
   const n = collected.issue.number;
   // The Waiting label is a projection of an open blocker, no work of Pendulum's: its going off is not a start (idleStall holds the span it was on).
-  for (const e of collected.issueTimeline || []) if (e.label?.name !== PROJECTION.Waiting.label) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
+  for (const e of collected.issueTimeline || []) if (e.label?.name !== PROJECTION.Waiting.label && !showsOnly(e)) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
   for (const c of collected.issueComments || []) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
@@ -564,7 +566,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
     const d = collected.pullDetails?.[pr.number] ?? {};
     point(pr.created_at, pr.user, "opened");
     if (pr.merged_at) point(pr.merged_at, pr.merged_by, "merged");
-    for (const e of d.timeline || []) if (!(e.label?.name in PR_STATUS)) point(e.created_at ?? e.submitted_at, e.actor ?? e.user, e.event === "merged" ? "merged" : e.event);
+    for (const e of d.timeline || []) if (!showsOnly(e, true)) point(e.created_at ?? e.submitted_at, e.actor ?? e.user, e.event === "merged" ? "merged" : e.event);
     for (const c of d.comments || []) point(c.created_at, c.user, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment");
     for (const r of d.reviews || []) point(r.submitted_at, r.user, "review");
     for (const c of d.reviewComments || []) point(c.created_at, c.user, "review comment");

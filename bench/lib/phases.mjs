@@ -10,7 +10,15 @@
 // going: in neither model nor ciWait), other (the rest of the run). A run's display lines are never read.
 import { firstPostedAt, ledgerOfComment, sandboxRecord, spendParts } from "../../plugin/scripts/lib/logic.mjs";
 import { stepsOf } from "../../plugin/scripts/lib/objective-time.mjs";
-import { PR_STATUS } from "../../plugin/scripts/lib/reconcile.mjs";
+import { waitingLabels } from "../../plugin/scripts/lib/issue-meta.mjs";
+import { PR_STATUS, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
+
+/**
+ * Whether timeline event `e` of an issue, or of a PR (`pr`), is of a label that only shows: a status label (reconcile.mjs
+ * PR_STATUS; two of them are state labels on the issue) or why a draft waits (issue-meta.mjs waitingLabels). It is no
+ * trigger, no input and no work.
+ */
+export const showsOnly = (e, pr = false) => !!e?.label && ((e.label.name in PR_STATUS && (pr || !STATE_LABELS.includes(e.label.name))) || waitingLabels([e.label]).length > 0);
 
 const MARK = (issue) => `<!-- pendulum:${issue}:progress`;
 const iso = (v) => (typeof v === "string" ? Date.parse(v) : NaN);
@@ -206,8 +214,7 @@ export function lastWrite(comment) {
  */
 export function dispatchLatency(collected, issue, { app = null } = {}) {
   const runs = progressRuns(collected.issueComments, issue);
-  // A PR's status labels (reconcile.mjs PR_STATUS) only show where it stands: no trigger.
-  const timelines = [collected.issueTimeline, ...Object.values(collected.pullDetails || {}).map((d) => d.timeline?.filter((ev) => !(ev.label?.name in PR_STATUS)))];
+  const timelines = [collected.issueTimeline?.filter((ev) => !showsOnly(ev)), ...Object.values(collected.pullDetails || {}).map((d) => d.timeline?.filter((ev) => !showsOnly(ev, true)))];
   const events = [{ at: collected.issue?.created_at, kind: "opened" }, ...timelines.flat().filter(Boolean).map((ev) => ({ at: triggerAt(ev), kind: ev.event, label: ev.label?.name ?? null, actor: loginKey(ev.actor?.login) }))]
     .map((e) => ({ ...e, at: e.at ? Date.parse(e.at) : NaN }))
     .filter((e) => Number.isFinite(e.at))
