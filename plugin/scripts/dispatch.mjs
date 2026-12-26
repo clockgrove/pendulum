@@ -40,8 +40,8 @@ import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
-import { act, bookClosingMerge, leasesItself, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -387,7 +387,7 @@ const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process
  */
 export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
 
-const nothingDispatched = () => ({ ready: [], skipped: [], held: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], closed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
+const nothingDispatched = () => ({ ready: [], skipped: [], held: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], reviewResumed: [], landed: [], closed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
  * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
@@ -2440,6 +2440,38 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       s.retry ? retry(s.retry) : s.trust ? goTrust(events, n, mayGo)(s.trust.actor ?? null, s.trust) : refuseGo(n, events, s.refuse, "Queued"),
     );
   };
+  // An Objective a person stopped in review and resumed goes back to that review, with nothing for a worker to do (#1706;
+  // act.mjs reviewBackSteps): never a pick, so no cap holds it. Any other goes on to the picks below. Held as a pick is
+  // by who started it, an open blocker and this loop's own holds.
+  const reviewResumed = [];
+  for (const issue of dryRun ? [] : wanted) {
+    const n = issue.number;
+    const r = recon[n];
+    const was = held[n] || statuses[n] !== "Queued" || !backend().trigger.routes(issue) || issue.relationsUnread || shownState(r.decision, issue) !== "Queued" ? null : stoppedInReview(r.facts, r.decision);
+    if (!was) continue;
+    if (!startChecked.has(n)) {
+      startChecked.add(n);
+      const why = await startRefused(n);
+      if (why) {
+        held[n] = why;
+        continue;
+      }
+    }
+    const { number: prNumber } = r.facts.pr;
+    const work = await drive(reviewBackSteps({ was, events: timelines[n], label: inputs.objectiveLabel }), reviewBackIO(repo, { issue: n, prNumber, local: hasLocalLabel(issue), ciChecks: inputs.ciChecks }, opts));
+    if (work) {
+      log(`  #${n}: resumed after a stop in review; a worker takes it: ${work}`);
+      continue;
+    }
+    if (!(await under(n, "resume", () => backToReview(repo, n, prNumber, opts)))) {
+      held[n] = "its review could not be started again; next tick";
+      continue;
+    }
+    await reread(issue);
+    await draw(n, "In review");
+    reviewResumed.push(n);
+    log(`  #${n}: resumed after a stop in review; PR #${prNumber} is ready again and its review goes on`);
+  }
   // What each Objective's own note says it waits for in the merge order, for the priority that lends (startPriorities).
   const waits = Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue]));
   // Each Objective's own open PR (`pendulum/<n>` in this repository, prFinder), from the facts read above. One whose part
@@ -2855,7 +2887,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, rebasesOwed, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

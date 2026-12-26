@@ -10,6 +10,8 @@ Run `pendulum resume <issue> --repo OWNER/NAME --json` (a Blocked notice, and `p
 - **Exit 1:** refused, nothing written; `refused` gives the `code` and reason: a stage still holds it (`lease`), its stage was lost (`lost`, `away`), a restart is pending, its PR is in the merge queue (`queue`), its Blocked notice says only a restart gets past it (`replan`, `none`), Pendulum's App id is unknown (`app`: ask the user for it, from the App's settings page), it has nothing to resume, the user cannot push, or it is no Objective (`not-objective`: someone took its Objective label off; pendulum-file's Start a draft puts it back). Offer its `next`; a restart only through pendulum-restart, which asks again. Never toggle the labels around a refusal.
 - **Exit 2:** written, but the go is not read back yet: run the same command again; it writes only what is missing.
 
+An Objective a person stopped in review goes back to that review: at the dispatcher's next tick its pull request is ready again and only what was pushed since the last review is reviewed. Until that tick `to` says Queued, `start work`. A work stage starts instead when the pull request conflicts, has an open review thread or a failing required check, when the issue was edited since the stop or got a Blocked-by dependency since the delivery, when a person made the pull request a draft, or when any of this could not be read. `pendulum run` before that tick starts the work stage.
+
 On GitHub's web page alone, the same go by hand: add `pendulum:draft` if it is missing, wait until no stage runs and the PR is out of the merge queue (pendulum-stop), then remove it.
 
 ## Questions

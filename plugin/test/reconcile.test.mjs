@@ -4,10 +4,11 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
-import { afterMerge, closeSteps, startVerdict } from "../scripts/lib/act.mjs";
+import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../scripts/lib/act.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
@@ -117,6 +118,53 @@ test("#1467: a blocker added to an Objective in review holds it: nothing merges 
   // A hold on record whose PR is still ready is tidied again; a PR a person closed unmerged is left to them.
   is(blocked({ ...after, pr: open() }), "Queued", "hold");
   is(blocked({ ...reviewed, pr: open({ state: "closed" }) }), "In review", "wait");
+});
+
+test("#1706: an Objective stopped in review goes back to its review when resumed, and to a worker when anything needs one or could not be read", async () => {
+  const label = (event, min, name = "pendulum:draft") => ({ event, created_at: at(min), label: { name } });
+  const events = [label("unlabeled", -60), label("labeled", -6), label("unlabeled", -2)];
+  const good = { drafted: { at: at(-5), own: true }, pr: { state: "open", mergeable: true, head: { sha: "a".repeat(40) } }, edited: at(-60), threads: [{ resolved: true }, { resolved: false, noFinding: true }], checks: { failed: [] } };
+  const delivered = [exit("delivered", -30, { pr: 40 })];
+  const stopped = [...delivered, exit("stopped", -5, { stage: "review", pr: 40 })];
+  // True: its review; false: a worker.
+  const back = async (exits, { go = null, timeline = events, ...read } = {}) => {
+    const f = facts({ exits, go, pr: open({ draft: true }) });
+    const was = stoppedInReview(f, is(f, "Queued", "start work"));
+    return !!was && (await drive(reviewBackSteps({ was, events: timeline, label: "pendulum:objective" }), (s) => ({ ...good, ...read })[s.read] ?? null)) === null;
+  };
+  // Its review stage ran as the stop came; or none did, its review delivered or waiting, and the go is read instead.
+  assert.equal(await back(stopped), true);
+  assert.equal(await back([...delivered, exit("delivered", -20, { stage: "review", pr: 40 })], { go: at(-2) }), true);
+  assert.equal(await back([...delivered, exit("waiting", -20, { stage: "review", pr: 40, event: "checks" })], { go: at(-2) }), true);
+  assert.equal(await back(stopped, { edited: null }), true, "never edited");
+  // The record it leaves starts the review, with its PR ready.
+  is({ exits: [...stopped, exit("waiting", -1, { stage: "review", pr: 40, event: "resume", until: at(-1) })], pr: open({ review: true }) }, "In review", "start review");
+  // Never delivered, or its Question still open.
+  assert.equal(await back([exit("blocked", -30, { pr: 40 })], { go: at(-2) }), false);
+  assert.equal(await back([exit("stopped", -5)]), false);
+  assert.equal(await back([...delivered, exit("stopped", -5)]), false, "a rebase stage");
+  assert.equal(await back([exit("question", -30, { stage: "review", pr: 40, form: "pr" }), exit("delivered", -20, { pr: 40, rebase: true }), exit("stopped", -5, { stage: "review", pr: 40 })]), false);
+  // Held for a blocker, by its review stage or by the dispatcher; or stopped by a person too.
+  assert.equal(await back(stopped, { timeline: events.slice(0, 1) }), false);
+  assert.equal(await back([...delivered, exit("stopped", -5, { stage: "dispatch", pr: 40 })]), false);
+  assert.equal(await back(stopped, { timeline: [...events, { event: "blocked_by_added", created_at: at(-10) }] }), false);
+  const worker = {
+    "a conflict": { pr: { ...good.pr, mergeable: false } },
+    "a merge GitHub has not worked out": { pr: { ...good.pr, mergeable: null } },
+    "an open thread": { threads: [{ resolved: false }] },
+    "a failing check": { checks: { failed: [{ name: "ci" }] } },
+    "its body edited since": { edited: at(-3) },
+    "its title edited since": { timeline: [...events, { event: "renamed", created_at: at(-3) }] },
+    "a person's draft": { drafted: { at: at(-5), own: false } },
+    "a draft from before the stop": { drafted: { at: at(-10), own: true } },
+  };
+  for (const [what, read] of Object.entries(worker)) assert.equal(await back(stopped, read), false, what);
+  // A read that fails is never taken as good.
+  for (const what of Object.keys(good)) {
+    const was = stopped[0];
+    assert.notEqual(await drive(reviewBackSteps({ was, events, label: "pendulum:objective" }), (s) => (s.read === what ? Promise.reject(new Error("502")) : good[s.read])), null, what);
+  }
+  assert.notEqual(await drive(reviewBackSteps({ was: stopped[0], events: null, label: "pendulum:objective" }), (s) => good[s.read]), null);
 });
 
 test("#1467: a blocker GitHub counts whose relations were not read merges nothing: the merge gate answers pending, and reconcile names no merge", () => {

@@ -3196,7 +3196,11 @@ export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wak
  * label `labelled(name)` holds for (an Objective's harness and model labels, choice.mjs isChoiceLabel); null when none.
  */
 export async function issueTextChangedAt(repo, number, opts, labelled = () => false) {
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  return textChangedIn((await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], labelled);
+}
+
+/** issueTextChangedAt on timeline events already read. */
+export function textChangedIn(events, labelled = () => false) {
   let last = null;
   for (const e of events) {
     const counts = e.event === "renamed" || ((e.event === "labeled" || e.event === "unlabeled") && labelled(e.label?.name));

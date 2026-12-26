@@ -15,7 +15,7 @@ Run `pendulum status --json` (outside a clone add `--repo OWNER/NAME`) and take 
 
 - **Blocked:** `blockedReason` says why. Fix the cause first, or the next stage Blocks on it again. No `command` means a resume cannot get past it: someone who can push files the Objective again (pendulum-file). A `command` that is a restart discards the work: hand it to pendulum-restart. A reason that says a conflict was not resolved: a resume merges again ([reference.md](reference.md#a-conflicts-resolution)).
 - **Question:** answer it (below). A resume instead reruns the worker, whatever the answer says.
-- **Draft:** one that was stopped resumes. One no stage has run on is refused (`never-ran`): pendulum-file starts it.
+- **Draft:** one that was stopped resumes: in review, back to its review, unless [a worker is needed](reference.md#resume); else a work stage. One no stage has run on is refused (`never-ran`): pendulum-file starts it.
 - **In review:** it goes on by itself. Resume only to run a work stage again, as after its pull request was closed unmerged.
 - **Queued, Waiting or Running:** say what `now` waits on; there is nothing to resume unless `attention` names a `command`.
 
