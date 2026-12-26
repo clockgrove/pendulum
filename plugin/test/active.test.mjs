@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeStage, leftSteps, offSteps } from "../scripts/lib/active.mjs";
+import { activeStage, bareOf, leftSteps, offSteps, statusSteps } from "../scripts/lib/active.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 
 const lease = (o = {}) => ({ holder: "run:1:work:7", action: "work", live: true, ...o });
@@ -13,7 +13,7 @@ function github({ held = null, prs = [], refuse = () => false } = {}) {
   const perform = async (s) => {
     if (s.read) return s.read === "lease" ? held : prs;
     if (refuse(s)) throw new Error("HTTP 502");
-    wrote.push([s.write, s.number]);
+    wrote.push([s.write, s.number, ...(s.labels ?? (s.label ? [s.label] : [])).filter((l) => l !== "pendulum:active")]);
   };
   return { wrote, perform };
 }
@@ -67,4 +67,21 @@ test("#1709: a tick takes off a label no stage's live lease stands behind, and l
   const { wrote, perform } = github({ held: lease(), prs: [70] });
   await drive(leftSteps(7), perform);
   assert.deepEqual(wrote, []);
+});
+
+test("#1709: a PR's status goes on in the one write that marks it active, before the old one comes off, and an unchanged one writes nothing", async () => {
+  const { wrote, perform } = github({ held: lease() });
+  const s = activeStage(7, "run:1:work:7", perform);
+  s.add(70, { status: "pendulum:fixing", shown: ["pendulum:fix-queued"] });
+  await s.end();
+  assert.deepEqual(wrote, [["on", 7], ["on", 70, "pendulum:fixing"], ["off", 70, "pendulum:fix-queued"], ["off", 70], ["off", 7]]);
+  const tick = (shown, want) => [...statusSteps(70, shown, want)].map((x) => [x.write, ...(x.labels ?? [x.label])]);
+  assert.deepEqual(tick(["pendulum:checks"], "pendulum:checks"), []);
+  assert.deepEqual(tick(["pendulum:checks"], null), []);
+  assert.deepEqual(tick(["pendulum:checks", "pendulum:merging"], "pendulum:merging"), [["off", "pendulum:checks"]]);
+});
+
+test("#1709: a label its first use made bare is told from one setup or a person made", () => {
+  const answer = [{ name: "pendulum:checks", color: "ededed", description: null }, { name: "pendulum:active", color: "0E8A16", description: "" }, { name: "docs", color: "ededed", description: null }];
+  assert.deepEqual(bareOf(answer, ["pendulum:active", "pendulum:checks"]), ["pendulum:checks"]);
 });

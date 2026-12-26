@@ -74,7 +74,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     if (verdict === "go") {
       const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
       if (took.ok) {
-        beginActive(repo, issue, facts.pr?.state === "open" ? facts.pr.number : null, who.holder, opts);
+        beginActive(repo, issue, stage, facts, who.holder, opts);
         await project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log });
         return { ok: true, facts, decision, who };
       }

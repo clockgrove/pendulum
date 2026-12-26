@@ -49,8 +49,8 @@ test("Pendulum's activity spans a run from its first post to its last write (upd
   assert.deepEqual(pendulumActivity({ issue: { number: N }, issueTimeline: [running], issueComments: [c], pulls: [] }), [[t(0), t(0)], [t(0), t(30)]]);
 });
 
-test("#1709: pendulum:active, which a stage puts on as it begins, is no trigger of its run: the wait counts from the Objective's own label", () => {
+test("#1709: pendulum:active and a PR's status, which a stage puts on as it begins, are no trigger of its run: the wait counts from the Objective's own label", () => {
   const on = (min, name) => ({ event: "labeled", label: { name }, actor: { login: "app[bot]", type: "Bot" }, created_at: iso(min) });
   const issueTimeline = [on(0, "pendulum:objective"), on(1, "pendulum:running"), on(2, "pendulum:active")];
-  assert.equal(dispatchLatency({ issue: { number: N, created_at: iso(-5) }, issueTimeline, issueComments: [progress(8, 3, 9, [], [])] }, N).maxSeconds, 180);
+  assert.equal(dispatchLatency({ issue: { number: N, created_at: iso(-5) }, issueTimeline, issueComments: [progress(8, 3, 9, [], [])], pullDetails: { 40: { timeline: [on(2, "pendulum:building")] } } }, N).maxSeconds, 180);
 });

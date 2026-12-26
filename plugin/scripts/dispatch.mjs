@@ -35,14 +35,14 @@ import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait }
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { showsActive, tidyActive } from "./lib/active.mjs";
+import { showStatus, showsActive, tidyActive } from "./lib/active.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -2027,6 +2027,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const heldOn = {};
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
+  // What the merge pass decided and did on each PR it came to, for the status its PR shows (reconcile.mjs prStatus).
+  const prDone = {};
   // Their notices not on the PR yet, by Objective (act.mjs `deferNotice`): each is posted as its rebase starts (#1642).
   const notices = {};
   try {
@@ -2295,6 +2297,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) });
         if (sendHeld === "accounts") {
           log(`  #${issue.number}: PR #${open.number} needs a rebase, but ${routeTwoLine(accountPin(issue.labels).two)}`);
+          prDone[issue.number] = [{ state: d.state, action: "wait", event: "account-labels" }];
           // Its rebase waits for a person: Pendulum no longer drives it, so no sibling waits for it in the merge order.
           if (!dryRun) await endDrive(repo, issue.number, opts, { memo, log });
           continue;
@@ -2320,6 +2323,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         }
         // With auto_merge off no merge pass looks at this PR, and that is where a dropped review is asked for again.
         if (d.action === "nothing" && !inputs.autoMerge && reviewDropped(facts.exits.at(-1), pr)) await under(n, "review label", () => askDroppedReview(repo, { issue: n, pr }, opts));
+        prDone[n] = [d];
         if (!["update branch", "send back", "block", "merge"].includes(d.action)) continue;
         // The action, under the Objective's lease (act.mjs): a behind branch updated by GitHub (no worker, no model;
         // GitHub's signed merge commit is the one new head the merge pass accepts without another review), a rebase
@@ -2338,6 +2342,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const lazy = leasesItself(d.action) ? lazyLease(repo, n, { ...me, action: d.action }, opts) : null;
         const done = lazy ? await act(repo, n, facts, d, { ...ctx, lease: lazy.take }, opts).finally(() => lazy.release()) : await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));
         if (!done) continue;
+        prDone[n] = [d, done];
         const how = done.how ?? null;
         if (how === "merged" || how === "queued") merged.push(n);
         // Merged now (not only queued): the default branch moved, and what was read against it is read again.
@@ -2900,6 +2905,19 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (!dryRun) {
     const left = new Set([...listed, ...byState, ...recent].filter((i) => showsActive(i) && tends(i) && (recon[i.number] || sweep)).map((i) => i.number));
     for (const n of left) await tidyActive(repo, n, recon[n]?.facts.lease, opts);
+    // Each open PR's status label, against the ones the tick's one PR listing shows on it (prFact `status`): written when
+    // it differs. Not a PR whose stage starts now: that stage writes its own.
+    const starting = new Set([...picked.ready, ...relaunch]);
+    for (const issue of issues) {
+      const n = issue.number;
+      const r = recon[n];
+      if (!r?.facts.pr || starting.has(n) || !tends(issue)) continue;
+      await showStatus(repo, r.facts.pr.number, r.facts.pr.status, prStatus(r.facts, ...(prDone[n] ?? [r.decision])), opts);
+    }
+    // A stopped Objective is read by no pass: its PR is a draft by then (stop.mjs applyStop), in the same listing.
+    if (listed.length || stopped.length) {
+      for (const { issue: n, pr } of await openPrOf.all().catch(() => [])) if (pr.draft && !open.some((i) => i.number === n)) await showStatus(repo, pr.number, prFact(pr).status, "pendulum:paused", opts);
+    }
   }
 
   if (!dryRun && (afterRemoved || afterDeletePending)) await deleteUnusedAfter(repo, listed, opts);

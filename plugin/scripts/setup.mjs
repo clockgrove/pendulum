@@ -36,9 +36,9 @@ import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { ACTIVE_DESCRIPTION, ACTIVE_LABEL } from "./lib/active.mjs";
+import { ACTIVE_SPEC, ACTIVE_LABEL } from "./lib/active.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC } from "./lib/stop.mjs";
-import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
+import { PROJECTION, PR_STATUS, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
@@ -50,10 +50,9 @@ export const LABELS = [
   ["pendulum:objective", "1D76DB", "An Objective for Pendulum to build unattended"],
   ["pendulum:running", "0E8A16", "Pendulum worker running (fallback for the Project card)"],
   ["pendulum:in-review", "FBCA04", "Pendulum PR open, reviewer pass pending or done"],
-  ["pendulum:blocked", "B60205", "Pendulum stopped; see the Blocked comment"],
-  ["pendulum:question", "D93F0B", "Pendulum opened a draft PR with a question"],
   [PROJECTION.Waiting.label, "BFDADC", WAITING_DESCRIPTION],
-  [ACTIVE_LABEL, "0052CC", ACTIVE_DESCRIPTION],
+  [ACTIVE_LABEL, ACTIVE_SPEC.color, ACTIVE_SPEC.description],
+  ...Object.entries(PR_STATUS).map(([name, { color, description }]) => [name, color, description]),
   ["pendulum:review-trigger", "C5DEF5", "Applied by the Pendulum App to trigger the review job"],
   [RESTART_LABEL, RESTART_LABEL_SPEC.color, RESTART_LABEL_SPEC.description],
   ["pendulum:draft", "D4C5F9", "A draft Objective: Pendulum never runs it while this label is on"],

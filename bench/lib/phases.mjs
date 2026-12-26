@@ -10,6 +10,7 @@
 // going: in neither model nor ciWait), other (the rest of the run). A run's display lines are never read.
 import { firstPostedAt, ledgerOfComment, sandboxRecord, spendParts } from "../../plugin/scripts/lib/logic.mjs";
 import { stepsOf } from "../../plugin/scripts/lib/objective-time.mjs";
+import { PR_STATUS } from "../../plugin/scripts/lib/reconcile.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${issue}:progress`;
 const iso = (v) => (typeof v === "string" ? Date.parse(v) : NaN);
@@ -205,7 +206,8 @@ export function lastWrite(comment) {
  */
 export function dispatchLatency(collected, issue, { app = null } = {}) {
   const runs = progressRuns(collected.issueComments, issue);
-  const timelines = [collected.issueTimeline, ...Object.values(collected.pullDetails || {}).map((d) => d.timeline)];
+  // A PR's status labels (reconcile.mjs PR_STATUS) only show where it stands: no trigger.
+  const timelines = [collected.issueTimeline, ...Object.values(collected.pullDetails || {}).map((d) => d.timeline?.filter((ev) => !(ev.label?.name in PR_STATUS)))];
   const events = [{ at: collected.issue?.created_at, kind: "opened" }, ...timelines.flat().filter(Boolean).map((ev) => ({ at: triggerAt(ev), kind: ev.event, label: ev.label?.name ?? null, actor: loginKey(ev.actor?.login) }))]
     .map((e) => ({ ...e, at: e.at ? Date.parse(e.at) : NaN }))
     .filter((e) => Number.isFinite(e.at))

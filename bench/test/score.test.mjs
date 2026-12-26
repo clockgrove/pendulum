@@ -633,6 +633,8 @@ test("#1484: local mode: what Pendulum writes as the operator (its Waiting and a
     { event: "unlabeled", label: { name: "pendulum:active" }, actor: OPERATOR, created_at: "2031-03-02T01:40:00Z" },
     { event: "labeled", label: { name: "pendulum:draft" }, actor: OPERATOR, created_at: "2031-03-02T02:29:45Z" },
   );
+  // Its PR's status label.
+  c.pullDetails[200].timeline = [...(c.pullDetails[200].timeline ?? []), { event: "labeled", label: { name: "pendulum:checks" }, actor: OPERATOR, created_at: "2031-03-02T01:50:30Z" }];
   const row = scoreObjective(c, { prices, now: NOW, stallMinutes: 30 });
   assert.deepEqual([row.walkAway.humanActions, row.walkAway.firstHumanAction.kind, row.walkAway.stall], [1, "labeled pendulum:draft", null]);
 });
