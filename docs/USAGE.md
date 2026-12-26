@@ -141,7 +141,7 @@ State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pen
 
 ## An Objective's lifecycle
 
-- **Draft.** File with both labels, even to start at once. A `waiting: <reason>` label (`--waiting`, filing or stopping) says why; starting removes it.
+- **Draft.** File with both labels, even to start at once. A `waiting:<reason>` label (`--waiting`, filing or stopping) says why; starting removes it.
 - **Start.** `pendulum start <issue>` checks who wrote it, then removes `pendulum:draft` (`--check` writes nothing); removing it by hand starts unchecked. It starts at the next tick with capacity.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments don't feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. A held Objective's restart waits for Draft's removal.

@@ -17,7 +17,7 @@ In a clone of the repository (elsewhere add `--repo OWNER/NAME`), run `pendulum 
 - A Blocked row: `blockedReason` (`stage`, `cause`, `text`, `url`) and `command`, the way on its notice names.
 - A Question row: `now.text`, and `now.form`, where the answer goes. `now` is `unknown` when the PR asks it: read the `QUESTION:` items in the PR's body (`openPr`).
 - `attention`: a stall nothing takes on by itself, with its `reason` and the `command` that moves it.
-- `unexplained`: the drafts with no `waiting: <reason>` label, so nobody sees why they wait.
+- `unexplained`: the drafts with no `waiting:<reason>` label, so nobody sees why they wait.
 - `needsOwner`, `assigned`, `incomplete`, `handovers`, `parents`: the rest of the open issues.
 
 Exit 3 means the call budget stopped it: say what is unread, and offer a higher `--max-calls`.

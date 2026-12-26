@@ -173,7 +173,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 | `pendulum:reviewer-harness:<name>` | its reviewer's harness |
 | `pendulum:reviewer-model:<id>` | its reviewer's model |
 | `pendulum:subagent-model:<id>` | its sub-agent model |
-| `waiting: <reason>` | why a draft waits, in free text (`--waiting`); shown only, and off once it starts |
+| `waiting:<reason>` | why a draft waits, in free text (`--waiting`); shown only, and off once it starts |
 
 ## Commands
 
