@@ -27,7 +27,7 @@ import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts
 import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
-import { PR_STATUS, checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { PR_STATUS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
@@ -2182,6 +2182,69 @@ export const SCENARIOS = [
         } catch {
           // already gone
         }
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: "local-slots",
+    // Never selected for a release check, for local-checks' reason: it runs `pendulum serve` on this machine.
+    selectable: false,
+    issues: "#1717",
+    minutes: 60,
+    proves: "on the local route with one slot, a P0's review starts before the review of a P1's newer PR, whose PR keeps pendulum:review-queued and is named in the tick's line with what it waits for; and a P0's new work starts before that P1's review",
+    cost: "one review stage and one small Objective's work stage on this machine",
+    changes: "makes the pendulum:local label when its repository has none; opens a PR of the operator's for each of two Objectives, with the record a delivery leaves; clones its repository to a temporary folder and runs `pendulum serve --once` there twice with PENDULUM_LOCAL_MAX_CONCURRENT=1",
+    covers: ["plugin/scripts/local.mjs"],
+    bases: ["slotsFirstMark", "slotsSecondMark", "evenDigitCountOf"],
+    steps: ["file a P0 and then a P1 Objective labelled pendulum:local, each with a delivered PR of the operator's labelled pendulum:review-trigger", "run `pendulum serve --once` in a fresh clone with one slot; assert the P0's review ran, the P1's did not, its PR is labelled pendulum:review-queued and the tick's line names it", "close the P0; file a new P0 Objective", "run `pendulum serve --once` again; assert the new one's work ran and the P1's review did not", "sweep"],
+    objectives: ([a, b, d]) => [
+      { ...mathObjective(a, "the number of decimal digits of an integer", `\`${a}(0)\` returns 1 and \`${a}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local", "P0"] },
+      { ...mathObjective(b, "the number of decimal digits of an integer", `\`${b}(0)\` returns 1 and \`${b}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] },
+      { ...mathObjective(d, "the number of even decimal digits of an integer", `\`${d}(0)\` returns 1, \`${d}(7)\` returns 0, \`${d}(1592)\` returns 1 and \`${d}(-405)\` returns 2 (the sign is ignored)`), labels: ["pendulum:local", "P0"] },
+    ],
+    async run(c) {
+      const [first, second, fresh] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const delivered = async (o) => {
+        const { number } = await c.file(o);
+        const pr = await c.directPr({ branch: `pendulum/${number}`, path: `src/${o.fn}.mjs`, edit: () => `// ${o.fn}(n): the number of decimal digits of an integer, its sign ignored.\nexport const ${o.fn} = (n) => String(Math.abs(n)).length;\n`, title: `local-slots scenario: PR for #${number}`, body: `Refs #${number}. Stands in for a local loop's delivery (bench/drill.mjs --scenario local-slots).` });
+        await c.api(`repos/${c.repo}/issues/${number}/comments`, { method: "POST", body: { body: exitsBody(number, [exitRecord({ kind: "delivered", stage: "work", pr: pr.number })]) } });
+        await c.gh("issue", "edit", String(number), "-R", c.repo, "--add-label", "pendulum:in-review");
+        await c.gh("pr", "edit", String(pr.number), "-R", c.repo, "--add-label", REVIEW);
+        return { issue: number, pr: pr.number };
+      };
+      const p0 = await delivered(first);
+      const p1 = await delivered(second);
+      c.evidence.prs = [p0.pr, p1.pr];
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-local-slots-"));
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      // One tick with one slot, and the stages it ran: its output, once they ended.
+      const tick = async () => {
+        const r = await c.write("pendulum serve --once (one slot)", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", join(dir, "clone")], { timeout: 28 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PENDULUM_LOCAL_MAX_CONCURRENT: "1" } }).then((x) => x, (e) => e));
+        return { code: r.code, out: String(r.stdout || "") };
+      };
+      // The stages with an exit on record.
+      const stages = async (n) => (await c.issueComments(n)).flatMap((x) => exitRecordsIn(x.body)).map((x) => x.stage);
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const one = await tick();
+        if (one.code) return c.fail(`the first pendulum serve --once exited ${one.code}: ${one.out.trim().split("\n").at(-1)}`);
+        if ((await stages(p1.issue)).includes("review")) return c.fail(`PR #${p1.pr}, a P1's, was reviewed on the one slot before the P0's PR #${p0.pr}`);
+        if (!(await stages(p0.issue)).includes("review")) return c.notExercised(`no review of PR #${p0.pr} ran in the first tick`);
+        const labels = (await c.pull(p1.pr)).labels.map((l) => l.name);
+        if (!labels.includes("pendulum:review-queued")) return c.fail(`PR #${p1.pr} waits for a slot without pendulum:review-queued (${labels.join(", ")})`);
+        const line = one.out.split("\n").find((l) => l.includes("tick: ")) ?? "";
+        c.evidence.tick = line;
+        if (!line.includes(`the review of PR #${p1.pr} waits for `)) return c.fail(`the tick's line does not name PR #${p1.pr}, whose review waits`);
+        await c.gh("issue", "close", String(p0.issue), "-R", c.repo);
+        const added = await c.file(fresh);
+        const two = await tick();
+        if (two.code) return c.fail(`the second pendulum serve --once exited ${two.code}: ${two.out.trim().split("\n").at(-1)}`);
+        if ((await stages(p1.issue)).includes("review")) return c.fail(`PR #${p1.pr}, a P1's, was reviewed on the one slot before the P0 #${added.number}'s new work`);
+        if (!(await stages(added.number)).includes("work")) return c.notExercised(`no work stage of #${added.number} ran in the second tick`);
+        return c.pass(`with one slot, PR #${p0.pr} (P0) was reviewed first and #${added.number} (P0) built next, both before the review of PR #${p1.pr} (P1), which waited as pendulum:review-queued`);
+      } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     },

@@ -140,7 +140,7 @@ Machine sleep or shutdown pauses the same way.
 A `serve` killed outright leaves its stages running; the next goes on from their exits, resuming stopped or exitless ones as paused.
 Stage hosts keep a pipe on `serve`'s output open until their stages end.
 
-The next `serve` here resumes paused Objectives first, as does `pendulum run <issue>`.
+The next `serve` here resumes paused Objectives, as does `pendulum run <issue>`.
 Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
 
@@ -334,7 +334,8 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 Every Pendulum loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
-- **Pace:** one stage starts per CPU reading (a minute or more), across every loop, and none while a stage started since the reading began holds a slot; only the limits below judge capacity.
+- **Order:** by priority, then paused stages, rebases, reviews, new work.
+- **Pace:** one stage starts per CPU reading (a minute or more), across every loop, and none while a stage started since the reading began holds a slot.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).

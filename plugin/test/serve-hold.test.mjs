@@ -378,13 +378,13 @@ test("#575: run --wait resumes nothing for an Objective stopped while paused (it
   assert.equal(read(null, undefined), null, "an unread issue waits on");
 });
 
-test("serve: while the loop's harness's usage limit is spent, no new work or review starts on it (#254)", () => {
+test("serve: while the loop's harness's usage limit is spent, no new work or review starts on it (#254)", async () => {
   const holds = accountHolds();
   holds.limit({ harness: "claude", account: "claude", reset: Date.now() + 60 * MIN, now: Date.now() });
   const loop = bareLoop({ harness: "claude", holds, holdOf: (account) => ({ key: account.name, shared: true }) });
   assert.match(loop.limitHold(["pendulum:objective"], 7), /usage limit is spent until /);
   assert.equal(loop.limitHold(["pendulum:objective", "pendulum:harness:codex"], 7), null);
-  assert.match(source("local.mjs"), /const free = pending\.filter\(\(r\) => !r\.waits && !this\.limitHold\(r\.labels, r\.issue, r\.updatedAt \?\? null\)\);/);
+  assert.deepEqual((await oneTick({ room: 2, pending: [P(1, 0), P(2, 2)], picks: [], limited: [1] })).started, ["review 2"]);
   assert.match(source("dispatch.mjs"), /if \(localHold\) for \(const issue of wanted\) \{\n\s+const why = localHold\(issue\);\n\s+if \(why\) held\[issue\.number\] \?\?= why;/);
 });
 
@@ -483,57 +483,108 @@ test("#1352 serve: one stage per Objective here: a resume whose stage has no rec
   assert.deepEqual([ran, running.size, slots.left()], [["take-up"], 1, 3]);
 });
 
-/** One tick of a loop on a machine with `room` starts, three reviews due and `owed` rebases the last tick had no start for: the reviews it starts. */
-async function reviewsStarted({ room, owed, waits = [] }) {
+const listed = (byNumber) => new Map(Object.entries(byNumber).map(([n, labels]) => [Number(n), { number: Number(n), state: "open", labels: ["pendulum:objective", "pendulum:local", ...labels].map((name) => ({ name })) }]));
+
+/**
+ * One tick of a loop on a machine with `room` slots: `pending` reviews, `paused` stages and the listing's `issues`.
+ * Without `picks` it stops before its dispatch; with them, its localTake is asked for them once `during(machine, loop)` ran. `limited`: those whose account's usage limit is spent.
+ * What it starts, in order, and what localTake answered.
+ */
+async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], picks = null, limited = [], during = () => {} }) {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const started = [];
+  let got = null;
+  let held = 0;
+  const machine = { room };
   const loop = bareLoop({
     pendulum: { version: "0.0.0", root: home },
     machine: { home },
     children: new Set(),
-    rebasesOwed: owed,
+    noRoom,
     stopOnSignals() {},
     async refreshSettings() {},
     applyLocalLimits() {},
     followPin: async () => false,
     async cleanup() {},
     async recheckStarts() {},
-    machineBox: () => ({ room, cap: 12, budget: 12, why: null, dir: join(home, "slots") }),
-    slotFor: () => ({ assign() {}, release() {} }),
+    objectiveLabel: () => "pendulum:objective",
+    actionState: async () => null,
+    machineBox: () => ({ room: machine.room - held, cap: 12, budget: 12, why: null, dir: join(home, "slots") }),
+    slotFor: () => ((held += 1), { assign() {}, release() {} }),
     machineWait: async () => ({}),
     probeGate: () => null,
-    pausedHere: async () => [],
-    async pendingReviews() {
-      this.stopping = true;
-      return [1, 2, 3].map((issue) => ({ issue, pr: issue + 10, labels: [], waits: waits.includes(issue) }));
+    async pausedHere() {
+      this.listing = { at: Date.now(), issues: listed(issues) };
+      return paused;
     },
-    limitHold: () => null,
+    async pendingReviews() {
+      if (!picks) this.stopping = true;
+      return pending.map((r) => ({ labels: [], ...r, pr: r.issue + 10 }));
+    },
+    limitHold: (labels, n) => (limited.includes(n) ? "its account's usage limit is spent" : null),
     startHolds: () => ({}),
     withLease: (n, stage, fn) => fn({ act: async () => {} }),
-    review: async (n) => (started.push(n), { exit: "delivered" }),
+    review: async (n) => (started.push(`review ${n}`), { exit: "delivered" }),
+    resume: async (n) => (started.push(`resume ${n}`), { exit: "delivered" }),
+    runObjective: async (n) => (started.push(`work ${n}`), { exit: "delivered" }),
+    dispatchTick: async (inputs, { localTake }) => {
+      await during(machine, loop);
+      const asked = picks.map((p) => ({ kind: "work", ...p }));
+      got = asked.length ? localTake(asked, new Map()).got : 0;
+      return { ready: asked.slice(0, got).filter((p) => !p.refused).map((p) => p.issue), noRoom: asked.slice(got), spentToday: 0 };
+    },
   });
-  await loop.serve({ once: true });
-  return started;
+  const lines = await logged(() => loop.serve({ once: true }));
+  return { started, got, lines };
 }
 
-test("#1628 serve: a rebase the last tick had no start for keeps a start from the reviews", async (t) => {
+const P = (issue, p, since = null) => ({ issue, labels: [`P${p}`], since });
+
+test("#1717 serve: a slot goes by priority, then the kind of stage, then since when a review is due", async (t) => {
   t.after(stopWaiting);
-  assert.deepEqual(await reviewsStarted({ room: 1, owed: 0 }), [1]);
-  assert.deepEqual(await reviewsStarted({ room: 1, owed: 1 }), []);
-  assert.deepEqual(await reviewsStarted({ room: 3, owed: 1 }), [1, 2]);
-  assert.deepEqual(await reviewsStarted({ room: 1, owed: 0, waits: [1] }), [2], "a PR that waits for its rebase takes no start");
+  const first = async (given) => (await oneTick({ room: 1, ...given })).started;
+  // The newest PR is listed first; a P0's older one still goes before it, and of one priority the longest due.
+  assert.deepEqual(await first({ pending: [P(3, 2, iso(3 * MIN)), P(1, 0, iso(MIN))] }), ["review 1"]);
+  assert.deepEqual(await first({ pending: [P(3, 1, iso(3 * MIN)), P(2, 1, iso(2 * MIN))] }), ["review 2"]);
+  assert.deepEqual(await first({ pending: [{ ...P(1, 0), waits: "its rebase" }, P(2, 2)] }), ["review 2"], "a PR that waits for its rebase takes no start");
+  // A paused stage first within its priority only.
+  assert.deepEqual(await first({ paused: [5], issues: { 5: ["P1", "pendulum:running"] }, pending: [P(1, 1)] }), ["resume 5"]);
+  assert.deepEqual(await first({ paused: [5], issues: { 5: ["P2", "pendulum:running"] }, pending: [P(1, 1)] }), ["review 1"]);
+  // A rebase the last dispatch had no room for keeps a slot from the reviews of its priority, never from a higher one's.
+  const noRoom = [{ issue: 9, kind: "rebase", priority: 1 }];
+  assert.deepEqual([await first({ pending: [P(1, 1), { ...P(9, 1), waits: "its rebase" }], noRoom }), await first({ pending: [P(1, 0)], noRoom })], [[], ["review 1"]]);
+});
+
+test("#1717 serve: a slot that frees while the dispatch runs goes to the waiting review, not to new work of lower priority", async (t) => {
+  t.after(stopWaiting);
+  const during = (machine) => (machine.room = 1);
+  const { started, got } = await oneTick({ room: 0, pending: [P(1, 0)], picks: [{ issue: 7, priority: 2 }], during });
+  assert.deepEqual([got, started], [0, ["review 1"]]);
+  const stop = (machine, loop) => ([machine.room, loop.stopping] = [1, true]);
+  assert.deepEqual((await oneTick({ room: 0, pending: [P(1, 0)], picks: [], during: stop })).started, [], "a stop meanwhile starts none");
+});
+
+test("#1717 serve: a P0's new work goes before a P2's review, which starts the same tick when that work does not", async (t) => {
+  t.after(stopWaiting);
+  const given = { room: 1, pending: [P(1, 2)], issues: { 7: ["P0"] } };
+  assert.deepEqual((await oneTick({ ...given, picks: [{ issue: 7, priority: 0 }] })).started, ["work 7"]);
+  assert.deepEqual((await oneTick({ ...given, picks: [] })).started, ["review 1"], "it was not ready");
+  assert.deepEqual((await oneTick({ ...given, picks: [{ issue: 7, priority: 0, refused: true }] })).started, ["review 1"], "its start was refused");
+});
+
+test("#1717 serve: a slot kept for a rebase that is not ready goes to a review the same tick, and the tick's line names the PR still waiting", async (t) => {
+  t.after(stopWaiting);
+  const { started, lines } = await oneTick({ room: 1, pending: [P(1, 2), { ...P(2, 1), waits: "its rebase" }], noRoom: [{ issue: 9, kind: "rebase", priority: 2 }], picks: [] });
+  assert.deepEqual(started, ["review 1"]);
+  const line = lines.find((l) => l.includes("tick: "));
+  assert.deepEqual([line.includes("PR #11"), /PR #12\b[^;]*its rebase/.test(line)], [true, true]);
 });
 
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
 
-test("#1628 dispatch: a rebase others wait for starts first, and the rebases a full machine cut are owed", () => {
+test("#1628 dispatch: a rebase others wait for starts first", () => {
   const ready = startOrder({ sentBack: [4, 9], heldOn: { 7: 9 }, ready: [2, 4], issues: ranked({ 2: 1, 4: 1, 9: 1 }) });
   assert.deepEqual(ready, [9, 4, 2]);
-  const cut = (room) => {
-    const picked = { ready, skipped: [], reason: "" };
-    return [roomHold(picked, room, "full", [4, 9]), picked.ready];
-  };
-  assert.deepEqual([cut(0), cut(2)], [[2, []], [0, [9, 4]]]);
 });
 
 test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before other work of its own priority", () => {
@@ -543,14 +594,9 @@ test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase befor
   assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
 });
 
-test("#1704 dispatch: a rebase cut behind other work keeps no start from the reviews", () => {
-  const owed = (ready) => roomHold({ ready, skipped: [], reason: "" }, 1, "full", [4, 9]);
-  assert.deepEqual([owed([1, 2, 4]), owed([1, 4, 2, 9]), owed([1, 4, 9])], [0, 1, 2]);
-});
-
 test("#1685 dispatch: every Queued Objective a tick could start and did not is held with its reason, one a full machine cut included; one with an open blocker is not", () => {
   const picked = { ready: [4, 1, 2], skipped: [{ number: 3, reason: "backoff" }, { number: 5, reason: "blocked by #1" }, { number: 6, reason: "In review" }], reason: "" };
-  roomHold(picked, 1, "full", []);
+  roomHold(picked, 1, "full");
   const statuses = { 1: "Queued", 2: "Queued", 3: "Queued", 4: "Queued", 5: "Queued", 6: "In review" };
   const issues = [1, 2, 3, 4, 5, 6].map((number) => ({ number, blockedBy: number === 5 ? [{ number: 1, state: "open" }] : [] }));
   const held = heldStarts(picked.skipped, { issues, statuses });
