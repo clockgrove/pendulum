@@ -185,7 +185,7 @@ Probes local mode's sandbox bar on this machine: one probe script under srt (Pen
 
 `node bench/skills.mjs` checks every plugin skill and prints one digest over their files, which each scorecard row carries; nothing is committed. CI runs it. A release, once the manifests name its version, runs `--pin-links`, which points the skills' doc links at that tag.
 
-`plugin/evals/` holds trigger cases: a request, the skill to load and the one not to. `claude plugin eval plugin --ablation none` runs them on your login.
+`plugin/evals/` holds cases: a request, the skill to load and the one not to, or what the skill's answer must hold. `claude plugin eval plugin --ablation none` runs them on your login.
 
 | Exit | Means |
 | --- | --- |
