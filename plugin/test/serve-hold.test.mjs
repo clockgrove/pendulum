@@ -524,8 +524,10 @@ test("#1628 serve: a rebase the last tick had no start for keeps a start from th
   assert.deepEqual(await reviewsStarted({ room: 1, owed: 0, waits: [1] }), [2], "a PR that waits for its rebase takes no start");
 });
 
+const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
+
 test("#1628 dispatch: a rebase others wait for starts first, and the rebases a full machine cut are owed", () => {
-  const ready = startOrder({ sentBack: [4, 9], waitedOn: new Set([9]), ready: [2, 4], priority: new Map([[2, 1], [4, 1], [9, 1]]) });
+  const ready = startOrder({ sentBack: [4, 9], heldOn: { 7: 9 }, ready: [2, 4], issues: ranked({ 2: 1, 4: 1, 9: 1 }) });
   assert.deepEqual(ready, [9, 4, 2]);
   const cut = (room) => {
     const picked = { ready, skipped: [], reason: "" };
@@ -535,8 +537,15 @@ test("#1628 dispatch: a rebase others wait for starts first, and the rebases a f
 });
 
 test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before other work of its own priority", () => {
-  const priority = new Map([[1, 0], [2, 1], [3, 2], [4, 1], [5, 2]]);
-  assert.deepEqual(startOrder({ sentBack: [5, 4], waitedOn: new Set([5]), ready: [1, 2, 3], priority }), [1, 4, 2, 5, 3]);
+  const issues = ranked({ 1: 0, 2: 1, 3: 2, 4: 1, 5: 2, 6: 0 });
+  const order = (heldOn) => startOrder({ sentBack: [5, 4], heldOn, ready: [1, 2, 3], issues });
+  assert.deepEqual(order({}), [1, 4, 2, 5, 3]);
+  assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
+});
+
+test("#1704 dispatch: a rebase cut behind other work keeps no start from the reviews", () => {
+  const owed = (ready) => roomHold({ ready, skipped: [], reason: "" }, 1, "full", [4, 9]);
+  assert.deepEqual([owed([1, 2, 4]), owed([1, 4, 2, 9]), owed([1, 4, 9])], [0, 1, 2]);
 });
 
 test("#1685 dispatch: every Queued Objective a tick could start and did not is held with its reason, one a full machine cut included; one with an open blocker is not", () => {
