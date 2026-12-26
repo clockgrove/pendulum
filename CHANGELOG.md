@@ -4,6 +4,10 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.18](https://github.com/clockgrove/pendulum/releases/tag/v1.4.18) · 2026-12-26
+
+- **Claude Opus reviews at `xhigh`.** A repository or label that picks Opus as the reviewer no longer gets Claude Code's default effort. `reviewer_effort` still overrides it (#1700).
+
 ### [1.4.17](https://github.com/clockgrove/pendulum/releases/tag/v1.4.17) · 2026-12-26
 
 - **Open pull requests go first.** Among Objectives of the same priority, one that already has an open pull request now starts before new work, the older pull request first. One that was stopped and resumed no longer waits behind new builds (#1696).
