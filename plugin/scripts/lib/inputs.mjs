@@ -19,9 +19,9 @@ import { COPILOT_CREDIT_USD } from "./usage.mjs";
 /**
  * Per-harness model defaults (Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
  * quota is out; Codex's worker and sub-agents on gpt-6.3-astra at medium until its quota use is measured). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
- * effort to a run that only names that file: Codex's is its agent file's (agents/source.json, `high`). The Claude and
- * Copilot agent files declare none, so those reviewers keep their CLI's default (nothing passed) until a measured run
- * says otherwise; an owner sets one with reviewer_effort. `subagent_effort` is pinned in the implementer's agent file
+ * effort to a run that only names that file: Codex's is its agent file's (agents/source.json, `high`). An Opus reviewer
+ * runs at `reviewer_fallback_effort` however it was chosen (reviewerEffortOf); Fable's and Copilot's keep their CLI's
+ * default (nothing passed); an owner sets one with reviewer_effort. `subagent_effort` is pinned in the implementer's agent file
  * (checkout.mjs pinEffort): Codex's is its agent file's (`medium`); Claude's and Copilot's declare none, so their
  * sub-agents keep the CLI's default (Claude's: the session's effort); an owner sets one with subagent_effort.
  */
@@ -30,6 +30,20 @@ export const MODEL_DEFAULTS = {
   codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
+
+/** A Claude model's family, from its id (`claude-<family>-<version>`) or its alias (`opus`, `opus[1m]`); "" for none. */
+const claudeFamily = (model) => String(model || "").trim().toLowerCase().split(/[-[]/).filter((part) => part !== "claude")[0] ?? "";
+
+/**
+ * The effort `model` reviews at on `harness` where the repository sets none: the harness's own, else, for a model of the
+ * fallback reviewer's family, the fallback's, so a chosen Opus reviewer is never weaker than one standing in; "" is the
+ * CLI's default.
+ */
+export function reviewerEffortOf(harness, model) {
+  const md = (Object.hasOwn(MODEL_DEFAULTS, harness) && MODEL_DEFAULTS[harness]) || {};
+  if (md.reviewer_effort) return md.reviewer_effort;
+  return md.reviewer_fallback && claudeFamily(model) === claudeFamily(md.reviewer_fallback) ? md.reviewer_fallback_effort : "";
+}
 
 /** The efforts Claude Code takes, for a session (`--effort`) or an agent (its --agents schema, CLI 2.1.346); any other stops it at start. */
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -815,6 +829,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
   // `harness`) takes that harness's defaults, unless it names models of its own (a flag or `with:`).
   const envHarness = String(env.PENDULUM_HARNESS || "").trim().toLowerCase();
   const own = envHarness && harness !== envHarness ? (n) => input(n, { args, env: Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_SETTINGS.includes(k))), defaults: { ...DEFAULTS } }) : get;
+  const reviewerModel = own("reviewer_model") || md.reviewer_model || own("model") || md.model || "";
   return {
     harness,
     // The reviewer's harness as the repository sets it (#1050): empty for Pendulum's default (choice.mjs reviewerHarnessOf).
@@ -828,8 +843,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     promptCacheTtl: promptCacheSetting(get("prompt_cache_ttl")),
     subagentModel: own("subagent_model") || md.subagent_model || "",
     subagentEffort: own("subagent_effort") || md.subagent_effort || "",
-    reviewerModel: own("reviewer_model") || md.reviewer_model || own("model") || md.model || "",
-    reviewerEffort: own("reviewer_effort") || md.reviewer_effort || "",
+    reviewerModel,
+    reviewerEffort: own("reviewer_effort") || reviewerEffortOf(harness, reviewerModel),
     // The rebase passes' effort as set, never a default (choice.mjs rebaseEffortOf): empty runs them at the worker's.
     rebaseEffort: String(own("rebase_effort") ?? "").trim(),
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
