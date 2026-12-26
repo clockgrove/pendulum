@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.21](https://github.com/clockgrove/pendulum/releases/tag/v1.4.21) · 2026-12-26
+
+- Each started Objective's issue shows the same status label as its pull request, and `pendulum:queued` before it has one. `--waiting <reason>` on `pendulum file-issue` and `pendulum stop` says why a draft waits, as the label `waiting: <reason>` (#1712).
+- A higher priority merges first: a P0's rebase no longer waits for a P1 that was ready before it (#1713).
+
 ### [1.4.20](https://github.com/clockgrove/pendulum/releases/tag/v1.4.20) · 2026-12-26
 
 - Each open Objective PR shows where it stands in one status label: green while a stage works on it (`pendulum:building`, `pendulum:fixing`, `pendulum:reviewing`), yellow while it waits, orange when a person is needed. `pendulum:active` lists what is being worked on now (#1709).
