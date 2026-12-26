@@ -1,0 +1,70 @@
+// lib/active.mjs: which issue and PRs `pendulum:active` goes on and comes off, and in what order, driven with GitHub's
+// data as plain values. The writes themselves are proven by the drill's happy-path (bench/lib/scenarios.mjs).
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { activeStage, leftSteps, offSteps } from "../scripts/lib/active.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
+
+const lease = (o = {}) => ({ holder: "run:1:work:7", action: "work", live: true, ...o });
+/** What performs the steps: the writes made, in order, and the lease and labelled PRs read. */
+function github({ held = null, prs = [], refuse = () => false } = {}) {
+  const wrote = [];
+  const perform = async (s) => {
+    if (s.read) return s.read === "lease" ? held : prs;
+    if (refuse(s)) throw new Error("HTTP 502");
+    wrote.push([s.write, s.number]);
+  };
+  return { wrote, perform };
+}
+
+test("#1709: a stage labels its issue and PR once each, a PR it opens later too, and takes both off, the issue last", async () => {
+  const { wrote, perform } = github({ held: lease() });
+  const s = activeStage(7, "run:1:work:7", perform);
+  s.add(70);
+  s.add(70);
+  await s.end();
+  assert.deepEqual(wrote, [["on", 7], ["on", 70], ["off", 70], ["off", 7]]);
+});
+
+test("#1709: a refused label write ends nothing: no PR is labelled without its issue, and an issue whose PR kept the label keeps it for a later tick", async () => {
+  const said = [];
+  const none = github({ refuse: (s) => s.write === "on" && s.number === 7 });
+  const a = activeStage(7, "me", none.perform, (e) => said.push(e.message));
+  a.add(70);
+  await a.end();
+  assert.deepEqual(none.wrote, [["off", 70], ["off", 7]]);
+  const kept = github({ refuse: (s) => s.write === "off" && s.number === 70 });
+  const b = activeStage(7, "me", kept.perform, (e) => said.push(e.message));
+  b.add(70);
+  await b.end();
+  assert.deepEqual(kept.wrote, [["on", 7], ["on", 70]]);
+  assert.equal(said.length, 2);
+});
+
+test("#1709: the label goes back on when another holder's stage took the lease as it came off, and not for the stage's own lease, a pick or an expired one", async () => {
+  const off = async (held, holder) => {
+    const { wrote, perform } = github({ held });
+    await drive(offSteps(7, { prs: [70], holder }), perform);
+    return wrote.slice(2);
+  };
+  assert.deepEqual(await off(lease({ holder: "run:2:review:7", action: "review" }), "run:1:work:7"), [["on", 7], ["on", 70]]);
+  // The local loop's own, held for its stage.
+  assert.deepEqual(await off(lease({ holder: "box:work:7" }), "box"), []);
+  assert.deepEqual(await off(lease({ action: "start work" }), null), []);
+  assert.deepEqual(await off(lease({ live: false }), null), []);
+});
+
+test("#1709: a tick takes off a label no stage's live lease stands behind, and leaves it with one live or unread", async () => {
+  const tick = async (held) => {
+    const { wrote, perform } = github({ held: null, prs: [70] });
+    await drive(leftSteps(7, held), perform);
+    return wrote;
+  };
+  const gone = [["off", 70], ["off", 7]];
+  assert.deepEqual(await Promise.all([lease({ live: false }), null, lease({ action: "merge" }), lease(), lease({ action: "review" }), { unread: true }].map(tick)), [gone, gone, gone, [], [], []]);
+  // An issue the tick read no facts of: its lease is read first.
+  const { wrote, perform } = github({ held: lease(), prs: [70] });
+  await drive(leftSteps(7), perform);
+  assert.deepEqual(wrote, []);
+});

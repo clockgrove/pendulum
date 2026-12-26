@@ -15,7 +15,7 @@ Pendulum keeps each Objective's state in one label and, for an organization repo
 | `pendulum:blocked` | Blocked | Waits for a person: its Blocked notice names the reason, the fix and whether to resume or restart. | yes |
 | `pendulum:question` | Question | Waits for the decision it asks: answer it (the pendulum-resume skill). | yes |
 
-Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (not Pendulum's), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
+Beside these: `pendulum:active` (on the issue and its open PR while a stage works on it, so `label:pendulum:active` lists the PRs being worked on), `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (not Pendulum's), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
 
 ## Block causes
 

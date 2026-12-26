@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterPush, caughtUp, draftedAfter, answerNow, doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, reviewedHead, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, reviewAsk, windowTest, writerTold } from "../lib/scenarios.mjs";
+import { activeOver, afterPush, caughtUp, draftedAfter, answerNow, doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, reviewedHead, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, reviewAsk, windowTest, writerTold } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -296,4 +296,9 @@ test("setup-resume: only a Draft label applied after the Block counts", () => {
   const labeled = (created_at) => [{ event: "labeled", label: { name: "pendulum:draft" }, created_at }];
   assert.equal(draftedAfter(labeled("2026-12-18T20:37:48Z"), "2026-12-18T20:39:09Z"), false);
   assert.equal(draftedAfter(labeled("2026-12-18T20:41:00Z"), "2026-12-18T20:39:09Z"), true);
+});
+
+test("#1709: happy-path passes on pendulum:active put on and taken off again, never on one left on or never put on", () => {
+  const e = (event, name = "pendulum:active") => ({ event, label: { name } });
+  assert.deepEqual([[e("labeled"), e("unlabeled"), e("labeled", "pendulum:running")], [e("labeled"), e("unlabeled"), e("labeled")], [e("unlabeled", "pendulum:running")], []].map(activeOver), [true, false, false, false]);
 });

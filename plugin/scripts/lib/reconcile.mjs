@@ -163,6 +163,8 @@ export const leaseMarker = (issue) => marker(issue, "lease");
 
 /** The actions a stage holds a lease for from its start to its exit record: an expired one with no exit record since is a lost stage. */
 const STAGE_ACTIONS = new Set(["work", "review"]);
+/** Whether `lease` is a stage's that runs now: live, and neither a pick whose stage has not begun nor a pass's brief act. */
+export const stageRuns = (lease) => !!lease?.live && STAGE_ACTIONS.has(lease.action);
 /** The state a live lease shows: its stage's, or none for a pass's brief act (the records decide then). */
 const leaseState = (action) => (action === "work" || action === "start work" ? "Running" : action === "review" || action === "start review" ? "In review" : null);
 

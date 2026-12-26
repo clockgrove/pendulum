@@ -25,6 +25,7 @@
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
 import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
@@ -156,7 +157,7 @@ export function decisionsOf(actions) {
  * The returned check takes the event's id as its fourth argument.
  */
 // A restart's label is the person's (a human action); its removal is Pendulum's, once it has restarted the Objective.
-const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL].flatMap((l) => [`labeled ${l}`, `unlabeled ${l}`]), `unlabeled ${RESTART_LABEL}`]);
+const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL, ACTIVE_LABEL].flatMap((l) => [`labeled ${l}`, `unlabeled ${l}`]), `unlabeled ${RESTART_LABEL}`]);
 /** The state labels a Done pass removes from a closed Objective. */
 const DONE_LABELS = new Set(STATE_LABELS);
 /**

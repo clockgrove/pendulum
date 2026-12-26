@@ -126,12 +126,12 @@ While a stage runs, its progress comment is edited in place.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Every 30 minutes Pendulum checks each running harness; one silent for that window is killed as hung, and retried once, only when:
+Every 30 minutes Pendulum checks each running harness; one silent that long is killed as hung, and retried once, only when:
 
-- **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
-- **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
+- **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
+- **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. Waiting also adds `pendulum:after:<N>` per open blocker and a comment naming each blocker's state. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs. Waiting adds `pendulum:after:<N>` per open blocker and a comment on each one's state. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
 ## An Objective's lifecycle
 

@@ -105,7 +105,7 @@ const OWN_TICK_MS = 5 * 60_000;
 function triggerAt(ev) {
   switch (ev.event) {
     case "labeled":
-      return ev.label?.name === "pendulum:running" || ev.label?.name === "pendulum:waiting" ? null : ev.created_at;
+      return ["pendulum:running", "pendulum:waiting", "pendulum:active"].includes(ev.label?.name) ? null : ev.created_at;
     case "unlabeled":
       return HOLDING.has(ev.label?.name) ? ev.created_at : null;
     case "commented":

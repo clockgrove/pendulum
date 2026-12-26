@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { ledgerCut, ledgerMarker, spendMarker } from "../../plugin/scripts/lib/logic.mjs";
 import { stepsMarker, stepsRecord } from "../../plugin/scripts/lib/objective-time.mjs";
 import { pendulumActivity } from "../lib/objective.mjs";
-import { lastWrite, phaseMinutes, setupSeconds } from "../lib/phases.mjs";
+import { dispatchLatency, lastWrite, phaseMinutes, setupSeconds } from "../lib/phases.mjs";
 
 const N = 42;
 const T0 = Date.parse("2031-03-02T01:00:00Z");
@@ -47,4 +47,10 @@ test("Pendulum's activity spans a run from its first post to its last write (upd
   assert.equal(lastWrite(c), t(30));
   const running = { event: "labeled", label: { name: "pendulum:running" }, actor: c.user, created_at: iso(0) };
   assert.deepEqual(pendulumActivity({ issue: { number: N }, issueTimeline: [running], issueComments: [c], pulls: [] }), [[t(0), t(0)], [t(0), t(30)]]);
+});
+
+test("#1709: pendulum:active, which a stage puts on as it begins, is no trigger of its run: the wait counts from the Objective's own label", () => {
+  const on = (min, name) => ({ event: "labeled", label: { name }, actor: { login: "app[bot]", type: "Bot" }, created_at: iso(min) });
+  const issueTimeline = [on(0, "pendulum:objective"), on(1, "pendulum:running"), on(2, "pendulum:active")];
+  assert.equal(dispatchLatency({ issue: { number: N, created_at: iso(-5) }, issueTimeline, issueComments: [progress(8, 3, 9, [], [])] }, N).maxSeconds, 180);
 });

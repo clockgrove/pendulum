@@ -35,6 +35,7 @@ import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait }
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
+import { showsActive, tidyActive } from "./lib/active.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
@@ -2843,6 +2844,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // This is the projection cleaning up after itself; the stop is the person's label event, and nothing else is decided
   // from a state label.
   const stopped = [];
+  // The issues listed by a state label, whatever else they carry: the last pass below looks through them too.
+  const byState = [];
   if (!dryRun) {
     try {
       const seen = new Set();
@@ -2851,6 +2854,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           retry(`the ${label} issues (${String(e.message).slice(0, 80)})`);
           return [];
         });
+        byState.push(...list);
         for (const issue of list) {
           const cause = stopCause(issue, inputs.objectiveLabel);
           if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !tends(issue)) continue;
@@ -2888,6 +2892,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     } catch (e) {
       retry(`the stopped tidies (${String(e?.message || e).slice(0, 120)})`);
     }
+  }
+
+  // A stage that died left `pendulum:active` on (active.mjs): off where no stage's lease is live. Found in the listings
+  // this tick made, so a tick with none left on makes no call for it. An issue no pass above read has its lease read
+  // now, on a sweep only: another tick reads nothing its event does not name.
+  if (!dryRun) {
+    const left = new Set([...listed, ...byState, ...recent].filter((i) => showsActive(i) && tends(i) && (recon[i.number] || sweep)).map((i) => i.number));
+    for (const n of left) await tidyActive(repo, n, recon[n]?.facts.lease, opts);
   }
 
   if (!dryRun && (afterRemoved || afterDeletePending)) await deleteUnusedAfter(repo, listed, opts);

@@ -125,7 +125,7 @@ Any other `PENDULUM_*` name is Pendulum's own and reaches no command.
 
 ## Labels
 
-Setup makes the first 14; Pendulum makes the others when it first uses them.
+Setup makes the first 15; Pendulum makes the others when it first uses them.
 
 | Label | Meaning |
 | --- | --- |
@@ -135,6 +135,7 @@ Setup makes the first 14; Pendulum makes the others when it first uses them.
 | `pendulum:blocked` | Pendulum stopped; see the Blocked comment |
 | `pendulum:question` | Pendulum opened a draft PR with a question |
 | `pendulum:waiting` | Waiting on an open Blocked-by dependency; starts by itself when it closes |
+| `pendulum:active` | A Pendulum stage is working on this now |
 | `pendulum:review-trigger` | Applied by the Pendulum App to trigger the review job |
 | `pendulum:restart` | Restart this Objective from the issue's current text (any state) |
 | `pendulum:draft` | A draft Objective: Pendulum never runs it while this label is on |

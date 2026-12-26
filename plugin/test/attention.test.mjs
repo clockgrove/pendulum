@@ -169,6 +169,12 @@ test("endLease releases a stage's lease only once its exit record reads back, re
   assert.deepEqual(await drive([], null), { ended: true, reads: 0, released: 1, slept: 0 }, "no exit to read back");
   // A local stage under its loop's lease releases nothing of its own.
   assert.equal(await endLease(REPO, N, { ...who, route: "local" }, {}, { env: { PENDULUM_LEASE_HOLDER: "loop" }, release: async () => assert.fail("released") }), false);
+  // Its pendulum:active label (#1709) comes off while the lease is still its own, a lease its loop holds included.
+  const order = [];
+  const io = { off: async () => order.push("off"), release: async () => order.push("release") };
+  await endLease(REPO, N, who, {}, { env: {}, ...io });
+  await endLease(REPO, N, { ...who, route: "local" }, {}, { env: { PENDULUM_LEASE_HOLDER: "loop" }, ...io });
+  assert.deepEqual(order, ["off", "release", "off"]);
 });
 
 test("an early lost-stage judgement leaves a stint alone once that stage's exit record is in it (dispatch.mjs stintUnended)", () => {
