@@ -7424,11 +7424,11 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // that does not reference it, before the merge order's gate, so a held PR holds no sibling in that order.
   const red = yield* redWaitSteps({ issue, prNumber, report, redLabels });
   if (red) return red;
-  // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
+  // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ahead of this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, objectiveLabel, tends, kind: "merge", log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, objectiveLabel, tends, kind: "merge", labels: issueNow.labels, log });
   report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;

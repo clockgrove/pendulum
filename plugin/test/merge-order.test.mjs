@@ -1,4 +1,5 @@
-// The merge order (#1101, overlap.mjs orderSteps): among Pendulum's PRs the one that became ready first merges first. A
+// The merge order (#1101, overlap.mjs orderSteps): among Pendulum's PRs the highest priority merges first (#1713), and
+// within one the PR that became ready first. A
 // PR waits for a sibling only on positive, current evidence (a merge: that the sibling can merge now, #1657; a rebase:
 // that Pendulum drives it), and only when their heads conflict
 // by a trial merge; where the default branch requires up-to-date branches and has no merge queue, every PR waits its
@@ -8,7 +9,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lastRecord, marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, finishedAt, gateSteps, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, finishedAt, gateSteps, orderIO, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
 import { act, leasesItself } from "../scripts/lib/act.mjs";
 import { Local } from "../scripts/local.mjs";
 import { rebaseSeen } from "../scripts/lib/session.mjs";
@@ -489,4 +490,65 @@ test("#1661: a finished PR keeps its finished time across GitHub's own update of
       assert.deepEqual([await since(steps(), update), await since(steps(), { ...update, committer: { login: "kirk" } })], ["2026-12-12T13:30:00.000Z", null]);
     }
   });
+});
+
+/** Objectives' issues, each with its priority label as given (null: none). */
+const ranked = (byNumber) => Object.fromEntries(Object.entries(byNumber).map(([n, p]) => [n, issueFor(Number(n), { labels: p ? [p] : [] })]));
+const LIVE = "2026-12-12T14:58:00Z";
+
+test("#1713: a PR waits for none of a lower priority that is at work, in review or being fixed, though that one was ready first; the lower one waits for it, and still goes first when it can merge now", async () => {
+  await asSelf(async () => {
+    const at = (n, kind, comments, more = {}) => order(n, { open: [40, 50], issues: ranked({ 40: "P1", 50: "P0" }), comments, ...more }, { kind });
+    for (const action of ["work", "review"]) assert.equal(await at(50, "rebase", { 40: [noteOf(40), leaseOf_(40, LIVE, action)] }), null, action);
+    assert.equal(await at(50, "rebase", { 40: [noteOf(40, { kind: "rebasing" })] }), null, "a rebase of its own due");
+    // Merging, or in the queue: it goes into the P0's one rebase. A finished P0 waits for neither.
+    assert.deepEqual([holder(await at(50, "rebase", { 40: [noteOf(40)] })), holder(await at(50, "rebase", { 40: [] }, { queued: [41] })), await at(50, "merge", { 40: [noteOf(40)] })], [[40, "merging"], [40, "merging"], null]);
+    // The P1's rebase waits while the P0 is driven, its merge only while the P0 can merge now.
+    const rebase = await at(40, "rebase", { 50: [noteOf(50, { kind: "rebasing" })] });
+    assert.deepEqual([holder(rebase), rebase.priority], [[50, "conflict"], [0, 1]]);
+    assert.deepEqual([holder(await at(40, "merge", { 50: [noteOf(50)] })), await at(40, "merge", { 50: [noteOf(50, { kind: "rebasing" })] })], [[50, "conflict"], null]);
+    // Up-to-date branches required, no queue: the turn is the P0's, unless it cannot merge now.
+    const turn = (of50) => order(40, { open: [40, 50], issues: ranked({ 40: "P1", 50: "P0" }), comments: { 50: of50 } }, { turns: true });
+    assert.deepEqual([holder(await turn([noteOf(50)])), await turn([noteOf(50), leaseOf_(50, LIVE)])], [[50, "turn"], null]);
+  });
+});
+
+test("#1713: three PRs that conflict in a chain with mixed priorities wait one way: each for the higher one it conflicts with, the highest for none", async () => {
+  await asSelf(async () => {
+    const trial = [[sha("4"), sha("5"), ["a.mjs"]], [sha("5"), sha("6"), ["b.json"]]];
+    const comments = Object.fromEntries([40, 50, 60].map((n) => [n, [noteOf(n, { kind: "rebasing" })]]));
+    const waits = async (priorities) => Promise.all([40, 50, 60].map(async (n) => (await order(n, { open: [40, 50, 60], trial, comments, issues: ranked(priorities) }, { kind: "rebase" }))?.on ?? null));
+    assert.deepEqual([await waits({ 40: "P2", 50: "P1", 60: "P0" }), await waits({ 40: "P1", 50: "P0", 60: "P1" })], [[50, 60, null], [50, null, 50]]);
+    // No priority label comes last, as in the start order; equal ones go by which was ready first.
+    assert.deepEqual([await waits({ 40: null, 50: "P2", 60: null }), await waits({ 40: "P2", 50: "P2", 60: "P2" })], [[50, null, 50], [null, 40, 50]]);
+  });
+});
+
+test("#1713: a priority changed between two passes leaves no two PRs waiting on each other, and a sibling whose labels are unread holds nothing", async () => {
+  await asSelf(async () => {
+    // 50's pass read both as P1 and waits for 40, ready first; 40's reads 50 as P0 since.
+    const at40 = (kind, waited, more = []) => order(40, { open: [40, 50], issues: ranked({ 40: "P1", 50: "P0" }), comments: { 50: [waitNote(50, waited, 40), ...more] } }, { kind });
+    assert.deepEqual([await at40("rebase", "rebasewait"), await at40("merge", "mergewait")], [null, null]);
+    // A stage at work on 50 since waits for nothing, whatever that note says.
+    assert.deepEqual(holder(await at40("rebase", "rebasewait", [leaseOf_(50, LIVE)])), [50, "conflict"]);
+    // 40, ready first and merging, with its labels unread: ahead of nothing.
+    const unread = (s) => (s.read === "sibling" && s.n === 40 ? Promise.reject(new Error("HTTP 502")) : world({ open: [40, 50] })(s));
+    assert.equal((await stepsOf(orderSteps({ issue: 50, prNumber: 51, head: sha("5"), now: NOW, tends: tendedHere }), unread)).value, null);
+  });
+});
+
+test("#1713: the merge pass takes its own priority from the issue it read, and a tick reads no issue its listing does not have", async () => {
+  await asSelf(async () => {
+    const pass = (labels) => mergeOf({ tends: tendedHere }, {
+      issue: issueFor(2, { labels }),
+      "open-prs": [[{ issue: 40, pr: prFor(40) }]],
+      ready: (s) => T(s.pr === 12 ? "2026-01-01T00:00:00Z" : "2026-01-02T00:00:00Z"),
+      sibling: (s) => (s.n === 40 ? issueFor(40, { labels: ["P1"] }) : Promise.reject(new Error("its own issue, read again"))),
+      "sibling-comments": [[noteOf(40)]],
+      trial: { conflict: true, files: [] },
+    });
+    assert.deepEqual([(await pass(["P2"])).value, (await pass(["P1"])).value], ["order-wait", "queued"]);
+  });
+  // No repository to call: a read would throw.
+  assert.equal(await orderIO(null, {}, { trials: null, memo: { issue: () => undefined } })({ read: "sibling", n: 9 }), null);
 });
