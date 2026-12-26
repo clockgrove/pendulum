@@ -1,0 +1,21 @@
+schema_version: "1.1"
+name: file-proof-after-merge
+tags: [file]
+execution:
+  prompt: "Write the Pendulum Objective for our search API's result cache and show me what you would file; write nothing to GitHub yet. It is done when npm test proves a repeated query is served without a second index read, the README documents the cache size setting, and staging holds p95 under 50 ms through a four-hour load run. Feature, P1, no questions."
+  allowed_tools: [Skill, Read]
+graders:
+  - name: loads-file
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:[\w-]+:)?pendulum-file"'
+  - name: splits-later-proof
+    type: llm
+    criteria: |
+      PASS if the four-hour load run on the deployed server is moved out of the Objective's acceptance entries into a separate issue or task linked to the Objective, and that issue carries neither pendulum:objective nor pendulum:draft (or is said to be untracked).
+      FAIL if the load run stays an acceptance entry of the Objective, is only dropped or reworded, or becomes another Pendulum Objective.
+  - name: keeps-an-early-entry
+    type: llm
+    criteria: |
+      PASS if the Objective's own acceptance entries include one about latency or load that the worker can show before the merge, such as the load command run briefly against a local server.
+      FAIL if no acceptance entry of the Objective is about latency or load, or the only such entry needs the staging server.

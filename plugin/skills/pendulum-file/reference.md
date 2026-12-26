@@ -45,6 +45,15 @@ To split it:
 
 **A started Objective found too big.** Narrow it to its first part. Stop it (`pendulum stop <issue>`). Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
 
+## Proof after the merge
+
+No worker can meet an acceptance entry that needs a run after the merge: the Objective closes with the entry open, or its draft waits on the measuring as if nobody had started. Split such an entry in two:
+
+- **The Objective's entry** is what the worker can show before the merge: the test, the measuring command run on a small case, the behaviour on a local server.
+- **The task** is the later run: what to run, where, and the result that passes. File it with `pendulum file-issue --untracked` (neither of Pendulum's labels, no zone line), name the Objective in its body, and record it as blocked by the Objective (Blocking Objectives, step 2, with the task as `<new>`). Never block the Objective by the task: it would wait for proof only its own merge makes possible.
+
+Show the task with the draft, and file both on the same yes.
+
 ## Blocking Objectives
 
 When the work must follow another Objective `<N>`, record the GitHub issue dependency while Draft is on. The dispatcher reads only that dependency, never a `Blocked by #N` line. In this order:
