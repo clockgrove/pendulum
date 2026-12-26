@@ -104,13 +104,16 @@ test("pr-closed and drafted-silently: reconcile waits on the PR, closed unmerged
   assert.deepEqual([silent.kind, silent.since], ["drafted-silently", at(4)]);
   // Made a draft by the running login: Pendulum's own only on a local Objective, where Pendulum writes as that login;
   // on any other route that login is a maintainer's, and the draft their hold.
-  const byLogin = [{ event: "convert_to_draft", created_at: at(4), actor: bot }];
+  const byLogin = [{ event: "convert_to_draft", created_at: at(4), actor: { ...bot, type: "User" } }];
   assert.equal(draftedOf(byLogin).own, false);
   assert.equal(attention([exitsC([delivered])], { pr: draft, drafted: draftedOf(byLogin), now: 30 }), null);
   assert.equal(draftedOf(byLogin, { local: true }).own, true);
   const local = read([exitsC([delivered])], { pr: draft, drafted: draftedOf(byLogin, { local: true }), now: 30 });
   local.facts.issue = { ...local.facts.issue, local: true };
   assert.equal(attentionOf(local.facts, local.decision, { repo: REPO })?.kind, "drafted-silently");
+  // On Actions Pendulum runs as its App, whose id no one told it: a draft by that bot is its own (#1706), another bot's is not.
+  const byBot = (actor) => draftedOf([{ event: "convert_to_draft", created_at: at(4), performed_via_github_app: null, actor }]).own;
+  assert.deepEqual([byBot(bot), byBot({ ...bot, login: "other[bot]" })], [true, false]);
   // A person made it a draft: their hold, not a stall.
   const person = draftedOf([{ event: "convert_to_draft", created_at: at(4), actor: { login: "kirk", type: "User" } }]);
   assert.equal(attention([exitsC([delivered])], { pr: draft, drafted: person, now: 30 }), null);

@@ -29,14 +29,15 @@ export const holderHost = (holder) => String(holder ?? "").split(":")[0] || null
 
 /**
  * The newest `convert_to_draft` on a PR's timeline (`events`), as `{at, own}`: `own` when Pendulum made it: through its
- * App, or, on a `local` Objective, as this login, which a local loop writes as. On any other Objective a draft by this
- * login is a person's hold (a maintainer running this command), never Pendulum's. Null when the PR was never a draft.
+ * App (this login too, when it is a bot's: on Actions Pendulum runs as its App), or, on a `local` Objective, as this
+ * login, which a local loop writes as. On any other Objective a draft by this login, a person's, is a hold (a maintainer
+ * running this command), never Pendulum's. Null when the PR was never a draft.
  */
 export function draftedOf(events, { local = false } = {}) {
   const e = (events || []).filter((x) => x?.event === "convert_to_draft" && Number.isFinite(Date.parse(x.created_at))).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1);
   if (!e) return null;
   const by = { user: e.actor ?? null, performed_via_github_app: e.performed_via_github_app ?? null };
-  return { at: e.created_at, own: isPendulumApp(by) || isPendulumAppBot(by) || (local && isSelf(by)), actor: e.actor?.login ?? null };
+  return { at: e.created_at, own: isPendulumApp(by) || isPendulumAppBot(by) || (isSelf(by) && (local || e.actor?.type === "Bot")), actor: e.actor?.login ?? null };
 }
 
 /**
