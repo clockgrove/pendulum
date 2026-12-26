@@ -26,7 +26,7 @@ Ask for a yes.
 
 ## Stop it
 
-On a yes, run `pendulum stop <issue> --repo OWNER/NAME --waiting <reason> --json` and relay its result. `<reason>` is what it waits for, in a word or two (who decides, or what must come first): the issue list shows it as the label `waiting: <reason>` until a resume.
+On a yes, run `pendulum stop <issue> --repo OWNER/NAME --waiting <reason> --json` and relay its result. `<reason>` is what it waits for, in a word or two (who decides, or what must come first): the issue list shows it as the label `waiting:<reason>` until a resume.
 
 - `stopped` or `already` (exit 0): Draft is on. Say `from` and `to`, whether `pr` was in the merge queue (`queued`), and the way back `next` names (`pendulum resume`).
 - `refused` (exit 1): nothing was written; say `refused.reason`. It refuses when this person cannot push, a restart is pending, or the issue is closed or no Objective. With code `app`, `next` names the App id fix.

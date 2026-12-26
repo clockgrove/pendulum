@@ -95,7 +95,7 @@ test("start takes Draft off only for a draft whose text people who can push vouc
 test("#1712: a stop puts its reason on with Draft, on a draft too, and a start takes every reason off, a refused one costing nothing", () => {
   const stop = (on) => {
     let reads = 0;
-    const steps = haltSteps("stop", 7, { repo: "acme/app", waiting: "waiting: art", readBack: { tries: 1, pauseMs: 1 } });
+    const steps = haltSteps("stop", 7, { repo: "acme/app", waiting: "waiting:art", readBack: { tries: 1, pauseMs: 1 } });
     const made = [];
     let r = steps.next();
     while (!r.done) {
@@ -104,15 +104,15 @@ test("#1712: a stop puts its reason on with Draft, on a draft too, and a start t
     }
     return [r.value.outcome, made];
   };
-  assert.deepEqual(stop([]), ["stopped", [["pendulum:draft", "waiting: art"]]]);
-  assert.deepEqual(stop(["pendulum:draft"]), ["already", [["waiting: art"]]]);
-  assert.deepEqual(stop(["pendulum:draft", "waiting: art"]), ["already", []]);
+  assert.deepEqual(stop([]), ["stopped", [["pendulum:draft", "waiting:art"]]]);
+  assert.deepEqual(stop(["pendulum:draft"]), ["already", [["waiting:art"]]]);
+  assert.deepEqual(stop(["pendulum:draft", "waiting:art"]), ["already", []]);
   const off = [];
-  const steps = unwaitSteps(["pendulum:local", "waiting: art", "waiting: a quiet moment"]);
+  const steps = unwaitSteps(["pendulum:local", "waiting:art", "waiting: a quiet moment"]);
   let r = steps.next();
   while (!r.done) {
     off.push(r.value.label);
     r = off.length === 1 ? steps.throw(new Error("HTTP 502")) : steps.next();
   }
-  assert.deepEqual(off, ["waiting: art", "waiting: a quiet moment"]);
+  assert.deepEqual(off, ["waiting:art", "waiting: a quiet moment"]);
 });

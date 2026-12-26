@@ -743,7 +743,7 @@ export const COMMANDS = {
     args: [],
     flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, waiting: { value: "REASON" }, untracked: "bool" },
     check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : (untrackedClash(f.untracked === true, labelsGiven(f.labels)) ?? waitingProblem(f.waiting) ?? waitingClash(f.waiting, labelsGiven(f.labels)))),
-    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow; --waiting: what it waits for, as the label `waiting: REASON`); prints its URL, and for an Objective the size check to make before starting it (#918)",
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow; --waiting: what it waits for, as the label `waiting:REASON`); prints its URL, and for an Objective the size check to make before starting it (#918)",
   },
   "file-plan": {
     args: ["plan"],

@@ -121,7 +121,7 @@ test("#1712: a tick shows an issue the status of its PR, leaves its state label 
   const pr = { number: 70, status: ["pendulum:checks"] };
   assert.deepEqual(tick({ labels: ["pendulum:in-review", "pendulum:merging", "P1"], pr, want: "pendulum:checks" }).wrote, [["on", 7, "pendulum:checks"], ["off", 7, "pendulum:merging"]]);
   assert.deepEqual(tick({ labels: ["pendulum:blocked", "pendulum:building"], want: "pendulum:blocked" }).wrote, [["off", 7, "pendulum:building"]]);
-  assert.deepEqual(tick({ labels: ["pendulum:queued", "waiting: art"], want: "", off: ["waiting: art"] }).wrote, [["off", 7, "pendulum:queued"], ["off", 7, "waiting: art"]]);
+  assert.deepEqual(tick({ labels: ["pendulum:queued", "waiting:art"], want: "", off: ["waiting:art"] }).wrote, [["off", 7, "pendulum:queued"], ["off", 7, "waiting:art"]]);
   const quiet = [{ labels: ["pendulum:checks"], pr, want: "pendulum:checks" }, { labels: ["pendulum:checks"], pr, want: null }, { labels: ["pendulum:blocked"], want: "pendulum:blocked" }, { labels: ["pendulum:draft"], want: draftStatus(null) }];
   assert.deepEqual(quiet.map((x) => [tick(x).reads, statusOwed({ issue: 7, ...x })]), quiet.map(() => [0, false]));
 });

@@ -46,7 +46,7 @@ export function metaProblems({ type = null, labels = [] }, types) {
 export const labelsGiven = (flag) => (flag ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
 
 /** The start of the label that says why a draft waits; its reason after it is free text. Shown only: nothing is decided by it. */
-const WAITING_PREFIX = "waiting: ";
+const WAITING_PREFIX = "waiting:";
 /** GitHub's longest label name. */
 const LABEL_MAX = 50;
 /** The label for a `--waiting` reason. */
