@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, unstartStep } from "../scripts/local.mjs";
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
-import { heldStarts, jobMayReview, rebaseOrder, roomHold, stopStep } from "../scripts/dispatch.mjs";
+import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
@@ -524,14 +524,28 @@ test("#1628 serve: a rebase the last tick had no start for keeps a start from th
   assert.deepEqual(await reviewsStarted({ room: 1, owed: 0, waits: [1] }), [2], "a PR that waits for its rebase takes no start");
 });
 
+const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
+
 test("#1628 dispatch: a rebase others wait for starts first, and the rebases a full machine cut are owed", () => {
-  const ready = [...rebaseOrder([4, 9], new Set([9])), 2];
+  const ready = startOrder({ sentBack: [4, 9], heldOn: { 7: 9 }, ready: [2, 4], issues: ranked({ 2: 1, 4: 1, 9: 1 }) });
   assert.deepEqual(ready, [9, 4, 2]);
   const cut = (room) => {
     const picked = { ready, skipped: [], reason: "" };
     return [roomHold(picked, room, "full", [4, 9]), picked.ready];
   };
   assert.deepEqual([cut(0), cut(2)], [[2, []], [0, [9, 4]]]);
+});
+
+test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before other work of its own priority", () => {
+  const issues = ranked({ 1: 0, 2: 1, 3: 2, 4: 1, 5: 2, 6: 0 });
+  const order = (heldOn) => startOrder({ sentBack: [5, 4], heldOn, ready: [1, 2, 3], issues });
+  assert.deepEqual(order({}), [1, 4, 2, 5, 3]);
+  assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
+});
+
+test("#1704 dispatch: a rebase cut behind other work keeps no start from the reviews", () => {
+  const owed = (ready) => roomHold({ ready, skipped: [], reason: "" }, 1, "full", [4, 9]);
+  assert.deepEqual([owed([1, 2, 4]), owed([1, 4, 2, 9]), owed([1, 4, 9])], [0, 1, 2]);
 });
 
 test("#1685 dispatch: every Queued Objective a tick could start and did not is held with its reason, one a full machine cut included; one with an open blocker is not", () => {

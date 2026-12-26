@@ -7,7 +7,7 @@ description: "Run one Pendulum Objective on this machine by issue number, on the
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
-"Here", "now" or "locally" in a request means this machine: use the sandboxed default, whose spend is capped. Use `--here`, which is unsandboxed and outside Pendulum's caps, only when the user types it or asks for the work to be done in this session.
+"Here", "now" or "locally" in a request means this machine: use the sandboxed default, whose spend is capped. Use `--here`, which is unsandboxed and outside Pendulum's caps, only when the user types it or asks for the work to be done in this session. It is this skill's argument, not `pendulum run`'s.
 
 Look at the issue's state first. When a stage already works it, follow that run instead of starting a second. Blocked or a Question: pendulum-resume. A draft or no Objective: pendulum-file.
 
