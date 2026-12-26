@@ -454,7 +454,7 @@ export async function ordered(repo, issue, facts, ctx, kind, opts) {
   try {
     const queue = ctx.merge?.queue ?? facts.queue;
     const strict = kind === "merge" && !queue ? (ctx.merge?.strict === undefined ? await strictUpToDate(repo, opts) : ctx.merge.strict) : false;
-    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials, memo: ctx.merge?.memo, tends: ctx.merge?.tends }, opts, { log });
+    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials, memo: ctx.merge?.memo, tends: ctx.merge?.tends, labels: facts.labels }, opts, { log });
     if (!held) return null;
     log(`  #${issue}: PR #${facts.pr.number}: ${orderWaitReason(held, kind)}`);
     return { action: "wait", held, why: orderWaitReason(held, kind) };

@@ -1838,7 +1838,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // refuse and nothing updates. The worker rebases, revalidates and pushes, and records the rebased head as the one to
   // merge. Each new base is a new send-back; it Blocks only when rebasing cannot progress or at the bound
   // (logic.mjs staleDecision). Every other In-review PR gets the merge pass. The merge, the branch update and the
-  // send-back each go in the merge order (overlap.mjs orderSteps, act.mjs): a sibling ready first that still moves holds
+  // send-back each go in the merge order (overlap.mjs orderSteps, act.mjs): a sibling ahead that still moves holds
   // the one it conflicts with, and every one where the default branch requires up-to-date branches with no merge queue.
   const sentBack = [];
   const updated = [];

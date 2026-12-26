@@ -298,7 +298,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       }
       if (m.updated) log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`);
       // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
-      // The merge order holds it (overlap.mjs orderSteps): a sibling's PR ready first still moves. The follow keeps
+      // The merge order holds it (overlap.mjs orderSteps): a sibling's PR ahead of it still moves. The follow keeps
       // going while it does, with no bound of its own: the wait ends on the sibling's merge, Block, Question, Draft or
       // close, and the next pass then merges it, updates it or sends it back.
       const order = how === "order-wait" ? report.order : m.held;
