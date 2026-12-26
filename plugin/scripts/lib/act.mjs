@@ -2,13 +2,16 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { getIssue, getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { addLabels, checkRuns, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { DRAFT_LABEL } from "./activation.mjs";
+import { draftedOf } from "./attention.mjs";
+import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, heldText } from "./stop.mjs";
-import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
-import { REBASE_LIMIT } from "./logic.mjs";
+import { REBASE_LIMIT, REVIEW_LABEL, evaluateChecks } from "./logic.mjs";
 import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
 import { drive } from "./steps.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
@@ -319,6 +322,64 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
     default:
       return out;
   }
+}
+
+/**
+ * Why an Objective a person stopped in review goes to a worker when it is resumed, or null: it goes back to its review
+ * (#1706). `was`: the record its review stood on (reconcile.mjs stoppedInReview); `events`: its issue's timeline;
+ * `label`: the Objective label. As steps (steps.mjs, answered by reviewBackIO), each read only while every fact before it
+ * is good: `{read: "drafted"}` (attention.mjs draftedOf of the PR), `{read: "pr"}` (settled), `{read: "edited"}` (when
+ * the issue's body was last edited, null for never), `{read: "threads"}` and `{read: "checks"}` (logic.mjs
+ * evaluateChecks). A read that fails is never taken as good. A PR Pendulum did not draft for this stop is a person's. A
+ * blocker added since the delivery is one the PR was not built on, so a hold for it (act "hold") always ends at a worker.
+ */
+export function* reviewBackSteps({ was, events, label }) {
+  const stop = (events || []).findLast((e) => (e?.event === "labeled" && e.label?.name === DRAFT_LABEL) || (e?.event === "unlabeled" && e.label?.name === label))?.created_at;
+  if (!later(stop, was.at)) return "no person stopped it since its delivery";
+  if (events.some((e) => e?.event === "blocked_by_added" && later(e.created_at, was.at))) return "a Blocked-by dependency was added since its delivery";
+  if (later(textChangedIn(events, isChoiceLabel), stop)) return "its issue was edited since the stop";
+  try {
+    const drafted = yield { read: "drafted" };
+    if (!drafted?.own || !later(drafted.at, stop)) return "its PR was not made a draft by the stop";
+    const pr = yield { read: "pr" };
+    if (pr?.state !== "open" || pr.mergeable !== true) return "its PR conflicts with its base, or GitHub does not say it merges";
+    if (later(yield { read: "edited" }, stop)) return "its issue was edited since the stop";
+    if ((yield { read: "threads" }).some((t) => !t.resolved && !t.noFinding)) return "its PR has open review threads";
+    if ((yield { read: "checks", sha: pr.head.sha }).failed.length) return "a check fails on its PR";
+  } catch (e) {
+    return `whether its review can go on could not be read (${String(e?.message || e).slice(0, 120)})`;
+  }
+  return null;
+}
+
+/** The GitHub read of each step of reviewBackSteps, on Objective `issue`'s PR `prNumber`. `ciChecks`: the ci_checks setting; with no required check known, every check on the head counts. */
+export const reviewBackIO = (repo, { issue, prNumber, local, ciChecks }, opts) => async (s) => {
+  switch (s.read) {
+    case "drafted": return draftedOf(await listTimeline(repo, prNumber, opts), { local });
+    case "pr": return getPrSettled(repo, prNumber, opts);
+    case "edited": return (await graphql("query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issue(number: $n) { lastEditedAt } } }", { owner: repo.owner, name: repo.name, n: issue }, opts)).repository.issue.lastEditedAt;
+    case "threads": return reviewThreads(repo, prNumber, issue, opts, { unlisted: true });
+    case "checks": {
+      const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
+      const runs = [...(await checkRuns(repo, s.sha, opts)), ...statusChecks(await rest(`repos/${repo.full}/commits/${s.sha}/status`, opts))];
+      return evaluateChecks(names.length ? names : runs.map((r) => r.name), runs);
+    }
+    default: throw new Error(`no such step: ${JSON.stringify(s)}`);
+  }
+};
+
+/**
+ * Put Objective `issue` back in review after a person's stop (reviewBackSteps), under its lease: its PR ready, the review
+ * label on (the review's cue on every route) and a `waiting` record whose wait is over, from which reconcile starts the
+ * review. The record comes last: a step that fails leaves the stop's records, and the next pass does all of it again.
+ */
+export async function backToReview(repo, issue, prNumber, opts) {
+  await markReady(repo, await getPr(repo, prNumber, opts), opts);
+  // Removed, then added: a label an earlier try left on fires no event.
+  await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
+  await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+  await writeExit(repo, issue, { kind: "waiting", stage: "review", pr: prNumber, event: "resume", until: new Date(githubNow()).toISOString(), reason: "resumed after a person's stop: its review goes on" }, opts);
+  return true;
 }
 
 /** Run `follow`, what a pass does once its merge call merged the PR: an error it throws carries `merged`, so no caller takes it for the merge's (review.mjs mergeLeft). */

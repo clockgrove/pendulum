@@ -2858,6 +2858,45 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "stop-in-review",
+    issues: "#1706",
+    minutes: 90,
+    proves: "an Objective stopped (`pendulum stop`) once its work was delivered goes back to its review when it is resumed (`pendulum resume`): the same PR ready again, its review run, no second work stage, and merged",
+    cost: "one small Objective (a work stage, a review it may stop, then a review stage)",
+    changes: "runs `pendulum stop` and `pendulum resume` from this checkout (local.mjs) as the operator's gh login, outside any clone",
+    covers: [...STATE, "plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/resume.mjs"],
+    bases: ["evenDigitsOf"],
+    steps: ["file the Objective; wait for its work stage's `delivered` record", "run `pendulum stop <issue> --repo OWNER/NAME --json`", "wait until the PR is a draft and no stage holds the lease", "run `pendulum resume <issue> --repo OWNER/NAME --json`: assert exit 0", "wait for the Objective to end: assert it closed, the same PR merged and no work stage's record after the resume (NOT EXERCISED when the stopped review had left an open thread, which is a worker's)", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1284)\` returns 3 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const { number: n } = await c.file(o);
+      const pr = await c.prOrEnd(n, { until: Date.now() + 45 * 60_000 });
+      setSelf(c.appLogin);
+      const records = async () => exitsOf(await c.issueComments(n), n).records ?? [];
+      await c.whileRuns(n, `#${n}'s work delivered`, async () => (await records()).some((r) => r.kind === "delivered" && r.stage === "work"));
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      const cli = (kind) => c.write(`pendulum ${kind} ${n}`, () => run(process.execPath, [local, kind, String(n), "--repo", c.repo, "--json"], { cwd: tmpdir(), timeout: 180_000 }).then(() => 0, (e) => e.code ?? 1));
+      const stop = await cli("stop");
+      if (stop !== 0) return c.fail(`\`pendulum stop ${n}\` exited ${stop}`);
+      await c.waitFor(`#${n} stopped`, async () => ((await c.pull(pr.number)).draft && !(await c.issueComments(n)).some((x) => x.body.startsWith(leaseMarker(n)))) || null, { every: 20_000, until: Date.now() + 20 * 60_000 });
+      const [owner, name] = c.repo.split("/");
+      const { reviewThreads } = await import("../../plugin/scripts/lib/github.mjs");
+      const threads = (await reviewThreads({ owner, name, full: c.repo }, pr.number, n, { token: (await run("gh", ["auth", "token"])).stdout.trim() }, { unlisted: true })).filter((t) => !t.resolved && !t.noFinding);
+      const before = (await records()).length;
+      const resume = await cli("resume");
+      if (resume !== 0) return c.fail(`\`pendulum resume ${n}\` exited ${resume}`);
+      const end = await c.ended(n);
+      const after = (await records()).slice(before);
+      c.evidence.after = after.map((r) => `${r.stage} ${r.kind}`);
+      const merged = (await c.pull(pr.number)).merged;
+      if (end !== "closed" || !merged) return c.fail(`#${n} ended ${end} after the resume; PR #${pr.number} ${merged ? "merged" : "not merged"}`);
+      if (threads.length) return c.notExercised(`the stopped review had left ${threads.length} open thread(s), so a worker took #${n}`);
+      if (after.some((r) => r.stage === "work") || !after.some((r) => r.kind === "waiting" && r.event === "resume")) return c.fail(`#${n} did not go back to its review: ${c.evidence.after.join(", ")}`);
+      return c.pass(`#${n} stopped in review and resumed into it: PR #${pr.number} reviewed and merged with no second work stage`);
+    },
+  },
+  {
     name: "blocker-hold",
     issues: "#1467",
     minutes: 90,

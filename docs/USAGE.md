@@ -140,11 +140,11 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** `pendulum stop <issue>` adds `pendulum:draft`; closing the issue stops it too.
-  - **Running:** the stage reads its issue each minute, records its spend and exits, normally within two, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`; its card returns to Queued. If the stage died, the dispatcher tidies it ten minutes after the stop.
+  - **Running:** the stage reads its issue each minute, records its spend and exits, normally within two, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`; its card returns to Queued. If the stage died, the dispatcher tidies it ten minutes later.
   - **In review, idle:** the next tick takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
-  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
-- **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
+  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in Vercel.
+- **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work goes on from its PR, in review if possible.
 - **Close.** A closed issue is done: its state label comes off, any open PR becomes a draft, its card moves to Done.
 
 ## Edit an Objective

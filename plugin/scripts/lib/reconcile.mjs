@@ -457,11 +457,12 @@ const EXITS = (issue) => marker(issue, "exits");
  * another account: over at once, `until` is the record's own time), `usage-limit` (a local stage's limit: `until` its
  * reset, none when the provider gave none), `base` (the default branch's failing jobs to pass), `third-party` (a
  * reviewer's review, `until` its bound), `account-labels` (two account labels on the issue), `outage` (this machine's
- * network), `checks` (the required checks on the head `on`, `until` the review stage's own deadline: checksWaitResume).
+ * network), `checks` (the required checks on the head `on`, `until` the review stage's own deadline: checksWaitResume),
+ * `resume` (a person's stop of an Objective in review, resumed: over at once, act.mjs backToReview).
  * A wait with a ready PR is over when its review label is back on (the pass that read the event puts it
  * there, or a person does), a work stage's when its time has come; a person's go ends any of them.
  */
-export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks"]);
+export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks", "resume"]);
 
 /**
  * A review stage that ended only waiting for the required checks on its head (#908): `{sha, at, until}` from the
@@ -1006,7 +1007,7 @@ export async function settle(repo, n, opts, read = {}, { board = undefined, card
 // --------------------------------------------------------------- reconcile
 
 /** Whether time `a` is at or after `b` (GitHub's times have one-second precision: a tie counts as after). */
-const later = (a, b) => !!a && Date.parse(a) >= Date.parse(b);
+export const later = (a, b) => !!a && Date.parse(a) >= Date.parse(b);
 const mergeBlocks = { red: "work", unchecked: "setup", edited: "work", threads: "work", dropped: null, refused: "pendulum" };
 /** The merge pass's answers that put the PR back to its review (mergeSteps re-applied the review label). */
 const MERGE_REVIEWS = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);
@@ -1281,6 +1282,22 @@ function inReview(f, last) {
   if (f.ledger?.unread) return { state, action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
   if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", reason: `PR #${pr.number} is reviewed, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} has no plan ledger to merge against` };
   return { state, action: "merge", closes: closesWith(f.ledger, f.exits, pr.number), why: `PR #${pr.number} is reviewed${last.stage === "review" ? "" : " or waits for its review's record"}` };
+}
+
+/**
+ * The exit record that left Objective `f` in review when a person stopped it, when what it does next (`d`, reconcile's
+ * decision) is to start work again after that stop; else null (#1706). Its review stage ran as the stop came (that
+ * stage's `stopped` record follows it), or none did (the go is read after it). Such an Objective may go back to its
+ * review (act.mjs reviewBackSteps). Not one with a Question its PR asked still open (questionReady): a worker takes it.
+ */
+export function stoppedInReview(f, d) {
+  if (d.state !== "Queued" || d.action !== "start work" || d.lost || f.pr?.state !== "open") return null;
+  const stopped = f.exits.at(-1)?.kind === "stopped";
+  if (stopped ? f.exits.at(-1).stage !== "review" : !f.go) return null;
+  const before = stopped ? f.exits.slice(0, -1) : f.exits;
+  const was = before.at(-1);
+  const delivered = was?.kind === "delivered" || ((was?.kind === "waiting" || was?.kind === "paused") && was.stage === "review");
+  return delivered && was.pr === f.pr.number && !questionReady({ exits: before, pr: { state: "open", draft: false }, go: null }) ? was : null;
 }
 
 // -------------------------------------------------------------- projection
