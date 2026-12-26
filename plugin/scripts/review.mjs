@@ -140,6 +140,7 @@ import {
   redLines,
   awaitedAsk,
   awaitedWay,
+  pushedOver,
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
@@ -2503,12 +2504,12 @@ async function main() {
   // The path checks' rounds of commands the pass beside the reviewer left for when nothing runs beside them
   // (workValidation `owed`): the validation after the answer pass covers them, and with no answer pass they run alone.
   let owedRounds = null;
-  // The head another push replaced while its checks were awaited (validationLoop `moved`, #1663): the review runs again on
-  // the new one, and this stage ends.
+  // The head another push replaced while this stage validated it or fixed its red (validationLoop `moved`, pushedOver;
+  // #1663, #1724): the review runs again on the new one, and this stage ends.
   const movedEnd = async (to) => {
     await beforeExit?.();
     await drive(relabelSteps(), labelStep({ repo, prNumber: pr.number, token }));
-    const reason = `PR #${pr.number}'s head moved to ${to.slice(0, 7)} while the checks on ${String(outbox.expected() || pr.head.sha).slice(0, 7)} were awaited; the review runs again on the new head`;
+    const reason = `PR #${pr.number}'s head moved to ${to.slice(0, 7)} while this stage validated the head before it; the review runs again on the new head`;
     log(reason);
     await finish("delivered", reason);
   };
@@ -3295,6 +3296,10 @@ async function main() {
     const redSaid = heldRed ? `the red required checks on ${String(heldRed.sha || "").slice(0, 7)}${heldRed.queue ? " (the merge queue's run)" : ""}` : "";
     // The pass this is: the answer pass, or a fix pass when the held red is all it is given (answerPass).
     const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes });
+    // A fix pass on the held red alone is not run once another push replaced its head, nor is its Question asked (#1724).
+    const redAlone = answering && !!heldRed?.fromChecks && !heldRed.queue && !toAnswer.length && !answerQuestion;
+    const pushedBefore = redAlone ? await pushedOver(outbox, "fix run") : null;
+    if (pushedBefore) return void (await movedEnd(pushedBefore));
     const besideSaid = besideAt && overlap ? overlap.besideText() : "";
     if (answering) await progress(`${toAnswer.length ? `answer pass: ${toAnswer.length} comment(s)${fromThirdParty ? ` (${fromThirdParty} from third-party reviewers)` : ""}${answerQuestion ? " and the maintainers' answer" : ""}${redSaid ? ` and ${redSaid}` : ""}` : afterPush.length ? `answer pass: ${afterPush.length} unread maintainer decision(s)${redSaid ? ` and ${redSaid}` : ""}` : answerQuestion ? `answer pass: the maintainers' answer to the question${redSaid ? ` and ${redSaid}` : ""}` : `fix run: ${redSaid}`}${besideSaid}`, { ...afterPass.step, ...(besideSaid ? { beside: true } : {}) });
 
@@ -3702,6 +3707,8 @@ async function main() {
       lfsQuota: outbox.errorKind === "lfs-quota",
       handoverRefused: handover.refused() || heldRefusal(handover, { validated: (validating || owing) && validation.green }),
     };
+    const pushedSince = redAlone && asking && !outbox.failed ? await pushedOver(outbox, "fix run") : null;
+    if (pushedSince) return void (await movedEnd(pushedSince));
     // #1455: a Question about a red that waits for the hand-over (the validation's fix pass's, or the answer pass's on
     // the red it was given) carries Pendulum's way on; one that does not stand leaves the validation's Block.
     const awaited = validation.awaited || !heldRed?.awaits?.length ? validation : { ...validation, awaited: awaitedWay(issue, heldRed.awaits) };
