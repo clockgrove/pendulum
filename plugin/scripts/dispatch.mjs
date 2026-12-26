@@ -23,7 +23,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -407,8 +407,13 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
  */
 export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
 
-/** The PRs sent back this tick in the order their rebases start: one a sibling waits for in the merge order (`waitedOn`) first. */
-export const rebaseOrder = (sentBack, waitedOn) => [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n))];
+/**
+ * The Objectives a tick starts, in order: by `priority` (a Map by number, logic.mjs startPriorities), and within one the
+ * PRs sent back to rebase first, being nearest to merged (`sentBack`, those a sibling waits for in the merge order,
+ * `waitedOn`, before the rest), then the other `ready` ones in the order they came.
+ */
+export const startOrder = ({ sentBack, waitedOn, ready, priority }) =>
+  [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n)), ...ready.filter((n) => !sentBack.includes(n))].sort((a, b) => priority.get(a) - priority.get(b));
 
 /**
  * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded NO_ROOM. Changes `picked` in
@@ -2507,10 +2512,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
   const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
-  // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
+  // A PR sent back to rebase takes a slot before other work of its priority.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
-    picked.ready = [...rebaseOrder(sentBack, waitedOn), ...picked.ready.filter((n) => !sentBack.includes(n))];
+    picked.ready = startOrder({ sentBack, waitedOn, ready: picked.ready, priority: startPriorities({ issues: wanted, repo: repo.full, statuses, waits }) });
     roomHold(picked, slots, "max_concurrent reached", []);
   }
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
