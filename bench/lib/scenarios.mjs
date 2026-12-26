@@ -30,6 +30,8 @@ import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { PR_STATUS, checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
+import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
+import { overlapOf, placeAt } from "../../plugin/scripts/lib/overlap.mjs";
 import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
 import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
 import { intermittentOn } from "../../plugin/scripts/lib/reds.mjs";
@@ -2457,39 +2459,82 @@ export const SCENARIOS = [
   {
     name: "merge-turns",
     covers: ["plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/github.mjs"],
-    issues: "#1101",
+    issues: "#1101, #1713",
     minutes: 90,
-    proves: "with no merge queue and a ruleset requiring up-to-date branches, two Objectives that change different files merge one at a time in the order of their first review: the PR Pendulum reviewed first merges first, and the other, reviewed before that merge, gets no update-branch until it; no Block, one work job each",
-    cost: "two small Objectives (a work and a review stage each); one update-branch CI run",
-    changes: `starts with no merge_queue rule and allow_auto_merge on (its \`fresh\`); sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS) on each head of both PRs: pending until Pendulum has reviewed both, then success; dispatches one dispatcher tick`,
+    proves: "with no merge queue and a ruleset requiring up-to-date branches, two Objectives that change different files merge one at a time by priority: the one whose PR was handed to review second, made a P0 once Pendulum has reviewed both, takes the turn and merges first; the other, green meanwhile, waits its turn on the P0 (its merge-order note) and gets no merge of main into its branch until the P0 merged; no Block, one work job each",
+    cost: "two small Objectives (a work and a review stage each, and a review stage that takes each up once its checks are green); the direct README PR's CI run and an update-branch CI run for each Objective",
+    changes: `starts with no merge_queue rule and allow_auto_merge on (its \`fresh\`); sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS) on each head of both PRs; replaces one Objective's priority label with P0; merges a direct README PR; dispatches three dispatcher ticks`,
     fresh: { queue: false, settings: { allow_auto_merge: true }, env: { PENDULUM_CI_CHECKS: `${CHECK}, ${HOLD_CHECK}` } },
     bases: ["nonzeroDigitCount", "firstDigitSum"],
-    steps: [`file both Objectives; as each PR opens, hold ${HOLD_CHECK} pending on each of its heads`, `once Pendulum has reviewed both PRs, set ${HOLD_CHECK} success on both heads (and each head after); dispatch a dispatcher tick`, "wait for both to end", "assert both merged, no Block, one work job each; the PR Pendulum reviewed first merged first, and the other, reviewed before that merge, had no merge of main into its branch before it"],
+    steps: [`open a direct README PR; file both Objectives, both P1; as each PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "once Pendulum has reviewed both PRs, make the Objective whose PR was handed to review second a P0 and read its labels back; only then merge the direct PR, so both PRs are behind main", `set ${HOLD_CHECK} success on the P0's head and tick; Pendulum updates its branch, and ${HOLD_CHECK} is held pending on that new head: the P0 has the turn and cannot merge yet`, `set ${HOLD_CHECK} success on the other's head and tick; assert its merge-order note says it waits its turn on the P0, its branch not updated`, `set ${HOLD_CHECK} success on the P0's new head and tick; wait for both to end`, "assert both merged, the P0 first, with no merge of main into the other's branch before that; no Block, one work job each"],
     objectives: ([a, b]) => [
       mathObjective(a, "how many of an integer's decimal digits are not zero", `\`${a}(0)\` returns 0, \`${a}(105)\` returns 2 and \`${a}(-9090)\` returns 2 (the sign is ignored)`),
       mathObjective(b, "the sum of the first and last decimal digits of an integer", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 14, \`${b}(1234)\` returns 5 and \`${b}(-905)\` returns 14 (the sign is ignored)`),
     ],
     async run(c) {
       const os = this.objectives(c.names);
+      const d = await c.directPr({ branch: `scenario/turns-${c.stamp}`, path: "README.md", edit: (text) => `${text.replace(/\n*$/, "\n")}\n<!-- merge-turns scenario ${c.startedAt} -->\n`, title: "README: merge-turns scenario marker", body: "Moves main while two reviewed Pendulum PRs are open (bench/drill.mjs --scenario merge-turns)." });
+      c.evidence.direct = d.number;
       const filed = [];
       for (const o of os) filed.push(await c.file(o));
       c.evidence.issues = filed.map((f) => f.number);
-      // Neither PR can merge until Pendulum has reviewed both: the required check the bench holds (holdChecks) stays
-      // pending on each until then, so the second review always comes before the first merge, the turn this proves.
-      const both = async () => (await Promise.all(filed.map(async (f) => {
-        const p = await c.prOf(f.number);
-        return !!p && (await c.reviewed(p.number, f.number));
-      }))).every(Boolean);
-      const over = async () => (await Promise.all(filed.map(async (f) => objectiveEnd(await c.issue(f.number))))).some(Boolean);
-      // Read at most once per poll for both holds, and never again once true.
-      let seen = { at: 0, value: false };
-      const release = async () => {
-        if (!seen.value && Date.now() - seen.at >= 10_000) seen = { at: Date.now(), value: (await both()) || (await over()) };
-        return seen.value;
-      };
-      // Each PR held from the moment it opens, not once both are open: the first could merge meanwhile.
-      await Promise.all(filed.map(async (f) => (await c.holdChecks((await c.prOrEnd(f.number, { every: 5_000 })).number, { release })).released));
-      if (!(await both())) return c.fail(`an Objective ended before Pendulum had reviewed both PRs, while ${HOLD_CHECK} held them`);
+      // No PR can merge until the scenario lets it: the required check the bench holds (holdChecks) is pending on each
+      // from the moment it opens until its Objective is in `go`, which nothing enters before the P0's label is read back.
+      const go = new Set();
+      const turn = { p0: null, merge: false };
+      const updated = async (sha) => (await ghApi(`repos/${c.repo}/commits/${sha}`)).parents.length === 2;
+      const prOf = new Map();
+      const holds = new Map();
+      await Promise.all(filed.map(async ({ number: n }) => {
+        const pr = await c.prOrEnd(n, { every: 5_000 });
+        prOf.set(n, pr.number);
+        // The P0's own update by Pendulum is held again: it keeps the turn, unmerged, while the other one turns green.
+        holds.set(n, c.holdChecks(pr.number, { release: () => go.has(n), again: async (p) => n === turn.p0 && !turn.merge && (await updated(p.head.sha)), every: 5_000 }));
+      }));
+      const numbers = filed.map((f) => f.number);
+      for (const n of numbers) await c.whileRuns(n, `Pendulum's review of PR #${prOf.get(n)}`, () => c.reviewed(prOf.get(n), n));
+      // A PR's place in the merge order among equal priorities (overlap.mjs placeAt): when it was first handed to review.
+      const places = new Map();
+      for (const n of numbers) places.set(n, placeAt(await c.prEvents(prOf.get(n)), [], n));
+      c.evidence.places = numbers.map((n) => ({ issue: n, pr: prOf.get(n), at: places.get(n) && new Date(places.get(n)).toISOString() }));
+      const none = numbers.find((n) => places.get(n) === null);
+      if (none) return c.fail(`PR #${prOf.get(none)} was reviewed, but never had ${REVIEW}`);
+      const [other, p0] = [...numbers].sort((x, y) => places.get(x) - places.get(y) || x - y);
+      turn.p0 = p0;
+      // P0 goes on before the old label comes off, so no pass reads the Objective with no priority.
+      const labels = async () => (await c.issue(p0)).labels.filter((l) => PRIORITIES.includes(l));
+      const was = await labels();
+      await c.api(`repos/${c.repo}/issues/${p0}/labels`, { method: "POST", body: { labels: ["P0"] } });
+      for (const l of was.filter((x) => x !== "P0")) await c.api(`repos/${c.repo}/issues/${p0}/labels/${l}`, { method: "DELETE" });
+      await c.waitFor(`#${p0} read back as a P0 only`, async () => (await labels()).join() === "P0", { every: 3_000 });
+      const others = (await c.issue(other)).labels.filter((l) => PRIORITIES.includes(l));
+      c.evidence.priorities = { [p0]: { was, now: ["P0"] }, [other]: others };
+      if (others.join() !== "P1") return c.fail(`#${other} carries ${others.join(", ") || "no priority label"}, not P1`);
+      await c.mergeQueued(d);
+      // The P0 takes the turn: behind main, its branch is updated by Pendulum, whose note says it is merging it.
+      const noteOf = async (n) => overlapOf(await c.issueComments(n), n, (x) => x.user?.type === "Bot");
+      go.add(p0);
+      await holds.get(p0).released;
+      await c.dispatchTick();
+      await c.whileRuns(p0, `Pendulum's update of PR #${prOf.get(p0)}'s branch, with the turn`, async () => (await noteOf(p0))?.kind === "merging" && (await updated((await c.pull(prOf.get(p0))).head.sha)));
+      // The other one, handed to review first, is green now: it waits its turn, its branch as it was.
+      go.add(other);
+      await holds.get(other).released;
+      await c.dispatchTick();
+      const waits = await c.whileRuns(other, `PR #${prOf.get(other)} waiting its turn, or updated`, async () => {
+        if (await updated((await c.pull(prOf.get(other))).head.sha)) return { early: true };
+        const note = await noteOf(other);
+        return note?.kind === "turnwait" ? { on: note.on } : null;
+      });
+      c.evidence.waits = waits;
+      if (waits.early) return c.fail(`PR #${prOf.get(other)}'s branch was updated while the P0's PR #${prOf.get(p0)} had the turn`);
+      if (waits.on !== p0) return c.fail(`#${other} waits its turn on #${waits.on}, not on the P0 #${p0}`);
+      turn.merge = true;
+      // Ticked once the P0's held head is green (holdChecks sets it within a poll).
+      await c.whileRuns(p0, `${HOLD_CHECK} green on PR #${prOf.get(p0)}'s updated head`, async () => {
+        const head = (await c.pull(prOf.get(p0))).head.sha;
+        return ((await ghApi(`repos/${c.repo}/commits/${head}/status`)).statuses ?? []).some((x) => x.context === HOLD_CHECK && x.state === "success");
+      }, { expect: ["closed"], every: 5_000 });
       await c.dispatchTick();
       const ends = [];
       for (const f of filed) ends.push(await c.ended(f.number));
@@ -2505,25 +2550,15 @@ export const SCENARIOS = [
         const works = await c.ranJobs((j) => j.name === `work (${f.number})`);
         if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}`);
       }
-      // Ready is Pendulum's first review of a PR (its review marker); the turn is the first-ready PR's until it merges.
-      const readyOf = async (i) => {
-        const reviews = await ghApi(`repos/${c.repo}/pulls/${pulls[i].number}/reviews?per_page=100`, { paginate: true });
-        return reviews.filter((r) => r.user?.type === "Bot" && String(r.body || "").includes(marker(filed[i].number, "review"))).map((r) => r.submitted_at).filter(Boolean).sort()[0] ?? null;
-      };
-      const readies = [await readyOf(0), await readyOf(1)];
-      c.evidence.ready = readies;
-      if (readies.some((r) => !r)) return c.fail(`no Pendulum review found on PR #${pulls[readies.indexOf(null)].number}`);
-      const [i1, i2] = Date.parse(readies[0]) <= Date.parse(readies[1]) ? [0, 1] : [1, 0];
-      const [first, second] = [pulls[i1], pulls[i2]];
-      c.evidence.turn = { first: first.number, firstReady: readies[i1], firstMerged: first.merged_at, second: second.number, secondReady: readies[i2], secondMerged: second.merged_at };
-      if (Date.parse(second.merged_at) < Date.parse(first.merged_at)) return c.fail(`PR #${second.number}, reviewed later (${readies[i2]}), merged before PR #${first.number}, reviewed first (${readies[i1]})`);
-      if (Date.parse(readies[i2]) >= Date.parse(first.merged_at)) return c.fail(`PR #${second.number} was first reviewed (${readies[i2]}) only after PR #${first.number} merged (${first.merged_at}), though ${HOLD_CHECK} held both until both were reviewed`);
-      // A merge of main into the later PR's branch made before the first merged is an update out of turn.
+      const [first, second] = [p0, other].map((n) => pulls[numbers.indexOf(n)]);
+      c.evidence.turn = { p0: first.number, p0Merged: first.merged_at, other: second.number, otherMerged: second.merged_at };
+      if (Date.parse(second.merged_at) < Date.parse(first.merged_at)) return c.fail(`PR #${second.number}, a P1, merged (${second.merged_at}) before the P0's PR #${first.number} (${first.merged_at})`);
+      // A merge of main into the other PR's branch made before the P0 merged is an update out of turn.
       const commits = await ghApi(`repos/${c.repo}/pulls/${second.number}/commits?per_page=100`, { paginate: true });
       const early = commits.filter((x) => x.parents?.length === 2 && Date.parse(x.commit?.committer?.date) < Date.parse(first.merged_at));
       c.evidence.earlyUpdates = early.map((x) => x.sha);
-      if (early.length) return c.fail(`PR #${second.number}'s branch was updated (${early.map((x) => x.sha.slice(0, 8)).join(", ")}) before PR #${first.number}, ready first, merged: not its turn`);
-      return c.pass(`PR #${first.number}, reviewed first, merged first; PR #${second.number}, reviewed at ${t(readies[i2])}, waited its turn and merged after it`);
+      if (early.length) return c.fail(`PR #${second.number}'s branch was updated (${early.map((x) => x.sha.slice(0, 8)).join(", ")}) before the P0's PR #${first.number} merged: not its turn`);
+      return c.pass(`the P0's PR #${first.number}, handed to review second, merged first; PR #${second.number}, a P1 handed over before it, was green, waited its turn and merged after it`);
     },
   },
   {
@@ -3398,9 +3433,10 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
    * Holds HOLD_CHECK, a required check of the scenario's (its `fresh` PENDULUM_CI_CHECKS), on PR `pr`: a commit status
    * set pending on each head the PR has until `release()` first answers true, then success on that head and on every
    * head after, until the PR is merged or closed or the run stops. Its `released` settles once success is on the head.
-   * A failed read or write is tried again at the next poll (`every`).
+   * `again(p)`, given the PR as read, holds a head pending after the release while it answers true. A failed read or write
+   * is tried again at the next poll (`every`).
    */
-  c.holdChecks = (pr, { release, every = 15_000 }) => {
+  c.holdChecks = (pr, { release, again = () => false, every = 15_000 }) => {
     let freed = false;
     let done;
     const released = new Promise((r) => (done = r));
@@ -3413,9 +3449,9 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
             freed = true;
             log(`${HOLD_CHECK} on PR #${pr}: released`);
           }
-          const want = freed ? "success" : "pending";
+          const want = freed && !(p.state === "open" && (await again(p))) ? "success" : "pending";
           if (p.state === "open" && posted.get(p.head.sha) !== want) {
-            await c.api(`repos/${repo}/statuses/${p.head.sha}`, { method: "POST", body: { state: want, context: HOLD_CHECK, description: freed ? "released by the bench scenario" : "held by the bench scenario until its condition holds" } });
+            await c.api(`repos/${repo}/statuses/${p.head.sha}`, { method: "POST", body: { state: want, context: HOLD_CHECK, description: want === "success" ? "released by the bench scenario" : "held by the bench scenario until its condition holds" } });
             posted.set(p.head.sha, want);
             log(`${HOLD_CHECK} ${want} on PR #${pr}'s head ${p.head.sha.slice(0, 7)}`);
           }
