@@ -4,6 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { addLabels, checkRuns, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
+import { beginActive, endActive } from "./active.mjs";
 import { draftedOf } from "./attention.mjs";
 import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
@@ -73,6 +74,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     if (verdict === "go") {
       const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
       if (took.ok) {
+        beginActive(repo, issue, stage, facts, who.holder, opts);
         await project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log });
         return { ok: true, facts, decision, who };
       }
@@ -157,9 +159,11 @@ export const READ_BACK_RETRY_MS = 3000;
  * that ends on an exit (`exit`: `{kind, stage}`, its kind one of EXIT_KINDS) releases it only once that exit record
  * reads back (exitReadBack), read a second time after READ_BACK_RETRY_MS when the first read does not show it; else
  * the lease stays and expires into the lost-stage rule, which relaunches or Blocks it, never an Objective left with no
- * lease and no record. Returns whether it released it. `readBack` and `release` are the GitHub calls (a test's own).
+ * lease and no record. Whatever becomes of the lease, the stage is over, so its `pendulum:active` label comes off first
+ * (active.mjs), while no other stage can have begun. Returns whether it released it. `readBack`, `release` and `off` are the GitHub calls (a test's own).
  */
-export async function endLease(repo, issue, who, opts, { env = process.env, exit = null, readBack = exitReadBack, release = releaseLease, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export async function endLease(repo, issue, who, opts, { env = process.env, exit = null, readBack = exitReadBack, release = releaseLease, off = endActive, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  await off();
   if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return false;
   if (exit) {
     let read = await readBack(repo, issue, who.holder, exit, opts);

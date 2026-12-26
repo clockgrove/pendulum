@@ -115,37 +115,43 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 ## What you see on the issue
 
-While a stage runs, its progress comment is edited in place.
+A running stage edits its progress comment in place.
 
 <img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
 
-- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how the dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never shown as $0. A finish card also names your worker key's relayed spend.
-- **What to do:** added for a Blocked, Question, paused or waiting stage.
-- **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress.
-- **At the end:** Other time and Total rows, and a collapsed timeline chart.
+- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never $0. A finish card also names your worker key's relayed spend.
+- **What to do:** for a Blocked, Question, paused or waiting stage.
+- **Step table:** each step (Built the change, Waited for CI, Reviewed the change) with time and cost. Consecutive steps of one kind share a row (×N); `—` means no AI ran. The last row is in progress.
+- **At the end:** Other time, Total, and a collapsed timeline chart.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Every 30 minutes Pendulum checks each running harness; one silent for that window is killed as hung, and retried once, only when:
+Every 30 minutes Pendulum checks each running harness; one silent that long is killed as hung, and retried once, only when:
 
-- **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
-- **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
+- **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker, a remote build) counts as no progress.
+- **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. Waiting also adds `pendulum:after:<N>` per open blocker and a comment naming each blocker's state. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; the PR also has one status. Waiting adds `pendulum:after:<N>` and a comment per open blocker. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+
+| PR status | Labels |
+|---|---|
+| Working (green) | `pendulum:building`, `pendulum:fixing` (after delivery), `pendulum:reviewing` |
+| Waiting (yellow) | `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging` |
+| Needs a person (orange) | `pendulum:needs-person` (merge it or settle its hold), `pendulum:paused`, `pendulum:question`, `pendulum:blocked` |
 
 ## An Objective's lifecycle
 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
-- **Start.** `pendulum start <issue>` checks who wrote it, then removes `pendulum:draft` (`--check` writes nothing). Removing Draft by hand starts it unchecked. It starts at the next tick with capacity.
+- **Start.** `pendulum start <issue>` checks who wrote it, then removes `pendulum:draft` (`--check` writes nothing); removing it by hand starts unchecked. It starts at the next tick with capacity.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
-- **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
+- **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments don't feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. A held Objective's restart waits for Draft's removal.
 - **Stop.** `pendulum stop <issue>` adds `pendulum:draft`; closing the issue stops it too.
-  - **Running:** the stage reads its issue each minute, records its spend and exits, normally within two, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`; its card returns to Queued. If the stage died, the dispatcher tidies it ten minutes later.
+  - **Running:** the stage reads its issue each minute, records its spend and exits, normally within two, with `exit: stopped`. Its PR becomes a draft; its card returns to Queued. A dead stage's is tidied ten minutes later.
   - **In review, idle:** the next tick takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
-  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in Vercel.
+  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, cloud sandboxes in Vercel.
 - **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work goes on from its PR, in review if possible.
-- **Close.** A closed issue is done: its state label comes off, any open PR becomes a draft, its card moves to Done.
+- **Close.** Done: the state label comes off, any open PR becomes a draft, the card moves to Done.
 
 ## Edit an Objective
 
@@ -154,28 +160,28 @@ The first work stage plans from the title, body, and harness, model and host lab
 - **The stage running when you edit finishes on the text it read.** The next stage asks the decider whether the edit changes what must be built.
 - **A wording-only edit** keeps the plan and code; the progress comment says `edit judged wording-only by <decider> (<confidence>); plan kept`.
 - **Any other edit Blocks,** and any PR becomes a draft and leaves the merge queue. So does an edit with no decider to judge it, and any harness, model or host label change. Line endings and trailing spaces are no edit.
-- **To continue from the new text,** run `pendulum resume <issue>`; it plans again on the same branch and PR. A manual run Blocks until then. To start over, run `pendulum restart <issue>`.
-- **Comments are not edits.** An answer to a Question or a recorded decision keeps the plan.
-- **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads every such comment as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
-- **An editor or renamer who cannot push** Blocks the run. Someone who can push fixes it by saving the body or changing the title, then resumes.
+- **To continue from the new text,** `pendulum resume <issue>` plans again on the same branch and PR. A manual run Blocks until then. `pendulum restart <issue>` starts over.
+- **Comments are not edits;** an answer or a recorded decision keeps the plan.
+- **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads each as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
+- **An editor or renamer who cannot push** Blocks the run. Someone who can push saves the body or changes the title, then resumes.
 
 ## Blocked and Question
 
-Two states mean Pendulum needs you. Neither holds up the queue.
+Two states need you; neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked; any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
 Then:
 
-- **Blocked:** fix what the comment names, then `pendulum resume`. A failed setup or install's Block resumes once those settings change; a never-started harness's or unjudged fix's, once per version. Restart only to redo work: it discards the PR, review and branch commits. Quoted output lists red required checks first.
+- **Blocked:** fix what the comment names, then `pendulum resume`. A failed setup or install's Block resumes once those settings change; a never-started harness's or unjudged fix's, once per version. Restart only to redo work: it discards the PR, review and commits. Quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
 - **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks; one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead.
 - **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it; with no answer since the question, the PR returns to a Question.
 - **Question on the issue:** comment there; the next tick requeues it with your answer.
-- **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. `pendulum resume` resumes it unjudged.
+- **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open; Pendulum says so once. With no decider, any comment resumes it. `pendulum resume` resumes it unjudged.
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 

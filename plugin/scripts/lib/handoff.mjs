@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
+import { activePr } from "./active.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
@@ -1122,6 +1123,7 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
   else out = await createPr(repo, { head: branch, base, title, body, draft: true }, opts);
+  activePr(out.number);
   out = await closingChecked(repo, out, { issue, splitPart, harnessBody, footer, head }, opts);
   // Now the PR's number is known: a new PR's comment names it; with no hand-over, an earlier notice or hand-over there
   // is put right (the PR carries none).

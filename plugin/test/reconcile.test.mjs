@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../scripts/lib/act.mjs";
@@ -844,7 +844,7 @@ test("factsOf reads only what a person set on the issue and Pendulum's own recor
   assert.deepEqual(labelled, plain);
   assert.equal(reconcile(labelled).state, "Blocked");
   assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW, maxParts: 6 }).issue.draft, true);
-  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review-trigger" }], head: { sha: "c" }, mergeable_state: "dirty" }, maxParts: 6 }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1), closedAt: null });
+  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review-trigger" }], head: { sha: "c" }, mergeable_state: "dirty" }, maxParts: 6 }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, status: [], mergedAt: at(-1), closedAt: null });
   // The plan ledger is read from Pendulum's own plan comment, below the plan; a stranger's copy of it is no ledger.
   const plan = `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger(["i1"]))}\n### Plan ledger`;
   assert.deepEqual(factsOf({ issue: issue(), comments: [comment(6, plan)], now: NOW, maxParts: 6 }).ledger, ledger(["i1"]));
@@ -1062,4 +1062,36 @@ test("a Question whose notice never reached the issue is posted whole from its r
   // A question too long for the record comment never keeps the record itself, or the ones before it, from being written.
   const long = exitRecordsIn(exitsBody(7, [record, { ...record, question: "x".repeat(70_000) }], { env: {} }));
   assert.deepEqual(long.map((r) => r.question), [undefined, undefined]);
+});
+
+test("#1709: an open PR shows one status, from who holds it, reconcile's decision and what the merge pass did", () => {
+  const delivered = exit("delivered", -10, { pr: 40 });
+  const reviewed = [delivered, exit("delivered", -5, { pr: 40, stage: "review" })];
+  const waits = (event, more = {}) => [delivered, exit("waiting", -5, { pr: 40, stage: "review", event, until: at(30), ...more })];
+  const shows = (more, done = null) => {
+    const f = facts({ pr: open(), exits: reviewed, ...more });
+    return prStatus(f, reconcile(f), done)?.replace("pendulum:", "") ?? null;
+  };
+  const merge = (how, more = {}) => shows({}, { state: "In review", action: "wait", how, ...more });
+  const dirty = { pr: open({ mergeableState: "dirty", base: "conflicting" }) };
+  const cases = {
+    // A stage holds it.
+    building: [shows({ exits: [], pr: open({ draft: true }), lease: lease() })],
+    fixing: [shows({ exits: [delivered], lease: lease() }), shows({ ...dirty, lease: lease() })],
+    reviewing: [shows({ exits: [delivered], pr: open({ review: true }), lease: lease({ action: "review" }) })],
+    // It goes on by itself.
+    "review-queued": [shows({ exits: [delivered], pr: open({ review: true }) }), shows({ exits: waits("usage-limit") }), shows({ exits: waits("third-party") }), merge("re-review", { action: "start review" })],
+    "fix-queued": [shows(dirty, { state: "In review", action: "send back" }), shows({ exits: [delivered, exit("blocked", -5)], go: at(-1) }), shows({ exits: [delivered], lease: lease({ action: "start work" }) })],
+    conflict: [shows(dirty, { state: "In review", action: "wait", held: { on: 3 } }), merge("conflict", { held: { on: 3 } })],
+    checks: [shows({ exits: waits("checks") }), shows({ exits: waits("base") }), merge("pending"), merge("red-wait"), merge("behind", { action: "update branch", updated: true })],
+    merging: [merge("queued"), merge("in-queue"), merge("order-wait"), merge("behind", { held: { on: 3 } })],
+    // A person is needed.
+    "needs-person": [shows({ autoMerge: false }), merge("held"), merge("person-threads"), shows({ exits: waits("account-labels") })],
+    paused: [shows({ pr: open({ draft: true }), issue: { ...facts().issue, draft: true } }), shows({ exits: [delivered], pr: open({ draft: true }) }), shows({ exits: [delivered, exit("stopped", -1)], pr: open({ draft: true }), issue: { ...facts().issue, blocked: ["#3"] } })],
+    question: [shows({ exits: [delivered, exit("question", -1, { form: "pr", pr: 40 })], pr: open({ draft: true }) }), merge("ask", { state: "Question" })],
+    blocked: [shows({ exits: [delivered, exit("blocked", -1)] }), merge("red", { state: "Blocked", action: "block" })],
+    // Nothing is said: what it shows stays.
+    null: [shows({ pr: merged() }), shows({ pr: null }), shows({}), merge("merged"), merge("lease"), shows({ lease: { unread: true } }), shows(dirty, { state: "In review", action: "wait", retry: "merge order" })],
+  };
+  for (const [want, got] of Object.entries(cases)) assert.deepEqual(got, got.map(() => (want === "null" ? null : want)), want);
 });

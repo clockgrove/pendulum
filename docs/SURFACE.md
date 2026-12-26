@@ -125,16 +125,27 @@ Any other `PENDULUM_*` name is Pendulum's own and reaches no command.
 
 ## Labels
 
-Setup makes the first 14; Pendulum makes the others when it first uses them.
+Setup makes the first 25; Pendulum makes the others when it first uses them.
 
 | Label | Meaning |
 | --- | --- |
 | `pendulum:objective` | An Objective for Pendulum to build unattended |
 | `pendulum:running` | Pendulum worker running (fallback for the Project card) |
 | `pendulum:in-review` | Pendulum PR open, reviewer pass pending or done |
-| `pendulum:blocked` | Pendulum stopped; see the Blocked comment |
-| `pendulum:question` | Pendulum opened a draft PR with a question |
 | `pendulum:waiting` | Waiting on an open Blocked-by dependency; starts by itself when it closes |
+| `pendulum:active` | A Pendulum stage is working on this now |
+| `pendulum:building` | PR: a worker is building it |
+| `pendulum:fixing` | PR: a worker is changing it after its delivery (findings, a conflict, checks) |
+| `pendulum:reviewing` | PR: its review, or the answer to its findings, is running |
+| `pendulum:review-queued` | PR: its review has not started yet, or is paused; it starts by itself |
+| `pendulum:fix-queued` | PR: a worker takes it next, once a slot is free or its pause is over |
+| `pendulum:conflict` | PR: conflicts with the default branch; its rebase waits for another PR |
+| `pendulum:checks` | PR: waits for CI, its own or the default branch's |
+| `pendulum:merging` | PR: reviewed; in the merge queue or waiting its turn to merge |
+| `pendulum:needs-person` | PR: ready, and a person has to merge it or settle what holds it |
+| `pendulum:paused` | PR: stopped by a person, or by an open issue it is blocked by |
+| `pendulum:question` | Pendulum opened a draft PR with a question |
+| `pendulum:blocked` | Pendulum stopped; see the Blocked comment |
 | `pendulum:review-trigger` | Applied by the Pendulum App to trigger the review job |
 | `pendulum:restart` | Restart this Objective from the issue's current text (any state) |
 | `pendulum:draft` | A draft Objective: Pendulum never runs it while this label is on |

@@ -614,7 +614,7 @@ test("#589: the scorecard reads progress comments with the card over their log a
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
 });
 
-test("#1484: local mode: what Pendulum writes as the operator (its Waiting label, a stage's pushes before its card is posted again at its end) is no human action, and time Waiting is not idle; the operator's own Draft label is a human action", () => {
+test("#1484: local mode: what Pendulum writes as the operator (its Waiting and active labels, a stage's pushes before its card is posted again at its end) is no human action, and time Waiting is not idle; the operator's own Draft label is a human action", () => {
   const c = localMerge(63);
   // Activated an hour early and held Waiting on a blocker, then a slot wait to the first run (01:01).
   c.issueTimeline[0] = { ...c.issueTimeline[0], created_at: "2031-03-01T23:00:00Z" };
@@ -628,8 +628,13 @@ test("#1484: local mode: what Pendulum writes as the operator (its Waiting label
     // Held again while in review, until just before the merge.
     { event: "labeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T01:52:30Z" },
     { event: "unlabeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T02:29:30Z" },
+    // On while its work stage ran.
+    { event: "labeled", label: { name: "pendulum:active" }, actor: OPERATOR, created_at: "2031-03-02T01:01:05Z" },
+    { event: "unlabeled", label: { name: "pendulum:active" }, actor: OPERATOR, created_at: "2031-03-02T01:40:00Z" },
     { event: "labeled", label: { name: "pendulum:draft" }, actor: OPERATOR, created_at: "2031-03-02T02:29:45Z" },
   );
+  // Its PR's status label.
+  c.pullDetails[200].timeline = [...(c.pullDetails[200].timeline ?? []), { event: "labeled", label: { name: "pendulum:checks" }, actor: OPERATOR, created_at: "2031-03-02T01:50:30Z" }];
   const row = scoreObjective(c, { prices, now: NOW, stallMinutes: 30 });
   assert.deepEqual([row.walkAway.humanActions, row.walkAway.firstHumanAction.kind, row.walkAway.stall], [1, "labeled pendulum:draft", null]);
 });

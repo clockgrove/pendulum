@@ -25,7 +25,8 @@
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
 import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
-import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
+import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
+import { exitRecordsIn, PROJECTION, PR_STATUS, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
@@ -156,7 +157,7 @@ export function decisionsOf(actions) {
  * The returned check takes the event's id as its fourth argument.
  */
 // A restart's label is the person's (a human action); its removal is Pendulum's, once it has restarted the Objective.
-const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL].flatMap((l) => [`labeled ${l}`, `unlabeled ${l}`]), `unlabeled ${RESTART_LABEL}`]);
+const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL, ACTIVE_LABEL].flatMap((l) => [`labeled ${l}`, `unlabeled ${l}`]), `unlabeled ${RESTART_LABEL}`]);
 /** The state labels a Done pass removes from a closed Objective. */
 const DONE_LABELS = new Set(STATE_LABELS);
 /**
@@ -387,6 +388,8 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
     for (const e of d.timeline || []) {
       if (["mentioned", "subscribed", "cross-referenced", "connected", "referenced", "commented", "committed", "reviewed", "review_requested"].includes(e.event)) continue;
       if (mergeConsequence(e.event, e.created_at, mergedTimes)) continue;
+      // A PR's status label is Pendulum's own view of it, under the operator's login in local mode.
+      if (e.label?.name in PR_STATUS) continue;
       push(e.created_at, where, e.label ? `${e.event} ${e.label.name}` : e.event, e.actor);
     }
     // Pendulum's own PR comments carry a marker; in local mode they are its own, posted as the operator.
@@ -561,7 +564,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
     const d = collected.pullDetails?.[pr.number] ?? {};
     point(pr.created_at, pr.user, "opened");
     if (pr.merged_at) point(pr.merged_at, pr.merged_by, "merged");
-    for (const e of d.timeline || []) point(e.created_at ?? e.submitted_at, e.actor ?? e.user, e.event === "merged" ? "merged" : e.event);
+    for (const e of d.timeline || []) if (!(e.label?.name in PR_STATUS)) point(e.created_at ?? e.submitted_at, e.actor ?? e.user, e.event === "merged" ? "merged" : e.event);
     for (const c of d.comments || []) point(c.created_at, c.user, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment");
     for (const r of d.reviews || []) point(r.submitted_at, r.user, "review");
     for (const c of d.reviewComments || []) point(c.created_at, c.user, "review comment");

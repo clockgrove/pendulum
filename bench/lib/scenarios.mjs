@@ -27,7 +27,8 @@ import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts
 import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
-import { checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { PR_STATUS, checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
 import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
@@ -192,6 +193,17 @@ export function caughtUp(commits, behindSha, mainSha) {
 
 // setup-resume: a `pendulum:draft` label applied to the issue after the Block (the drill's own filing toggles it before).
 export const draftedAfter = (events, blockAt) => (events ?? []).some((e) => e.event === "labeled" && e.label?.name === "pendulum:draft" && Date.parse(e.created_at) > Date.parse(blockAt));
+
+/** happy-path: whether an issue's or PR's `events` (oldest first) show pendulum:active put on, and off since. */
+export const activeOver = (events) => (events ?? []).filter((e) => (e.event === "labeled" || e.event === "unlabeled") && e.label?.name === ACTIVE_LABEL).at(-1)?.event === "unlabeled";
+
+/** happy-path: the status labels (reconcile.mjs PR_STATUS) a PR's `events` (oldest first) show it carried: `seen`, all of them, and `left`, those still on. */
+export function statusesOver(events) {
+  const own = (events ?? []).filter((e) => e.label?.name in PR_STATUS);
+  const left = new Set();
+  for (const e of own) left[e.event === "labeled" ? "add" : "delete"](e.label.name);
+  return { seen: [...new Set(own.map((e) => e.label.name))], left: [...left] };
+}
 
 /**
  * Whether merge-race's second caller met Pendulum's merge (`ours`, the scenario kit's mergeNow): its merge went through,
@@ -611,12 +623,12 @@ export const SCENARIOS = [
     issues: "the release check's base",
     minutes: 40,
     always: true,
-    proves: "one small Objective is planned, built, reviewed and merged with no person's input, each stage within its GitHub calls bar (#1021): the path every release runs",
+    proves: "one small Objective is planned, built, reviewed and merged with no person's input, each stage within its GitHub calls bar (#1021), its issue and PR labelled pendulum:active while a stage ran and not after, its PR carrying one status label: the path every release runs",
     cost: "one small Objective (a work and a review stage)",
     changes: "none",
     covers: [...STATE],
     bases: ["evenDigitCount"],
-    steps: ["file the Objective; wait for it to end", "assert merged, closed, no Block written", "read each stage's usage record; assert its GitHub core calls within the bar", "sweep"],
+    steps: ["file the Objective; wait for it to end", "assert merged, closed, no Block written", "read each stage's usage record; assert its GitHub core calls within the bar", "read the issue's and the PR's label events; assert pendulum:active went on and came off, and the PR's status showed the build and the review and is one label", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(2468)\` returns 4 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -631,6 +643,10 @@ export const SCENARIOS = [
       const { over, unchecked } = stageCallsOver(...(await c.stageRecords(f.number)));
       if (unchecked.length) return c.fail(`GitHub calls bar not checked: ${unchecked.join("; ")}`);
       if (over.length) return c.fail(`GitHub core calls over the bar: ${over.map((o) => `${o.stage} ${o.core} > ${o.bar}`).join(", ")}`);
+      // The usage records above are each stage's last upload, so every stage has ended by here.
+      for (const n of [f.number, pr.number]) if (!activeOver(await c.prEvents(n))) return c.fail(`#${n}: pendulum:active never went on, or stayed on after its last stage`);
+      const { seen, left } = statusesOver(await c.prEvents(pr.number));
+      if (!seen.includes("pendulum:building") || !seen.includes("pendulum:reviewing") || left.length !== 1) return c.fail(`PR #${pr.number}: its status labels were ${seen.join(", ") || "none"}, ending on ${left.join(", ") || "none"}: not a build, a review and one left`);
       return c.pass("merged with no Block, each stage's GitHub calls within the bar");
     },
   },

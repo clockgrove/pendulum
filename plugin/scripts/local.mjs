@@ -56,6 +56,7 @@ import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
+import { dropActive } from "./lib/active.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
@@ -2989,7 +2990,10 @@ export class Local {
       this.inStage.delete(rec.issue);
       this.children.delete(handle);
     }
-    return this.stageEnded(usageDir, rec);
+    const ended = this.stageEnded(usageDir, rec);
+    // One that ended with no exit (killed, out of memory) left its label on (active.mjs).
+    if (!ended.exit) await dropActive(this.repo, rec.issue, this.holder, this.opts);
+    return ended;
   }
 
   /** The stage `rec` names as one of this loop's stages (`children`): by its Objective, signalled through its host (signalStage). */
