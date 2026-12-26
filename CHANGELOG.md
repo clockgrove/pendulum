@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.22](https://github.com/clockgrove/pendulum/releases/tag/v1.4.22) · 2026-12-26
+
+- On a busy machine, `serve` gives each free slot to the highest priority that waits for one. Within a priority, a paused stage goes first, then a rebase, a review and new work. A waiting review no longer loses its slot to new work, and a P0's review no longer waits behind a newer P2's (#1717).
+- The tick's line names each pull request whose review waits, and what it waits for.
+
 ### [1.4.21](https://github.com/clockgrove/pendulum/releases/tag/v1.4.21) · 2026-12-26
 
 - Each started Objective's issue shows the same status label as its pull request, and `pendulum:queued` before it has one. `--waiting <reason>` on `pendulum file-issue` and `pendulum stop` says why a draft waits, as the label `waiting: <reason>` (#1712).
