@@ -5,7 +5,7 @@
 // objectiveSha), so one added, removed or changed after the plan stops the Objective like an edit.
 // A `pendulum:host:<host>` label (#278) opens one more network host to that Objective's sandboxes alone, under the same
 // rule: it counts once a person who can push applied it, and the plan's record covers it.
-import { CLAUDE_EFFORTS, DEFAULTS, MODEL_DEFAULTS, resolveInputs } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, DEFAULTS, MODEL_DEFAULTS, resolveInputs, reviewerEffortOf } from "./inputs.mjs";
 import { CODEX_PRICES, bareModel, codexRow } from "./usage.mjs";
 import { isSandboxHost, wildcardRefusal } from "./local.mjs";
 
@@ -288,13 +288,14 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
  * The reviewer's model, effort and fallback on `harness`: a `pendulum:reviewer-model:` label's model (`label`), else the
  * repository's reviewer_model where it is for that harness (`own`, inputs.mjs reviewerSet), else that harness's own
  * defaults (MODEL_DEFAULTS), and on the work harness its worker's model (`worker`) before a default worker model; the
- * effort the repository's reviewer_effort where it is for that harness, else the harness's default.
+ * effort the repository's reviewer_effort where it is for that harness, else that model's (inputs.mjs reviewerEffortOf).
  */
 function reviewerOn(harness, { label = "", own = {}, worker = "" }) {
   const md = MODEL_DEFAULTS[harness] || {};
+  const reviewerModel = label || own.model || md.reviewer_model || worker || md.model || "";
   return {
-    reviewerModel: label || own.model || md.reviewer_model || worker || md.model || "",
-    reviewerEffort: own.effort || md.reviewer_effort || "",
+    reviewerModel,
+    reviewerEffort: own.effort || reviewerEffortOf(harness, reviewerModel),
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
   };
 }

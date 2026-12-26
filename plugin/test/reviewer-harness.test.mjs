@@ -31,6 +31,20 @@ test("#1050 reviewerHarnessOf: a label, else the repository's setting, else Code
   assert.deepEqual([reviewerHarnessOf({ workHarness: "codex", ready: never }).harness], ["codex"], "Codex work: no split to weigh");
 });
 
+test("#1700 an Opus reviewer runs at the fallback reviewer's effort however it is chosen; reviewer_effort wins, and the harness is picked as before", () => {
+  const run = (env, choice, ready = () => true) => {
+    const { inputs: i } = chosenInputs({ env: { ...ENV, ...env }, choice, ready });
+    return [i.reviewerHarness, i.reviewerModel, i.reviewerEffort];
+  };
+  assert.deepEqual(run({ PENDULUM_HARNESS: "codex" }, { reviewer_harness: "claude", reviewer_model: "claude-opus-5-6" }), ["claude", "claude-opus-5-6", "xhigh"], "labels, on another harness than the work's");
+  assert.deepEqual(run({}, { reviewer_harness: "claude", reviewer_model: "claude-opus-5-5" }), ["claude", "claude-opus-5-5", "xhigh"], "another Opus");
+  assert.deepEqual(run({ PENDULUM_REVIEWER_MODEL: "opus" }, {}), ["claude", "opus", "xhigh"], "the repository's reviewer_model");
+  assert.deepEqual(run({ PENDULUM_REVIEWER_MODEL: "claude-opus-5-6", PENDULUM_REVIEWER_EFFORT: "high" }, {}), ["claude", "claude-opus-5-6", "high"], "the owner's effort");
+  assert.equal(resolveInputs({ env: { ...ENV, PENDULUM_REVIEWER_MODEL: "claude-opus-5-6" } }).reviewerEffort, "xhigh");
+  assert.deepEqual(run({}, {}), ["codex", "gpt-6.3-astra", "high"]);
+  assert.deepEqual(run({}, {}, () => false), ["claude", "claude-fable-5-2", ""], "Fable keeps the CLI's default");
+});
+
 test("#1050 chosenInputs: the reviewer's model, effort and fallback are its own harness's; the work's reviewer model is kept for the decision calls", () => {
   const split = chosenInputs({ env: ENV, ready: () => true });
   assert.deepEqual(reviewer(split.inputs), { harness: "claude", reviewerHarness: "codex", reviewerFrom: "default", reviewerModel: "gpt-6.3-astra", reviewerEffort: "high", workReviewerModel: "claude-fable-5-2" });
