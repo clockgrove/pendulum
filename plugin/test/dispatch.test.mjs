@@ -33,6 +33,11 @@ test("#1651: an Objective starts at the highest priority waiting for it, through
   assert.deepEqual(start([issue(20, ["P2"], "", by(21)), issue(21, ["P0"], "", by(20))]), [1, 9], "a cycle ends");
 });
 
+test("#1696: among equal priorities an Objective with an open PR starts first, the older PR before the newer", () => {
+  const issues = [issue(1, ["P1"]), issue(2, ["P1"]), issue(3, ["P1"]), issue(4, ["P0"]), issue(5, ["P2"])];
+  assert.deepEqual(selectReady({ issues, openPrs: { 2: 31, 3: 30, 5: 29 }, maxConcurrent: 10, dailyUsd: 100 }).ready, [4, 3, 2, 1, 5]);
+});
+
 test("#1157: only a summary counting no blocker at all skips the relations; GitHub's lagging open count never starts a blocked Objective", () => {
   const summary = (open, total) => ({ issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
   // #1: no blocker at all, nothing read; #2: just blocked (GitHub's open count still 0), its blocker open; #3: its one

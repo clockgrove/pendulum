@@ -1255,6 +1255,8 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  *               today, usage.mjs UNKNOWN_WHY: shown beside the figure, never counted as dollars), billingToday (the
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
  *  waits:      {number: the number whose PR it waits for in the merge order} (startPriorities)
+ *  openPrs:    {number: its own open PR's number}, for each that has one: among equal priorities it starts before one
+ *               without, the older PR first, since every wait of a written PR brings it more conflicts (#1696)
  *  deferred:   {number: reason} for issues that wait before their next start (a vendor quota's backoff)
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
@@ -1262,7 +1264,7 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
  * those whose readiness this tick could not decide.
  */
-export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -1297,7 +1299,8 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
     candidates.push(issue);
   }
   const priority = startPriorities({ issues, repo, statuses, waits });
-  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || a.number - b.number);
+  const prRank = (i) => openPrs[i.number] ?? Number.MAX_SAFE_INTEGER;
+  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || prRank(a) - prRank(b) || a.number - b.number);
   if (Number.isFinite(repoRunning)) running = repoRunning;
 
   if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {

@@ -2442,10 +2442,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   };
   // What each Objective's own note says it waits for in the merge order, for the priority that lends (startPriorities).
   const waits = Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue]));
+  // Each Objective's own open PR (`pendulum/<n>` in this repository, prFinder), from the facts read above. One whose part
+  // merged this tick has facts from before the merge; its next part is new work.
+  const openPrs = Object.fromEntries(wanted.filter((i) => recon[i.number]?.facts.pr?.state === "open" && !nextParts.includes(i.number)).map((i) => [i.number, recon[i.number].facts.pr.number]));
   const pick = () =>
     selectReady({
       deferred,
       waits,
+      openPrs,
       issues: wanted,
       repo: repo.full,
       running,
