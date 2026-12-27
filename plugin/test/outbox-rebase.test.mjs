@@ -118,3 +118,70 @@ test("#362: a binary file both sides changed is a person's to resolve, never a c
   assert.equal(up.sha, null);
   assert.deepEqual([up.draft.conflicts, up.draft.person.map((x) => x.path)], [[], ["img.bin"]]);
 });
+
+/**
+ * #1729: an Objective built on its blocker's branch. The blocker (`pendulum/2`) changes line one; the Objective
+ * (`pendulum/1`) is built on that head and changes line three and adds a file. Returns the repositories and that head.
+ */
+function builtAhead() {
+  const r = repos();
+  r.put(r.other, "app.txt", "1\n2\n3\n");
+  r.run(r.other, "commit", "-q", "-m", "base");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "checkout", "-q", "-b", "pendulum/2");
+  r.put(r.other, "app.txt", "one\n2\n3\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/2");
+  const on = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.work, "fetch", "-q", "origin", "pendulum/2");
+  r.run(r.work, "reset", "-q", "--hard", on);
+  r.put(r.work, "app.txt", "one\n2\nthree\n");
+  r.put(r.work, "own.txt", "own\n");
+  r.run(r.work, "commit", "-q", "-m", "own");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  return { r, on };
+}
+
+test("#1729: a stage built ahead counts from the head it is built on, whatever the default branch does meanwhile", async () => {
+  const { r, on } = builtAhead();
+  const box = await open(r, { stack: on });
+  r.run(r.other, "checkout", "-q", "main");
+  r.put(r.other, "late.txt", "late\n");
+  r.run(r.other, "commit", "-q", "-m", "main moves");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.refresh(), on);
+  assert.deepEqual([box.base, await box.behind(), await box.holds(on)], [on, 0, true]);
+  assert.equal(await box.git(["rev-parse", "refs/remotes/origin/main"]).then((x) => x.stdout.trim()), on);
+});
+
+test("#1729: once its blocker is squash-merged, changed since, only the Objective's own commits go onto the default branch, with no conflict from the blocker's", async () => {
+  const { r, on } = builtAhead();
+  // The blocker changes the same line again after the Objective was built on it, and merges as one squashed commit.
+  r.put(r.other, "app.txt", "ONE\n2\n3\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker, after its review");
+  r.run(r.other, "checkout", "-q", "main");
+  r.run(r.other, "merge", "-q", "--squash", "pendulum/2");
+  r.run(r.other, "commit", "-q", "-m", "blocker (#2)");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const main = r.run(r.other, "rev-parse", "HEAD");
+  const box = await open(r);
+  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  assert.equal(up.how, "rebase");
+  const show = (path) => r.run(box.mirror, "show", `${up.sha}:${path}`);
+  assert.deepEqual([show("app.txt"), show("own.txt"), r.run(box.mirror, "rev-list", "--parents", "-n", "1", up.sha)], ["ONE\n2\nthree", "own", `${up.sha} ${main}`]);
+});
+
+test("#1729: own commits that conflict with the default branch are merged from the head they were built on, so only their own lines conflict", async () => {
+  const { r, on } = builtAhead();
+  // The blocker's line as it merged is not the one the Objective was built on; main also changes the Objective's line.
+  r.run(r.other, "checkout", "-q", "main");
+  r.run(r.other, "merge", "-q", "--squash", "pendulum/2");
+  r.put(r.other, "app.txt", "ONE\n2\nIII\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker (#2), and line three");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  assert.deepEqual([up.sha, up.draft.conflicts, up.draft.since], [null, ["app.txt"], on]);
+  const lines = r.run(box.mirror, "show", `${up.draft.sha}:app.txt`).split("\n");
+  assert.deepEqual([lines.slice(0, 2), lines.filter((l) => l === "=======").length], [["ONE", "2"], 1]);
+});

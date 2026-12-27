@@ -4,6 +4,7 @@
 // commit it was built on) and its review starts. What it was built on is one comment of Pendulum's on its issue, which
 // the dispatcher writes before the stage starts and the stage that puts its commits onto the default branch ends: the
 // stage reads its base from it, reconcile reads the hold it lifts, and people read what the Objective waits for.
+import { prComment, rest } from "./github.mjs";
 import { lastRecord, marker, recordLine } from "./logic.mjs";
 
 /** The status label of an Objective built ahead whose draft PR waits for its blocker to close (reconcile.mjs PR_STATUS). */
@@ -45,3 +46,10 @@ export function aheadIn(body) {
   if (!r || !AHEAD_PHASES.includes(r.phase) || !number(r.on) || !number(r.pr) || typeof r.head !== "string" || !r.head) return null;
   return { phase: r.phase, on: r.on, pr: r.pr, head: r.head, how: LANDED_HOW.includes(r.how) ? r.how : null };
 }
+
+/**
+ * Write the record on Objective `issue`: a new comment (the dispatcher's, as it picks the stage), or with `commentId`
+ * that comment edited (the stage's, as the record's phase changes).
+ */
+export const writeAhead = (repo, issue, record, opts, { commentId = null } = {}) =>
+  commentId ? rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body: aheadBody(issue, record) } }) : prComment(repo, issue, aheadBody(issue, record), opts);
