@@ -67,10 +67,10 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 Several Objectives that deliver one goal are a project. Its parent is an Objective: the others are its GitHub sub-issues, and its acceptance entries list what the finished whole must do.
 
 - **Compare:** before any sub-issue starts, the parent's first stage compares its list with its goal. A reader that sees the goal and not the list makes its own. Pendulum's comment on the parent names each line no sub-issue asks for and each thing the goal asks that the list lacks; those are one Question. Sub-issues already started are never held.
-- **Wait:** the parent shows Waiting while a sub-issue is open, and its comment says how many are.
+- **Wait:** the parent shows Waiting while a sub-issue is open; its comment says how many.
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines with no home.
 - **Deletions:** a PR deleting a file an open line needs gets a finding naming the line. Edits and moves are never held; leaving the line out on the parent lifts it.
-- **Prove:** once none is open, the parent's work proves every line on the finished whole, end to end, and builds a small missing piece itself. A closed sub-issue is no proof.
+- **Prove:** once none is open, the parent proves every line on the finished whole, end to end, and builds a small missing piece. A closed sub-issue is no proof.
 
 ## Choose the harness and models
 
