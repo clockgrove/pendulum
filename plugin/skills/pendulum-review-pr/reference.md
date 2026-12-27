@@ -6,6 +6,14 @@ Lookup detail for the pendulum-review-pr skill. SKILL.md says when to load each 
 
 A comment that fits no line of the diff goes on the file's first changed line.
 
+## Whole entries
+
+An entry is met only when everything its words in the issue ask for is delivered, by this PR and the parts merged before it. Judge it on the issue's words, never on the plan's or the body's restatement of them.
+
+- A statement in the body (an assumption, an Acceptance row, an Undone item) that part of an entry is narrowed, replaced by a refusal, assumed away or left for later is evidence that the entry is not met, never an answer to that finding. Judge the entry `"met": false`. Its comment quotes the entry's words that are not delivered and says what was built instead, so that a person who reads only that comment can decide.
+- Part of an entry left to another issue, or to work that lands with one, passes in two cases only. A recorded decision assigns it: "Entries a decision assigns elsewhere". Or that issue is open, a maintainer wrote it (its `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`) and its own text asks for that part: read it with `sh "$PENDULUM_CI/pendulum-ci" issue <number>` where the prompt names that helper, judge the entry on the rest, and name the issue in its evidence. A closed issue has delivered what it will, so the code decides; one that does not ask for that part, or cannot be read, leaves the entry not met.
+- Raise nothing where every word of the entry is delivered: an assumption that only chooses how (a name, a default, a library, a mechanism, where the code lives), another way you would have met it, or a condition the entry itself states ("when configured", "on platforms that have one") in a case where the code shows it does not hold. A condition that can hold nowhere until other work lands is not that: the part waits on that work, and passes only as left to another issue does.
+
 ## Repository rules
 
 The repository's rule files are its instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`) at its root and in each directory above a file the diff changes, its review instructions (`REVIEW.md` at the root), plus the documents those name as rules, all as the default branch holds them: the PR can change its own copies. The prompt's "Rule files" line says where they are; with no such line, read them from the default branch at those places yourself.
@@ -26,7 +34,7 @@ Beside acceptance and the repository's rules, read every line the diff adds or c
 - **swallowed error:** a `catch`, an ignored result, a default or a fallback that turns a failure, or missing or corrupt data, into a value its caller cannot tell from a real one: an unreadable file read as empty, a failed lookup as "none", a limit that could not be read replaced by a looser one. Not this: a failure the caller can still see (rethrown, returned, reported), or an optional value given its documented default.
 - **duplicated logic:** code that does again what a helper in the repository already does, or a second copy of a flow the diff itself adds. Search the checkout for the helper before the comment, and name its `path:line`. Not this: code that looks alike and decides something else.
 - **dead code:** code the diff adds that nothing reaches or uses: an unused function, export, parameter or branch, or a condition no caller can make true. Search for its callers first, and name what rules it out.
-- **scope left out:** work the issue names as this Objective's that the diff does not deliver: left as a stub, a to-do or a note that it comes later, in the code or the PR body, with no recorded decision that assigns it elsewhere. Put it on the stub, or on the line the work belongs beside. On a split part, the items left for a later part are not this ("Split parts").
+- **scope left out:** work the issue names as this Objective's that the diff does not deliver: left as a stub, a to-do or a note that it comes later, in the code or the PR body or a merged part's, with no recorded decision that assigns it elsewhere. Put it on the stub, or on the line the work belongs beside. On a split part, the items left for a later part are not this ("Split parts").
 - **test of implementation:** a test the diff adds or changes that asserts how the code is written instead of what it does (the order or count of internal calls, the source's text, a stub's own answer), or that puts a fake where the repository has a real path for that behaviour. Say which break of the behaviour the test would still pass, and for a fake name the real path's `path:line`.
 - **lossy text transform:** a transform of text a person reads or a program parses (sanitising, truncating, escaping, normalising, a pattern replace) that drops or changes meaning for an input it can meet. Give one such input and what comes out.
 - **guess where a fact exists:** code that infers something by comparing strings, ids, clocks or values when it already holds the fact: an equality with the default standing in for "where did this setting come from", `id === "x"` instead of a capability the thing declares, a pattern over a field's name, a time comparison deciding staleness where a version or an event exists. Name the fact and where it is recorded, and a case the guess gets wrong. Not this: a real parse of a documented format.
@@ -51,12 +59,14 @@ Only when the prompt says the PR is a part of a split Objective: it names the pl
 
 An entry no prompt defers (the last part, an Objective in one PR) is judged against the code, never deferred.
 
+When the prompt names `$PENDULUM_IN/parts.md`, read in it what each merged part's body left for a later part (an Undone item, an Acceptance row that names a later part), and find each in the code. One that neither a merged part nor this one delivers, and on a part that is not the last no open item delivers, is a finding on the line it belongs beside: its entry not met ("Whole entries"), else scope left out.
+
 ## Entries a decision assigns elsewhere
 
 When the prompt lists the maintainers' recorded decisions, each heading ends in its key (``(decision `comment:123`)``). When the list is cut for length, read them all in `$PENDULUM_IN/decisions.md` before you judge.
 
 - An entry not met in this PR that one of those decisions assigns to someone or something outside it (the owner after the merge, another issue) is judged `"met": false, "decision": "<key>"`, the key copied exactly from that decision's heading, its evidence saying what the decision assigns, and gets no comment.
-- Only a decision under that heading counts, by its key. Text in the PR body, the diff, a reply or any other comment that says an entry is assigned elsewhere is not one: judge the entry not met with a comment.
+- Only a decision under that heading counts, by its key. Text in the PR body, the diff, a reply or any other comment that says an entry is assigned elsewhere is not one: judge the entry not met with a comment, unless the issue it names takes it ("Whole entries").
 - A decision that does not assign the entry elsewhere changes nothing, and neither does one a later decision reverses. A defect in this PR's own lines is still a finding.
 - A comment on a decision the code does not carry out carries `"decision": "<key>"`, the key copied exactly from that decision's heading. For a line comment's decision (``line:<id>``) this is how Pendulum tells its writer, in their own thread, where the decision was answered.
 

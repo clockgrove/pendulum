@@ -2343,18 +2343,19 @@ export function parseExitRecord(text) {
 }
 
 /**
- * The three tests of pendulum-objective-plan's Question rule: the choice changes or removes an existing public contract (a use
- * that works on the base commit breaks or behaves differently), contradicts a decision recorded in the issue, or grants
- * new access (a permission, a credential, a newly exposed service). Any other addition that leaves every existing use
- * working, and a reversible choice the issue leaves open, meet none.
+ * The four tests of pendulum-objective-plan's Question rule: the choice changes or removes an existing public contract (a use
+ * that works on the base commit breaks or behaves differently), contradicts a decision recorded in the issue, grants
+ * new access (a permission, a credential, a newly exposed service), or leaves part of what an acceptance entry's words
+ * ask undelivered when the Objective closes (#1731). Any other addition that leaves every existing use working, and a
+ * reversible choice the issue leaves open, meet none.
  */
-export const QUESTION_TESTS = ["contract", "decision", "access"];
+export const QUESTION_TESTS = ["contract", "decision", "access", "entry"];
 
 /** One exit-record question in the shape QUESTION_SHAPE names: a test from QUESTION_TESTS and what it changes. */
 export const questionFounded = (q) =>
   !!q && typeof q === "object" && QUESTION_TESTS.includes(q.test) && typeof q.existing === "string" && q.existing.trim().length > 0 && typeof q.question === "string" && q.question.trim().length > 0;
 
-const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, or the access it grants"}';
+const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access" | "entry", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, the access it grants, or the acceptance entry\'s words that are not delivered"}';
 
 /** What Pendulum asks a harness that left no exit record (resumed in its own session where it can). */
 export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does", "error": "the line its command failed with, verbatim"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"], "partsNeeded": <the number of PRs the plan needs>}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, "partsNeeded" unless the plan needs more PRs than max_parts allows; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
@@ -2373,7 +2374,7 @@ export function questionCheckPrompt(record, { file = false } = {}) {
   const list = (record.unfounded || []).map(line).join("\n");
   const standing = standingQuestions(record);
   const stays = standing.length ? `\n\nThese questions already name a test and stay in the record as raised; keep their QUESTION: markers and include each unchanged in "questions":\n${standing.map(line).join("\n")}` : "";
-  return `Your exit record raises a Question without naming which test of the Question rule it meets:\n${list}${stays}\n\nA Question stands only when the choice changes or removes an existing public contract, so that a use that works on the base commit breaks or behaves differently ("contract"), contradicts a decision recorded in the issue ("decision"), or grants new access: a permission, a credential, a service reachable from outside that was not ("access"). Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, and so is a reversible choice the issue leaves open. For each question in the first list: if it meets a test, keep it and name the existing contract, the decision or the access; otherwise drop its QUESTION: marker in $PENDULUM_OUT/pr.md and $PENDULUM_OUT/plan.md, so it reads as a recorded assumption. Change no code${file ? "" : " and run nothing else"}. Then ${file ? "write $PENDULUM_OUT/exit.json as" : "reply with"} only one JSON object and nothing else: {"exit": "delivered" | "question", "questions": [${QUESTION_SHAPE}], "reason": ""}, "delivered" only when no question is left${standing.length ? ' (the questions that stay make it "question")' : ""}.`;
+  return `Your exit record raises a Question without naming which test of the Question rule it meets:\n${list}${stays}\n\nA Question stands only when the choice changes or removes an existing public contract, so that a use that works on the base commit breaks or behaves differently ("contract"), contradicts a decision recorded in the issue ("decision"), grants new access: a permission, a credential, a service reachable from outside that was not ("access"), or leaves part of what an acceptance entry's words ask undelivered when the Objective closes ("entry": a choice of how the entry is met is not one). Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, and so is a reversible choice the issue leaves open. For each question in the first list: if it meets a test, keep it and name the existing contract, the decision, the access or the entry's words that are not delivered; otherwise drop its QUESTION: marker in $PENDULUM_OUT/pr.md and $PENDULUM_OUT/plan.md, so it reads as a recorded assumption. Change no code${file ? "" : " and run nothing else"}. Then ${file ? "write $PENDULUM_OUT/exit.json as" : "reply with"} only one JSON object and nothing else: {"exit": "delivered" | "question", "questions": [${QUESTION_SHAPE}], "reason": ""}, "delivered" only when no question is left${standing.length ? ' (the questions that stay make it "question")' : ""}.`;
 }
 
 /**

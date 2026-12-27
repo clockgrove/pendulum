@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CI_HELPER, CI_HELPER_NAME, ciCardNote, ciServe, jobGate, logAnswer, logText, parseCiRequest } from "../scripts/lib/ci-request.mjs";
+import { CI_HELPER, CI_HELPER_NAME, ciCardNote, ciServe, issueText, jobGate, logAnswer, logText, parseCiRequest } from "../scripts/lib/ci-request.mjs";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { GitHubError, actionsReadError } from "../scripts/lib/github.mjs";
 import { handoffDirs } from "../scripts/lib/handoff.mjs";
@@ -24,6 +24,17 @@ test("#1384 a CI request asks for the check runs on a commit (the branch's head 
   assert.equal(parseCiRequest(`1 ${ID} log 1\n`, "req-ffffffffffffffff").id, null);
   const bad = parseCiRequest(`1 ${ID} log 12a\n`);
   assert.deepEqual([bad.id, typeof bad.refused, bad.ask], [ID, "string", undefined]);
+});
+
+test("#1731 a request for an issue of the repository gives whether it is open, who wrote it as what, and its text with the stage's secrets masked", () => {
+  assert.deepEqual(parseCiRequest(`1 ${ID} issue 412\n`), { id: ID, ask: "issue", issue: "412" });
+  const bad = parseCiRequest(`1 ${ID} issue 4x\n`);
+  assert.deepEqual([bad.id, typeof bad.refused, bad.ask], [ID, "string", undefined]);
+  // GitHub's issue (GET issues/<n>) as a plain value.
+  const issue = { number: 412, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", user: { login: "ada" }, author_association: "MEMBER", labels: [{ name: "P1" }], title: "Export cancelled orders", body: "Lists them with key stage-only-key-1731.", html_url: "https://github.com/o/r/issues/412" };
+  const read = JSON.parse(issueText(issue, ["stage-only-key-1731"]));
+  assert.deepEqual(read, { number: 412, pull_request: false, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", author: "ada", author_association: "MEMBER", labels: ["P1"], title: "Export cancelled orders", body: "Lists them with key ***.", url: "https://github.com/o/r/issues/412" });
+  assert.equal(JSON.parse(issueText({ ...issue, pull_request: { url: "x" } })).pull_request, true);
 });
 
 /** GitHub's job (GET actions/jobs/<id>) as a plain value, `status` as given, run on commit `sha`. */

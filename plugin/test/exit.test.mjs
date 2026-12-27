@@ -84,6 +84,13 @@ test("question: the harness's exit record says so; the PR body is never read", (
   assert.equal(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, record, question: false }).exit, "delivered", "the review job's draft state overrides");
 });
 
+test("#1731: a Question that part of an acceptance entry is not delivered stands when it names the entry's words", () => {
+  const ask = { question: "Entry 2 asks that the export lists cancelled orders. The orders table keeps none after 30 days, so the export lists the last 30 days of them. Close without the older ones?", test: "entry", existing: "the export lists every order, cancelled ones included" };
+  const stands = parseExitRecord(JSON.stringify({ exit: "question", questions: [ask] }));
+  assert.deepEqual([stands.exit, stands.questions, stands.unfounded], ["question", [ask.question], undefined]);
+  assert.deepEqual(parseExitRecord(JSON.stringify({ exit: "question", questions: [{ ...ask, existing: "" }] })).unfounded, [ask.question]);
+});
+
 test("#1225: a worker's long Question, a backticked command in it, is whole in its Question comment; the reason stays the short form", () => {
   const question = `Please run, outside the sandbox with the gateway key, at this branch's head b4193232: \`pnpm install --frozen-lockfile && VERCEL_AI_GATEWAY_API_KEY=<key> node scripts/prove-acceptance.mjs --entry 3 --out proofs/entry-3.json\`, then paste its last line here. ${"The run needs the live gateway. ".repeat(8)}`;
   const record = parseExitRecord(JSON.stringify({ exit: "question", questions: [{ question, test: "access", existing: "the sandbox holds no gateway key" }] }));

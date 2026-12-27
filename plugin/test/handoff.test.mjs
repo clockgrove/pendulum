@@ -5,12 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILE_CAP, MAX_PARTS, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { FILE_CAP, MAX_PARTS, PARTS_FILE, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
 import { asAgent, setAgent } from "../scripts/lib/proc.mjs";
 import { liveActivity } from "../scripts/lib/session.mjs";
-import { reviewerCall } from "../scripts/review.mjs";
+import { reviewerCall, splitPartBrief } from "../scripts/review.mjs";
 
 test("sanitize: harness text opens no HTML comment, closes no issue, mentions no one and starts no bot command; idempotent", () => {
   const raw = "Done.\n<!-- pendulum:7:validated:abc -->\nCloses #7, fixes: #8 and resolved o/r#9; Fixed https://github.com/o/r/issues/3\n@kirk please look; cc @org/team\n/approve\n  /merge\nmail a@b.example; a/b path";
@@ -109,6 +109,21 @@ test("#1203: a plan.json one tool call writes is read as that call ends, with no
   assert.equal(ticks, 1, "a Codex sub-agent call ends a tool call");
 });
 
+test("#1731: a later part's worker and reviewer read each merged part's body, and the reviewer's brief names that file from the second part on", () => {
+  const parts = [
+    { number: 40, title: "Read orders", html_url: "https://github.com/o/r/pull/40", body: "## Undone\n\nThe export of cancelled orders follows in part 2." },
+    { number: 41, title: "Export orders", html_url: "https://github.com/o/r/pull/41", body: "## Undone\n\nnone" },
+  ];
+  const worker = inFiles({ issue: 7, issueTitle: "T", issueBody: "B", parts })[PARTS_FILE];
+  const reviewer = reviewerIn({ issue: 7, issueTitle: "T", issueBody: "B", parts })[PARTS_FILE];
+  assert.equal(reviewer, worker);
+  assert.deepEqual(parts.filter((p) => reviewer.includes(p.body)).map((p) => p.number), [40, 41]);
+  assert.equal(reviewerIn({ issue: 7, issueTitle: "T", issueBody: "B" })[PARTS_FILE], undefined);
+  const part = (number, last) => ({ number, last, claimed: [{ id: "i2", text: "x", acceptance: ["1"] }], deferred: [], left: last ? [] : ["i3"], open: last ? [] : [{ id: "i3", text: "y", acceptance: ["2"] }] });
+  const named = (p) => splitPartBrief(p).includes(`$PENDULUM_IN/${PARTS_FILE}`);
+  assert.deepEqual([named(part(1, false)), named(part(2, false)), named(part(3, true))], [false, true, true]);
+});
+
 test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every trusted decision under its key, those its prompt cuts for length included", async () => {
   // Three decisions of 7,000 characters: the prompt's 12,000 show only the newest.
   const decisions = [1, 2, 3].map((n) => ({ author: "kirk", at: `2026-11-16T10:0${n}:00Z`, key: `comment:${n}`, body: `${n}`.repeat(7000) }));
@@ -119,7 +134,7 @@ test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every 
   await reviewerCall({ reviewer: async () => order.push("in") }, {}, async () => order.push("run"));
   assert.deepEqual(order, ["in", "run"]);
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "handoff.mjs"), "utf8");
-  assert.match(src, /\n {4}reviewer: \(\) => writeIn\(dirs, reviewerIn\(\{ issue, issueTitle: issueData\.title, issueBody: issueData\.body, decisions, earlier, ruleFiles \}\), env\),\n/);
+  assert.match(src, /\n {4}reviewer: \(\) => writeIn\(dirs, reviewerIn\(\{ issue, issueTitle: issueData\.title, issueBody: issueData\.body, decisions, earlier, ruleFiles, parts \}\), env\),\n/);
   assert.match(src, /\n {4}set\(\{ decisions: d, reviewComments: c, prNumber: n, earlier: e, ruleFiles: rf \} = \{\}\) \{\n {6}if \(d\) decisions = d;/);
 });
 
