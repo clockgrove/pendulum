@@ -664,6 +664,39 @@ test("#1353: a red the PR's checks found on GitHub's merge with a default branch
   assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: up.updated.sha }), {});
 });
 
+test("#1729: the update before a fix pass moves a branch still built on its blocker's head off it, a person's commit with it, and replays none of the blocker's commits", async () => {
+  const r = repos();
+  r.run(r.other, "checkout", "-q", "-b", "pendulum/2");
+  r.put(r.other, "a.txt", "the blocker's, closed unmerged\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/2");
+  const on = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.work, "fetch", "-q", "origin", "pendulum/2");
+  r.run(r.work, "reset", "-q", "--hard", on);
+  r.put(r.work, "own.txt", "own\n");
+  r.run(r.work, "commit", "-q", "-m", "own");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  // A person's commit on the branch, which still carries the blocker's head.
+  r.put(r.work, "person.txt", "x\n");
+  r.run(r.work, "commit", "-q", "-m", "a person's commit");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  const head = r.run(r.work, "rev-parse", "HEAD");
+  const box = await open(r, { sandboxed: true, ahead: { heads: [on] } });
+  box.author = { name: "p", email: "p@p" };
+  // The default branch moves, and the red ran on GitHub's merge of the head with it.
+  r.run(r.other, "checkout", "-q", "main");
+  r.put(r.other, "m.txt", "main moves\n");
+  r.run(r.other, "commit", "-q", "-m", "main moves");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const main = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "merge", "-q", "--no-ff", "-m", "pr merge", head);
+  r.run(r.other, "push", "-q", "origin", "HEAD:refs/pull/40/merge");
+  const up = await updateToTested({ outbox: box, prNumber: 40, red: head });
+  assert.equal(up.updated?.onto, main, JSON.stringify(up));
+  assert.deepEqual([await box.carried(), r.run(r.origin, "diff", "--name-only", "main...pendulum/1").split("\n")], [null, ["own.txt", "person.txt"]]);
+});
+
 test("#1353: the update before a fix pass never discards the checkout's uncommitted edits", async () => {
   const { r, box, head, main, merge } = await movedMain();
   merge([main, head]);

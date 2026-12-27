@@ -711,7 +711,7 @@ const PR_WORKFLOW_EVENTS = new Set(["pull_request", "pull_request_review"]);
  */
 async function runnerSetup(inputs, outbox, at, { event = "", workflowSha = "" } = {}) {
   if (!["workflow", "input"].includes(inputs.commandSources?.setup ?? "workflow")) return { setup: null };
-  const base = (await at(outbox.base)) ?? "";
+  const base = (await at(outbox.trunk)) ?? "";
   const running = workflowSha && (await outbox.fetchCommit(workflowSha)) ? await at(workflowSha) : null;
   if (running !== null ? running === base : !PR_WORKFLOW_EVENTS.has(event)) return { setup: null };
   const setup = runnerDefaults(base, ["setup"]).setup;
@@ -754,7 +754,7 @@ export async function branchSettings(inputs, outbox, { local = false, context = 
     log(`the setup this job's env carries is not the one the default branch's head sets in ${WORKFLOW_FILE}: that one runs, as the runner`);
   }
   const s = await branchChanges(inputs, outbox, at, local);
-  const own = !local && s.taken.length ? runnerDefaults((await at(outbox.base)) ?? "", ["install", "validation"].filter((k) => s[k] !== null)) : {};
+  const own = !local && s.taken.length ? runnerDefaults((await at(outbox.trunk)) ?? "", ["install", "validation"].filter((k) => s[k] !== null)) : {};
   if (s.taken.length) inputs.defaultCommands = { setup: inputs.setup, install: own.install ?? inputs.install, validation: own.validation ?? inputs.validation };
   if (s.setup !== null) inputs.setup = s.setup;
   if (s.install !== null) inputs.install = s.install;
@@ -774,7 +774,7 @@ export async function branchSettings(inputs, outbox, { local = false, context = 
 async function branchChanges(inputs, outbox, at, local) {
   const head = outbox.expected();
   if (!head) return NONE_TAKEN;
-  const fork = await outbox.git(["merge-base", outbox.base, head]);
+  const fork = await outbox.git(["merge-base", outbox.trunk, head]);
   if (fork.code !== 0) return NONE_TAKEN;
   const [before, after] = [await at(fork.stdout.trim()), await at(head)];
   if (before === null || after === null || before === after) return NONE_TAKEN;

@@ -22,7 +22,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, setDraft, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -63,7 +63,8 @@ import { claimOf, partBrief, planIn, planProofsIn } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
-import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
+import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -1697,6 +1698,7 @@ async function main() {
   let agentError = null;
   let pr = null;
   let issue = null;
+  let writersKnown = false;
   let access;
   try {
     access = await openAccess({ inputs, repo, args, given: pendulumTree });
@@ -1706,7 +1708,7 @@ async function main() {
     token = { token: keeper.getter, notice: access.notice, cache: reads };
     // No agent uid on this runner (no sudo, no systemd): the run Blocks before anything else.
     agentError = access.agentError || null;
-    await primeWriters(repo, token, { maintainers: inputs.maintainers });
+    writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
     pr = await getPr(repo, inputs.pr, token);
     const m = /^pendulum\/(\d+)$/.exec(pr.head?.ref || "");
     if (!m) {
@@ -2236,9 +2238,35 @@ async function main() {
   const srt = srtConfined(inputs.harness, process.env);
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const preparing = await checkoutStep(progress);
-  const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
+  const aheadNotes = await listComments(repo, issue, token);
+  const built = aheadRefs(aheadNotes, issue, { writersKnown });
+  const outbox = await openOutbox({ branch, defaultBranch, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
+  // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
+  // box.carried, read from its history, whatever a record or the issue's relations say). One that is is made a draft
+  // again and waits for its blockers; with none open its own commits go onto the default branch first (reconcile.mjs:
+  // the send-back that follows), so a blocker's commits are never reviewed or merged here. Records whose author
+  // cannot be checked are no answer: no review on a guess, and the next start reads them again.
+  if (built.unread) {
+    preparing.end();
+    const reason = `what PR #${pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
+    log(`${reason}; no review`);
+    await finish("skipped", reason);
+    return;
+  }
+  const stillOn = await outbox.carried();
+  if (stillOn) {
+    preparing.end();
+    await dropLabel();
+    const on = aheadOf(aheadNotes, issue, { writersKnown });
+    const reason = `PR #${pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
+    log(reason);
+    await setDraft(repo, pr.number, true, token);
+    await finish("waiting", reason, null, null, { event: BLOCKER_EVENT, on: on?.on ? builtOnName(on) : null });
+    return;
+  }
   // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
   // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
   outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
@@ -2491,7 +2519,7 @@ async function main() {
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
   // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
   // its validation loops: a command is run there once a stage.
-  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
+  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223, lib/shared-reds.mjs).
   const sharedReds = openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks

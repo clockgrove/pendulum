@@ -21,6 +21,7 @@ import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, l
 import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
+import { builtOnBodyLine, builtOnLineMarker } from "./ahead.mjs";
 import { unwrapMarkdown } from "./unwrap.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -723,7 +724,7 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
   };
   if (plan !== null) files["plan.md"] = plan;
   if (ledger) files[PLAN_FILE] = planIn(ledger);
-  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutMarkedLine(withoutHandoverLine(pr.body || "", issue), pathChecksLineMarker(issue))}\n`;
+  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutMarkedLine(withoutMarkedLine(withoutHandoverLine(pr.body || "", issue), pathChecksLineMarker(issue)), builtOnLineMarker(issue))}\n`;
   if (handover) files[HANDOVER_FILE] = handover;
   if (handover && handoverConflict) files[HANDOVER_CONFLICT_FILE] = handoverConflictText(handoverConflict);
   if (parts.length) files["parts.md"] = `Merged parts of this Objective, oldest first:\n\n${parts.map((p) => `- PR #${p.number}: ${p.title} (${p.html_url})`).join("\n")}\n`;
@@ -1117,8 +1118,8 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
     line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied: label === null });
   }
   const footer = prFooter(issue, splitPart);
-  // The path checks' line the PR carries (pathChecksOnPr), kept.
-  const checks = markedLine(existing?.body, pathChecksLineMarker(issue));
+  // The path checks' line the PR carries (pathChecksOnPr) and its built-on line (builtOnPr), kept.
+  const checks = [pathChecksLineMarker(issue), builtOnLineMarker(issue)].map((mark) => markedLine(existing?.body, mark)).filter(Boolean).join("\n\n");
   const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, checks, footer });
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
@@ -1156,7 +1157,7 @@ export const handoverLabel = ({ handover, current, applied, posted }) => (curren
 export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", checks = "", footer }) {
   const head = [line, checks].filter(Boolean).map((l) => `${l}\n\n`).join("");
   const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
-  const harnessBody = closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)));
+  const harnessBody = closedHarnessText(withoutMarkedLine(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)), builtOnLineMarker(issue)));
   const title = parsed?.title || (existing ? existing.title : sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " "));
   return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
 }
@@ -1182,6 +1183,32 @@ export async function pathChecksOnPr(repo, pr, { issue, line }, opts) {
   if (body === pr.body) return pr;
   return updatePr(repo, pr.number, { body }, opts).catch((e) => {
     log(`path checks in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
+    return pr;
+  });
+}
+
+/**
+ * A PR body with Pendulum's built-on line (#1729) set to `line`, or taken off with none: after Pendulum's hand-over and
+ * path-checks lines, if any, before everything else, which stays as it was.
+ */
+export function withBuiltOnLine(body, issue, line) {
+  const marks = [handoverLineMarker(issue), pathChecksLineMarker(issue)];
+  const others = [...marks, builtOnLineMarker(issue)].reduce((text, mark) => withoutMarkedLine(text, mark), body);
+  return `${[...marks.map((mark) => markedLine(body, mark)), line].filter(Boolean).map((l) => `${l}\n\n`).join("")}${others}`;
+}
+
+/**
+ * The PR (`pr`) of an Objective built ahead (#1729) with its body saying what it is built on and what it waits for
+ * while its record is still `built` (`record`, ahead.mjs), and no longer once it is not (null: its own commits are on
+ * the default branch, or nothing was built on that head). Written only when it changes; every publish keeps it
+ * (publishPr). A refused write is logged and leaves the PR as it was.
+ */
+export async function builtOnPr(repo, pr, { issue, record }, opts) {
+  if (!pr) return pr;
+  const body = withBuiltOnLine(pr.body || "", issue, record ? builtOnBodyLine(issue, record) : "");
+  if (body === (pr.body || "")) return pr;
+  return updatePr(repo, pr.number, { body }, opts).catch((e) => {
+    log(`built-on line in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
     return pr;
   });
 }
