@@ -46,7 +46,8 @@ export const problemLine = (p) => `${p.file ? `${p.file}${p.line ? `:${p.line}` 
  * `context`, `files`, `labels`; or instead of the first four a `bodyFile`, planBodyFiles) unless `objective: false`, a
  * tracking issue (`body` or `bodyFile`) that only parents others. Every entry has a `priority`, P0 to P2, and, where the
  * owner has issue types (`types`, per issue-meta.mjs typeProblems; omitted: not checked), a `type` among them (#918).
- * `blockedBy` names Objectives' keys, with no cycle; `parent` names a tracking entry's key, within GitHub's limits.
+ * `blockedBy` names Objectives' keys, with no cycle; `parent` names another entry's key, within GitHub's limits: a
+ * tracking issue, or an Objective, which is then a project's parent (project.mjs) and starts once its sub-issues close.
  */
 export function planProblems(input, { types } = {}) {
   const out = [];
@@ -95,7 +96,6 @@ export function planProblems(input, { types } = {}) {
     if (o.parent !== undefined) {
       const p = byKey.get(o.parent);
       if (!p) bad(o.key, "parent", `${o.key}: parent ${o.parent} is no key of this plan`);
-      else if (p.objective !== false) bad(o.key, "parent", `${o.key}: parent ${o.parent} is an Objective; a parent is a tracking issue (objective: false)`);
     }
   }
   const children = new Map();

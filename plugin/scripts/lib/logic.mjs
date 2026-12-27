@@ -1103,16 +1103,32 @@ export const noBlockersCounted = (issue) => issue?.issue_dependencies_summary?.t
  * blocker for each counted relation not among them (`unseen`): relations not read at all, or a list that left one out
  * (a blocker the token may not see). The summary's own open count lags a just-added dependency (#1157), so it is never
  * read. A summary counting no blocker at all, or none, adds none. The body's text never blocks. Relations that could
- * not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count, names, unseen}`: `names`
- * the read open ones, each as blockerName gives it for `here` (the Objective's `owner/name`).
+ * not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count, names, unseen, children}`:
+ * `names` the read open ones, each as blockerName gives it for `here` (the Objective's `owner/name`); `children` its
+ * open sub-issues (openChildrenOf), which hold its start as a blocker does.
  */
 export function openBlockersOf(issue, here = null) {
   const total = issue.issue_dependencies_summary?.total_blocked_by;
   const read = issue.blockedBy ?? [];
   const names = read.filter((r) => r.state === "open").map((r) => blockerName(r, here));
   const unseen = Number.isInteger(total) ? Math.max(0, total - read.length) : 0;
-  return { count: names.length + unseen, names, unseen };
+  const children = openChildrenOf(issue).open;
+  return { count: names.length + unseen + children, names, unseen, children };
 }
+
+/**
+ * An issue's GitHub sub-issues as its listing counts them (`sub_issues_summary`): `{open, total}`. An Objective with
+ * sub-issues is the parent of a project (project.mjs): its acceptance is what the whole must do, its sub-issues deliver
+ * it, and it starts, to prove the whole, once none is open. A listing with no summary has none.
+ */
+export function openChildrenOf(issue) {
+  const s = issue?.sub_issues_summary;
+  const total = Number.isInteger(s?.total) ? s.total : 0;
+  return { open: Math.max(0, total - (Number.isInteger(s?.completed) ? s.completed : 0)), total };
+}
+
+/** What an Objective waits on beside the blockers it names (openBlockersOf), each as a phrase: those not read, and its open sub-issues. */
+export const waitsBeside = (open) => [open.unseen ? `${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read` : "", open.children ? `${open.children} open sub-issue${open.children === 1 ? "" : "s"}` : ""].filter(Boolean);
 
 /**
  * Why GitHub refused a `dependencies/blocked_by` read, and the fix, from its status (`{status, rateLimited}`, the
@@ -1288,8 +1304,7 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
     }
     const open = openBlockersOf(issue, repo);
     if (open.count) {
-      const unseen = open.unseen ? [`${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read`] : [];
-      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}`, ...(open.names.length ? {} : { code: UNDECIDED }) });
+      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...waitsBeside(open)].join(", ")}`, ...(open.names.length || open.children ? {} : { code: UNDECIDED }) });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {
