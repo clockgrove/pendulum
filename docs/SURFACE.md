@@ -125,7 +125,7 @@ Any other `PENDULUM_*` name is Pendulum's own and reaches no command.
 
 ## Labels
 
-Setup makes the first 26; Pendulum makes the others when it first uses them.
+Setup makes the first 27; Pendulum makes the others when it first uses them.
 
 | Label | Meaning |
 | --- | --- |
@@ -143,6 +143,7 @@ Setup makes the first 26; Pendulum makes the others when it first uses them.
 | `pendulum:conflict` | Its PR conflicts with the default branch; its rebase waits for another PR |
 | `pendulum:checks` | Its PR waits for CI, its own or the default branch's |
 | `pendulum:merging` | Its PR is reviewed; in the merge queue or waiting its turn to merge |
+| `pendulum:built-ahead` | Built on a blocker's unmerged PR; a draft until that closes, then rebased and reviewed |
 | `pendulum:needs-person` | Its PR is ready, and a person has to merge it or settle what holds it |
 | `pendulum:paused` | Its PR is stopped by a person, or by an open issue it is blocked by |
 | `pendulum:question` | Pendulum opened a draft PR with a question |
@@ -212,8 +213,8 @@ pendulum --version
 
 Pendulum writes hidden HTML comments into issue and PR comments and reads them back.
 
-- **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `asked-again`, `block`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `finished`, `harness`, `held`, `image`, `lease`, `ledger`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `relaunch`, `release`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `updated`, `waited`, `waiting`.
-- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
+- **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `ahead`, `asked-again`, `block`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `finished`, `harness`, `held`, `image`, `lease`, `ledger`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `relaunch`, `release`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `updated`, `waited`, `waiting`.
+- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `ahead`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
 
 ## Block causes
 
