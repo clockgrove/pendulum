@@ -31,7 +31,6 @@ import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
-import { aheadIn, aheadMarker } from "./ahead.mjs";
 import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
@@ -244,7 +243,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const time = timeRead(from.time);
     // Its steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps; null for none.
     const steps = stepsOf(c.body);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, restack: !!rebase?.restack, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(from.reviewPasses) ? { reviewPasses: from.reviewPasses } : {}), ...(pause ? { pause } : {}), steps };
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(from.reviewPasses) ? { reviewPasses: from.reviewPasses } : {}), ...(pause ? { pause } : {}), steps };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -352,9 +351,6 @@ export function objectiveSpend({ issue, comments = [], records = [], mine = isSe
  * What of each stage Pendulum's own churn caused (#517), as `churn` (a list), from what the stage's own records say,
  * never inferred; anything else stays the work the issue asked for:
  * - `rebase-conflict` / `rebase-clean`, the whole stage: a send-back's rebase after other PRs merged (its rebase line);
- * - `restack-conflict` / `restack-clean`, the whole stage: the move of an Objective built ahead onto the default
- *   branch once its blocker closed (#1729, its rebase line's `restack`): what starting it early cost, beside the wait
- *   it saved;
  * - `catch-up`, its `conflict` passes: a work or review stage's conflict pass on the default branch, caused by another
  *   merge: a work stage's when the default branch changed a workflow during the run and the branch conflicts with it
  *   (worker.mjs catchConflict) or before a resumed work pass on a branch that conflicts with it (worker.mjs firstDraft,
@@ -367,7 +363,7 @@ export function markChurn(stages) {
   for (const s of stages) {
     s.churn = [];
     if (s.kind === "rebase") {
-      s.churn.push({ row: `${s.restack ? "restack" : "rebase"}-${s.conflict ? "conflict" : "clean"}`, whole: true });
+      s.churn.push({ row: s.conflict ? "rebase-conflict" : "rebase-clean", whole: true });
       continue;
     }
     if (s.byPass?.conflict) s.churn.push({ row: "catch-up", kinds: ["conflict"] });
@@ -480,32 +476,6 @@ function blockedWaits({ repo, timeline, blockers, started, stages }) {
     } else out.push({ start: x.start, end: x.end, blockers: [x.name] });
   }
   return out.map((w) => ({ kind: "blocked-by", why: "blocked-by", start: isoTime(w.start), end: isoTime(w.end), blockers: w.blockers, cause: w.blockers.join(", ") }));
-}
-
-/**
- * What starting an Objective before its blocker merged saved (#1729), from recorded times alone (pure): how long its
- * stages ran from its built-ahead record on (`comments`: Pendulum's own, ahead.mjs) while the blocker that record names
- * was still open (`blockers`, as blockedWaits reads them), overlapping stages once. It stands beside the `restack` rows,
- * the cost of moving the work onto the default branch afterwards. Returns {on, ms}; null with no record, one whose work
- * was dropped, or a blocker GitHub did not show.
- */
-export function aheadTime({ repo, issue, comments, blockers, stages }) {
-  const note = (comments || []).filter((c) => String(c.body || "").split("\n", 1)[0] === aheadMarker(issue)).at(-1);
-  const rec = note ? aheadIn(note.body) : null;
-  const blocker = rec && rec.phase !== "dropped" ? (blockers || []).find((b) => blockerId(b, repo) === `${repo}#${rec.on}`) : null;
-  if (!blocker) return null;
-  const until = blocker.state === "closed" ? ms(blocker.closed_at) : Infinity;
-  if (Number.isNaN(until)) return null;
-  const from = ms(note.created_at);
-  return { on: rec.on, ms: unionMs(stages.filter((s) => s.start && ms(s.start) >= from).map((s) => [ms(s.start), Math.min(ms(s.end), until)])) };
-}
-
-/** The card's line for it: the time the early start put to use, and what the move onto the default branch cost after it. */
-export function aheadLine(ahead, churn) {
-  if (!ahead) return "";
-  const moves = (churn || []).filter((r) => r.row === "restack-clean" || r.row === "restack-conflict");
-  const cost = moves.length ? `the move onto the default branch after it took ${moves.map((r) => `${many(r.stages, "stage")} (${stageCost(r)})`).join(" and ")}` : "its commits are not on the default branch yet";
-  return `**Built ahead:** its stages ran ${durationText(ahead.ms)} while its blocker #${ahead.on} was still open; ${cost}.`;
 }
 
 /**
@@ -659,8 +629,6 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     // The run's recorded waits (#589, #614): the issues that blocked it before its first stage, and the time on hold after
     // each Blocked or Question notice and each paused stage until the next stage started, no time in two of them (apart).
     holds,
-    // What its early start saved (#1729): how long its stages ran while the blocker it was built on was still open.
-    ahead: aheadTime({ repo, issue: n, comments: own.filter((c) => inRun(c.created_at)), blockers, stages }),
     planned: own.some((c) => (c.body || "").startsWith(marker(n, "plan")) && inRun(c.created_at)),
     // The scorecard's first activation without the restart window.
     labelled: labelTime(issue, timeline, label, null, { comments, mine }),
@@ -1067,8 +1035,6 @@ export const ASKED = Object.freeze({ work: "Work", review: "Review", answer: "An
 export const CHURN = Object.freeze({
   "rebase-conflict": "Rebases after other PRs merged (conflict)",
   "rebase-clean": "Rebases after other PRs merged (clean)",
-  "restack-conflict": "Moves onto the default branch after its blocker merged (conflict)",
-  "restack-clean": "Moves onto the default branch after its blocker merged (clean)",
   "catch-up": "Catch-up runs on a conflict with the default branch",
   judge: "Reviews run again only to judge answers",
   block: "Runs repeated after a Block",
@@ -1150,7 +1116,7 @@ export function spendBreakdown(d) {
 }
 
 /** The breakdown's rows as the cost chart labels them: short names, each with its figure. */
-const CHART_CHURN = Object.freeze({ "rebase-conflict": "Overhead: rebases", "rebase-clean": "Overhead: rebases", "restack-conflict": "Overhead: built ahead", "restack-clean": "Overhead: built ahead", "catch-up": "Overhead: catch-up runs", judge: "Overhead: judging again", block: "Overhead: after a Block" });
+const CHART_CHURN = Object.freeze({ "rebase-conflict": "Overhead: rebases", "rebase-clean": "Overhead: rebases", "catch-up": "Overhead: catch-up runs", judge: "Overhead: judging again", block: "Overhead: after a Block" });
 
 /** The breakdown's tables (spendBreakdown): the work the issue asked for, then the overhead apart. */
 function breakdownTables(b) {
@@ -1341,8 +1307,6 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
     drawn = !!bars;
     parts.push("**Where the money went**", ...(bars ? [bars] : []), ...breakdownTables(where));
   }
-  const early = aheadLine(d.ahead, where.churn);
-  if (early) parts.push(early);
   parts.push(notesLine(t, where, drawn, sharedOut([...costs, ...(where.shown ? [...where.asked, ...where.churn] : [])])));
   const named = t.usd > 0 ? kindsOf(t.usd, t.byBilling) : [];
   // Dollars no record names a billing for: not recorded, never called billed or API-equivalent.
@@ -1434,8 +1398,6 @@ export function finishSummary(d) {
     stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
     asked: b.asked.map((r) => ({ part: r.part ?? null, what: r.what ?? "sandbox", ...money(r) })),
     churn: b.churn.map((r) => ({ row: r.row, stages: r.stages, ...money(r) })),
-    // What its early start saved (#1729, aheadTime): null for an Objective not built ahead.
-    ahead: d.ahead ? { on: d.ahead.on, ms: d.ahead.ms } : null,
     // Where the wall clock went (#1224, objective-time.mjs objectiveTime), each moment once; null with no clock.
     time: d.time ?? null,
     // An end other than a merge (#589): its kind and time; `merged` is then null, so no reader takes it for a merge.
@@ -1642,7 +1604,6 @@ export function readSummary(body, n) {
     stages,
     asked,
     churn,
-    ahead: countOf(v.ahead?.on) && countOf(v.ahead?.ms) !== undefined ? { on: v.ahead.on, ms: v.ahead.ms } : null,
     // Where the wall clock went (#1224): null on a card with none, or a broken one.
     time: timeRollupRead(v.time),
   };

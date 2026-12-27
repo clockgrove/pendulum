@@ -284,7 +284,7 @@ test("report: --json keeps its schema: every field the documented shape names, o
   assert.deepEqual(keys(r.findings.totals), ["cost", "findings", "outcomes", "reviewStages", "unnamed"]);
   assert.deepEqual(keys(r.scope), ["by", "compare", "defaultPeriod", "issues", "label", "parent", "since", "until"]);
   assert.deepEqual(keys(r.words), ["api", "credits", "sandbox", "subscription", "unknown"]);
-  assert.deepEqual(keys(r.totals), ["ahead", "asked", "churn", "cost", "decisionRecords", "objectives", "passes", "perMerged", "stages", "tokens"]);
+  assert.deepEqual(keys(r.totals), ["asked", "churn", "cost", "decisionRecords", "objectives", "passes", "perMerged", "stages", "tokens"]);
   assert.deepEqual(keys(r.totals.perMerged), ["fixPasses", "leftOut", "n", "reviewRounds", "usd", "wallMinutes"]);
   assert.deepEqual(keys(r.totals.perMerged.usd), ["api", "credits", "sandbox", "subscription", "unknown"]);
   assert.deepEqual(keys(r.totals.perMerged.wallMinutes), ["leftOut", "median", "n", "p25", "p75"]);
@@ -298,7 +298,7 @@ test("report: --json keeps its schema: every field the documented shape names, o
   assert.deepEqual(keys(r.breakdowns.stage[0]), ["cost", "key", "stages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.pass[0]), ["cost", "decisionRecords", "key", "modelMinutes", "passes", "spendLineStages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.model[0]), ["basis", "cost", "key", "stages", "tokens", "usdPerModelMinute"]);
-  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["ahead", "asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "time", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
+  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "time", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
   assert.deepEqual(keys(r.hotSpots.reviewLoops.items[0]), ["issue", "reviewerPasses", "reviews"]);
   assert.deepEqual(keys(r.hotSpots.costPerModelMinute.items[0]), ["billing", "model", "pricedMinutes", "pricedPasses", "usd", "usdPerModelMinute"]);
   assert.deepEqual(keys(r.hotSpots), ["answerAndFixPasses", "blockedOrUnmergedSpend", "blockedStages", "cacheWriteShare", "costPerModelMinute", "reviewLoops"]);

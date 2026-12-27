@@ -89,8 +89,7 @@ const PASS_PART = Object.freeze({ work: "build", conflict: "conflict", review: "
 
 /**
  * What the Objective waited on after an exit record (reconcile.mjs exitRecord) until its next stage started: a Block,
- * a hold (a Question, a pause, a stop, a wait on an account, a usage limit, an outage or a lease), the blocker it was
- * built ahead on (ahead.mjs), the checks on its
+ * a hold (a Question, a pause, a stop, a wait on an account, a usage limit, an outage or a lease), the checks on its
  * head, the default branch's failing checks, an outside reviewer, its ready PR's merge (a review stage delivered it:
  * the merge order behind other PRs, the queue) or its review's start (a work stage delivered it). Null for a record that
  * says none (a followed part, a finished or answered record, a cancelled stage).
@@ -98,7 +97,7 @@ const PASS_PART = Object.freeze({ work: "build", conflict: "conflict", review: "
 export function exitPart(r) {
   if (r?.kind === "blocked") return "blocked";
   if (r?.kind === "question" || r?.kind === "paused" || r?.kind === "stopped") return "onHold";
-  if (r?.kind === "waiting") return { checks: "checks", base: "defaultBranch", "third-party": "outsideReview", blocker: "blockedBy" }[r.event] ?? "onHold";
+  if (r?.kind === "waiting") return { checks: "checks", base: "defaultBranch", "third-party": "outsideReview" }[r.event] ?? "onHold";
   if (r?.kind === "delivered") return r.stage === "review" ? "ready" : "queued";
   return null;
 }
@@ -147,7 +146,7 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
   // Each exit record's wait: from its time to the first stage that started after it, else the clock's end.
   const starts = stages.map((s) => at(s.start)).filter((t) => t !== null).sort((a, b) => a - b);
   const waits = exits.map((r) => ({ part: exitPart(r), t: at(r.at) })).filter((x) => x.part && x.t !== null).map((x) => ({ part: x.part, ms: span(x.t, starts.find((s) => s > x.t) ?? to) }));
-  for (const part of ["blocked", "onHold", "blockedBy", "checks", "defaultBranch", "outsideReview", "ready", "queued"]) add(part, waits.filter((w) => w.part === part).map((w) => w.ms));
+  for (const part of ["blocked", "onHold", "checks", "defaultBranch", "outsideReview", "ready", "queued"]) add(part, waits.filter((w) => w.part === part).map((w) => w.ms));
   // From the clock's start to its first stage's first record, whatever held it: no record names it (a hold's is above).
   add("starting", starts.length ? [span(from, starts[0])] : []);
   const parts = partition(from, to, layers);

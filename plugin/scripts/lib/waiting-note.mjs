@@ -39,9 +39,9 @@ export function blockerState(b, { objectiveLabel = "pendulum:objective", zone } 
 /** Where the comment stands: waiting, cleared (no blocker open, not started), started, or stopped (stopped or closed before it started). */
 export const PHASES = Object.freeze(["waiting", "cleared", "started", "stopped"]);
 const HEADS = {
-  waiting: "Pendulum: this Objective waits on its Blocked-by issues and starts by itself once each has closed, or, with one left open, on that one's pull request once it is ready with passing checks.",
+  waiting: "Pendulum: this Objective waits on its Blocked-by issues and starts by itself once each has closed.",
   cleared: "Pendulum: every Blocked-by issue of this Objective has closed; it no longer waits on them.",
-  started: "Pendulum: this Objective has started; it no longer waits to start on its Blocked-by issues.",
+  started: "Pendulum: this Objective has started after waiting on its Blocked-by issues.",
   stopped: "Pendulum: this Objective was stopped or closed while it waited on its Blocked-by issues; it waits no more.",
 };
 

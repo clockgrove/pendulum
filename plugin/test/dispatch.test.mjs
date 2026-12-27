@@ -639,15 +639,3 @@ test("a refused restart's label comes off only once its Block is on record", asy
   const record = (more) => ({ kind: "blocked", stage: "restart", at: "2026-12-03T12:00:05Z", ...more });
   assert.deepEqual([record({}), record({ at: "2026-12-03T11:00:00Z" }), record({ stage: "work" }), undefined].map((r) => refusedRestartBlock(r, asked)), [true, false, false, false]);
 });
-
-test("#1729: a check's end on a blocker's branch is a full tick when an Objective waits on one blocker: that end may be what it starts on", async () => {
-  const { tickScope } = await import("../scripts/dispatch.mjs");
-  const repository = { full_name: "acme/app" };
-  const issue = (number, labels, summary) => ({ number, labels: labels.map((name) => ({ name })), issue_dependencies_summary: summary });
-  const listed = [issue(3, ["pendulum:in-review"], { blocking: 1, blocked_by: 0 }), issue(7, ["pendulum:waiting"], { blocking: 0, blocked_by: 1 })];
-  const scope = (name, payload, l = listed) => tickScope(name, { repository, ...payload }, { listed: l, maxConcurrent: 3 });
-  assert.deepEqual(scope("check_suite", { check_suite: { head_branch: "pendulum/3" } }), { full: true, issues: [3] });
-  // No dependent of its own, a dependent with two open blockers, or an event that is no check's end: its own Objective alone.
-  assert.deepEqual(scope("check_suite", { check_suite: { head_branch: "pendulum/3" } }, [listed[0], issue(7, ["pendulum:waiting"], { blocked_by: 2 })]), { issues: [3] });
-  assert.deepEqual(scope("pull_request_review", { pull_request: { head: { ref: "pendulum/3", repo: repository }, base: { repo: repository } } }), { issues: [3] });
-});

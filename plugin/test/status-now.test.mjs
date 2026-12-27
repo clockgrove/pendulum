@@ -68,8 +68,6 @@ test("waiting on another Objective: the sibling ahead in the merge order, its PR
 
 test("queued: an open dependency holds it, else max_concurrent when the repository's Running ones fill it", () => {
   assert.deepEqual(nowOf({ state: "Queued", blockers: ["#902"], running: 0, max: 3 }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "a dependency (blocked by) is open", since: null, url: null });
-  // #1729: built ahead on its blocker's PR, its own draft PR waits for that blocker, whatever its checks say.
-  assert.deepEqual(nowOf({ state: "In review", builtAhead: true, blockers: ["#902"], pr: { number: 910, url: "p1", sha: "a".repeat(40) } }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "it is built ahead on that issue's pull request; its own draft PR waits for it to close", since: null, url: "p1" });
   assert.deepEqual(nowOf({ state: "Queued", blockers: [], running: 3, max: 3 }), { kind: "queued", holds: "max_concurrent", running: 3, max: 3 });
 });
 

@@ -32,7 +32,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
-import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageBuiltOn, stageCause, stopText, blockersOn, blockersUnread, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageCause, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
@@ -49,8 +49,7 @@ import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined 
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
-import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
-import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
@@ -69,7 +68,7 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, exitSince, resolveMerge, unpushedSaid } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
@@ -238,7 +237,7 @@ async function main() {
   checkout = access.checkout;
   // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
   const token = { token: keeper.getter, notice: access.notice, cache: reads };
-  const writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
+  await primeWriters(repo, token, { maintainers: inputs.maintainers });
   const app = keeper.app;
   progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
   progress.commits(checkout);
@@ -347,7 +346,7 @@ async function main() {
       // line names this rebase alone. The rebase line is set before that read, so a stop's write carries it.
       const read = outage ? null : () => listComments(repo, issue, token);
       const passesRan = records.filter((r) => r && !r.noRun && !r.decision).length;
-      rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, restack: rebaseStage.restack, passes: passesRan }, read)}`;
+      rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, passes: passesRan }, read)}`;
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
@@ -431,29 +430,6 @@ async function main() {
   // any). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
   // its lease taken over (act.mjs takePick), a `stopped` exit record, the lease released and the Objective left
   // stopped (session.mjs stoppedEnd), so reconcile reads a stop, never a lost stage. With no pick it holds nothing.
-  // Built ahead (#1729, ahead.mjs): the record on the issue names the head of its blocker's pull request this
-  // Objective's branch starts at. While that blocker is open the stage runs on it (`stacked`): it is no stop, and that
-  // head stands in for the default branch (outbox.mjs `stack`). Once it has closed, the branch's own commits go onto
-  // the default branch before anything else (`landing`, below). A record that cannot be read is none: the blocker stops
-  // the stage, as it stops any other.
-  // The record is a hint: what the branch is built on is read from its history (`built`, outbox.mjs builtOnOf),
-  // whatever a record's phase or the issue's relations say, so a record or relation that is wrong costs a stage's
-  // time, never a review or a merge of the blocker's commits. Records whose author cannot be checked are no answer:
-  // the stage does nothing (`aheadHeld`).
-  const aheadNotes = await listComments(repo, issue, token);
-  const builtOn = aheadOf(aheadNotes, issue, { writersKnown });
-  const built = aheadRefs(aheadNotes, issue, { writersKnown });
-  const relationsUnread = blockersUnread(issueData);
-  const { stack, held } = stackOf(builtOn, { blockers: blockersOn(issueData), unread: relationsUnread });
-  const aheadHeld = held || built.unread;
-  const stacked = !!stack;
-  stageBuiltOn(stacked ? builtOnName(builtOn) : null);
-  let aheadNow = builtOn?.phase ?? null;
-  const aheadPhase = async (phase, how = null) => {
-    if (!builtOn?.commentId || aheadNow === phase) return;
-    await writeAhead(repo, issue, { ...builtOn, phase, how }, token, { commentId: builtOn.commentId });
-    aheadNow = phase;
-  };
   const stop = stageCause(issueData, inputs.objectiveLabel);
   if (stop) {
     const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : stop === "blocked" ? stopText(stop) : `not an open ${inputs.objectiveLabel} issue`;
@@ -481,20 +457,11 @@ async function main() {
     return;
   }
   leased = begun.who;
-  // Built ahead, its blockers or its records not read: whether the one it is built on is still open, or what it is
-  // built on, is unknown, so the stage does nothing, on that blocker's code or off it, and leaves no fact; the next
-  // pick reads them again. Under its lease, which the end gives back.
-  if (aheadHeld) {
-    const what = built.unread ? "what it is built ahead on could not be read (a record's author could not be checked)" : "its Blocked-by dependencies could not be read";
-    log(`#${issue}: ${what}; nothing to do here`);
-    await finish("skipped", what);
-    return;
-  }
   // The run of stages this one belongs to (reconcile.mjs epochOf: since the last restart or the exit that ended the run
   // before), and the newest restart: read from the issue's comments, the guards a pause's continuation checks.
   const runGuards = async () => {
     const comments = await listComments(repo, issue, token);
-    return { restart: restartedAt(comments), running: epochIn(issueData, comments), stack };
+    return { restart: restartedAt(comments), running: epochIn(issueData, comments) };
   };
   stopLease = keepLease(repo, issue, leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
 
@@ -534,7 +501,7 @@ async function main() {
     const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs, rebaseStage.restack);
+    if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs);
     if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: "stopped", reason: why, credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
     progress.flushNow();
   };
@@ -732,20 +699,10 @@ async function main() {
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   let outbox;
   try {
-    outbox = await openOutbox({ branch, defaultBranch, stack, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+    outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
-    // The head it was to be built on is gone before anything was built on it: the record says so, and its blocker
-    // stops the stage as it stops any other (stop.mjs confirmRunning).
-    if (e.code === "stack-gone") {
-      preparing.end();
-      log(`${e.message}; nothing is built ahead`);
-      await aheadPhase("dropped");
-      stageBuiltOn(null);
-      await finish("skipped", `${e.message}; nothing is built ahead`);
-      return;
-    }
     if (e.code !== "ref-collision") throw e;
     preparing.end();
     log(e.message);
@@ -821,7 +778,7 @@ async function main() {
   const continued = entry?.continue ? entry : null;
   if (entry?.reason) log(`the paused work pass in ${entry.from} is not continued: ${entry.reason}; starting fresh from the branch`);
   if (continued) log(`continuing the work pass paused in ${continued.from} on its kept checkout${continued.carry ? `, in a fresh session (${continued.carry})` : ""}`);
-  log(stacked ? `branch ${branch} built ahead on ${builtOnName(builtOn)}'s PR #${builtOn.pr} at ${base.slice(0, 7)}, in place of ${defaultBranch}${resumed ? " (existing branch resumed)" : ""}` : `branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
+  log(`branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
   // Git LFS before any harness: filters set up in the checkout, the branch's objects handed over (outbox.mjs lfsSetup).
   const lfs = await outbox.lfsSetup(resumed ? outbox.expected() : base, { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
   preparing.end();
@@ -896,36 +853,9 @@ async function main() {
   let rebaseDraft = null;
   // The draft a resumed work pass's update left conflicted (#1321): its conflict pass runs before the work pass.
   let firstDraft = null;
-  // Built ahead, its blocker closed (#1729): `since`, the commit the branch is still built on, read from its history
-  // (outbox.mjs builtOnOf), never from the record's phase. Pendulum's update counts the branch's own commits from it
-  // by itself (box.update); here it says only that this update is the move onto the default branch, for the records.
-  // A branch built on nothing is on the default branch already, and no branch means nothing was built.
-  const since = stacked ? null : await outbox.carried();
-  // Its blockers could not be read: open or closed is unknown, so nothing is moved off a blocker's code on a guess.
-  if (since && relationsUnread) {
-    preparing.end();
-    await finish("skipped", `${branch} holds commits it was built ahead on and its Blocked-by dependencies could not be read`);
-    return;
-  }
-  // History does not say which commits under the branch are its own and which its blocker's (outbox.mjs builtOnAt:
-  // a person fast-forwarded one branch to the other, or nothing comes after the commit it is built on): moving it
-  // could empty its PR or land its blocker's commits, so a person decides.
-  if (since && (await outbox.builtOnUnsure())) {
-    preparing.end();
-    const reason = `history does not say which commits of ${branch} before ${since.slice(0, 7)} are its own and which its blocker's pull request's, so Pendulum moves nothing onto ${defaultBranch}`;
-    const fix = `Fix by putting the commits that are this Objective's own on a branch from \`origin/${defaultBranch}\` and pushing it as \`${branch}\`, or restart the Objective.`;
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason, fix, cause: "work", notify: inputs.notify, stage: "rebase" }, token);
-    await finish("blocked", reason);
-    return;
-  }
-  if (aheadNow === "built" && !stacked && !since) await aheadPhase(outbox.expected() ? "landed" : "dropped", outbox.expected() ? "rebase" : null);
-  // The update went out as Pendulum made it (not set aside for a push it met): the record says how.
-  const landedBy = async (up) => {
-    if (since && up.sha && !outbox.took) await aheadPhase("landed", up.how);
-  };
   if (openPr && sentBack && planned.state !== "replan" && !continued) {
     const behind = await outbox.behind();
-    if (await outbox.updateOwed()) {
+    if (behind > 0) {
       rebaseMode = true;
       rebasing = true;
       if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
@@ -935,11 +865,8 @@ async function main() {
       rebaseStage = { conflict: rebaseConflict };
       // Its card is a Rebase's from its next write on; posted at the stage's start (#1072), it named no kind before.
       progress.rebaseStage();
-      // Built ahead: this rebase is the move onto the default branch, counted apart from a send-back's (finish-card.mjs).
-      rebaseStage.restack = !!since;
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);
-      await landedBy(up);
       log(`rebase mode: ${behind} commit(s) behind ${defaultBranch}; ${rebaseConflict ? `Pendulum's merge conflicts in ${conflictFiles(draftFiles(up.draft))}, ${up.draft.conflicts.length ? "the harness resolves them" : "lockfiles Pendulum regenerates"}` : `${up.how === "rebase" ? "rebased" : "merged"} cleanly to ${rebasedTo.slice(0, 7)} in Pendulum's mirror, no harness run${outbox.took ? `; not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the stage goes on from, and a later stage updates it` : ""}`}`);
       if (rebaseConflict && (await protectedConflict(up.draft))) return;
       if (rebaseConflict) {
@@ -958,11 +885,10 @@ async function main() {
   // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
   // one no edit of a text file resolves, is a person's (protectedConflict). Not on a continued pass's kept checkout or a
   // restored source.
-  if (!rebaseMode && resumed && !continued && !entry?.source && (await outbox.updateOwed())) {
+  if (!rebaseMode && resumed && !continued && !entry?.source && (await outbox.behind()) > 0) {
     const up = await outbox.update(botWho);
     if (up.sha) {
       await takeRebase(up.sha);
-      await landedBy(up);
       log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) before the pass`);
     } else if (await protectedConflict(up.draft)) return;
     else {
@@ -1034,7 +960,7 @@ async function main() {
     // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs, and only
     // from a clean fetch of the default branch's lockfiles (seed.mjs cleanFetch), since every later job restores it.
     // An install that wrote no store (its managers' caches named elsewhere) is said, so a cache that never saves is explained.
-    const fetched = cleanFetch({ stacked, resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) });
+    const fetched = cleanFetch({ resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) });
     // `store_kept` gates the work job's save: a job that kept nothing saves nothing, so a store restore-keys fell back to is
     // never saved under this lockfile's key.
     if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
@@ -1054,7 +980,7 @@ async function main() {
     // A local Objective's first install on this machine, before any harness ran on its caches, when it only fetched on a
     // branch made from the default branch: what it fetched joins the machine's seed store (seed.mjs seedable). A failure
     // to add it costs later Objectives a download, not this stage.
-    const seed = seedable({ stacked, first, setup: !!inputs.setup, resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
+    const seed = seedable({ first, setup: !!inputs.setup, resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
     if (seed) {
       try {
         keepSeed(seed.seed, seed.caches);
@@ -1748,7 +1674,7 @@ async function main() {
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223,
       // lib/shared-reds.mjs): kept on the PR, so only with one.
       sharedReds: pr ? openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify }) : null,
@@ -1955,21 +1881,6 @@ async function main() {
     if (decision.exit === "blocked") await refoot().catch((e) => log(`the part's PR footer could not be updated: ${String(e?.message || e).slice(0, 160)}`));
     else await exitStep(decision, "the part's PR footer could not be updated", refoot);
   }
-  // Built ahead (#1729): a conflict pass's merge of the default branch, resolved and pushed, is how its commits came
-  // onto it. A stage whose branch still starts at its blocker's head delivers nothing for review: its PR stays the
-  // draft it is, and the stage ends waiting for its blockers (reconcile.mjs: the send-back that follows their close).
-  // The one rule before a PR of this stage is marked ready or labelled for review: its branch, as pushed, holds no
-  // head it was built ahead on that the default branch lacks (box.carried, from the commits).
-  const stillOn = pr ? await outbox.carried() : null;
-  if (pr && aheadNow === "built" && !stillOn && !stacked && outbox.expected()) await aheadPhase("landed", since && (rebaseDraft || firstDraft) ? "conflict" : "rebase").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
-  if (stillOn) await aheadPhase("built").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
-  if (endsBuiltAhead({ exit: decision.exit, pr, carried: stillOn })) {
-    decision.exit = "waiting";
-    decision.builtOn = builtOnName(builtOn);
-    decision.reason = `built on ${decision.builtOn}'s pull request #${builtOn.pr} at ${stillOn.slice(0, 7)}, before it merged; PR #${pr.number} stays a draft until every Blocked-by issue has closed`;
-  }
-  // Its PR says what it is built on and what it waits for only while that holds (handoff.mjs builtOnPr).
-  if (pr && builtOn) pr = await builtOnPr(repo, pr, { issue, record: stillOn ? { ...builtOn, head: stillOn } : null }, token);
   if (decision.exit === "delivered" && pr && conflict) {
     // Ready, unvalidated and unlabelled: the dispatcher sends a ready In-review PR that conflicts back to a worker.
     pr = await markReady(repo, pr, token);
@@ -2055,11 +1966,6 @@ async function main() {
   // A red that is the default branch's (#727): the PR goes ready and In review, unlabelled, with the wait recorded on it,
   // and the stage ends `waiting`; the dispatcher puts the review label on once the jobs pass on the default branch's head.
   // A wait that cannot be recorded Blocks, as Pendulum's or the outage's it met, never the work's (base-wait.mjs baseWaitBlock).
-  if (decision.exit === "waiting" && decision.builtOn) {
-    log(decision.reason);
-    await finish("waiting", decision.reason, null, null, { event: BLOCKER_EVENT, on: decision.builtOn }, delivers);
-    return;
-  }
   if (decision.exit === "waiting") {
     const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: decision.baseWait, work: true, token: token.token });
     if (end.ok) {

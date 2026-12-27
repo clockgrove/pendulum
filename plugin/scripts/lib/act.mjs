@@ -275,10 +275,9 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
       // Overtaken: another PR merged while this one was not finished (overlap.mjs), so this rebase counts toward no limit.
       const read = facts.read?.comments ?? null;
-      // So does the move of an Objective built ahead onto the default branch (`restack`, #1729).
-      const overtaken = decision.restack === true || (!!read && !finishedAt(read, issue, facts.pr.head));
+      const overtaken = !!read && !finishedAt(read, issue, facts.pr.head);
       // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
-      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken, decision.restack === true) } : null;
+      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken) } : null;
       if (notice && !ctx.deferNotice) await prComment(repo, notice.pr, notice.body, opts);
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
       return { ...out, sentBack: true, ...(notice && ctx.deferNotice ? { notice } : {}), ...(overtaken ? {} : { sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } }) };

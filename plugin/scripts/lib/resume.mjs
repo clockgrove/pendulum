@@ -200,8 +200,7 @@ const to = (f) => {
 
 /**
  * What an Objective with facts `f` shows once its go counts, as steps: `{to, blockers, blockersUnread}`. The dispatcher starts a Queued
- * one only once every Blocked-by dependency has closed, or the one left open has finished code to build on (#1729,
- * ahead-start.mjs), and draws it Waiting until then (#1449), so the result says so,
+ * one only once every Blocked-by dependency has closed, and draws it Waiting until then (#1449), so the result says so,
  * by the same rule and from the same reads (`{read: "blockers"}`, unless `counted`, its `issue_dependencies_summary`,
  * counts none). Relations that could not be read are never none: `blockers` is null and `blockersUnread` says why.
  */
@@ -374,7 +373,7 @@ const stateText = (s) => (s ? `${s.state}${s.exit?.stage ? ` (${s.exit.stage})` 
 export function waitsText(b) {
   const list = [...b.open, ...(b.unseen ? [`${b.unseen} issue${b.unseen === 1 ? "" : "s"} whose state was not read`] : [])];
   const one = list.length === 1 && !b.unseen;
-  return `Waiting on ${list.join(", ")}, ${one ? "its open Blocked-by dependency" : "its open Blocked-by dependencies"}: it starts by itself once ${one ? "that closes, or on its pull request once that is ready with passing checks" : "they close, or, with one left open, on that one's pull request once it is ready with passing checks"}`;
+  return `Waiting on ${list.join(", ")}, ${one ? "its open Blocked-by dependency" : "its open Blocked-by dependencies"}: it starts by itself once ${one ? "that closes" : "they close"}`;
 }
 
 /** What the line says when an Objective's Blocked-by dependencies could not be read (`blockersUnread`), else "". */
