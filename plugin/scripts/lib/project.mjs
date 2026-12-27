@@ -14,13 +14,19 @@
 //
 // Pure: no read, no write. The same code serves a parent under another parent.
 import { createHash } from "node:crypto";
-import { isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { findingMark, isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { planPath } from "./ledger.mjs";
 
 /** The compare record's name, and its comment's marker kind on the parent. */
 export const COMPARE = "compare";
 /** The compare's step on the stage's progress card (progress-card.mjs ROW_OF). */
 export const COMPARE_STEP = "compare";
+
+/**
+ * What names a line of a project's list in Pendulum's records: its text, hashed (white space apart). Never its place
+ * in the list: after an edit a record would speak of another line. A reworded line has no record, so it is open.
+ */
+export const lineKey = (text) => createHash("sha256").update(String(text ?? "").replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
 
 const object = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
 const oneOrNull = (type, values) => ({ type: [type, "null"], enum: [...values, null] });
@@ -54,7 +60,7 @@ export function listPrompt({ issue, title, outside, decisions = [], tag }) {
   return [
     `Issue #${issue} of this repository is a project: one goal that several pieces of work will deliver. Before any of them starts, list what must be true when the whole project is done. You are not shown the list its authors made, or the work they planned: yours is made from the sources alone, so that it can show what theirs lacks.`,
     "Read, in this order: the goal and context below; the maintainers' decisions below; every document those name, in this checkout; and, where the project changes, replaces or removes something that exists, that thing itself: its code, its tests, its tools, its documents and its configuration. For something replaced or removed, list everything it lets a person do, as its tests, commands, tools, settings and documents show it, not only what the goal mentions.",
-    "A line is one sentence a reviewer could check on the finished whole: what a user, an author, an operator or a caller can do, or what must keep working. Not a task, a file or a step. One line per thing the sources name, at the size they name it: a thing the goal says in one clause is one line, not one line for each case of it, and a rule that holds everywhere is one line. List what the sources say or show, and nothing you would add: not what a good design would also need, not how a thing must be built, not a case the sources leave open. For each line give `source`: the words of the goal or decision, or the path of the document or code, it comes from. Give `paths` only on a line about what an existing thing does: the files of this checkout, from its root, that the behaviour needs today; else an empty list.",
+    "A line is one sentence a reviewer could check on the finished whole: what a user, an author, an operator or a caller can do, or what must keep working. Not a task, a file or a step. One line per thing the sources name, at the size they name it: a thing the goal says in one clause is one line, not one line for each case of it, and a rule that holds everywhere is one line. A standing rule of the repository (its AGENTS.md or contributor rules) is no line of a project: every review judges it already. List what the sources say or show, and nothing you would add: not what a good design would also need, not how a thing must be built, not a case the sources leave open. For each line give `source`: the words of the goal or decision, or the path of the document or code, it comes from. Give `paths` only on a line about what an existing thing does: the files of this checkout, from its root, that the behaviour needs today; else an empty list.",
     "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema: `{\"lines\": [{\"text\", \"source\", \"paths\"}]}`.",
     DATA,
     "",
@@ -72,7 +78,8 @@ export function comparePrompt({ issue, title, lines = [], entries = [], children
   return [
     `Issue #${issue} of this repository is a project: ${title}. You listed what must be true when it is done. Now compare your list with the project's own list and with the work filed for it. Judge by what a line asks, never by its wording.`,
     "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `issue`, the number of the piece of work below whose own entries ask for it, or null when none does; `decision`, the key of a maintainer's decision below that leaves the thing out of the project, else null.",
-    "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not); `holds`, true only when this checkout already does it today and you found where; `decision`, the key of a maintainer's decision below that leaves it out, else null; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
+    "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not); `holds`, true only when this checkout already does it today, in code the project keeps and not in what it replaces or removes, and you found where; `decision`, the key of a maintainer's decision below that leaves it out, else null; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
+    "When pieces of work below ask for part of a line and what remains of it is already so in this checkout (nothing is left to build or remove), the line is asked for: give the piece that does the rest as its `issue`.",
     "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema.",
     DATA,
     "",
@@ -92,10 +99,11 @@ export function listOf(answer) {
 /**
  * What the comparison found, from the parent's `entries`, the reader's `lines` (listOf), the sub-issues `children`,
  * the decisions and the reader's `answer` (compareSchema), each answer checked against what it may name:
- *  - `homes`: {entry id: sub-issue number}, the lines a sub-issue's entries ask for;
- *  - `holds`: the ids the repository already does; `left`: {entry id: decision key}, those a decision leaves out;
- *  - `paths`: {entry id: [files]}, the files an existing behaviour needs, from the reader's lines that the entry covers;
- *  - `uncovered`: [{entry, text}], the parent's lines with no home; `missing`: [{text, source}], the reader's lines the
+ * Each line is named by its key (lineKey), never its place in the list:
+ *  - `homes`: {key: sub-issue number}, the lines a sub-issue's entries ask for;
+ *  - `holds`: the keys the repository already does; `left`: {key: decision key}, those a decision leaves out;
+ *  - `paths`: {key: [files]}, the files an existing behaviour needs, from the reader's lines that the entry covers;
+ *  - `uncovered`: [{entry, key, text}], the parent's lines with no home (`entry` its id in the list now, to show); `missing`: [{text, source}], the reader's lines the
  *    parent's list lacks, no sub-issue asks for and no decision leaves out; `unlisted`: [{text, source, issue}], those
  *    the list lacks and a sub-issue asks for: the work is filed, so nobody is asked, and the comment counts them.
  * An entry the answer does not judge has no home: unknown is never covered.
@@ -109,12 +117,14 @@ export function compareOutcome({ entries = [], lines = [], children = [], decisi
   const holds = [];
   const left = {};
   const uncovered = [];
+  const keyOf = new Map(entries.map((e) => [String(e.id), lineKey(e.text)]));
   for (const e of entries) {
     const a = judged.get(String(e.id));
-    if (a && keys.has(a.decision)) left[e.id] = a.decision;
-    else if (a && numbers.has(a.issue)) homes[e.id] = a.issue;
-    else if (a?.holds === true) holds.push(String(e.id));
-    else uncovered.push({ entry: String(e.id), text: e.text });
+    const k = keyOf.get(String(e.id));
+    if (a && keys.has(a.decision)) left[k] = a.decision;
+    else if (a && numbers.has(a.issue)) homes[k] = a.issue;
+    else if (a?.holds === true) holds.push(k);
+    else uncovered.push({ entry: String(e.id), key: k, text: e.text });
   }
   const mine = new Map((Array.isArray(answer?.mine) ? answer.mine : []).filter((m) => Number.isInteger(m?.line)).map((m) => [m.line, m]));
   const paths = {};
@@ -123,7 +133,8 @@ export function compareOutcome({ entries = [], lines = [], children = [], decisi
   lines.forEach((l, i) => {
     const m = mine.get(i + 1);
     if (m && ids.has(String(m.entry))) {
-      if (l.paths.length) paths[m.entry] = [...new Set([...(paths[m.entry] ?? []), ...l.paths])].sort();
+      const k = keyOf.get(String(m.entry));
+      if (l.paths.length) paths[k] = [...new Set([...(paths[k] ?? []), ...l.paths])].sort();
     } else if (m && numbers.has(m.issue)) unlisted.push({ text: l.text, source: l.source, issue: m.issue });
     else if (!(m && keys.has(m.decision))) missing.push({ text: l.text, source: l.source });
   });
@@ -140,16 +151,16 @@ const clip = (t, n = 240) => (String(t).length > n ? `${String(t).slice(0, n - 1
  * line with none), and the record Pendulum decides on later (compareIn): `{sha, at, commit, homes, holds, left, paths,
  * uncovered: [ids], missing: n}`, `commit` the default branch's commit the reader read, which `paths` name files of.
  */
-export function compareNote(outcome, { sha, at, total, commit = null, reader = "" }) {
+export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false }) {
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const lines = [
-    `Pendulum compared this project's list with its goal: ${count(total, "line", "lines")}; ${Object.keys(outcome.homes).length} asked for by a sub-issue, ${outcome.holds.length} already true, ${Object.keys(outcome.left).length} left out by a decision, ${outcome.uncovered.length} with no home.`,
+    `Pendulum compared this project's list with its goal: ${count(total, "line", "lines")}; ${Object.keys(outcome.homes).length} asked for by a sub-issue, ${outcome.holds.length} already true, ${Object.keys(outcome.left).length} left out by a decision, ${outcome.uncovered.length} planned nowhere.`,
   ];
   if (outcome.unlisted?.length) lines.push(`${count(outcome.unlisted.length, "thing", "things")} the goal asks for ${outcome.unlisted.length === 1 ? "is" : "are"} not in the list, and a sub-issue asks for ${outcome.unlisted.length === 1 ? "it" : "each"}.`);
   if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...outcome.uncovered.map((u) => `- ${u.entry}: ${clip(u.text)}`));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...outcome.missing.map((m) => `- ${clip(m.text)}${m.source ? ` (${clip(m.source, 120)})` : ""}`));
-  lines.push(recordLine(COMPARE, { sha, at, commit, homes: outcome.homes, holds: outcome.holds, left: outcome.left, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.entry), missing: outcome.missing.length }));
+  lines.push(recordLine(COMPARE, { sha, at, commit, homes: outcome.homes, holds: outcome.holds, left: outcome.left, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.length, asked }));
   return lines.join("\n");
 }
 
@@ -166,20 +177,34 @@ export function compareIn(comments, issue, own) {
 
 /**
  * Whether a parent's list is to be compared (again): it has no `record` (compareIn), or the record was made on other
- * entries or other sub-issues than it has now (compareSha, `children`: their numbers). A comment on the parent starts
- * none: no model reads a waiting parent's comments, so nothing could tell a decision from a thank-you. The compare that
- * is next due reads every maintainer's comment since, and the answer to its own Question starts one, as any answer does.
+ * entries or other sub-issues than it has now (compareSha, `children`: their numbers), or that compare asked its
+ * Question (`asked`) and a person who can push has written on the parent since (`saidAt`, the newest such comment's
+ * time): the answer, which the compare then reads with every decision. A comment on a parent that asked nothing
+ * starts none: no model reads it, so nothing could tell a decision from a thank-you; the next compare due reads it.
  */
-export const compareDue = (record, { entries = [], children = [] } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number })));
+export const compareDue = (record, { entries = [], children = [], saidAt = null } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number }))) || (record.asked === true && Number.isFinite(Date.parse(saidAt)) && !(Date.parse(saidAt) <= Date.parse(record.at)));
 
 /**
- * The one Question a compare asks on the parent, or "": how many lines have no home, and the ways on. The lines
- * themselves are in the compare comment, so the Question stays one notice however many they are.
+ * The one Question a compare asks on the parent, or "": the lines themselves, in the project's own words, and what
+ * each choice does, so that it is decided from this comment alone, on a phone.
  */
-export function compareQuestion(outcome) {
+/** That Question's short form (its exit's reason, which `pendulum status` shows): how many, and where they are listed. */
+export const compareAsked = (outcome) => {
   const n = outcome.uncovered.length + outcome.missing.length;
-  if (!n) return "";
-  return `${n} thing${n === 1 ? "" : "s"} this project's goal asks for ${n === 1 ? "has" : "have"} no home (${outcome.uncovered.length} in its list with no sub-issue that asks for ${outcome.uncovered.length === 1 ? "it" : "them"}, ${outcome.missing.length} not in its list): Pendulum's compare comment on this issue names each. For each, add an Objective as a sub-issue of this issue, or add the line to this issue's Acceptance list, or answer in one comment which are left out of the project; then resume. Its sub-issues go on meanwhile`;
+  return `${n} thing${n === 1 ? "" : "s"} this project's goal asks for ${n === 1 ? "is" : "are"} planned nowhere; the Question on this issue lists ${n === 1 ? "it" : "them"} and the choices`;
+};
+
+export function compareQuestion(outcome) {
+  const things = [...outcome.uncovered.map((u) => `${clip(u.text)} (line ${u.entry} of this issue's list; none of the project's Objectives builds it)`), ...outcome.missing.map((m) => `${clip(m.text)} (not in this issue's list${m.source ? `; from ${clip(m.source, 120)}` : ""})`)];
+  if (!things.length) return "";
+  const n = things.length;
+  return [
+    `${n} thing${n === 1 ? "" : "s"} this project's goal asks for ${n === 1 ? "is" : "are"} planned nowhere:`,
+    things.map((t, i) => `${i + 1}. ${t}`).join("\n"),
+    "For each one, choose:",
+    ["- **Build it in its own Objective**: file one for it under this issue. That Objective builds it.", "- **Leave it to the end**: say so, and keep it (or add it) as a line of this issue's Acceptance list. Once the other Objectives have closed, this issue's own run builds every line of the list that is still not true. Right for a small one.", "- **Leave it out**: say in a comment that the project does not include it. Pendulum does not ask about it again."].join("\n"),
+    "Then resume this issue. The project's other Objectives go on meanwhile",
+  ].join("\n\n");
 }
 
 /**
@@ -189,15 +214,15 @@ export function compareQuestion(outcome) {
  */
 export function compareAsks(outcome, prior = null) {
   const asked = new Set(prior?.uncovered ?? []);
-  return outcome.uncovered.some((e) => !asked.has(String(e.id))) || outcome.missing.length > (prior?.missing ?? 0);
+  return outcome.uncovered.some((e) => !asked.has(e.key)) || outcome.missing.length > (prior?.missing ?? 0);
 }
 
 /**
  * Which projects compare first, and which sub-issues wait for that (#1738): `parents`, each open parent Objective
  * `{number, open, compared, children}` (`open`: its open sub-issues' count; `compared`: whether its compare record
  * still stands, compareDue; `children`: its sub-issues' numbers, null when unread); `fresh(n)`: whether
- * no stage of Objective `n` has run; a parent that waits for a person (`stopped`: Blocked, or its Question open) cannot
- * compare by itself, so it holds none. Returns `{compares, held}`: the parents whose next stage is their compare, so
+ * no stage of Objective `n` has run; only a parent that can start its compare now (`startable`: Queued, no open
+ * blocker of its own) holds any: one Blocked, asking, drafted or itself waiting would hold them with no end in sight. Returns `{compares, held}`: the parents whose next stage is their compare, so
  * their open sub-issues do not hold it; and `{number: reason}` for each sub-issue of one that has not started.
  * Work already started is never held. A parent whose sub-issues could not be read compares, and holds none: unknown.
  */
@@ -205,12 +230,36 @@ export function projectHolds({ parents = [], fresh = () => true }) {
   const compares = [];
   const held = {};
   for (const p of parents) {
-    if (p.compared || p.stopped || !(p.open > 0)) continue;
+    if (p.compared || !p.startable || !(p.open > 0)) continue;
     compares.push(p.number);
     for (const n of p.children ?? []) if (fresh(n)) held[n] = `its project #${p.number} is compared with its goal first`;
   }
   // A parent that waits for its own parent's compare does not compare yet.
   return { compares: compares.filter((n) => !Object.hasOwn(held, n)), held };
+}
+
+/**
+ * A Blocked-by relation between a project's parent and its own sub-issue, either way round, can never clear: the
+ * parent starts once its sub-issues have closed, and they close before it does. This takes each such open relation
+ * out of the issues as listed (`by`: number to issue, its `blockedBy` as read and its counted total), in place, and
+ * returns those dropped, `[{issue, blocker}]`. `parent`: `{number, children: [numbers]}`; `here`: the repository.
+ */
+export function dropOwnBlockers(parent, by, here) {
+  const dropped = [];
+  const same = (b) => !b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase();
+  const drop = (issue, n) => {
+    const read = issue?.blockedBy;
+    if (!Array.isArray(read) || !read.some((b) => b.number === n && same(b))) return;
+    issue.blockedBy = read.filter((b) => !(b.number === n && same(b)));
+    const total = issue.issue_dependencies_summary?.total_blocked_by;
+    if (Number.isInteger(total)) issue.issue_dependencies_summary = { ...issue.issue_dependencies_summary, total_blocked_by: Math.max(0, total - 1) };
+    dropped.push({ issue: issue.number, blocker: n });
+  };
+  for (const c of parent.children ?? []) {
+    drop(by.get(parent.number), c);
+    drop(by.get(c), parent.number);
+  }
+  return dropped;
 }
 
 /**
@@ -220,6 +269,7 @@ export function projectHolds({ parents = [], fresh = () => true }) {
  * compareSha, the parent's line count), or `{failed}`: which read gave no answer.
  */
 export async function compare({ issue, title, outside, entries, children = [], decisions = [], call, tag }) {
+  if (!entries.length) return { failed: "its issue has no acceptance entries, so there is no list to compare, and the reader" };
   const first = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
   if (!first) return { failed: "the reader's list of what the goal asks" };
   const lines = [...first, ...(await moreLines(call, "compare-list-more"))];
@@ -260,22 +310,42 @@ export const linesMark = (issue) => marker(issue, LINES);
  * The parent's lines sub-issue `issue` is the home of, by the parent's compare `record` (compareIn) and the parent's
  * acceptance `entries`: `[{id, text}]`, each line the comparison found this sub-issue's entries ask for.
  */
-export const linesFor = (issue, record, entries = []) => entries.filter((e) => record?.homes?.[e.id] === issue).map((e) => ({ id: String(e.id), text: e.text }));
+export const linesFor = (issue, record, entries = []) => entries.filter((e) => record?.homes?.[lineKey(e.text)] === issue).map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text }));
 
 /** The reviewer's brief for those lines (`lines`, linesFor) of parent `parent`, or "". */
 export function linesBrief(parent, lines = []) {
   if (!lines.length) return "";
-  return `This Objective is part of project #${parent}, whose own list of what the whole must do counts on this Objective for the lines below. Judge each in \`lines\`, by its id: \`met\` is true only when this PR and the code it builds on deliver everything the line's words ask, and \`evidence\` says where, or what is missing. The Objective's own entries may ask for less than a line does: a line they do not deliver whole is not met, and gets a comment, its \`entry\` null, that starts \`project line <id>:\`, quotes the words not delivered and says what was built instead.\n${lines.map((l) => `- ${l.id}: ${l.text}`).join("\n")}`;
+  return `This Objective is part of project #${parent}, whose own list of what the whole must do counts on this Objective for the lines below. Judge each in \`lines\`, by its id: \`met\` is true only when this PR and the code it builds on deliver everything the line's words ask, and \`evidence\` says where, or what is missing. The Objective's own entries may ask for less than a line does: a line they do not deliver whole is not met, and its \`evidence\` quotes the words not delivered and says what was built instead. Write no comment for it: Pendulum raises it.\n${lines.map((l) => `- ${l.id}: ${l.text}`).join("\n")}`;
 }
 
-/** The reviewer's judgments of those lines (its answer's `lines`), each of `ids` once: `{met: [ids], unmet: [ids]}`; a line it did not judge is not met. */
-export function linesJudged(answer, ids = []) {
-  const by = new Map((Array.isArray(answer?.lines) ? answer.lines : []).map((l) => [String(l?.line), l?.met === true]));
-  return { met: ids.filter((id) => by.get(String(id)) === true), unmet: ids.filter((id) => by.get(String(id)) !== true) };
+/**
+ * The reviewer's judgments of those lines (its answer's `lines`), each of `lines` (linesFor) once, by key: `{met:
+ * [keys], unmet: [keys]}`; a line it did not judge is not met.
+ */
+export function linesJudged(answer, lines = []) {
+  const by = new Map((Array.isArray(answer?.lines) ? answer.lines : []).map((l) => [String(l?.line), l]));
+  const met = (l) => by.get(String(l.id))?.met === true;
+  return { met: lines.filter(met).map((l) => l.key), unmet: lines.filter((l) => !met(l)).map((l) => l.key), why: Object.fromEntries(lines.filter((l) => !met(l)).map((l) => [l.key, String(by.get(String(l.id))?.evidence ?? "").trim()])) };
 }
+
+/**
+ * Pendulum's own findings for the lines judged not delivered (linesJudged), each with its record `{project: key}`, by
+ * which the lines record is moved on when the finding check settles the finding as fixed (linesFixed).
+ */
+export const lineFindings = (parent, lines, judged) => lines.filter((l) => judged.unmet.includes(l.key)).map((l) => ({ record: { project: l.key }, body: `Pendulum: project #${parent} counts on this Objective for this line of its list, and the review found it not delivered: "${clip(l.text)}".${judged.why?.[l.key] ? ` ${judged.why[l.key]}` : ""}` }));
+
+/** The line's key in such a finding's text as GitHub holds it (on a line, or set out in a review's body), or null. */
+export const lineOfFinding = (body) => {
+  // In a review's body the finding's record (logic.mjs findingMark) is not its first line: its file's name comes first.
+  const key = String(body ?? "").split("\n").map((l) => findingMark({ body: l })?.project).find((k) => typeof k === "string");
+  return key ?? null;
+};
+
+/** A lines record (`{parent, met, unmet}`) once the findings for `keys` were settled as fixed: those lines delivered. */
+export const linesFixed = (record, keys = []) => ({ parent: record.parent, met: [...new Set([...(record.met ?? []), ...keys.filter((k) => (record.unmet ?? []).includes(k))])], unmet: (record.unmet ?? []).filter((k) => !keys.includes(k)) });
 
 /** The lines comment's text below its marker line: what the review judged of parent `parent`'s lines, and its record `{parent, met, unmet}`. */
-export const linesNote = (parent, judged) => `Pendulum's review judged the lines project #${parent} counts on this Objective for: ${judged.met.length} delivered, ${judged.unmet.length} not${judged.unmet.length ? ` (${judged.unmet.join(", ")})` : ""}.\n${recordLine(LINES, { parent, met: judged.met, unmet: judged.unmet })}`;
+export const linesNote = (parent, judged) => `Pendulum's review judged the lines project #${parent} counts on this Objective for: ${judged.met.length} delivered, ${judged.unmet.length} not.\n${recordLine(LINES, { parent, met: judged.met, unmet: judged.unmet })}`;
 
 /** The lines record among a sub-issue's `comments` (linesNote), by one `own(c)` accepts as Pendulum's; or null. */
 export function linesIn(comments, issue, own) {
@@ -286,7 +356,8 @@ export function linesIn(comments, issue, own) {
 /**
  * Each line of a parent's list with its state (#1738), computed and never marked by hand: `entries` its acceptance
  * entries, `record` its compare record (compareIn; null: not compared), `children` its sub-issues, each `{number,
- * open, lines}` (`lines`: its lines record, linesIn, or null). A line is `left` (a decision leaves it out), `proved` (its
+ * open, completed, lines}` (`lines`: its lines record, linesIn, or null; `completed` false: closed as not planned). A
+ * line is found by its key (lineKey), so one reworded since has no record and stands open. A line is `left` (a decision leaves it out), `proved` (its
  * home sub-issue is closed and its review judged the line delivered), `asked` (its home is open), `true` (the
  * repository already does it: proved with the whole, at the end) or `none`: no home, which is also where a line is
  * again when its home closed without delivering it, and where every line of a list not compared stands.
@@ -295,9 +366,12 @@ export function lineStates({ entries = [], record = null, children = [] }) {
   const by = new Map(children.map((c) => [c.number, c]));
   return entries.map((e) => {
     const id = String(e.id);
-    const home = by.get(record?.homes?.[id]) ?? null;
-    const state = record?.left?.[id] ? "left" : home ? (home.open ? "asked" : (home.lines?.met ?? []).includes(id) ? "proved" : "none") : (record?.holds ?? []).includes(id) ? "true" : "none";
-    return { id, text: e.text, state, ...(home ? { issue: home.number } : {}) };
+    const key = lineKey(e.text);
+    const home = by.get(record?.homes?.[key]) ?? null;
+    // A sub-issue closed without its work merged (`completed` false: closed as not planned) proves no line.
+    const proved = home && !home.open && home.completed !== false && (home.lines?.met ?? []).includes(key);
+    const state = record?.left?.[key] ? "left" : home ? (home.open ? "asked" : proved ? "proved" : "none") : (record?.holds ?? []).includes(key) ? "true" : "none";
+    return { id, key, text: e.text, state, ...(home ? { issue: home.number } : {}) };
   });
 }
 
@@ -306,18 +380,20 @@ export function lineStates({ entries = [], record = null, children = [] }) {
  * is no deletion) that a line still open in an open project needs. `projects`: each open parent `{number, record,
  * states}` (its compare record with `paths`, and lineStates). `renamed`: {old: new} for the files git reports renamed
  * since a record was made, so a line's file is followed to its name now. Only a deletion is held, never an edit, and
- * only for a line neither proved nor left out. Returns `[{path, project, line, text}]`.
+ * only for a line neither proved nor left out. A line that counts on the Objective whose pull request this is (`by`,
+ * its issue number) holds nothing of it: that pull request is how the line gets delivered, removing the file included.
+ * Returns `[{path, project, line, text}]`.
  */
-export function heldDeletions({ deleted = [], projects = [], renamed = {} }) {
+export function heldDeletions({ deleted = [], projects = [], renamed = {}, by = null }) {
   const gone = new Set(deleted);
   const out = [];
   for (const p of projects) {
-    const open = new Map((p.states || []).filter((s) => s.state !== "proved" && s.state !== "left").map((s) => [s.id, s]));
+    const open = new Map((p.states || []).filter((s) => s.state !== "proved" && s.state !== "left" && !(by !== null && s.issue === by)).map((s) => [s.key, s]));
     for (const [line, paths] of Object.entries(p.record?.paths ?? {})) {
       if (!open.has(line)) continue;
       for (const path of paths) {
         const now = renamed[path] ?? path;
-        if (gone.has(now)) out.push({ path: now, project: p.number, line, text: open.get(line).text });
+        if (gone.has(now)) out.push({ path: now, project: p.number, line: open.get(line).id, text: open.get(line).text });
       }
     }
   }
@@ -325,10 +401,17 @@ export function heldDeletions({ deleted = [], projects = [], renamed = {} }) {
 }
 
 /** A held deletion (heldDeletions) as Pendulum's own finding in the review: which line needs the file, and the ways on. */
-export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or take the line out of #${h.project}'s list, whose compare then runs again; an edit of the file is not held.`;
+export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or take the line out of #${h.project}'s list; an edit of the file is not held. Pendulum checks this again before it merges, whatever is answered here.`;
 
 /** Whether comment `c` is one Pendulum wrote, as the dispatcher reads its own records: by its login where it has one, else by an author who can push. */
 export const ownNote = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+
+/**
+ * The Question that holds a pull request at its merge (the deletion hold, repeated in code on the head as it is then):
+ * `held` as heldDeletions gives it. Only a person ends it, and no answer on the pull request does.
+ */
+export const heldQuestion = (pr, held) =>
+  `question: PR #${pr} deletes ${held.length} file(s) that a project's list still counts on, and Pendulum does not merge it while it does: ${held.map((h) => `${h.path} (line ${h.line} of #${h.project}: "${clip(h.text)}")`).join("; ")}. Either the line's own sub-issue delivers it first, or a maintainer takes the line out of that project's list; then mark this PR ready. An answer here changes nothing: Pendulum checks the list again before it merges.`;
 
 /** The lines comment of a sub-issue whose parent's list was never compared with its goal: no line could be judged, and no record says one was. */
 export const uncheckedNote = (parent) => `Pendulum: project #${parent}'s list was never compared with its goal, so this review judged none of its lines, and nothing checked that the project's Objectives cover what it asks. The compare runs when #${parent} starts.`;

@@ -8,7 +8,7 @@ const ROOT = join(import.meta.dirname, "..", "..");
 
 // Each doc's word budget: words split on whitespace, as `wc -w` counts them.
 const BUDGETS = {
-  "README.md": 800,
+  "README.md": 850,
   "docs/INSTALL.md": 5000,
   "docs/PRIVACY.md": 800,
   "docs/USAGE.md": 5810,

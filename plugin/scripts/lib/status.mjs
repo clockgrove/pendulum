@@ -119,7 +119,7 @@ export function projectText(p) {
   if (!p.lines) return `its list: never compared with its goal${p.state === "Blocked" ? ` (the compare did not finish: #${p.number} is Blocked)` : ""}; nothing has checked that its sub-issues cover it`;
   const n = (state) => p.lines.filter((l) => l.state === state).length;
   const none = p.lines.filter((l) => l.state === "none");
-  return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${n("left")} left out, ${none.length} with no home${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;
+  return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${n("left")} left out, ${none.length} planned nowhere${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;
 }
 
 /**

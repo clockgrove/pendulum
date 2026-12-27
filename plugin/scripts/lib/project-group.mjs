@@ -3,13 +3,17 @@
 // it, once for a set: the first of the set that can start reads them all before it plans. When they serve one goal it
 // drafts the parent (its goal and the list of what the whole must do) and asks one Question that carries the draft; on
 // the person's yes Pendulum files that parent with the set as its sub-issues, and the parent's compare takes over
-// (project.mjs). Work already started is never held; those not started wait for that one answer.
+// (project.mjs). What Pendulum only guessed never stops work: a set holds nobody. Only the judging Objective may
+// carry the Question; every other member goes on.
 //
 // The record is on the judging Objective's own issue, in one comment of Pendulum's (`group`): `{sha, members, verdict,
-// settled}`. `verdict` null: to be judged; `none`: no project; `parent`: the Objective has a parent already;
-// `project`: one goal, its draft in the comment, `settled` once the person answered (`parent`: the issue filed, or null).
+// settled}`. `verdict` null: to be judged; `none`: no project, or the judge gave no verdict; `parent`: the Objective has a parent already;
+// `project`: one goal, its draft in the comment, `settled` once the person answered (`parent`: the issue filed, or null;
+// `filed`: the parent's number, written as soon as it exists, so that no second one is ever filed).
 import { createHash } from "node:crypto";
 import { lastRecord, marker, recordLine } from "./logic.mjs";
+import { ACCOUNT_LABEL_PREFIX } from "./accounts.mjs";
+import { CHOICE_PREFIXES } from "./choice.mjs";
 
 export const GROUP = "group";
 /** The first line of Objective `issue`'s group comment. */
@@ -49,43 +53,27 @@ export function linkedSets(issues) {
 }
 
 /**
- * Which Objectives judge their set, and which wait for it (#1738). `sets` (linkedSets); `of(n)`: what this tick knows
- * of Objective `n`: `{fresh, ready, project, record}` (`fresh`: no stage of it has run; `ready`: Queued with no open
- * blocker; `project`: it has sub-issues, so it is a parent itself; `record`: its group record or null). A set with a
- * parent among it, or one a person already answered for (a settled record on any member), or one judged with no
- * member joined since (a record with a verdict whose `members` hold them all), is left alone. Otherwise its lowest ready, never-started member judges, and
- * every other never-started member waits for that; a set with no such member waits for nothing. While a judged set's
- * Question is open (`project`, not settled), its never-started members wait for the answer. Returns `{judges:
- * [{number, members, sha}], held: {number: reason}}`. Work already started is never held.
+ * Which Objectives judge their set (#1738): `[{number, members, sha}]`. `sets` (linkedSets); `of(n)`: what this tick
+ * knows of Objective `n`: `{fresh, ready, project, record}` (`fresh`: no stage of it has run; `ready`: Queued with no
+ * open blocker; `project`: it has sub-issues, so it is a parent itself; `record`: its group record or null). A set
+ * with a parent among it is left alone, and so is one a member's record already covers (a record whose `members` hold
+ * them all: named, judged or answered; members that closed since change nothing, only one that joined does).
+ * Otherwise its lowest ready, never-started member judges. Nobody waits for it.
  */
-export function groupHolds({ sets, of }) {
+export function groupJudges({ sets, of }) {
   const judges = [];
-  const held = {};
   for (const members of sets) {
     const facts = new Map(members.map((n) => [n, of(n) ?? {}]));
-    const records = members.map((n) => ({ n, r: facts.get(n).record })).filter((x) => x.r);
-    if (members.some((n) => facts.get(n).project) || records.some((x) => x.r.settled)) continue;
-    const sha = groupSha(members);
-    const fresh = members.filter((n) => facts.get(n).fresh);
-    const asked = records.find((x) => x.r.verdict === "project");
-    if (asked) {
-      for (const n of fresh) if (n !== asked.n) held[n] = `waits for the answer on #${asked.n}: whether it and ${members.length - 1} linked Objective${members.length === 2 ? "" : "s"} are one project`;
-      continue;
-    }
-    // Judged, and nothing joined since: members that closed since change no verdict.
-    if (records.some((x) => x.r.verdict && members.every((n) => (x.r.members ?? []).includes(n)))) continue;
-    // One already named to judge this set (its record written, its stage not ended) goes on judging.
-    const named = records.find((x) => x.r.sha === sha && !x.r.verdict)?.n;
-    const judge = named ?? fresh.find((n) => facts.get(n).ready);
-    if (judge === undefined) continue;
-    if (named === undefined) judges.push({ number: judge, members, sha });
-    for (const n of fresh) if (n !== judge) held[n] = `waits for #${judge} to read whether these ${members.length} linked Objectives are one project`;
+    if (members.some((n) => facts.get(n).project)) continue;
+    if (members.some((n) => facts.get(n).record?.settled || members.every((m) => (facts.get(n).record?.members ?? []).includes(m)))) continue;
+    const judge = members.find((n) => facts.get(n).fresh && facts.get(n).ready);
+    if (judge !== undefined) judges.push({ number: judge, members, sha: groupSha(members) });
   }
-  return { judges, held };
+  return judges;
 }
 
 /** The group comment's text below its marker line: what was found, a draft when there is one, and the record. */
-export function groupNote({ sha, members, verdict = null, settled = false, parent = null, draft = null, why = "" }) {
+export function groupNote({ sha, members, verdict = null, settled = false, parent = null, filed = null, draft = null, started = true, why = "" }) {
   const refs = members.map((n) => `#${n}`).join(", ");
   const head =
     verdict === null
@@ -96,11 +84,11 @@ export function groupNote({ sha, members, verdict = null, settled = false, paren
           ? `Pendulum: the linked Objectives ${refs} were read together and are not one project${why ? `: ${why}` : "."}`
           : settled
             ? parent
-              ? `Pendulum: the linked Objectives ${refs} are one project; its parent is #${parent}.`
+              ? `Pendulum: the linked Objectives ${refs} are one project; its parent is #${parent}.${started ? "" : ` Pendulum filed #${parent} as a draft: it starts when a person who can push takes its draft label off.`}`
               : `Pendulum: the linked Objectives ${refs} go on without a parent, as answered.`
             : `Pendulum: the linked Objectives ${refs} look like one project with no parent${why ? `: ${why}` : "."} Below is a draft of that parent: what the whole must do when all of them are done.`;
   const drafted = draft && verdict === "project" && !settled ? ["", `**${draft.title}**`, "", draft.goal, "", ...draft.lines.map((l) => `- ${l}`)] : [];
-  return [head, ...drafted, "", recordLine(GROUP, { sha, members, verdict, settled, parent, ...(draft && verdict === "project" && !settled ? { draft } : {}) })].join("\n");
+  return [head, ...drafted, "", recordLine(GROUP, { sha, members, verdict, settled, parent, ...(filed ? { filed } : {}), ...(draft && verdict === "project" && !settled ? { draft } : {}) })].join("\n");
 }
 
 /** The model's answer on a set (`judgePrompt`): whether one goal, why in a sentence, and the parent's draft when so. */
@@ -125,7 +113,7 @@ export function draftOf(answer) {
 }
 
 /** The one Question a set judged a project asks, its draft in the group comment. */
-export const groupQuestion = (members) => `These ${members.length} linked Objectives (${members.map((n) => `#${n}`).join(", ")}) look like one project, and nothing says what the whole must do. Pendulum's comment on this issue drafts that parent. Answer yes and Pendulum files it with these Objectives as its sub-issues, and compares its list with them before any of them not yet started goes on; say what to change in the list with your yes; or answer no and they go on as they are.`;
+export const groupQuestion = (members) => `These ${members.length} linked Objectives (${members.map((n) => `#${n}`).join(", ")}) look like one project, and nothing says what the whole must do. Pendulum's comment on this issue drafts that parent. Answer yes and Pendulum files it with these Objectives as its sub-issues and compares its list with them; say what to change in the list with your yes; or answer no. The other Objectives go on meanwhile, and this one goes on once you answered.`;
 
 /** The model's reading of the person's answer (`answerPrompt`): yes or no, and the list as the answer leaves it. */
 export const ANSWER_SCHEMA = { type: "object", additionalProperties: false, required: ["answer", "lines"], properties: { answer: { type: "string", enum: ["yes", "no", "unclear"] }, lines: { type: "array", items: { type: "string" } } } };
@@ -142,3 +130,10 @@ export function answerPrompt({ draft, decisions, tag }) {
 
 /** The parent issue's text for a `draft`: its Goal and its Acceptance list. */
 export const parentBody = (draft) => `## Goal\n\n${draft.goal}\n\n## Acceptance\n\n${draft.lines.map((l) => `- [ ] ${l}`).join("\n")}\n`;
+
+/**
+ * The labels a filed parent takes from the Objective that asked (`labels`, its names), so that it runs where and on
+ * what that one does: its priority (`priorities`), its route (local.mjs LOCAL_LABEL) and account, and its harness,
+ * model and reviewer labels.
+ */
+export const parentLabels = (labels, priorities = []) => labels.filter((l) => priorities.includes(l) || l === "pendulum:local" || [ACCOUNT_LABEL_PREFIX, ...Object.values(CHOICE_PREFIXES)].some((p) => l.startsWith(p)));

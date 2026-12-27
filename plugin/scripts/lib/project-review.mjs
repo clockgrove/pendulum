@@ -4,17 +4,22 @@
 // no file reads one thing, its issue's parent.
 import { acceptanceEntries, openChildrenOf } from "./logic.mjs";
 import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
-import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
+import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
  * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
  * number and text, whether the parent's list was ever compared with its goal (its compare `record`), and the parent's
- * lines it is the home of (project.mjs linesFor). `read.parent(n)`: its parent issue (`{number, body}`) or null;
- * `read.comments(n)`: an issue's comments; `own(c)`: whether a comment is Pendulum's.
+ * lines it is the home of (project.mjs linesFor). `read.parent(n)`: its parent issue as GitHub gives it or null;
+ * `read.comments(n)`: an issue's comments; `own(c)`: whether a comment is Pendulum's. Only a parent in this
+ * repository (`here`, `owner/name`) that carries `objectiveLabel` is a project: a plain tracking issue, or a parent
+ * elsewhere, is none, and nothing more is read or said for it. `read.trusted(n)`: whether Pendulum may act on that
+ * issue's text (objective-trust.mjs); a parent it may not act on is no project either.
  */
-export async function childProject({ issue, read, own }) {
+export async function childProject({ issue, read, own, here, objectiveLabel }) {
   const parent = await read.parent(issue);
-  if (!parent) return null;
+  const inRepo = String(parent?.repository_url ?? "").toLowerCase().split("/repos/").at(-1) === String(here ?? "").toLowerCase();
+  if (!parent?.number || !inRepo || !(parent.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).includes(objectiveLabel)) return null;
+  if (!(await read.trusted(parent.number))) return null;
   const record = compareIn(await read.comments(parent.number), parent.number, own);
   return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
@@ -25,9 +30,10 @@ export async function childProject({ issue, read, own }) {
  * none. `read.parents()`: the open Objectives (as
  * listed: `number`, `body`, `sub_issues_summary`); `read.comments(n)`; `read.children(n)`: a parent's sub-issues
  * (`{number, state}`); `read.renamed(commit)`: {old: new} for the files git reports renamed since `commit`. A
- * project's sub-issues and their line records are read only when one of its files is among the deleted.
+ * project's sub-issues and their line records are read only when one of its files is among the deleted. `issue`: the
+ * Objective whose pull request this is; a line that counts on it holds nothing (heldDeletions `by`).
  */
-export async function deletionsHeld({ read, own }) {
+export async function deletionsHeld({ read, own, issue = null }) {
   const deleted = await read.deleted();
   if (!deleted.length) return [];
   const projects = [];
@@ -37,14 +43,17 @@ export async function deletionsHeld({ read, own }) {
     const renamed = record.commit ? await read.renamed(record.commit) : {};
     const entries = acceptanceEntries(p.body);
     // Every line open: whether a deleted file is one this project names at all, before anything more is read.
-    const open = entries.map((e) => ({ id: String(e.id), text: e.text, state: "none" }));
+    const open = entries.map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text, state: "none" }));
     if (!heldDeletions({ deleted, projects: [{ number: p.number, record, states: open }], renamed }).length) continue;
     const children = [];
-    for (const c of await read.children(p.number)) children.push({ number: c.number, open: c.state === "open", lines: c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own) });
+    for (const c of await read.children(p.number)) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
     projects.push({ number: p.number, record, renamed, states: lineStates({ entries, record, children }) });
   }
-  return projects.flatMap((p) => heldDeletions({ deleted, projects: [p], renamed: p.renamed }));
+  return projects.flatMap((p) => heldDeletions({ deleted, projects: [p], renamed: p.renamed, by: issue }));
 }
+
+/** A sub-issue as GitHub lists it (`c`) with its lines record, as lineStates reads it: closed as not planned, it proved nothing. */
+export const childState = (c, lines) => ({ number: c.number, open: c.state === "open", completed: c.state_reason !== "not_planned", lines });
 
 const nulList = (text) => String(text).split("\0").filter(Boolean);
 
@@ -122,7 +131,8 @@ export function relistPrompt({ parent, title, base, deleted, tag }) {
  * holds it, compared with the project's list. `parent` ({number, title, body}), `states` (project.mjs lineStates of
  * the parent's entries, or null when its list was never compared), `children` (its sub-issues, `{number, title, state,
  * entries}`), `call(prompt, schema, label)` (the reviewer's harness). Returns `{failed}` or `{homeless: [{text, source}], lines}`: the reader's lines the list does not have, and
- * those it has in a line with no home (nothing asks for it, and nothing left it out), unless a sub-issue's own entries ask for the line.
+ * those it has in a line with no home (nothing asks for it, and nothing left it out; a line only read as already true
+ * has none here, since what made it true is being removed), unless a sub-issue's own entries ask for the line.
  */
 export async function secondCompare({ parent, base, deleted, states = null, children = [], call, tag }) {
   const first = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
@@ -132,7 +142,8 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
   const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children, tag }), compareSchema({ entries, children, lines }), "relist-compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
   const missing = new Set(compareOutcome({ entries, lines, children, answer }).missing.map((m) => m.text));
-  const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none").map((x) => x.id));
+  // "Already true" was read while the files this pull request deletes were there: here it is no home.
+  const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none" || x.state === "true").map((x) => x.id));
   // A line under an entry with no home is homeless unless a sub-issue asks for the line itself.
   const numbers = new Set(children.map((c) => c.number));
   const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, m]));

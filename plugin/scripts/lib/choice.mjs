@@ -285,6 +285,19 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
 }
 
 /**
+ * Who reads a project's compare in a work stage (#1738): the reviewer's harness, model and effort as a review stage of
+ * this Objective would choose them (chosenInputs), where this stage's route prepared that harness (`env`'s
+ * PENDULUM_STAGE_HARNESS; a route that names none prepares every harness alike). `{harness, model, effort}`, or null:
+ * the reviewer's harness is not prepared here, or its choice does not stand, and the work harness reads.
+ */
+export function compareReader({ args = {}, env = process.env, choice = {} } = {}) {
+  const prepared = preparedHarnesses(env.PENDULUM_STAGE_HARNESS);
+  const c = chosenInputs({ args, env, choice, ready: (h) => !prepared.length || prepared.includes(h), reviewing: true });
+  if (!c.ok || (prepared.length && !prepared.includes(c.inputs.reviewerHarness))) return null;
+  return { harness: c.inputs.reviewerHarness, model: c.inputs.reviewerModel || "", effort: c.inputs.reviewerEffort || "" };
+}
+
+/**
  * The reviewer's model, effort and fallback on `harness`: a `pendulum:reviewer-model:` label's model (`label`), else the
  * repository's reviewer_model where it is for that harness (`own`, inputs.mjs reviewerSet), else that harness's own
  * defaults (MODEL_DEFAULTS), and on the work harness its worker's model (`worker`) before a default worker model; the

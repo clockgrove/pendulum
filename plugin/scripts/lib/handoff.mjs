@@ -228,7 +228,8 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // to record has no record line.
   const posted = (c) => {
     const entry = firstPass.has(c) ? entryKey(c.entry) : "";
-    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...decidedBy(c) };
+    // One of Pendulum's own (`held`) may carry a record of its own (project.mjs lineFindings: `{project}`).
+    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...(own(held).includes(c) && c.record ? c.record : {}), ...decidedBy(c) };
     return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(c.body)}`;
   };
   const comments = snapComments(
