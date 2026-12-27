@@ -633,3 +633,10 @@ test("#617: a card whose rows' cents are shared out to the total says so once, i
   assert.ok(drawn.includes(`\nBars show recorded dollars only. ${SHARED_NOTE} CI minutes are not included.\n`));
   assert.equal(drawn.split(SHARED_NOTE).length, 2);
 });
+
+test("#1750: the Done pass looks for open lines on a closed parent only, and a failure there does not stop its tidy", async () => {
+  const parent = { number: 3, labels: STATE, due: false, closed: { ...closedIssue(3), sub_issues_summary: { total: 2, completed: 1 } }, local: false, asPerson: false };
+  assert.deepEqual((await tidy(parent)).steps, ["open-lines", "label", "card-move", "stop"]);
+  assert.deepEqual(await tidy(parent, { "open-lines": refused(502) }), { result: { done: true, finished: false }, steps: ["open-lines", "label", "card-move", "stop"] });
+  assert.deepEqual((await tidy({ ...parent, closed: { ...closedIssue(3), sub_issues_summary: { total: 0, completed: 0 } } })).steps, ["label", "card-move", "stop"]);
+});

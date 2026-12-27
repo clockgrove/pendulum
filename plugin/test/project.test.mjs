@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, childState, closedParentLines, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { findingInput } from "../scripts/lib/finding-check.mjs";
 import { readerPick } from "../scripts/lib/choice.mjs";
@@ -13,7 +13,8 @@ import { draftOf, groupJudges, groupIn, groupMark, groupNote, linkedSets, parent
 import { toldOf } from "../scripts/lib/status.mjs";
 import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
-import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
+import { marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
+import { closedIn, closedMark, closedNote } from "../scripts/lib/project.mjs";
 import { compare, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
@@ -470,4 +471,22 @@ test("#1738: the compare reads on the reviewer's harness also where that harness
   assert.deepEqual([pick({ chosen, cred: { failed: "no login" } }), pick({ chosen: null })], [["codex", work.model, null], ["codex", work.model, null]]);
   // The same harness: the reviewer's model, and no credential of its own.
   assert.deepEqual(pick({ chosen: { ...chosen, harness: "codex" } }), ["codex", chosen.model, null]);
+});
+
+test("#1750: a parent closed with lines not proved is told once which; one closed by its own merge, or never compared, is not", async () => {
+  const body = "## Goal\ng\n\n## Acceptance\n- [ ] one works\n- [ ] two works\n";
+  const [k1, k2] = acceptanceEntries(body).map((e) => lineKey(e.text));
+  const own = () => true;
+  const compared = { body: `${compareMark(7)}\n${recordLine("compare", { sha: "s", homes: { [k1]: 11, [k2]: 12 }, holds: [] })}` };
+  const kid = (number, state) => ({ number, state, repository_url: "https://api.github.com/repos/o/r" });
+  const read = (merged) => ({ children: async () => [kid(11, "closed"), kid(12, "open")], comments: async (n) => [{ body: `${linesMark(n)}\n${linesNote(7, { met: [k1], unmet: [] })}` }], merged: async () => merged });
+  const ask = (comments, merged = false) => closedParentLines({ issue: { number: 7, body }, comments, read: read(merged), own, here: "o/r" });
+  const open = await ask([compared]);
+  assert.deepEqual(open.map((l) => [l.key, l.state, l.issue]), [[k2, "asked", 12]]);
+  assert.equal(await ask([compared], true), null);
+  assert.equal(await ask([]), null);
+  // Said once: its own comment is found again, and is what `pendulum status` lists.
+  const said = { body: `${closedMark(7)}\n${closedNote(open)}` };
+  assert.equal(await ask([compared, said]), null);
+  assert.deepEqual(closedIn([said], 7, own).map((l) => [l.key, l.issue]), [[k2, 12]]);
 });

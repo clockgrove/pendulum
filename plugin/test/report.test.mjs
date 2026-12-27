@@ -14,6 +14,7 @@ import { BILLING_WORDS, parseClaude } from "../scripts/lib/usage.mjs";
 import { COST_KINDS, PARTIAL_CODES, REPORT_SCHEMA, artifactVerdict, cutOf, olderPullsWanted, outcomeOf, permissionRefused, pullsStopEarly, pushedBy, recordFields, renderReport, threadsToRead, usageRecordOf } from "../scripts/lib/report.mjs";
 import { appIdReads, readLocalAppId } from "../scripts/lib/app-id.mjs";
 import { renderStatus, statusReads } from "../scripts/lib/status.mjs";
+import { closedMark, closedNote } from "../scripts/lib/project.mjs";
 import { passLedger } from "../scripts/lib/usage.mjs";
 import { artifactsToRead, pendulumOwn } from "../scripts/lib/finish-card.mjs";
 import { splitForeign } from "../../bench/lib/collect.mjs";
@@ -1335,7 +1336,13 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
     w.comments.pop();
   }
   assert.deepEqual([kinds[0], kinds[1] === "waiting-on"], ["waiting-on", false]);
+  // #1750: a parent closed with open lines, as its Done pass reported them, is listed; a closed Objective that is no
+  // parent is not read.
+  w.closed = [{ number: 30, state: "closed", title: "Whole", html_url: "u30", sub_issues_summary: { total: 2, completed: 1 } }, { number: 31, state: "closed", title: "Alone", html_url: "u31", sub_issues_summary: { total: 0, completed: 0 } }];
+  w.comments.push(comment(30, `${closedMark(30)}\n${closedNote([{ id: "2", key: "k2", text: "two works", state: "none" }])}`, { user: ME }));
   const { value: v, steps } = await status();
+  assert.deepEqual(v.closedParents.map((p) => [p.number, p.lines.map((l) => l.key)]), [[30, ["k2"]]]);
+  assert.equal(steps.some((s) => s.read === "comments" && s.issue === 31), false);
   // 1: the unassigned issue needs an owner, with its evidence and nothing more; the assigned one shows its owner and PR.
   assert.deepEqual(v.needsOwner.map((r) => [r.number, r.evidence, r.linkedPrs]), [[10, ["no assignee", "no pendulum:objective label"], []], [11, ["no assignee", "no pendulum:objective label"], []]]);
   assert.deepEqual(v.assigned.map((r) => [r.number, r.assignees, r.linkedPrs.map((p) => p.number)]), [[12, ["dana"], [40]]]);
@@ -1356,7 +1363,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   assert.deepEqual(v.incomplete.map((r) => [r.number, r.lacks.length]), [[10, 2], [11, 2], [13, 2], [14, 2]]);
   assert.ok(text.includes("- #13 (https://github.com/acme/app/issues/13): needs exactly one priority label (P0, P1, P2), not none; an issue type: one of Task, Bug; title `Add export`"), text);
   // 3: every request a read: the login, the owner's issue types, pages, a linked-PR query; no write of any kind.
-  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issue-types", "issues", "linked", "sub-issues", "comments", "blocked-by", "workflow", "setting", "pulls", "rules", "check-runs", "status", "workflow-runs", "activity"]);
+  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issue-types", "issues", "linked", "sub-issues", "comments", "blocked-by", "workflow", "setting", "pulls", "rules", "check-runs", "status", "workflow-runs", "activity", "closed"]);
   assert.ok(steps.every((s) => s.read === "linked" ? /^query\(/.test(s.query) : !s.method), "GETs and GraphQL queries only");
   assert.equal(v.calls, steps.length);
   // A parent whose sub-issues the token may not read: all of them unknown, and why.

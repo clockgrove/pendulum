@@ -48,6 +48,7 @@ export const problemLine = (p) => `${p.file ? `${p.file}${p.line ? `:${p.line}` 
  * owner has issue types (`types`, per issue-meta.mjs typeProblems; omitted: not checked), a `type` among them (#918).
  * `blockedBy` names Objectives' keys, with no cycle; `parent` names another entry's key, within GitHub's limits: a
  * tracking issue, or an Objective, which is then a project's parent (project.mjs) and starts once its sub-issues close.
+ * `separate` (planStated) is refused for nothing: a plan filed before it existed is filed as it was.
  */
 export function planProblems(input, { types } = {}) {
   const out = [];
@@ -475,7 +476,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
  * carries pendulum:draft), its body's source (`file`: its bodyFile, `path` as the plan names it and the file's
  * sha256; `fields` or `body`: the plan's own text, and the sha256 of the body composed from it before the zone line),
  * its blockers and parent as keys with their numbers; `shape` (planShape; null when the plan has problems of its own);
- * `relations` ({planned, added, missing}); `released` (numbers,
+ * `project` (`{stated, why, command}`: planStated, and when it is not, planUnstated); `relations` ({planned, added, missing}); `released` (numbers,
  * with --release; else null); `problems` (problemOf each; when any, nothing was written); and `next`: `[{why,
  * command}]`, ready to run (planNext; `invalid`: the problems are the plan's own, not a release's missing entries).
  */
@@ -501,10 +502,28 @@ export function filePlanRecord(plan, planFile, { checked = false, filed = new Ma
       parent: o.parent === undefined ? null : numbered(o.parent),
     };
   });
-  const record = { schema: PLAN_SCHEMA, plan: plan?.plan ?? null, file: planFile, checked, objectives, shape: invalid ? null : planShape(plan), relations, released, problems, next: [] };
+  const record = { schema: PLAN_SCHEMA, plan: plan?.plan ?? null, file: planFile, checked, objectives, shape: invalid ? null : planShape(plan), project: planStated(plan) ? { stated: true, why: null, command: null } : { stated: false, ...planUnstated(commands.file) }, relations, released, problems, next: [] };
   record.next = planNext(record, commands, { invalid });
   return record;
 }
+
+/**
+ * Whether a plan says if its Objectives are one project (#1750). It is stated, never guessed from their texts: by an
+ * Objective that is another's `parent` (a tracking issue as parent is no project), or by `separate`, a non-empty
+ * string that says why they serve no common goal. A plan with fewer than two Objectives has nothing to say.
+ */
+export function planStated(plan) {
+  const items = (Array.isArray(plan?.objectives) ? plan.objectives : []).filter((o) => o && typeof o === "object");
+  const objectives = items.filter((o) => o.objective !== false);
+  if (objectives.length < 2 || (typeof plan.separate === "string" && plan.separate.trim() !== "")) return true;
+  return objectives.some((o) => o.parent !== undefined && objectives.some((p) => p.key === o.parent));
+}
+
+/** What a plan that does not say it (planStated) is told, with the command that settles it once the plan is edited: `{why, command}`. */
+export const planUnstated = (file) => ({
+  why: `the plan does not say whether its Objectives are one project. If they serve one goal, add an Objective whose "acceptance" lists what the whole must do and name its key as the others' "parent"; if they do not, add "separate": "<why they serve no common goal>" beside "plan". Then file it again; nothing is filed twice`,
+  command: file(""),
+});
 
 /**
  * The commands that come next for a record (filePlanRecord), each `{why, command}`; `commands.file(extra)` is the file-plan

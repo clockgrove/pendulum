@@ -389,6 +389,35 @@ export function lineStates({ entries = [], record = null, children = [] }) {
   });
 }
 
+/** The lines of a parent's list that are not proved (lineStates): what a parent closed by hand leaves open (#1750). */
+export const openLines = (states) => (states || []).filter((l) => l.state !== "proved");
+
+/** The marker of Pendulum's comment on a closed parent that names its open lines (closedNote). */
+export const closedMark = (issue) => marker(issue, "closed-lines");
+
+/**
+ * What Pendulum says once on a project's parent that was closed while lines of its list were not proved (`open`,
+ * openLines), under closedMark: each line and where it stands. It reports and nothing more: nothing is reopened and
+ * nothing waits for it. Its record is what `pendulum status` lists (closedIn).
+ */
+export function closedNote(open) {
+  const stands = (l) => (l.state === "asked" ? `#${l.issue}, which asks for it, is still open` : l.state === "true" ? "the repository did it when the list was compared; nothing proved it on the finished whole" : "nothing delivered it");
+  return [
+    `Pendulum: this project's parent was closed while ${open.length} line(s) of its list are not proved:`,
+    "",
+    ...open.map((l) => `- ${l.id}. ${l.text}: ${stands(l)}`),
+    "",
+    "Pendulum reopened nothing, and nothing waits for this.",
+    recordLine("unproved", { lines: open.map((l) => ({ id: l.id, key: l.key, text: l.text, state: l.state, ...(l.issue ? { issue: l.issue } : {}) })) }),
+  ].join("\n");
+}
+
+/** A closed parent's open lines as Pendulum reported them (closedNote) among its `comments`, `[]` when the comment's record cannot be read; null when it said nothing. */
+export function closedIn(comments, issue, own) {
+  const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(closedMark(issue)));
+  return c ? (lastRecord(c.body, "unproved")?.lines ?? []) : null;
+}
+
 /**
  * The deletions a pull request may not make yet (#1738): each file it deletes (`deleted`, as git reports them: a rename
  * is no deletion) that a line of its own project still needs. `project`: the deleting Objective's direct parent, and

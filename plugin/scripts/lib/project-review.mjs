@@ -4,7 +4,7 @@
 // no file reads one thing, its issue's parent.
 import { acceptanceEntries } from "./logic.mjs";
 import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
-import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
+import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
  * Objective `issue`'s project parent as GitHub gives it, or null. `read.parent(n)`: its parent issue or null. Only a
@@ -58,6 +58,23 @@ export async function deletionsHeld({ read, own, issue, here, objectiveLabel }) 
   const children = [];
   for (const c of (await read.children(parent.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
   return heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries, record, children }) }, renamed, by: issue });
+}
+
+/**
+ * The lines a closed project parent leaves open, for the one comment that names them (project.mjs closedNote, #1750),
+ * or null when there is nothing to say: it was said already, its list was never compared, every line is proved, or
+ * its own pull request merged (`read.merged()`: Pendulum closed it after proving the whole). `issue`: the parent as
+ * GitHub lists it; `comments`: its comments; `read.children(n)`, `read.comments(n)`: as GitHub gives them, read only
+ * for a parent with a compared list, and the merge only when a line is open.
+ */
+export async function closedParentLines({ issue, comments, read, own, here }) {
+  if (closedIn(comments, issue.number, own)) return null;
+  const record = compareIn(comments, issue.number, own);
+  if (!record) return null;
+  const children = [];
+  for (const c of (await read.children(issue.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
+  const open = openLines(lineStates({ entries: acceptanceEntries(issue.body), record, children }));
+  return open.length && !(await read.merged()) ? open : null;
 }
 
 /** A sub-issue as GitHub lists it (`c`) with its lines record, as lineStates reads it: closed as not planned, it proved nothing. */

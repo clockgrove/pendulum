@@ -5,8 +5,8 @@ import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
-import { draftNote, filedLabels, labelsGiven, unexplained, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "../scripts/lib/issue-meta.mjs";
+import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planStated, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { draftNote, filedLabels, labelsGiven, parentCommand, parentGiven, parentNote, unexplained, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -255,4 +255,29 @@ test("#1712: a waiting reason is any text a label holds, on a draft or a plain i
   assert.deepEqual([["pendulum:objective"], ["pendulum:objective", "pendulum:draft"], ["P1"]].map((l) => waitingClash("art", l) === null), [false, true, true]);
   const issue = (number, ...labels) => ({ number, labels: labels.map((name) => ({ name })) });
   assert.deepEqual(unexplained([issue(1, "pendulum:draft"), issue(2, "pendulum:draft", waitingLabel("art")), issue(3, "pendulum:objective"), issue(4, "pendulum:draft", "waiting: art")]).map((i) => i.number), [1]);
+});
+
+test("#1750: a plan of several Objectives says whether they are one project, by a parent Objective or its reason; said or not, it is filed", () => {
+  const o = (key, more = {}) => ({ key, title: key, priority: "P1", goal: "g", acceptance: ["a"], ...more });
+  const plan = (objectives, more = {}) => ({ plan: "p", objectives, ...more });
+  const tracker = { key: "t", title: "t", objective: false, priority: "P2", body: "b" };
+  const bare = plan([o("a"), o("b")]);
+  assert.equal(planStated(bare), false);
+  assert.deepEqual(planProblems(bare), []);
+  assert.equal(planStated(plan([o("a"), o("b", { parent: "a" })])), true);
+  assert.equal(planStated(plan([o("a"), o("b")], { separate: "two unrelated fixes" })), true);
+  assert.equal(planStated(plan([o("a"), o("b")], { separate: " " })), false);
+  // A tracking issue as parent is no project, and one Objective alone has nothing to say.
+  assert.equal(planStated(plan([tracker, o("a", { parent: "t" }), o("b", { parent: "t" })])), false);
+  assert.equal(planStated(plan([tracker, o("a", { parent: "t" })])), true);
+  const record = filePlanRecord(bare, "plan.json", { checked: true });
+  assert.deepEqual([record.project.stated, record.project.command, record.problems], [false, "pendulum file-plan plan.json", []]);
+  assert.deepEqual(filePlanRecord(plan([o("a")]), "plan.json", { checked: true }).project, { stated: true, why: null, command: null });
+});
+
+test("#1750: file-issue takes --parent as a number or none, and an Objective filed without it is told the command that links it", () => {
+  assert.deepEqual([parentGiven("12"), parentGiven("none"), parentGiven(undefined)], [{ parent: 12 }, { parent: null }, { unsaid: true }]);
+  for (const bad of ["", "0", "-3", "1.5", "#12", "None"]) assert.ok(parentGiven(bad).problem, bad);
+  assert.ok(parentNote({ repo: "acme/app", id: 99 }).includes(parentCommand({ repo: "acme/app", id: 99 })));
+  assert.equal(parentCommand({ repo: "acme/app", parent: 7, id: 99 }), "gh api -X POST repos/acme/app/issues/7/sub_issues -F sub_issue_id=99");
 });

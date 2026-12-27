@@ -9,9 +9,9 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { DONE_WINDOW_HOURS, REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
-import { compareIn, lineStates, linesIn } from "./project.mjs";
+import { closedIn, compareIn, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
@@ -134,6 +134,9 @@ export function projectText(p) {
   const none = p.lines.filter((l) => l.state === "none");
   return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${none.length} planned nowhere${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;
 }
+
+/** A parent closed with lines of its list not proved (its row `p`, `lines` as its Done pass reported them), in one line (#1750). */
+export const closedText = (p) => `closed with ${p.lines.length} line(s) of its list not proved: ${p.lines.map((l) => `${l.id} (${l.text})`).join("; ")}`;
 
 /**
  * A parent's sub-issues as read (`kids`) into its row `p`: each child with its kind and Pendulum state, the Blocked ones
@@ -380,11 +383,11 @@ export function readStatus(repo, { token, ...o } = {}) {
  * comments; with its `path`, or a linked-PR query's `query` and `variables`; `standing`, the owed hand-overs' check, no
  * request). Returns readStatus's view.
  */
-export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), settings = {}, here = null, maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), settings = {}, here = null, maxCalls = STATUS_MAX_CALLS, now = Date.now(), log = () => {} } = {}) {
   // Pendulum's App, whose records (the lease, the exit records) count as Pendulum's beside the token's own login.
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
-  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], unexplained: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
+  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], closedParents: [], incomplete: [], unexplained: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
@@ -500,6 +503,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
     yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings, here });
     yield* owedReads(repo, view, { budget, own, commentsOf });
+    yield* closedParentReads(repo, view, { budget, own, commentsOf, objectiveLabel, now });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
     view.stoppedAt = e.message;
@@ -553,6 +557,22 @@ function* owedReads(repo, view, { budget, own, commentsOf }) {
     if (o) view.handovers.push(o);
   }
   view.handoversRead = true;
+}
+
+/**
+ * The parents closed with open lines (#1750): the Objectives with sub-issues closed inside the Done pass's own window
+ * (logic.mjs DONE_WINDOW_HOURS, as the dispatcher lists them), each read for the comment its Done pass left
+ * (project.mjs closedNote). Fills `view.closedParents`, `{number, title, url, lines}`; a closed Objective that is no
+ * parent is not read.
+ */
+function* closedParentReads(repo, view, { budget, own, commentsOf, objectiveLabel, now }) {
+  const since = new Date(now - DONE_WINDOW_HOURS * 3600_000).toISOString();
+  const listed = yield* pagedReads(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(objectiveLabel)}&since=${encodeURIComponent(since)}`, budget, "closed Objectives", { read: { read: "closed", label: objectiveLabel } });
+  for (const p of listed.filter((i) => !i.pull_request && i.state === "closed" && i.sub_issues_summary?.total > 0)) {
+    const cs = yield* commentsOf(repo.full, p.number);
+    const lines = Array.isArray(cs) ? closedIn(cs, p.number, own) : null;
+    if (lines?.length) view.closedParents.push({ number: p.number, title: plain(p.title), url: p.html_url, lines: lines.map((l) => ({ ...l, text: plain(l.text) })) });
+  }
 }
 
 /**
@@ -923,6 +943,7 @@ export function renderStatus(v) {
     if (p.owner === "pendulum") lines.push(`  - ${projectText(p)}`);
     return lines.join("\n");
   });
+  for (const p of v.closedParents ?? []) out.push(`- ${link(p)}: ${closedText(p)}${titled(p)}`);
   if (v.unknown.length) out.push("", "## Unknown", "", ...v.unknown.map((u) => `- ${u}`));
   if (v.stoppedAt) out.push("", `Partial: ${v.stoppedAt}; a higher --max-calls reads the rest.`);
   out.push("", `${v.calls} GitHub calls, no writes.`, "");
