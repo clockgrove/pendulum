@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFinding, renamedSince, secondCompare } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { draftOf, groupHolds, groupIn, groupMark, groupNote, groupSha, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
 import { acceptanceEntries, removalFinding } from "../scripts/lib/logic.mjs";
@@ -58,18 +58,20 @@ test("#1738: a line of the list has a home only where the comparison names a sub
 
 test("#1738: the reader lists what the goal asks before it is shown the project's list or its sub-issues", async () => {
   const seen = [];
-  const call = async (prompt, schema, label) => {
-    seen.push({ label, schema });
+  const call = async (prompt, schema, label, { same = false } = {}) => {
+    seen.push({ label, schema, same });
+    // The follow-up, in the list's own session, adds what one pass dropped.
+    if (label === "compare-list-more") return { lines: [{ text: "a small thing a test shows", source: "test", paths: [] }] };
     return label === "compare-list" ? { lines: [{ text: "restart", source: "goal", paths: [] }] } : { mine: [], entries: [] };
   };
   const body = "## Goal\nOne way to play.\n\n## Acceptance\n1. a player can start again\n\n## Context\n- no two engines\n";
   // What the first read is given of the issue: everything but its list.
   assert.equal(outsideAcceptance(body), "## Goal\nOne way to play.\n\n## Context\n- no two engines\n");
   const end = await compare({ issue: 7, title: "One way", outside: outsideAcceptance(body), entries: entries.slice(0, 1), children, decisions: [], call, tag: "t" });
-  assert.deepEqual(seen.map((c) => c.label), ["compare-list", "compare"]);
-  // The comparison is held to the list as it was answered: its lines by number, the parent's entries, its sub-issues.
-  const { mine, entries: judged } = seen[1].schema.properties;
-  assert.deepEqual([mine.items.properties.line.enum, judged.items.properties.entry.enum, judged.items.properties.issue.enum], [[1], ["1"], [11, null]]);
+  assert.deepEqual(seen.map((c) => [c.label, c.same]), [["compare-list", false], ["compare-list-more", true], ["compare", false]]);
+  // The comparison is held to the list as it was answered, the added line too: its lines by number, the parent's entries, its sub-issues.
+  const { mine, entries: judged } = seen[2].schema.properties;
+  assert.deepEqual([mine.items.properties.line.enum, judged.items.properties.entry.enum, judged.items.properties.issue.enum], [[1, 2], ["1"], [11, null]]);
   assert.deepEqual(end.outcome.uncovered.map((u) => u.entry), ["1"]);
   // No list, no comparison: the second read is never made on a guess.
   seen.length = 0;
@@ -246,18 +248,22 @@ test("#1738: the second comparison lists what is removed without the project's l
   const seen = [];
   const call = async (prompt, schema, label) => {
     seen.push({ label, ids: schema.properties.mine?.items.properties.entry.enum ?? null });
+    if (label === "relist-more") return null;
     if (label === "relist") return { lines: [{ text: "restart keeps the save", source: "old/restart.test.mjs", paths: [] }, { text: "authors list choices", source: "old/choices.mjs", paths: [] }, { text: "a save can be exported", source: "old/export.mjs", paths: [] }] };
     return { mine: [{ line: 1, entry: "1", issue: null, decision: null }, { line: 2, entry: "2", issue: null, decision: null }, { line: 3, entry: null, issue: null, decision: null }], entries: [] };
   };
   const states = [{ id: "1", state: "asked" }, { id: "2", state: "none" }, { id: "3", state: "true" }];
   const found = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, call, tag: "t" });
   // The reader lists before it is shown the list. Line 3 is in no line of the list; line 2 is in one with no home.
-  assert.deepEqual(seen, [{ label: "relist", ids: null }, { label: "relist-compare", ids: ["1", "2", "3", null] }]);
+  // A follow-up that gives no list adds nothing: the first list stands.
+  assert.deepEqual(seen, [{ label: "relist", ids: null }, { label: "relist-more", ids: null }, { label: "relist-compare", ids: ["1", "2", "3", null] }]);
   assert.deepEqual(found.homeless.map((h) => h.text), ["authors list choices", "a save can be exported"]);
   // A sub-issue that asks for the line itself is its home, though the project's list lacks it.
-  const asked = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, children: [{ number: 12, title: "Export", state: "open", entries: [] }], call: async (p, sc, label) => (label === "relist" ? { lines: [{ text: "a save can be exported", source: "", paths: [] }] } : { mine: [{ line: 1, entry: "2", issue: 12, decision: null }], entries: [] }), tag: "t" });
+  const asked = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, children: [{ number: 12, title: "Export", state: "open", entries: [] }], call: async (p, sc, label) => (label === "relist-more" ? { lines: [] } : label === "relist" ? { lines: [{ text: "a save can be exported", source: "", paths: [] }] } : { mine: [{ line: 1, entry: "2", issue: 12, decision: null }], entries: [] }), tag: "t" });
   assert.deepEqual(asked.homeless, []);
-  assert.deepEqual([relistFinding(7, found.homeless, "old/export.mjs").path, relistFinding(7, [], "old/export.mjs")], ["old/export.mjs", null]);
+  // One finding a line, each on the deleted file its line names, so each is answered and judged by itself.
+  const each = relistFindings(7, [{ text: "a", source: "", paths: ["old/b.mjs", "old/kept.mjs"] }, { text: "b", source: "", paths: [] }], ["old/export.mjs", "old/b.mjs"]);
+  assert.deepEqual([each.map((f) => f.path), relistFindings(7, [], ["old/export.mjs"])], [["old/b.mjs", "old/export.mjs"], []]);
   // Once for a project: due again only when its list changes (or the old code, above).
   const made = { list: listSha(parentBody), files: { "old/export.mjs": "b1" } };
   assert.deepEqual([relistDue(null, made), relistDue(made, made), relistDue({ ...made, list: "other" }, made)], [true, false, true]);

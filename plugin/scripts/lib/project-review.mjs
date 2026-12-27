@@ -4,7 +4,7 @@
 // no file reads one thing, its issue's parent.
 import { acceptanceEntries, openChildrenOf } from "./logic.mjs";
 import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
-import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineStates, linesFor, linesIn, listOf } from "./project.mjs";
+import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
  * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
@@ -125,8 +125,9 @@ export function relistPrompt({ parent, title, base, deleted, tag }) {
  * those it has in a line with no home (nothing asks for it, and nothing left it out), unless a sub-issue's own entries ask for the line.
  */
 export async function secondCompare({ parent, base, deleted, states = null, children = [], call, tag }) {
-  const lines = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
-  if (!lines) return { failed: "the listing of what is removed" };
+  const first = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
+  if (!first) return { failed: "the listing of what is removed" };
+  const lines = [...first, ...(await moreLines(call, "relist-more"))];
   const entries = entriesOf(parent.body);
   const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children, tag }), compareSchema({ entries, children, lines }), "relist-compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
@@ -136,15 +137,23 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
   const numbers = new Set(children.map((c) => c.number));
   const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, m]));
   const bare = (i) => none.has(String(under.get(i + 1)?.entry)) && !numbers.has(under.get(i + 1)?.issue);
-  return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || bare(i)).map((l) => ({ text: l.text, source: l.source })) };
+  return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || bare(i)).map((l) => ({ text: l.text, source: l.source, paths: l.paths })) };
 }
 
 /** The second comparison's comment on the parent, below its marker line, with its record `{list, files, lines, homeless}`. */
 export const relistNote = ({ pr, list, files, lines, homeless }) =>
   [`Pendulum listed again what pull request #${pr} removes, without this project's list, and compared the two: ${lines} line(s), ${homeless.length} with no home.`, ...(homeless.length ? ["", ...homeless.map((h) => `- ${h.text}${h.source ? ` (${h.source})` : ""}`)] : []), recordLine(RELIST, { list, files, lines, homeless: homeless.length })].join("\n");
 
-/** Its finding on the pull request, or null with nothing homeless: what would be lost that nothing asks for. */
-export const relistFinding = (parent, homeless, path) => (homeless.length ? { path, body: `Pendulum: what this pull request removes was listed again from the code, without project #${parent}'s list, and ${homeless.length} thing(s) it does have no home in that list: nothing asks for them, and nothing leaves them out. Each needs a line with a sub-issue that delivers it, or a maintainer's word on #${parent} that it goes.\n${homeless.map((h) => `- ${h.text}`).join("\n")}` } : null);
+/**
+ * Its findings on the pull request, one for each homeless line, so each is answered and judged by itself (the answer
+ * pass and the finding check take a finding at a time) and only those left open reach a person. Each is put on the
+ * deleted file the line names (`deleted`: the files the pull request deletes), else on the first deleted.
+ */
+export const relistFindings = (parent, homeless, deleted) =>
+  homeless.map((h) => ({
+    path: (h.paths ?? []).find((p) => deleted.includes(p)) ?? deleted[0],
+    body: `Pendulum: what this pull request removes does this today, and nothing in project #${parent} asks for it or leaves it out: "${h.text}"${h.source ? ` (${h.source})` : ""}. Restore it; or, when code this pull request keeps already does it, say so and name the test or command that shows it on this head, with its output; or leave it open for a maintainer, who gives it a line in #${parent}'s list with a sub-issue that delivers it, or says that it goes.`,
+  }));
 
 /** What the second comparison is made on: the project's entries alone. */
 export const listSha = (body) => compareSha(entriesOf(body), []);

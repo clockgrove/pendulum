@@ -155,7 +155,7 @@ import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
 import { heldDeletionBody, uncheckedNote, ownNote, lineStates, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
-import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFinding, relistIn, relistMark, relistNote, renamedSince, secondCompare } from "./lib/project-review.mjs";
+import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -2809,10 +2809,13 @@ async function main() {
       const parentComments = deleted.length ? await projectReads.comments(project.parent) : [];
       if (deleted.length && relistDue(relistIn(parentComments, project.parent, ownNote), { list: listSha(project.body), files })) {
         await progress(`listing what this PR removes, for project #${project.parent}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness });
-        const call = async (prompt, schema, label) => {
-          const rec = await reviewerCall(io, { harness: inputs.reviewerHarness, model: inputs.reviewerModel, effort: inputs.reviewerEffort, prompt, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), schema, reviewer: true, cwd: checkout, env: reviewerEnv, timeoutMs: reviewCallTimeout(remainingMs(deadlineAt)) ?? undefined, eventsFile, label });
+        let readerSession = null;
+        const call = async (prompt, schema, label, { same = false } = {}) => {
+          if (same && !readerSession) return null;
+          const rec = await reviewerCall(io, { harness: inputs.reviewerHarness, model: inputs.reviewerModel, effort: inputs.reviewerEffort, prompt, ...(same ? { resume: readerSession } : {}), maxUsd: Math.max(0, passCap() - sumSpend(records).usd), schema, reviewer: true, cwd: checkout, env: reviewerEnv, timeoutMs: reviewCallTimeout(remainingMs(deadlineAt)) ?? undefined, eventsFile, label });
           records.push(rec);
           mark(rec);
+          readerSession = rec.sessionId ?? null;
           return rec.structured ?? null;
         };
         let states = null;
@@ -2826,7 +2829,7 @@ async function main() {
         if (found.failed) log(`project #${project.parent}: ${found.failed} gave no answer; the next review of this PR makes it`);
         else {
           await upsertComment(repo, project.parent, relistMark(project.parent), relistNote({ pr: pr.number, list: listSha(project.body), files, lines: found.lines, homeless: found.homeless }), token);
-          second = { findings: [relistFinding(project.parent, found.homeless, deleted[0])].filter(Boolean) };
+          second = { findings: relistFindings(project.parent, found.homeless, deleted) };
           log(`project #${project.parent}: what this PR removes was listed again: ${found.lines} line(s), ${found.homeless.length} with no home`);
         }
       }

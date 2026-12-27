@@ -220,11 +220,24 @@ export function projectHolds({ parents = [], fresh = () => true }) {
  * compareSha, the parent's line count), or `{failed}`: which read gave no answer.
  */
 export async function compare({ issue, title, outside, entries, children = [], decisions = [], call, tag }) {
-  const lines = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
-  if (!lines) return { failed: "the reader's list of what the goal asks" };
+  const first = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
+  if (!first) return { failed: "the reader's list of what the goal asks" };
+  const lines = [...first, ...(await moreLines(call, "compare-list-more"))];
   const answer = await call(comparePrompt({ issue, title, lines, entries, children, decisions, tag }), compareSchema({ entries, children, decisions, lines }), "compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that list with the project's" };
   return { outcome: compareOutcome({ entries, lines, children, decisions, answer }), sha: compareSha(entries, children), total: entries.length };
+}
+
+/**
+ * What a reader is asked once its list is in, in the same session (`call`'s fourth argument, `{same: true}`): one call
+ * lists the main paths and drops small behaviours that only a test's title, a tool's argument or a document's heading
+ * shows. Tried on a real removal, it added a third again to the list, behaviours an audit had confirmed among them.
+ */
+export const MORE_PROMPT = "Now go through what you have not used yet, one by one: the titles of the tests, the tools and their arguments, the commands and settings, and the headings of the documents, of what you read. Add every behaviour they show that your list lacks. A behaviour one of your lines already covers is not added. Same fields as before. Answer only the added lines; an empty list when nothing is missing.";
+
+/** The lines that follow-up adds (listOf); none when the session could not be continued or gave no list: the first list stands. */
+export async function moreLines(call, label) {
+  return listOf(await call(MORE_PROMPT, LIST_SCHEMA, label, { same: true }).catch(() => null)) ?? [];
 }
 
 /**

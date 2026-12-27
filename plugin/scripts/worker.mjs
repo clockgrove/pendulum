@@ -1312,11 +1312,16 @@ async function main() {
       }
     }
     if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
-    const call = async (prompt, schema, label) => {
+    // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no
+    // session to go on from, it is not made.
+    let readerSession = null;
+    const call = async (prompt, schema, label, { same = false } = {}) => {
+      if (same && !readerSession) return null;
       const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
-      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
       records.push(pass);
       passes += 1;
+      readerSession = pass.sessionId ?? null;
       return pass.structured ?? null;
     };
     let end;
