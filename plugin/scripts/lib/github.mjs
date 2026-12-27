@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
+import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -47,6 +47,11 @@ export class GitHubError extends Error {
 
 /** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
 export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
+/**
+ * Whether GitHub refused a read because the token lacks `permission` (`checks`, `statuses`, `actions`): such a refusal
+ * whose x-accepted-github-permissions header (answerError's `accepts`) names reading it.
+ */
+export const lacksPermission = (e, permission) => permissionRefused(e) && !!e.accepts?.includes(`${permission}=read`);
 
 /**
  * Whether an error is GitHub or the network failing for now: no answer at all (`transport`, here and in the token
@@ -899,8 +904,8 @@ export const goneOnRetry = (method, status, reached) => method === "DELETE" && s
 /**
  * GitHub's failed REST answer to `what` (its method and path) as a GitHubError: its status, its message (the JSON's
  * `message`, else the text's start), whether it is the rate limit (rateLimitOf) and whether its body cites the rate-limit
- * page (`limitDoc`), and for a transient one the wait GitHub
- * asks for (`waitMs`, askedWaitMs). markSpent then says whether a rate limit is the primary limit spent.
+ * page (`limitDoc`), the permissions its x-accepted-github-permissions header names (`accepts`, `["checks=read"]`), and
+ * for a transient one the wait GitHub asks for (`waitMs`, askedWaitMs). markSpent then says whether a rate limit is the primary limit spent.
  */
 export function answerError(what, status, headers, text) {
   let msg = text.slice(0, 500);
@@ -913,6 +918,7 @@ export function answerError(what, status, headers, text) {
     // not JSON
   }
   const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc), limitDoc: rateLimitDoc(doc), retryAfter: headers.has("retry-after") });
+  err.accepts = (headers.get("x-accepted-github-permissions") ?? "").split(/[;,]/).map((x) => x.trim()).filter(Boolean);
   const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
   if (asked !== null) err.waitMs = asked;
   return err;
@@ -2107,12 +2113,138 @@ export async function closingIssues(repo, number, opts) {
 }
 
 /**
- * The check-runs on a commit (Actions jobs and other apps' checks): the latest attempt of each, or every attempt with
- * `all`; one GitHub gave a conclusion reads completed, whatever its status (logic.mjs settledRun).
+ * What GitHub refused each token on each repository for lack of a permission (tokenLacks): `{checks, statuses}`. GitHub
+ * lets no fine-grained personal token call the Checks API, which shows on a private repository only (on a public one the
+ * read needs no permission).
  */
-export async function checkRuns(repo, sha, opts, { all = false } = {}) {
-  return ((await rest(`repos/${repo.full}/commits/${sha}/check-runs?per_page=100${all ? "&filter=all" : ""}`, { ...opts, paginate: true })) || []).map(settledRun);
+const LACKS = new Map();
+/** What `token` was refused on `repo` so far in this process, for lack of a permission: `{checks, statuses}`. */
+export function tokenLacks(repo, token) {
+  const key = `${tokenTag(tokenOf(token))} ${repo.full}`;
+  if (!LACKS.has(key)) LACKS.set(key, { checks: false, statuses: false });
+  return LACKS.get(key);
 }
+
+/**
+ * The one decision on a read of the Checks API, as steps: `direct`'s, and once GitHub refused this token for lack of
+ * Checks: read (`lacks.checks`, kept so that no later read pays for the refusal), `instead`'s. Any other failure, a rate
+ * limit, a 404 or an outage among them, is thrown. Both are step generators.
+ */
+function* checksApi(lacks, direct, instead) {
+  if (!lacks.checks) {
+    try {
+      return yield* direct();
+    } catch (e) {
+      if (!lacksPermission(e, "checks")) throw e;
+      lacks.checks = true;
+    }
+  }
+  return (yield* instead()) ?? null;
+}
+
+/** An Actions job of workflow run `run` as its check run: the job's id, name, status, conclusion and times are the check run's own. */
+const jobCheckRun = (job, run) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion ?? null, started_at: job.started_at ?? null, completed_at: job.completed_at ?? null, head_sha: job.head_sha, html_url: job.html_url ?? null, details_url: job.html_url ?? null, check_suite: { id: run.check_suite_id }, app: { id: ACTIONS_APP_ID, slug: ACTIONS_APP } });
+
+/**
+ * A commit's check runs as steps, for every reader of them (checkRuns, the status view): the latest attempt of each, or
+ * every attempt with `all`. `list(path)`: a step generator that reads every page of a list. Where the token lacks
+ * Checks: read (`lacks`, checksApi), the jobs of the commit's workflow runs: its Actions checks, no other app's.
+ */
+export function* checkRunSteps(repo, sha, { list, lacks, all = false }) {
+  const runs = yield* checksApi(
+    lacks,
+    () => list(`repos/${repo.full}/commits/${sha}/check-runs${all ? "?filter=all" : ""}`),
+    function* () {
+      const out = [];
+      for (const run of yield* list(`repos/${repo.full}/actions/runs?head_sha=${sha}`)) for (const job of yield* list(`repos/${repo.full}/actions/runs/${run.id}/jobs?filter=${all ? "all" : "latest"}`)) out.push(jobCheckRun(job, run));
+      return out;
+    },
+  );
+  return runs.map(settledRun);
+}
+
+/** Drive checksApi's steps on GitHub: each step is a path to read, with every page (`pages`); the Actions API's with `actionsToken`. */
+const onGitHub = (repo, steps, { actionsToken = null, ...opts } = {}) => drive(steps, (s) => rest(s.path, { ...opts, ...(actionsToken && s.path.startsWith(`repos/${repo.full}/actions/`) ? { token: actionsToken } : {}), paginate: s.pages === true }));
+/** Every page of a list, as onGitHub's step. */
+function* listed(path) {
+  return (yield { path: `${path}${path.includes("?") ? "&" : "?"}per_page=100`, pages: true }) || [];
+}
+
+/**
+ * The check-runs on a commit (Actions jobs and other apps' checks): the latest attempt of each, or every attempt with
+ * `all`; one GitHub gave a conclusion reads completed, whatever its status (logic.mjs settledRun). Where the token may
+ * not read check runs, the commit's Actions checks from its workflow runs' jobs (checkRunSteps); tokenLacks then says so.
+ */
+export const checkRuns = (repo, sha, opts, { all = false } = {}) => onGitHub(repo, checkRunSteps(repo, sha, { list: listed, lacks: tokenLacks(repo, opts?.token), all }), opts);
+
+/** The newest check run named `name` on a commit, every attempt read; null when there is none. As checkRuns. */
+export function newestCheckRun(repo, sha, name, opts) {
+  const lacks = tokenLacks(repo, opts.token);
+  const steps = checksApi(
+    lacks,
+    function* () {
+      return (yield { path: `repos/${repo.full}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=5` })?.check_runs?.[0] ?? null;
+    },
+    function* () {
+      return latestByName(yield* checkRunSteps(repo, sha, { list: listed, lacks, all: true })).get(name) ?? null;
+    },
+  );
+  return onGitHub(repo, steps, opts);
+}
+
+/** A commit's check suites; where the token may not read them, those of its workflow runs (Actions' own), as checkRuns. */
+export const checkSuites = (repo, sha, opts) =>
+  onGitHub(
+    repo,
+    checksApi(
+      tokenLacks(repo, opts.token),
+      () => listed(`repos/${repo.full}/commits/${sha}/check-suites`),
+      function* () {
+        return (yield* listed(`repos/${repo.full}/actions/runs?head_sha=${sha}`)).map((w) => ({ id: w.check_suite_id, status: w.status, conclusion: w.conclusion ?? null, app: { id: ACTIONS_APP_ID, slug: ACTIONS_APP } }));
+      },
+    ),
+    opts,
+  );
+
+/** A check run's annotations (its first 50); null where the token may not read them: GitHub gives them nowhere else. */
+export const checkAnnotations = (repo, id, opts) =>
+  onGitHub(
+    repo,
+    checksApi(
+      tokenLacks(repo, opts.token),
+      function* () {
+        return yield { path: `repos/${repo.full}/check-runs/${id}/annotations?per_page=50` };
+      },
+      // No step, and so no answer.
+      () => [],
+    ),
+    opts,
+  );
+
+/**
+ * A commit's statuses as GitHub lists them. None where the token lacks Commit statuses: read, which tokenLacks then
+ * says: whoever finds a required check missing names it (unseenChecks). Asked again each time, since a person can give
+ * a token that permission while a loop runs.
+ */
+export async function commitStatuses(repo, sha, opts) {
+  const lacks = tokenLacks(repo, opts?.token);
+  try {
+    const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
+    lacks.statuses = false;
+    return st?.statuses || [];
+  } catch (e) {
+    if (!lacksPermission(e, "statuses")) throw e;
+    lacks.statuses = true;
+    return [];
+  }
+}
+
+/** Why a token that `lacks` (tokenLacks) a permission can't see a check no workflow makes, and what would show it. */
+export const unseenWhy = (lacks) =>
+  [
+    ...(lacks.statuses ? ["a commit status needs the token's Commit statuses: read"] : []),
+    ...(lacks.checks ? ["another app's check needs Checks: read, which GitHub gives a GitHub App but no fine-grained token (run it from a workflow, stop requiring it, or run the Objective on the Action)"] : []),
+  ].join("; ");
 
 /** A job log as text: ANSI colour codes and the runner's per-line timestamps removed. */
 export function cleanLog(raw) {
@@ -2368,6 +2500,9 @@ export const CHECKS_APPEAR_MS = 15 * 60_000;
  * asked on every poll; when it says yes the wait ends at once with `conflict: true` (a conflicting PR gets no runs).
  * `failedRuns` are those failed check-runs ({id, name, conclusion, suite, started_at, completed_at}); `ignoreIds` are check-runs a rerun replaces, read
  * as not there yet, so the wait lasts until the rerun's own runs finish. `maxPollMs` above `pollMs` backs the reads off.
+ * `unseen(runs)` (async, optional) is asked once for each set of required checks a good read leaves with no run (again
+ * after null, not known yet): yes, one of them is a check the token may not see, ends the wait at once, unfinished; so
+ * does a token that may read neither the check runs nor the workflow runs.
  * `ended(runs)` (async, optional) is asked on a read with check runs that leaves a required check with none; yes ends
  * the wait unfinished. A required name no check run has is read from the head's commit statuses too (a pending status is
  * a check in progress, a failing one a failed run). `progress(checks)` (async, optional) is asked on a read that leaves a
@@ -2382,26 +2517,28 @@ export const CHECKS_APPEAR_MS = 15 * 60_000;
  * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
  * unfinished, at its next pause.
  */
-export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
+export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, unseen = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
   // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
   const etags = new Map();
-  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, steadyMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
+  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, steadyMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, unseen: !!unseen, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
   return drive(steps, (s) =>
     s.read === "checkRuns"
-      ? checkRuns(repo, sha, { token, cache: etags }).then((rs) => (select ? select(rs) : rs))
+      ? checkRuns(repo, sha, { token, actionsToken, cache: etags }).then((rs) => (select ? select(rs) : rs))
       : s.read === "statuses"
-        ? rest(`repos/${repo.full}/commits/${sha}/status`, { token, cache: etags }).then((st) => st?.statuses || [])
+        ? commitStatuses(repo, sha, { token, cache: etags })
         : s.read === "superseded"
           ? supersededRun(repo, s.run, { actionsToken, cache })
           : s.check === "conflicted"
             ? conflicted()
-            : s.check === "ended"
-              ? ended(s.runs)
-              : s.check === "progress"
-                ? progress(s.checks)
-                : s.sleep !== undefined
-                  ? sleep(s.sleep)
-                  : jobLogTail(repo, s.id, { token }),
+            : s.check === "unseen"
+              ? unseen(s.runs)
+              : s.check === "ended"
+                ? ended(s.runs)
+                : s.check === "progress"
+                  ? progress(s.checks)
+                  : s.sleep !== undefined
+                    ? sleep(s.sleep)
+                    : jobLogTail(repo, s.id, { token }),
   );
 }
 
@@ -2410,12 +2547,12 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
  * `selected` true: no commit status is then read); `{read: "statuses"}`, the head's commit statuses as GitHub lists
  * them, read only on a good reading that leaves a required name with no check run (a failed read keeps the last ones);
  * `{read: "superseded", run}`, whether a cancelled run's workflow run was replaced (supersededRun), for a done reading
- * with a cancelled red; `{check: "conflicted"}`, `{check: "ended", runs}` and `{check: "progress", checks}`, the
- * caller's (asked only when given: `conflicted`, `ended`, `progress` true), as awaitChecks says, a failed one read as no
+ * with a cancelled red; `{check: "conflicted"}`, `{check: "unseen", runs}`, `{check: "ended", runs}` and
+ * `{check: "progress", checks}`, the caller's (asked only when given: `conflicted`, `unseen`, `ended`, `progress` true), as awaitChecks says, a failed one read as no
  * (progress: as running); `{sleep: ms}`, the pause before the next read; `{read: "logTail", id}`, each failed check
  * run's log tail (none for a commit status) once the wait ends. `now()` is the clock. Returns what awaitChecks says.
  */
-export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
+export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, unseen = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
   const started = now();
   // When a required check was last seen running (progress), from the wait's start.
   let ranAt = started;
@@ -2430,6 +2567,8 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
   let hangs = [];
   // Whether a read of the check runs has succeeded since the wait began.
   let readOnce = false;
+  // The required checks with no run that `unseen` last answered for.
+  let seenFor = null;
   // Cancelled check runs whose workflow run a newer run of its workflow on this head replaced (supersededRun), by id: read
   // as not finished, so the wait goes on for the newer run's own; `view` is the runs as the wait reads them.
   const replaced = new Set();
@@ -2445,7 +2584,14 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
     // A failed read is no reading: once one has succeeded, the last good one stands and the wait goes on to its own
     // deadline; with none yet, the wait ends at `appearMs` as for nothing ran.
     // `selected` (cross-os.mjs): only the check runs of one workflow run count, and commit statuses never do.
-    const read = yield* asked({ read: "checkRuns" }, null);
+    // One GitHub refuses for lack of Actions: read (checkRuns' own way round a refused Checks API) stays refused.
+    let refused = false;
+    let read = null;
+    try {
+      read = yield { read: "checkRuns" };
+    } catch (e) {
+      refused = lacksPermission(e, "actions");
+    }
     if (read) {
       runs = read.filter((r) => !ignoreIds?.has(r.id)).map(settledRun);
       readOnce = true;
@@ -2468,13 +2614,18 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
     }
     // Each reading as it is made (session.mjs validationLoop's `onRead`: whether the head is known red yet).
     onRead?.(state, view(runs).map(runShape));
-    if (state.done) break;
+    if (state.done || refused) break;
     if (conflicted && (yield* asked({ check: "conflicted" }, false))) {
       conflict = true;
       break;
     }
     const elapsed = now() - started;
     if (signal?.aborted) break;
+    if (unseen && read && state.missing.length && seenFor !== state.missing.join("\0")) {
+      const hidden = yield* asked({ check: "unseen", runs: view(runs).map(runShape) }, null);
+      if (hidden) break;
+      if (hidden !== null) seenFor = state.missing.join("\0");
+    }
     if ((read || !readOnce) && state.missing.length && elapsed > appearMs && !state.pending.length && runs.length === 0) break; // nothing ran for this head
     // A required check with no run while others reported (with none, appearMs above ends the wait), and `ended` (the
     // caller's, given the runs as returned below) says it will get none: its own workflow runs ended before their jobs
@@ -2627,10 +2778,9 @@ export async function dequeuePr(repo, nodeId, opts) {
 export async function checksStarted(repo, sha, gate, opts) {
   const runs = await checkRuns(repo, sha, opts, { all: true });
   if (gateStarted(gate, { runs })) return true;
-  const statuses = (await rest(`repos/${repo.full}/commits/${sha}/status`, opts))?.statuses || [];
+  const statuses = await commitStatuses(repo, sha, opts);
   if (gateStarted(gate, { statuses })) return true;
-  const suites = (await rest(`repos/${repo.full}/commits/${sha}/check-suites?per_page=100`, { ...opts, paginate: true })) || [];
-  return gateStarted(gate, { suites });
+  return gateStarted(gate, { suites: await checkSuites(repo, sha, opts) });
 }
 
 /** A check run as logic.mjs queueHangs reads it (queueCommitChecks, awaitChecks' `progress`). */
@@ -2648,8 +2798,7 @@ export const statusRun = (x) => ({ id: x.id, name: x.context, status: x.state ==
  */
 export async function queueCommitChecks(repo, sha, opts) {
   const runs = (await checkRuns(repo, sha, opts, { all: true })).map(commitCheck);
-  const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
-  return [...runs, ...(st?.statuses || []).map(statusRun).map(commitCheck)];
+  return [...runs, ...(await commitStatuses(repo, sha, opts)).map(statusRun).map(commitCheck)];
 }
 
 /**
@@ -2751,8 +2900,7 @@ export async function requiredChecks(repo, opts) {
 export async function checksRunning(repo, sha, opts) {
   const runs = await checkRuns(repo, sha, opts);
   if (runs.some((r) => r.status !== "completed")) return true;
-  const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
-  return (st?.statuses || []).some((x) => x.state === "pending");
+  return (await commitStatuses(repo, sha, opts)).some((x) => x.state === "pending");
 }
 
 /** A commit's combined status (GitHub's `commits/{sha}/status`) as check runs: each status by its context, pending in progress. */
@@ -2761,8 +2909,7 @@ export const statusChecks = (st) => (st?.statuses || []).map((x) => ({ name: x.c
 /** The named checks on a commit, from its check-runs and its commit statuses (logic.mjs evaluateChecks). */
 export async function checksOn(repo, sha, names, opts) {
   const runs = await checkRuns(repo, sha, opts);
-  const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
-  return evaluateChecks(names, [...runs, ...statusChecks(st)]);
+  return evaluateChecks(names, [...runs, ...statusChecks({ statuses: await commitStatuses(repo, sha, opts) })]);
 }
 
 /** One commit as the REST API shows it (parents, committer, signature verification). */

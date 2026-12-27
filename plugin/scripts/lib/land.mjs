@@ -13,7 +13,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECKS_APPEAR_MS, checkRuns, getPr, githubNow, graphql, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
+import { CHECKS_APPEAR_MS, checkRuns, commitStatuses, getPr, githubNow, graphql, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
 import { HANDOVER_LABEL, addedWorkflows, patchFiles } from "./handover.mjs";
 import { CONFLICT_CODE, QUEUE_TRIES, WORKFLOWS_DIR, evaluateChecks, latestByName, settledRun } from "./logic.mjs";
 import { exec } from "./proc.mjs";
@@ -430,8 +430,8 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
       case "pr":
         return prFacts(await getPr(repo, number, { ...opts, cache }));
       case "checks": {
-        const [runs, st] = await Promise.all([checkRuns(repo, s.sha, { ...opts, cache }), rest(`repos/${repo.full}/commits/${s.sha}/status`, { ...opts, cache })]);
-        return checkFacts(s.names, runs, st?.statuses || []);
+        const [runs, statuses] = await Promise.all([checkRuns(repo, s.sha, { ...opts, cache }), commitStatuses(repo, s.sha, { ...opts, cache })]);
+        return checkFacts(s.names, runs, statuses);
       }
       case "gate":
         return gateFacts(await graphql(GATE_QUERY, { owner: repo.owner, name: repo.name, n: Number(number), ref: `refs/heads/${s.base}`, branch: s.base }, opts));

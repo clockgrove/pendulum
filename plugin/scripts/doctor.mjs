@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, blockedByRelations, permissionRefused, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, listRulesets, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, blockedByRelations, checkRuns, commitStatuses, permissionRefused, requiredChecks, statusChecks, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, listRulesets, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -43,7 +43,7 @@ import { drive } from "./lib/steps.mjs";
 import { noServeOf } from "./lib/attention.mjs";
 import { PROJECTION, leaseOf } from "./lib/reconcile.mjs";
 import { objectiveState } from "./lib/status.mjs";
-import { TRIAGE_MODEL, pendulumKeys } from "./lib/triage.mjs";
+import { TRIAGE_MODEL, checkSources, pendulumKeys, unseenChecks } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
 import { GATEWAY, HOSTED, hostedOf } from "./lib/adapters/decider.mjs";
@@ -739,6 +739,40 @@ export async function probeActionsRead({ repo, token }) {
   }
 }
 
+/**
+ * What a stage reads of the checks, read with the token the loop uses on the default branch's newest commit
+ * (checksReadCheck): its check runs and commit statuses (github.mjs checkRuns, commitStatuses), and for a required check
+ * with neither, what makes it (triage.mjs checkSources). `{lacks, unseen}`, the required checks the token can't see
+ * (unseenChecks), or `{error}`.
+ */
+export async function probeChecksRead({ inputs, repo, token }) {
+  try {
+    const names = inputs.ciChecks?.length ? inputs.ciChecks : await requiredChecks(repo, { token });
+    const branch = (await getRepo(repo, { token })).default_branch;
+    // As a stage's own look back (session.mjs history): the newest commits, the head first.
+    const [head, ...older] = ((await rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(branch)}&per_page=3`, { token })) || []).map((c) => c.sha);
+    if (!head) return { lacks: { checks: false, statuses: false }, unseen: [] };
+    const runs = [...(await checkRuns(repo, head, { token })), ...statusChecks({ statuses: await commitStatuses(repo, head, { token }) })];
+    const lacks = tokenLacks(repo, token);
+    if (!lacks.checks && !lacks.statuses) return { lacks, unseen: [] };
+    const read = await checkSources({ repo, sha: head, names, checkRuns: runs, token, history: async () => older });
+    const unseen = unseenChecks({ names, checkRuns: runs, ...read });
+    // A producer may have been missed (`unsure`): not verified, never a check called unseen.
+    return unseen.length && read.unsure ? { error: {} } : { lacks, unseen };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/** Whether local mode's token sees the repository's checks, from probeChecksRead's answer: FAIL on a required check it can't see, WARN where one may come it could not. */
+export function checksReadCheck({ lacks, unseen = [], error = null }) {
+  const name = "checks read";
+  if (error) return WARN(name, `not verified: GitHub answered a read of the default branch's checks with ${error.status || "no answer"}`, "run doctor again; the token needs the permissions LOCAL.md lists");
+  if (unseen.length) return FAIL(name, `the token can't see required check(s) ${unseen.join(", ")}, which no workflow of the repository makes, so every Objective would Block after its review`, unseenWhy(lacks));
+  if (lacks.statuses) return WARN(name, "the token can't read commit statuses: a required check that is one would Block every Objective", "give the local token Commit statuses: read (LOCAL.md)");
+  return PASS(name, lacks.checks ? "the token reads the repository's checks from its workflow runs (GitHub shows a private repository's check runs to no fine-grained token) and its commit statuses" : "the token reads the repository's check runs and commit statuses");
+}
+
 /** Where a person grants local mode's token Issues write: GitHub's own page for fine-grained tokens. */
 const ISSUES_GRANT = "on https://github.com/settings/personal-access-tokens open this repository's token, then under Repository permissions set Issues to Read and write (docs/LOCAL.md, Set it up, step 2)";
 
@@ -786,7 +820,7 @@ export function localTokenRow(repoFull, token, answer = null) {
 
 /**
  * Local mode's token, what serve, every local stage, file-plan and file-issue use: localTokenRow, then, once that
- * passes, whether it may read CI job logs (actionsReadCheck), write issues and labels (issuesWriteCheck) and, unless no
+ * passes, whether it may read CI job logs (actionsReadCheck) and see the checks (checksReadCheck), write issues and labels (issuesWriteCheck) and, unless no
  * decision call runs (decision_route off, or gateway with no key), rerun flaky reds' failed jobs (rerunProbeCheck).
  */
 export async function localTokenChecks({ inputs, env, repo, token, probeRerun = rerunProbeCheck }) {
@@ -796,6 +830,7 @@ export async function localTokenChecks({ inputs, env, repo, token, probeRerun = 
   const out = [row];
   if (deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
   out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
+  out.push(checksReadCheck(await probeChecksRead({ inputs, repo, token })));
   out.push(issuesWriteCheck(answer, repo.full));
   return out;
 }
