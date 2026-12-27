@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
 import { PROGRESS_QUESTION, exactJudge, failureChange, linesMatch, openProgressCheck, otherVersionJudges, progressFacts, progressInput, redProgress, touchedBy } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
-import { validationLoop } from "../scripts/lib/session.mjs";
+import { OUTSIDE_RED, validationLoop } from "../scripts/lib/session.mjs";
 import { leftBefore, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { installEnd } from "../scripts/lib/continue.mjs";
@@ -309,6 +309,23 @@ test("#1223: a red outside the change gets one fix pass, fenced to the Objective
   const again = await commandsLoop({ commands: [needs("fixed")], steps: [{}], more: { triage, baseRuns, sharedReds } });
   assert.equal(again.calls, 0, "no fix pass");
   assert.deepEqual(again.result.baseWait, wait(again.result.command));
+});
+
+test("#1727: a red the default branch's commit does not have is read as outside the change only with that run in the question: one naming a file the change edits gets its fix pass unfenced, though its message proposes an edit in another file", async () => {
+  // The check names the file the change edited first, and proposes an edit in a file it did not; main's commit passes it.
+  const check = 'test -f fixed || { echo "not ok 1 - cli/run.mjs reads src/tool.mjs: add tool#build to the dependsOn of check in turbo.json"; exit 1; }';
+  const baseRuns = { branch: "main", of: async ({ commands }) => ({ sha: "a".repeat(40), runs: new Map(commands.map((c) => [c, { ok: true, code: 0, timedOut: false }])), ran: commands, skipped: null }) };
+  // The decision model as measured on the red this was found on: without the default branch's run it reads the failure
+  // as the default branch's and in files the change does not touch; here, with that run in its question, as in the change.
+  const asked = [];
+  const sites = [];
+  const site = (input) => (asked.at(-1).base && input.includes(asked.at(-1).base.there) ? "in_change" : "elsewhere");
+  const decider = { name: "fake", decide: async (input, q) => (q.name === "red_site" ? { verdict: sites[sites.push(site(input)) - 1], confidence: 0.94 } : { verdict: "base_failure", confidence: 0.7 }) };
+  const t = triageSteps({ inputs: {}, env: {}, repo: { full: "acme/app" }, issue: 1, prNumber: 2, decider });
+  const github = async (s) => (s.read === "files" ? [{ filename: "cli/run.mjs" }] : s.read === "comments" ? [] : null);
+  const triage = { same: async () => ({ same: false, different: true, exact: false, said: "different_failure 0.96" }), commandBase: (a) => (asked.push(a), drive(t.commandBase(a), github)), commandOwn: (c) => drive(t.commandOwn(c), github) };
+  const r = await commandsLoop({ commands: [check], steps: [{ write: { fixed: "ok\n" }, commit: true }], more: { triage, baseRuns } });
+  assert.deepEqual([sites, r.calls, r.prompts.includes(OUTSIDE_RED), r.result.green], [["elsewhere", "in_change"], 1, false, true]);
 });
 
 test("#1411: on a continued stage, an install that still exits non-zero before validation is left as it is, the commands run, and the fix pass gets installEnd's note with their red", async () => {
