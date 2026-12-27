@@ -31,9 +31,9 @@ import { homedir } from "node:os";
 import { basename, extname } from "node:path";
 import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
 import { GATEWAY, UNJUDGED_OUTAGE, hostedOf } from "./adapters/decider.mjs";
-import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
+import { checkAnnotations, cleanLog, commitStatuses, failedStep, failingStep, jobLog, listComments, logWindow, newestCheckRun, rest, stepLines, tokenLacks, transientError, unseenWhy } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { acceptanceEntries, isSelf, latestByName } from "./logic.mjs";
+import { ACTIONS_APP, acceptanceEntries, isSelf, latestByName } from "./logic.mjs";
 import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -767,18 +767,20 @@ export async function workflowChecks(text, readLocal = async () => "") {
 /**
  * workflowChecks as steps (steps.mjs): `{read: "file", path}`, a reusable workflow in this repository at the head that
  * a job calls (`./path`, three calls deep at most), its text or null (a failed read is null too). Returns what
- * workflowChecks says, with `chained`: it runs `on: workflow_run`, or a workflow it calls could not be read.
+ * workflowChecks says, with `chained`: it runs `on: workflow_run`, or a workflow it calls could not be read, and
+ * `unsure`: one could not be read for now.
  */
 export function* workflowCheckSteps(text, depth = 0) {
   let doc;
   try {
     doc = parseYaml(String(text || ""));
   } catch {
-    return { checks: [], filters: null, chained: false };
+    return { checks: [], filters: null, chained: false, unsure: false };
   }
   const checks = [];
   // A reusable workflow called here that could not be read (`readLocal` gave null) may run anything: `chained`.
   let unread = false;
+  let unsure = false;
   for (const [id, job] of Object.entries(doc?.jobs || {})) {
     const own = typeof job?.name === "string" ? job.name : id;
     const uses = typeof job?.uses === "string" ? job.uses.trim() : "";
@@ -788,10 +790,12 @@ export function* workflowCheckSteps(text, depth = 0) {
       try {
         text = yield { read: "file", path: uses.slice(2).replace(/@.*$/, "") };
       } catch {
-        // Unread: null, as for no file.
+        // Unread for now (workflowFileReader): null, as for no file.
+        unsure = true;
       }
       const called = yield* workflowCheckSteps(text, depth + 1);
       unread ||= text === null || called.chained;
+      unsure ||= called.unsure;
       for (const c of called.checks) checks.push(`${own} / ${c}`);
     }
     else checks.push(`${own} / \${{ callee }}`);
@@ -804,7 +808,7 @@ export function* workflowCheckSteps(text, depth = 0) {
   const sole = !!on && Object.keys(on).every((t) => t === "pull_request" || NOT_ON_HEAD.includes(t));
   // `chained`: it runs on another workflow's run (`on: workflow_run`), so after the head's other runs completed.
   const triggers = typeof doc?.on === "string" ? [doc.on] : Array.isArray(doc?.on) ? doc.on : Object.keys(on || {});
-  return { checks, filters: key ? { key: `on.pull_request.${key}`, ignore: key === "paths-ignore", patterns: pr[key].map(String), sole } : null, chained: triggers.includes("workflow_run") || unread };
+  return { checks, filters: key ? { key: `on.pull_request.${key}`, ignore: key === "paths-ignore", patterns: pr[key].map(String), sole } : null, chained: triggers.includes("workflow_run") || unread, unsure };
 }
 /** Whether a check name `name` is one the template `check` reports (a matrix job adds ` (…)`). */
 export const reports = (check, name) => new RegExp(`^${String(check).split(/\$\{\{[\s\S]*?\}\}/).map(esc).join(".+")}(?: \\(.+\\))?$`).test(name);
@@ -1174,7 +1178,7 @@ export async function failedWorkflows(repo, failedRuns, { actionsToken, cache })
 /** cachedJob's step: `{read: "job", id}`, once per `cache`. */
 const jobSteps = (id, cache) => onceSteps(cache, `job:${id}`, tried({ read: "job", id }, null));
 /** A check run's annotations (GitHub's check-runs API, the page triageIO reads), read once per `cache`; null when they cannot be read. */
-export const cachedAnnotations = (repo, id, { token, cache }) => once(cache, `annotations:${id}`, () => rest(`repos/${repo.full}/check-runs/${id}/annotations?per_page=50`, { token }).catch(() => null));
+export const cachedAnnotations = (repo, id, { token, cache }) => once(cache, `annotations:${id}`, () => checkAnnotations(repo, id, { token }).catch(() => null));
 /** cachedAnnotations' step: `{read: "annotations", id}`, once per `cache`, as failureSpots (null: unread). */
 function* spotSteps(id, cache) {
   return failureSpots(yield* onceSteps(cache, `annotations:${id}`, tried({ read: "annotations", id }, null)));
@@ -1286,22 +1290,24 @@ export function filterSkips(filters, files) {
  * (`history()`: commit ids, newest first, read only when needed), found through its check suite. `skips`: workflow id
  * → its path filter and whether it skips this change (`files()`: the PR's changed paths). `chained`: a workflow at the
  * head runs `on: workflow_run`, or one could not be read, so a check may come after every run listed completed. `workflowRuns` null: they
- * could not be read (`readError`).
+ * could not be read (`readError`). `lacks`: the permissions the token was refused for
+ * (github.mjs tokenLacks). `unsure`: a producer may have been missed, since a read failed for now.
  */
 export async function checkSources({ repo, sha, names, checkRuns = [], token, actionsToken = token, history = async () => [], files = async () => null, cache = new Map(), dir = null }) {
   const actions = { token: actionsToken };
   const read = workflowFileReader({ repo, sha, token, cache, dir });
-  return drive(sourceSteps({ names, checkRuns }), async (s) => {
+  const found = await drive(sourceSteps({ names, checkRuns }), async (s) => {
     if (s.read === "workflowRuns") return (await rest(`repos/${repo.full}/actions/runs?head_sha=${sha}&per_page=100`, actions))?.workflow_runs || [];
     if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
     if (s.read === "workflows") return (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, actions))?.workflows || [];
     if (s.read === "file") return read(s.path);
     if (s.read === "files") return files();
     if (s.read === "history") return history();
-    if (s.read === "olderRun") return (await rest(`repos/${repo.full}/commits/${s.sha}/check-runs?check_name=${encodeURIComponent(s.name)}&filter=all&per_page=5`, { token }))?.check_runs?.[0];
+    if (s.read === "olderRun") return newestCheckRun(repo, s.sha, s.name, { token, actionsToken });
     if (s.read === "suiteRun") return (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${s.suite}&per_page=1`, actions))?.workflow_runs?.[0];
-    return (await rest(`repos/${repo.full}/commits/${s.sha}/status`, { token }))?.statuses || [];
+    return commitStatuses(repo, s.sha, { token });
   });
+  return { ...found, lacks: { ...tokenLacks(repo, token) } };
 }
 
 /**
@@ -1309,11 +1315,18 @@ export async function checkSources({ repo, sha, names, checkRuns = [], token, ac
  * classified: from the stage's clone (`dir`) when it has that commit, which costs no call (#1020), else from GitHub.
  */
 export function workflowFileReader({ repo, sha, token, cache = new Map(), dir = null }) {
-  const fromGitHub = (path) => rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => null);
+  const fromGitHub = (path) => rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, (e) => {
+    if (transientError(e)) throw e;
+    return null;
+  });
   return (path) => {
     const key = `${sha}:${path}`;
     if (!cache.has(key)) cache.set(key, dir ? gitShow(dir, sha, path).then((text) => text ?? fromGitHub(path)) : fromGitHub(path));
-    return cache.get(key);
+    // A read that failed for now is thrown, and made again at the next asking.
+    return cache.get(key).catch((e) => {
+      cache.delete(key);
+      throw e;
+    });
   };
 }
 
@@ -1334,13 +1347,17 @@ function gitShow(dir, sha, path) {
  * read for a producer with a path filter until known, `{read: "history"}`, older commits that ran the checks (read only
  * when a check has no producer yet), and for each, `{read: "olderRun", sha, name}`, its newest run of that check,
  * `{read: "suiteRun", suite}`, that run's workflow run, and `{read: "statuses", sha}`, its commit statuses (each
- * commit's once). Any failed read but the first is read as nothing found. Returns what checkSources says.
+ * commit's once). Any failed read but the first is read as nothing found, and one that failed for now says `unsure`. Returns what
+ * checkSources says.
  */
 export function* sourceSteps({ names, checkRuns = [] }) {
+  // Whether a read failed for now (an outage, a rate limit): what it would have shown is unknown.
+  let unsure = false;
   const asked = function* (step, failed) {
     try {
       return yield step;
-    } catch {
+    } catch (e) {
+      unsure ||= transientError(e);
       return failed;
     }
   };
@@ -1369,7 +1386,8 @@ export function* sourceSteps({ names, checkRuns = [] }) {
     for (const [id, path] of all) {
       if (/(^|\/)pendulum\.ya?ml$/.test(path)) continue;
       const text = yield* asked({ read: "file", path }, null);
-      const { checks, filters, chained: after } = yield* workflowCheckSteps(text);
+      const { checks, filters, chained: after, unsure: missed } = yield* workflowCheckSteps(text);
+      unsure ||= missed;
       // A file that could not be read may run `on: workflow_run`: that is never read as no such workflow.
       chained ||= after || text === null;
       const its = missing.filter((n) => checks.some((c) => reports(c, n)));
@@ -1406,11 +1424,16 @@ export function* sourceSteps({ names, checkRuns = [] }) {
       }
     }
   }
-  return { workflowRuns, readError: "", jobs, producers, skips, chained, posted };
+  return { workflowRuns, readError: "", jobs, producers, skips, chained, posted, unsure };
 }
 
-/** GitHub Actions' own app: a check run from any other app is that service's, not Actions'. */
-const ACTIONS_APP = "github-actions";
+/**
+ * The required checks (`names`) with no run or commit status among `checkRuns` that the token can't see: it lacks a
+ * permission that shows checks (`lacks`, github.mjs tokenLacks), and neither a workflow of the repository (`producers`)
+ * nor a commit status it may read on an older commit (`posted`) makes them. checkSources reads both.
+ */
+export const unseenChecks = ({ names, checkRuns = [], producers = new Map(), posted = new Set(), lacks = null }) =>
+  lacks?.checks || lacks?.statuses ? names.filter((n) => !latestRun(checkRuns, n) && !producers.has(n) && !posted.has(n)) : [];
 
 /**
  * Why a wait on the required checks ended with none failed and some not finished (awaitChecks `timedOut` with no
@@ -1422,18 +1445,21 @@ const ACTIONS_APP = "github-actions";
  * service whose app owns the check run. Kinds that do not wait: `running` (a check still running), `approval` (a
  * deployment approval), `filtered` (its workflow's path filter skips this change), `ended` (every workflow run on the
  * head that produces it ended `startup_failure`, or `cancelled` with no check run in its suite), `unreported` (no workflow on the head
- * produces it: a wrong check name) and `unread`. A required check with no run that older commits got as a commit
+ * produces it: a wrong check name), `unseen` (the token lacks the permission that would show it: unseenChecks, named with
+ * that permission whatever else is open) and `unread`. A required check with no run that older commits got as a commit
  * status (`posted`) is not started yet, by the service posting it. A queued run of another workflow is not this check's. `now` and
  * `waitedMin` only word the reason.
  */
-export function checksNotStarted({ sha, names = [], checkRuns = [], workflowRuns = null, jobs = new Map(), producers = new Map(), skips = new Map(), posted = new Set(), waitedMin = 0, readError = "", now = Date.now() }) {
+export function checksNotStarted({ sha, names = [], checkRuns = [], workflowRuns = null, jobs = new Map(), producers = new Map(), skips = new Map(), posted = new Set(), waitedMin = 0, readError = "", lacks = null, now = Date.now() }) {
   const short = String(sha).slice(0, 7);
   const list = (xs) => xs.join(", ");
   const mins = (t) => (Number.isFinite(Date.parse(t)) ? Math.max(0, Math.round((now - Date.parse(t)) / 60000)) : null);
   const label = (w) => `${w.name || "workflow"} (run ${w.id})`;
   const held = (w) => `workflow run ${label(w)} pending ${mins(w.created_at) ?? "?"} min behind its concurrency group (the repository's own workflow setting)`;
   const open = names.filter((n) => latestRun(checkRuns, n)?.status !== "completed");
-  if (!Array.isArray(workflowRuns)) return { waits: false, kind: "unread", runs: [], reason: `required check(s) ${list(open)} not finished on ${short} after ${waitedMin} min, and its workflow runs could not be read${readError ? ` (${readError})` : ""}; no failing run to fix` };
+  if (!Array.isArray(workflowRuns)) return { waits: false, kind: "unread", runs: [], reason: `required check(s) ${list(open)} not finished on ${short} after ${waitedMin} min, and its workflow runs could not be read${readError ? ` (${readError})` : ""}${readError === "403" ? "; give the token Actions: read, then resume" : ""}; no failing run to fix` };
+  const unseen = unseenChecks({ names, checkRuns, producers, posted, lacks });
+  if (unseen.length) return { waits: false, kind: "unseen", cause: "setup", runs: [], reason: `the token can't see required check(s) ${list(unseen)} on ${short}, which no workflow of the repository makes: ${unseenWhy(lacks)}; then resume; no failing run to fix` };
   const bySuite = new Map(workflowRuns.map((w) => [w.check_suite_id, w]));
   const started = [];
   const approval = [];
@@ -1620,7 +1646,7 @@ export const triageIO = (repo, { token, actionsToken = token, issue = null, prNu
   if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
   if (s.read === "run") return rest(`repos/${repo.full}/actions/runs/${s.id}`, actions);
   if (s.read === "file") return rest(`repos/${repo.full}/contents/${s.path}?ref=${s.ref}`, { token, raw: "Accept: application/vnd.github.raw+json" });
-  if (s.read === "annotations") return rest(`repos/${repo.full}/check-runs/${s.id}/annotations?per_page=50`, { token });
+  if (s.read === "annotations") return checkAnnotations(repo, s.id, { token });
   if (s.read === "log") return s.fresh ? jobLog(repo, s.id, actions, { cache: false }) : jobLog(repo, s.id, actions);
   if (s.read === "files") return rest(`repos/${repo.full}/pulls/${prNumber}/files?per_page=100`, { token, paginate: true });
   if (s.read === "comments") return listComments(repo, issue, { token });

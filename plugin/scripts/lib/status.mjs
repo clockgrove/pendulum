@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, settledRun, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
@@ -20,7 +20,7 @@ import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
 import { baseWaitRead, baseWaitRecord, jobEvidence } from "./base-wait.mjs";
 import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
 import { sendBacksOf } from "./updates.mjs";
-import { githubNow, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
+import { checkRunSteps, githubNow, lacksPermission, unseenWhy, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf, noServeOf } from "./attention.mjs";
 import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
@@ -236,7 +236,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * What an Objective is on now (#925), from structure only (labels, Pendulum's own records, GitHub's fields), never from
  * prose or a clock: times are reported, never compared. `f`: {state, number, progress (progressNowOf), question
  * (questionOf), wait (overlap.mjs overlapOf), pr ({number, url, sha, base}), required (check names), checks (check runs
- * and statuses on the head), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (the open
+ * and statuses on the head), lacks (the permissions the token was refused for: github.mjs tokenLacks), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (the open
  * issues that block it, each `#n`, or `owner/name#n` in another repository: logic.mjs blockerName), running (the
  * repository's Running Objectives), max (max_concurrent), held (its newest spend-cap hold note, cap-hold.mjs heldOf)};
  * a fact that could not be read is `{unknown: why}`, and a
@@ -313,6 +313,8 @@ function reviewNow(f) {
     if (unread(f.runs)) return unknownNow(`the workflow runs on ${sha.slice(0, 7)}: ${unread(f.runs)}`);
     const going = f.runs.filter((r) => r.status !== "completed");
     if (going.length) return { kind: "check-waiting", check: st.missing[0], sha, since: oldest(going.map((r) => r.created_at)), reported: false, pr };
+    // No run the token can see, which is not no run (github.mjs unseenWhy).
+    if (f.lacks?.checks || f.lacks?.statuses) return unknownNow(`the token sees no run of required check ${st.missing.join(", ")} on ${sha.slice(0, 7)}; if no workflow makes it: ${unseenWhy(f.lacks)}`);
     return { kind: "check-no-run", check: st.missing[0], checks: st.missing, sha, pushedAt: unread(f.pushedAt) ? null : (f.pushedAt ?? null), pr };
   }
   if (st.pending.length) {
@@ -539,13 +541,23 @@ function* getPages(budget, read, path, extra = {}) {
   }
 }
 
+/** A commit's check runs (github.mjs checkRunSteps, `lacks` the view's own) as getPages. */
+function* getChecks(budget, read, repo, sha, { lacks, all = false }) {
+  try {
+    return yield* checkRunSteps(repo, sha, { list: (path) => pagedReads(path, budget, read, { read: { read } }), lacks, all });
+  } catch (e) {
+    if (!refused(e)) throw e;
+    return { unknown: `${read} unreadable (${httpWhy(e)})` };
+  }
+}
+
 /**
  * What the default branch's checks say of a base wait for jobs (`wait`, base-wait.mjs baseWaitRecord), read as the
  * dispatcher's tick reads it (baseWaitState): the branch's newest commits, each recorded job's newest evidence there
  * (jobEvidence) and, for a red one, the workflow run its check suite came from (reds.mjs branchRun). baseWaitRead's
  * answer; null when a read was refused (the wait is still named, with nothing said of its way out).
  */
-function* baseWaitReads(repo, wait, budget) {
+function* baseWaitReads(repo, wait, budget, lacks) {
   const listed = yield* getOne(budget, "base-commits", `repos/${repo.full}/commits?sha=${encodeURIComponent(wait.branch)}&per_page=${BASE_LOOKBACK}`);
   const commits = Array.isArray(listed) ? listed.map((c) => c.sha) : [];
   if (!commits.length) return null;
@@ -554,9 +566,9 @@ function* baseWaitReads(repo, wait, budget) {
   for (const job of wait.jobs) {
     let e = jobEvidence(job, commits, runsOn);
     for (; e.need; e = jobEvidence(job, commits, runsOn)) {
-      const runs = yield* getPages(budget, "base-check-runs", `repos/${repo.full}/commits/${e.need}/check-runs?filter=all`);
+      const runs = yield* getChecks(budget, "base-check-runs", repo, e.need, { lacks, all: true });
       if (!Array.isArray(runs)) return null;
-      runsOn.set(e.need, runs.map(settledRun));
+      runsOn.set(e.need, runs);
     }
     const suite = e.sha && !e.passed && !e.intermittent ? (e.run.check_suite?.id ?? null) : null;
     const made = suite === null ? null : yield* getOne(budget, "base-suite-run", `repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`);
@@ -582,6 +594,8 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
   const byNumber = new Map(open.map((i) => [i.number, i]));
   const running = objectives.filter((o) => o.state === "Running").length;
   const required = new Map();
+  // What GitHub refused the token for lack of a permission (github.mjs checkRunSteps).
+  const lacks = { checks: false, statuses: false };
   let max;
   for (const o of objectives) {
     const n = o.number;
@@ -627,7 +641,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       const labelled = Array.isArray(events) ? labeledAtIn(events, REVIEW_LABEL) : null;
       if (!Array.isArray(pcs)) f.baseWait = pcs;
       else if (unread(events)) f.baseWait = events;
-      else if (events && !(labelled && Date.parse(labelled) >= wait.updatedAt)) f.baseWait = { wait, read: wait.commands ? null : yield* baseWaitReads(repo, wait, budget) };
+      else if (events && !(labelled && Date.parse(labelled) >= wait.updatedAt)) f.baseWait = { wait, read: wait.commands ? null : yield* baseWaitReads(repo, wait, budget, lacks) };
     }
     // In review, no sibling wait and no base wait recorded: the required checks on its PR's head.
     if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait) && !f.baseWait) {
@@ -645,9 +659,10 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         f.required = required.get(p.base.ref);
         const sha = p.head.sha;
         if (!unread(f.required)) {
-          const runs = yield* getPages(budget, "check-runs", `repos/${repo.full}/commits/${sha}/check-runs`);
-          const st = Array.isArray(runs) ? yield* getOne(budget, "status", `repos/${repo.full}/commits/${sha}/status?per_page=100`) : null;
-          f.checks = !Array.isArray(runs) ? runs : unread(st) ? st : [...runs.map(settledRun), ...statusChecks(st)];
+          const runs = yield* getChecks(budget, "check-runs", repo, sha, { lacks });
+          const st = Array.isArray(runs) ? yield* getOne(budget, "status", `repos/${repo.full}/commits/${sha}/status?per_page=100`, { onRefused: (e) => ((lacks.statuses = lacksPermission(e, "statuses")) ? { statuses: [] } : undefined) }) : null;
+          f.checks = !Array.isArray(runs) ? runs : unread(st) ? st : [...runs, ...statusChecks(st)];
+          f.lacks = lacks;
           // A required check with no run or status: the head's workflow runs, and with none going, the head's push.
           if (!unread(f.checks) && evaluateChecks(f.required, f.checks).missing.length) {
             f.runs = yield* getPages(budget, "workflow-runs", `repos/${repo.full}/actions/runs?head_sha=${sha}`);

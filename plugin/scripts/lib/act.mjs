@@ -2,7 +2,7 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { addLabels, checkRuns, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { addLabels, checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { beginActive, endActive } from "./active.mjs";
 import { draftedOf } from "./attention.mjs";
@@ -366,7 +366,7 @@ export const reviewBackIO = (repo, { issue, prNumber, local, ciChecks }, opts) =
     case "threads": return reviewThreads(repo, prNumber, issue, opts, { unlisted: true });
     case "checks": {
       const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
-      const runs = [...(await checkRuns(repo, s.sha, opts)), ...statusChecks(await rest(`repos/${repo.full}/commits/${s.sha}/status`, opts))];
+      const runs = [...(await checkRuns(repo, s.sha, opts)), ...statusChecks({ statuses: await commitStatuses(repo, s.sha, opts) })];
       return evaluateChecks(names.length ? names : runs.map((r) => r.name), runs);
     }
     default: throw new Error(`no such step: ${JSON.stringify(s)}`);
