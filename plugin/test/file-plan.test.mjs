@@ -55,9 +55,16 @@ test("#898: a rerun of a plan cut short files only what is missing and links onl
   const { seen, value } = run(filePlanSteps(plan), answer);
   assert.deepEqual(
     seen.map((s) => [s.read ?? s.write, s.key ?? s.number ?? null, s.blocker ?? s.child ?? null]),
-    [["issues", null, null], ["issue", 11, null], ["issue", 12, null], ["issue", 13, null], ["issue", "api", null], ["blocked-by", 13, 111], ["sub-issues", 10, null], ["sub-issue", 10, 113]],
+    [["issues", null, null], ["issue", 11, null], ["issue", 12, null], ["issue", 13, null], ["issue", 10, null], ["issue", "api", null], ["blocked-by", 13, 111], ["sub-issues", 10, null], ["sub-issue", 10, 113]],
   );
   assert.deepEqual([...value.filed].map(([k, f]) => [k, f.number]), [["mod", 10], ["db", 11], ["api", 13]]);
+  // #1746: right after the filing the listing still has the counts from before the links; each issue by its number has them.
+  const drafts = { labels: [{ name: "pendulum:draft" }] };
+  const stale = [issues[0], issues[1], { number: 13, id: 113, body: planBody("app", plan.objectives[2]), ...drafts }].map((i) => ({ ...i, sub_issues_summary: { total: 0 } }));
+  const now = [{ ...stale[0], sub_issues_summary: { total: 2 } }, stale[1], { ...stale[2], issue_dependencies_summary: { total_blocked_by: 1 } }];
+  const after = (s) => (s.read === "issues" ? stale : s.read === "issue" ? (now.find((i) => i.number === s.number) ?? null) : undefined);
+  assert.deepEqual(run(releasePlanSteps(plan), after).value.released, [11, 13]);
+  assert.deepEqual(run(filePlanSteps(plan), after).seen.filter((s) => s.write), []);
   // --json prints the result as pendulum-file-plan/1: each entry's issue, whether this run filed it, and the next command.
   const rec = filePlanRecord(plan, "plan.json", { filed: value.filed, created: value.created, relations: { planned: 3, added: value.relations, missing: 0 } });
   assert.deepEqual(
