@@ -2458,13 +2458,15 @@ export class Local {
     // separate mount in the sandboxes): those two live in the clone's node_modules, which every tool already skips.
     const npmCache = join(ws, "npm-cache");
     const yarnCache = join(ws, "yarn-cache");
+    // pnpm's `cacheDir`: the registry metadata it checks a lockfile against, which `--offline` needs beside the store.
+    const pnpmCache = join(ws, "pnpm-cache");
     // Corepack keeps the package-manager versions a repository pins (packageManager) in ~/.cache/node/corepack, which no
     // sandbox may write: a version not already there failed every install. Each Objective gets its own, and each stage a
     // copy there of the version from this machine's cache (layManager; lib/pm-cache.mjs), which only this process writes.
     const corepackHome = join(ws, "corepack");
     const pnpmStore = join(clone, "node_modules", ".pnpm-store");
     const bunCache = join(clone, "node_modules", ".bun-cache");
-    const caches = [npmCache, yarnCache, corepackHome];
+    const caches = [npmCache, yarnCache, pnpmCache, corepackHome];
     // The caches outside the clone are Pendulum's; the two inside it, and srt's protected paths, are made in the clone's
     // own sandbox before the stage starts (stage(): prepareClone), never by this process.
     for (const d of caches) mkdirSync(d, { recursive: true });
@@ -2686,6 +2688,7 @@ export class Local {
       npm_config_cache: npmCache,
       // pnpm 12 reads pnpm_config_* (npm_config_store_dir would make npm warn on every command).
       pnpm_config_store_dir: pnpmStore,
+      pnpm_config_cache_dir: pnpmCache,
       BUN_INSTALL_CACHE_DIR: bunCache,
       YARN_CACHE_FOLDER: yarnCache,
       COREPACK_HOME: corepackHome,

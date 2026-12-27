@@ -12,6 +12,7 @@ import { agentUser, exec, handed } from "./proc.mjs";
 import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
+import { orChain } from "./shell.mjs";
 import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -1722,6 +1723,12 @@ export const INSTALLS = Object.freeze([
   { ecosystem: "go", tool: "go", lockfile: "go.sum", command: "go mod download", fetchOnly: true },
 ]);
 
+/** The commands of the installs above that only fetch, each as its words (shell.mjs orChain). */
+const FETCHES = new Set(INSTALLS.filter((i) => i.fetchOnly).flatMap((i) => orChain(i.command)).map((words) => JSON.stringify(words)));
+
+/** Whether an install command the repository gives is one of those, word for word, or a `||` chain of them. */
+const onlyFetches = (command) => !!orChain(command)?.every((words) => FETCHES.has(JSON.stringify(words)));
+
 /** The manager a package.json's text `text` names in `packageManager` (`pnpm@9.1.0` gives pnpm), or "". */
 export function managerNamed(text) {
   try {
@@ -1758,13 +1765,14 @@ export function autoInstalls(checkout) {
  * What the `install` setting resolves to in `checkout`, one `source` each: `off` for `install: none` (installation
  * turned off by choice), `given` for a command the setting names, `auto` for the lockfiles autoInstalls finds, and
  * `unrecognised` for `auto` with no lockfile it knows. `command`: what runs (autoInstalls' commands joined with `&&`
- * for `auto`), null for `off` and `unrecognised`; `installs`: the INSTALLS entries it runs (empty unless `auto`).
+ * for `auto`), null for `off` and `unrecognised`; `installs`: the INSTALLS entries it runs (empty unless `auto`);
+ * `fetchOnly`: every command it runs is one of the INSTALLS that only fetch, chosen by `auto` or given (onlyFetches).
  */
 export function installChoice(checkout, setting = "auto") {
-  if (setting === "none") return { source: "off", command: null, installs: [] };
-  if (setting && setting !== "auto") return { source: "given", command: setting, installs: [] };
+  if (setting === "none") return { source: "off", command: null, installs: [], fetchOnly: false };
+  if (setting && setting !== "auto") return { source: "given", command: setting, installs: [], fetchOnly: onlyFetches(setting) };
   const installs = autoInstalls(checkout);
-  return installs.length ? { source: "auto", command: installs.map((i) => i.command).join(" && "), installs } : { source: "unrecognised", command: null, installs };
+  return installs.length ? { source: "auto", command: installs.map((i) => i.command).join(" && "), installs, fetchOnly: installs.every((i) => !!i.fetchOnly) } : { source: "unrecognised", command: null, installs, fetchOnly: false };
 }
 
 /**

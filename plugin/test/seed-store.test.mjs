@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepSeed, laySeed, plainDir, seedCaches, seedable } from "../scripts/lib/seed.mjs";
+import { ownedTemp } from "../scripts/lib/fsafe.mjs";
+import { cleanFetch, keepSeed, laySeed, plainDir, seedCaches, seedable } from "../scripts/lib/seed.mjs";
 
 const withRoot = (fn) => {
   const root = mkdtempSync(join(tmpdir(), "seed-"));
@@ -45,7 +46,7 @@ test("#909 local: the seed is the latest first install's caches, not every insta
     }
     const d = objective(root, "4");
     laySeed(seed, d);
-    assert.deepEqual([readdirSync(plainDir(d.npm)), readdirSync(seed).filter((e) => e !== "current").length], [["new"], 2]);
+    assert.deepEqual([readdirSync(plainDir(d.npm)), readdirSync(seed).sort()], [["new"], ["2", "3", "copies"]]);
   }));
 
 test("#909 local: a seed that cannot be laid leaves that cache empty and names it, rather than failing the stage", () =>
@@ -56,13 +57,59 @@ test("#909 local: a seed that cannot be laid leaves that cache empty and names i
     keepSeed(seed, a);
     // The Objective's directory is a file: the copy into it fails, as a full disk's would.
     writeFileSync(join(root, "2"), "");
-    assert.deepEqual(laySeed(seed, objective(root, "2")).map((f) => f.name), ["npm", "yarn", "pnpm", "bun"]);
+    assert.deepEqual(laySeed(seed, objective(root, "2")).map((f) => f.name), ["npm", "yarn", "pnpm-cache", "pnpm", "bun"]);
   }));
 
 test("#909 local: a repository setup command run before the first install keeps that install out of the seed", () => {
-  const npm = { source: "auto", installs: [{ manager: "npm", fetchOnly: true }] };
+  const npm = { fetchOnly: true };
   const first = { first: true, resumed: false, ok: true, choice: npm };
-  assert.deepEqual([seedable(first), seedable({ ...first, setup: true }), seedable({ ...first, choice: { source: "given", installs: [] } })], [true, false, false]);
+  assert.deepEqual([seedable(first), seedable({ ...first, setup: true }), seedable({ ...first, choice: { fetchOnly: false } })], [true, false, false]);
+});
+
+test("#1744 local: pnpm's store is laid where pnpm reads it, in a clone with no node_modules yet", () =>
+  withRoot((root) => {
+    const seed = join(root, "seed");
+    const store = (n) => join(root, n, "repo", "node_modules", ".pnpm-store");
+    mkdirSync(store("1"), { recursive: true });
+    writeFileSync(join(store("1"), "abc"), "tarball");
+    keepSeed(seed, objective(root, "1"));
+    laySeed(seed, objective(root, "2"));
+    assert.deepEqual(readdirSync(store("2")), ["abc"]);
+  }));
+
+test("#1744 local: a stage that keeps its seed leaves alone the copy another stage is making", () =>
+  withRoot((root) => {
+    const seed = join(root, "seed");
+    const a = objective(root, "1");
+    put(a.npm, "abc", "tarball");
+    mkdirSync(join(seed, "copies"), { recursive: true });
+    const copying = ownedTemp(join(seed, "copies"), "copy-");
+    keepSeed(seed, a);
+    assert.deepEqual([existsSync(copying), readdirSync(join(seed, "1"))], [true, ["npm"]]);
+  }));
+
+test("#1744: a given install is clean only where every command of its || chain is, word for word, an install that only fetches", async () => {
+  const { installChoice } = await import("../scripts/lib/checkout.mjs");
+  const clean = (setting) => cleanFetch({ ok: true, choice: installChoice("/nowhere", setting) });
+  const pnpm = "pnpm install --frozen-lockfile --ignore-scripts";
+  assert.deepEqual([pnpm, `${pnpm} --offline`, `npm ci --ignore-scripts || ${pnpm}`].map(clean), [true, false, true]);
+  assert.deepEqual([`${pnpm} && ./x.sh`, `${pnpm} || ./x.sh`, `${pnpm}; ./x.sh`, `${pnpm} | ./x.sh`, `${pnpm} > x`, `${pnpm} $X`, `X=1 ${pnpm}`, "pnpm install --frozen-lockfile", "npm ci"].map(clean), Array(9).fill(false));
+});
+
+test("#1744 local: a stage's package managers use the very directories the seed lays, pnpm's metadata among them, and its sandbox may write them", async () => {
+  const { Local } = await import("../scripts/local.mjs");
+  const { gitPinFile, pinGitDir } = await import("../scripts/lib/local.mjs");
+  withRoot((root) => {
+    const local = Object.assign(Object.create(Local.prototype), { dev: root, harness: "claude", repoFull: "acme/app", wf: {}, stopping: false, firstSetup: new Map(), children: new Set() });
+    const [ws, tmp] = [local.ws(8), join(root, "tmp")];
+    const clone = join(ws, "repo");
+    for (const d of [join(clone, ".git"), join(ws, "usage"), tmp]) mkdirSync(d, { recursive: true });
+    pinGitDir(clone, gitPinFile(ws));
+    const env = local.stageEnv(8, join(ws, "usage"), clone, tmp, "worker.mjs", "claude");
+    const laid = Object.fromEntries(Object.entries(seedCaches(ws, clone)).map(([name, cache]) => [name, plainDir(cache)]));
+    assert.deepEqual({ npm: env.npm_config_cache, yarn: env.YARN_CACHE_FOLDER, "pnpm-cache": env.pnpm_config_cache_dir, pnpm: env.pnpm_config_store_dir, bun: env.BUN_INSTALL_CACHE_DIR }, laid);
+    assert.ok(JSON.parse(readFileSync(env.PENDULUM_LOCAL_SRT, "utf8")).filesystem.allowWrite.includes(laid["pnpm-cache"]));
+  });
 });
 
 test("#909 local: a node_modules that is a link is neither emptied nor seeded through", () =>
@@ -76,12 +123,11 @@ test("#909 local: a node_modules that is a link is neither emptied nor seeded th
     symlinkSync(outside, join(a.pnpm.root, "node_modules"));
     keepSeed(seed, a);
     laySeed(seed, a);
-    assert.deepEqual([readFileSync(join(outside, ".pnpm-store", "keep"), "utf8"), existsSync(join(seed, readFileSync(join(seed, "current"), "utf8"), "pnpm"))], ["theirs", false]);
+    assert.deepEqual([readFileSync(join(outside, ".pnpm-store", "keep"), "utf8"), readdirSync(join(seed, "1"))], ["theirs", []]);
   }));
 
 test("#909 Actions: the work job keeps its store only from a fetch-only install of the default branch's lockfiles on a fresh branch (cleanFetch)", async () => {
   const { installChoice } = await import("../scripts/lib/checkout.mjs");
-  const { cleanFetch } = await import("../scripts/lib/seed.mjs");
   const choiceWith = (lockfile, setting = "auto") =>
     withRoot((root) => {
       writeFileSync(join(root, lockfile), "");
@@ -91,7 +137,6 @@ test("#909 Actions: the work job keeps its store only from a fetch-only install 
   const [npm, pnpm, uv, poetry] = ["package-lock.json", "pnpm-lock.yaml", "uv.lock", "poetry.lock"].map((f) => choiceWith(f));
   assert.deepEqual([npm, pnpm].map((c) => cleanFetch(fresh(c))), [true, true], "a fresh npm or pnpm install");
   assert.deepEqual([uv, poetry].map((c) => cleanFetch(fresh(c))), [false, false], "uv and poetry build source packages");
-  assert.equal(cleanFetch(fresh(choiceWith("package-lock.json", "npm ci"))), false, "a command the repository gives");
   assert.deepEqual(
     [{ resumed: true }, { continued: true }, { restored: true }, { ok: false }].map((x) => cleanFetch({ ...fresh(npm), ...x })),
     [false, false, false, false],
