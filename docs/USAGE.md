@@ -21,11 +21,11 @@ How to write an Objective, follow it, and act on its Blocks and Questions. [INST
 
 ## Write an Objective
 
-An Objective is a feature or epic, delivered in one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue yourself:
+An Objective is a feature or epic, delivered in one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue:
 
 - **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
-- **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when ready to queue.
-- **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. Added after the start, it stops it as Draft does until every blocker closes, then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
+- **File it with both `pendulum:objective` and `pendulum:draft`.**
+- **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. It starts once its blockers close, or early on its last open blocker's ready, green PR: its own PR, a draft naming that one, is rebased and reviewed after the blocker closes, and the finish card gives the time run early beside the rebase's cost. One added after the start stops it as Draft does until all close; it then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
@@ -48,7 +48,7 @@ An Objective is a feature or epic, delivered in one or more PRs. A quick fix is 
 - No new dependencies.
 ```
 
-Ready Objectives start by priority (`P0` to `P2`, theirs or that of work waiting for them), then rebases, open PRs (oldest first), issue number, up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
+Ready Objectives start by priority (`P0` to `P2`, theirs or that of work waiting for them; early starts last), then rebases, open PRs (oldest first), issue number, up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
 
 ### Split Objectives and the plan ledger
 
@@ -91,7 +91,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
 - **It runs beside the usual pass:** the review takes as long as the slower.
-- **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
+- **Its call is within `max_usd`.** Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
 - **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review-trigger` to start one now). A PR already waiting to merge merges on its earlier review.
 
 ## Open a network host for one Objective
@@ -99,10 +99,9 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowed_domains` (`PENDULUM_LOCAL_DOMAINS` in local mode). Open more for one Objective with a `pendulum:host:<host>` label each.
 
 - **It opens the host to this Objective's sandboxes alone,** on every route and stage.
-- **Who applied it counts,** as for a model label. An untrusted label Blocks before any spend.
+- **Who applied it counts,** as for a model label.
 - **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. A label holds 36 characters of host; a longer one goes in the repository setting.
 - **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine.
-- **Changing them after the plan is an edit.**
 - **See them** on the progress comment's Network line, the usage record's `ran.hosts` and doctor's `objective hosts`.
 
 ## Run an experiment
@@ -126,17 +125,17 @@ A running stage edits its progress comment in place.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Every 30 minutes Pendulum checks each running harness; one silent that long is killed as hung, and retried once, only when:
+Every 30 minutes, a running harness silent that long is killed as hung and retried once, only when:
 
 - **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
 
-State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Waiting adds `pendulum:after:<N>` and a comment per open blocker. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
 | Status | Labels |
 |---|---|
 | Working (green) | `pendulum:building`, `pendulum:fixing`, `pendulum:reviewing` |
-| Waiting (yellow) | `pendulum:queued`, `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging` |
+| Waiting (yellow) | `pendulum:queued`, `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging`, `pendulum:built-ahead` |
 | Needs a person (orange) | `pendulum:needs-person` (merge it or settle its hold), `pendulum:paused`, `pendulum:question`, `pendulum:blocked` |
 
 ## An Objective's lifecycle
@@ -160,7 +159,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 - **The stage running when you edit finishes on the text it read.** The next stage asks the decider whether the edit changes what must be built.
 - **A wording-only edit** keeps the plan and code; the progress comment says `edit judged wording-only by <decider> (<confidence>); plan kept`.
 - **Any other edit Blocks,** and any PR becomes a draft and leaves the merge queue. So does an edit with no decider to judge it, and any harness, model or host label change. Line endings and trailing spaces are no edit.
-- **To continue from the new text,** `pendulum resume <issue>` plans again on the same branch and PR. A manual run Blocks until then. `pendulum restart <issue>` starts over.
+- **To continue from the new text,** `pendulum resume <issue>` plans again on the same branch and PR. A manual run Blocks until then.
 - **Comments are not edits;** an answer or a recorded decision keeps the plan.
 - **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads each as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
 - **An editor or renamer who cannot push** Blocks the run. Someone who can push saves the body or changes the title, then resumes.
@@ -211,7 +210,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ## The finish card
 
-When a run ends, Pendulum posts one text-only summary on the issue:
+A run's end posts one text-only summary on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
@@ -275,13 +274,13 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 - **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
 - **Read the diff first.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated. A changed `PENDULUM_VALIDATION`, `PENDULUM_INSTALL` or required-check workflow decides whether this PR passes: check it weakens none.
 - **Then** `pendulum handover <issue> --push` commits it without a checkout and removes the label: onto the Objective's open PR's branch, checked and merged with it; once that PR merged, through its own PR from `pendulum-handover/<issue>`.
-- **On that branch,** `pendulum.yml`'s install and validation (local mode: setup too) apply to that Objective's stages: Pendulum never pushes that file.
+- **On that branch,** `pendulum.yml`'s install and validation (local mode: setup too) apply to that Objective's stages.
 - **A hand-over alone** Blocks the Objective until you apply it and close the issue.
 - **On the scorecard,** file the Objective whole; pass the owner step's time as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
 
 ## Commands
 
-Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words, or use the command. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
+Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words, or use the command: `/pendulum:<skill>` in Claude Code, a listed skill in Codex and Copilot.
 
 | Say | Command | What it does |
 | --- | --- | --- |
@@ -304,6 +303,6 @@ The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objecti
 
 Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-only installers (`npx skills add`, `gh skill install`) copy skills without their scripts.
 
-`/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
+`/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your session, unsandboxed, as you, outside Pendulum's spending caps.
 
 On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `status`, `start`, `resume`, `stop`, `restart` and `accept-merge`.
