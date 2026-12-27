@@ -65,7 +65,7 @@ import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, l
 import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
-import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
+import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { STALL, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -572,8 +572,8 @@ export async function outageDue(off, now, probe = probeHost) {
  */
 export const answeredWait = (pauses) => serverWait(pauses + 1);
 
-/** Whether a pause (`off`) is one on a host, which an outage's bound Blocks: never one on a usage limit or on account labels. */
-const onHost = (off) => !!off && !off.harness && !off.pinWait;
+/** Whether a pause (`off`) is one on a host, which an outage's bound Blocks: never one on a usage limit, on account labels or for memory. */
+const onHost = (off) => !!off && !off.harness && !off.pinWait && !off.memory;
 /** Whether resume asks GitHub's status page about a pause (`off`) at `now`: only GitHub's own 5xx, within OUTAGE.blockMs. */
 export const asksStatusPage = (off, now) => onHost(off) && serverDown(off.code) && !!off.server && isGithubOrigin(off.origin) && now - off.since < OUTAGE.blockMs;
 /** Whether resume Blocks a pause (`off`) at `now`: one on a host, at its status page's verdict (`own`, serverVerdictOf's block) or past OUTAGE.blockMs from its first loss. */
@@ -885,8 +885,8 @@ export const othersLease = (held, holder) => !!held && held.live && !holdsLease(
 
 /**
  * What becomes of the lease when its stage ends under withLease: "ceded" (another holder took it, read at a renewal),
- * "kept" (serve stopping pauses the work; a failed start is unstart's to settle), "paused" (an outage, a usage limit or a
- * wait ended the stage: outagePaused), "lapse" (the stage's own end, or a throw, with no exit record), else "drop" (an
+ * "kept" (serve stopping pauses the work; a failed start is unstart's to settle), "paused" (an outage, a usage limit, a
+ * wait or memory ended the stage: outagePaused), "lapse" (the stage's own end, or a throw, with no exit record), else "drop" (an
  * exit record, or anything else that ends, such as a merge followed and not merged yet).
  */
 export function leaseEnd({ lost, stopping, failure, result }) {
@@ -917,6 +917,9 @@ export const stopAfterMark = (read, holder) => (read && (!read.lease || holdsLea
 
 /** What holds new starts by a room machineBox read: its pace on this machine's CPU (`limit`) where that is what cut it, before the budget's count, which it is under. */
 export const startsHeld = (box) => (box.force ? box.why : box.limit || box.why) || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT";
+
+/** Stages (`{issue, stage}`) by name: "#5's work stage and #7's review stage". */
+const stagesText = (stages) => stages.map((s) => `#${s.issue}'s ${s.stage} stage`).join(" and ");
 
 /** A dispatch's held starts (dispatch.mjs heldStarts) by what holds them, `[{why, issues}]`, for the tick line. */
 export function heldLines(held) {
@@ -3009,7 +3012,8 @@ export class Local {
     const ended = this.stageEnded(usageDir, rec);
     // One that ended with no exit (killed, out of memory) left its label on (active.mjs).
     if (!ended.exit) await dropActive(this.repo, rec.issue, this.holder, this.opts);
-    return ended;
+    // Paused for memory (pauseNewest) and gone before it wrote its end: no lapse, a pause all the same.
+    return !ended.exit && rec.paused ? { ...ended, exit: "paused", memory: rec.paused } : ended;
   }
 
   /** The stage `rec` names as one of this loop's stages (`children`): by its Objective, signalled through its host (signalStage). */
@@ -3066,7 +3070,7 @@ export class Local {
   /**
    * Collect the end of the stage `rec` names, once: its records go, its temp and relay socket directories with them, its
    * account's holds learn what it met (served, a quota reading, a no-reset limit), and the end comes back as stage()
-   * returns it: {code, signal, exit, spend, usageDir, stage, log, served, account fields, outage, usageLimit}.
+   * returns it: {code, signal, exit, spend, usageDir, stage, log, served, account fields, outage, usageLimit, memory}.
    */
   stageEnded(usageDir, rec) {
     const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
@@ -3101,7 +3105,7 @@ export class Local {
     // decision calls out), the progress outagePaused reads between pauses.
     // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
     const reviewerLimit = reviewer && result?.usageLimit?.harness === reviewer.harness && reviewer.harness !== harness;
-    return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) };
+    return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}), ...(result?.exit === "paused" && result.memory ? { memory: result.memory } : {}) };
   }
 
   /** Remove a stage's own temp directory and its gateway relay socket directory (handSocketDir's record): Pendulum's teardown, a failure logged and never the stage's end. */
@@ -3649,6 +3653,7 @@ export class Local {
   outagePaused(issue, result) {
     if (result?.usageLimit) return this.limitPaused(issue, result);
     if (result?.pinWait) return this.pinWaiting(issue, result);
+    if (result?.memory) return this.memoryPaused(issue, result);
     const o = result?.outage || {};
     const at = Date.parse(o.since);
     const own = Number.isFinite(at) ? at : (this.clock ?? Date.now)();
@@ -4234,8 +4239,8 @@ export class Local {
         const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
         const due = await this.pausedDue(issue.number, off, names, issue.updated_at ?? null, (this.clock ?? Date.now)());
         if (due) out.push(issue.number);
-        // Waiting on a usage limit's reset, on its account labels or on GitHub's 5xx: its lease kept alive while this loop is.
-        else if (off.pinWait || off.harness || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
+        // Waiting on a usage limit's reset, on its account labels, for memory or on GitHub's 5xx: its lease kept alive while this loop is.
+        else if (off.pinWait || off.harness || off.memory || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
         continue;
       }
       // A lease of this loop's that this process never took: its process held it before it started again (restartOn).
@@ -4251,9 +4256,11 @@ export class Local {
    * waits on, past its reset too, until one is left; said once (sayTwo), never Blocked for it. Else that line is taken
    * back (twoCleared); a usage-limit pause resumes at its reset, or sooner once its hold ends (heldNoMore) or another
    * account is free to move to (movesEarly); an outage once outageDue says so. One still waiting on its account's hold
-   * is one of the holds this tick's probe pass weighs (wantHold, probeHolds).
+   * is one of the holds this tick's probe pass weighs (wantHold, probeHolds). One paused for memory resumes once none of
+   * the stages it ran beside then still runs (stillBeside), as the machine's room admits it.
    */
   async pausedDue(issue, off, names, at, now) {
+    if (off.memory) return !this.stillBeside(off).length;
     const two = accountPin(names).two;
     if (two && (off.pinWait || off.harness)) {
       await this.sayTwo(issue, two);
@@ -5578,7 +5585,7 @@ export class Local {
       // What each stage in flight is (`more`: a send-back's rebase, flightName) and since when, for a switch it holds
       // (followPin) and the tick line.
       const stages = (this.stagesHere ??= new Map());
-      const mine = { issue: n, stage, since: Date.now(), pr, ...more };
+      const mine = { issue: n, stage, since: Date.now(), pr, slot, ...more };
       stages.set(n, mine);
       running.set(
         n,
@@ -5600,6 +5607,87 @@ export class Local {
     };
     const opens = () => this.machineBox(running.size + held.length).opens;
     return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim, opens };
+  }
+
+  /**
+   * serve's look at memory (lib/machine.mjs readStall), every STALL.everyMs: a stall that lasted pauses the newest stage
+   * running here (stageToPause), so the others get on; its only stage is never paused, and the tick line says what holds
+   * it (`stalled`). One at a time: while a stage here is ending, stopped or paused, or another loop on this machine
+   * pauses one, the count starts over. Reads one small file, and the machine's slots only once a stall has lasted.
+   */
+  watchMemory() {
+    const stages = [...(this.inStage?.values() ?? [])];
+    const now = (this.clock ?? Date.now)();
+    const stall = stages.length && !this.stopping ? readStall({ root: this.machinePlaces().proc }) : null;
+    const { since, held } = stallStep({ stall, since: this.stallSince, ending: stages.some((r) => r.stopped), now });
+    this.stallSince = since;
+    const was = this.stalled;
+    this.stalled = null;
+    if (!held) return;
+    const why = stallText(stall, since, now);
+    const rec = stageToPause(stages);
+    if (rec) {
+      this.pauseNewest(rec, stages.filter((r) => r !== rec), why);
+      this.stallSince = null;
+      return;
+    }
+    this.stalled = { issue: stages[0].issue, stage: stages[0].stage, why };
+    if (!was) log(this.memoryLine());
+  }
+
+  /**
+   * Pause the stage `rec` for memory, `beside` the stages it stalled with: told through its host (PAUSE_SIGNAL), it ends
+   * its passes and commands and writes its end `paused` (stop.mjs stagePause), its branch, PR, session and checkout kept.
+   * Its slot says so first (`pausing`), counted before and again after, as takeSlot counts: of loops pausing at once
+   * each may let go, and then none pauses until the stall has lasted again.
+   */
+  pauseNewest(rec, beside, why) {
+    const stage = [...(this.children ?? [])].find((c) => c.issue === rec.issue);
+    if (!stage) return;
+    const { dir } = this.machinePlaces();
+    const slot = this.stagesHere?.get(rec.issue)?.slot;
+    const elsewhere = () => slotHolders(dir, { reap: false }).some((h) => h.pausing && h.file !== slot?.file);
+    try {
+      if (elsewhere()) return;
+      slot?.assign({ pausing: true });
+      if (elsewhere()) return void slot?.assign({ pausing: false });
+    } catch (e) {
+      this.slotTrouble(e);
+    }
+    rec.paused = { why, beside: beside.map(({ issue, stage: name, started }) => ({ issue, stage: name, started })) };
+    log(`#${rec.issue}: pausing its ${rec.stage} stage, the newest of ${beside.length + 1} here: ${why}; it goes on by itself after the end of ${stagesText(rec.paused.beside)}`);
+    stage.kill(PAUSE_SIGNAL);
+  }
+
+  /**
+   * A stage pauseNewest paused: its Objective is kept in this loop's memory, its lease kept, never Blocked and counted
+   * against no limit; pausedHere resumes it (pausedDue). The memory is this loop's, whose stages those are: after a
+   * restart the Objective resumes as any paused one, by the machine's room alone.
+   */
+  memoryPaused(issue, result) {
+    (this.offline ??= new Map()).set(issue, { since: (this.clock ?? Date.now)(), stage: result.stage || "work", origin: null, host: "this machine's memory", code: "memory pressure", memory: result.memory });
+    this.lapsed?.delete(issue);
+    log(`#${issue}: the ${result.stage || "work"} stage paused: ${result.memory.why}; the lease stays and this loop resumes it`);
+  }
+
+  /** The stages an Objective paused for memory (`off`) stalled with that still run here. */
+  stillBeside(off) {
+    return off.memory.beside.filter((b) => this.inStage?.get(b.issue)?.started === b.started);
+  }
+
+  /** What the review of an Objective paused for memory waits for while the stages it stalled with run, or null. */
+  besideText(issue) {
+    const off = this.offline?.get(issue);
+    const beside = off?.memory ? this.stillBeside(off) : [];
+    return beside.length ? `the end of ${stagesText(beside)}, which it stalled the memory with` : null;
+  }
+
+  /** What memory holds here, for the tick line: each Objective paused for it and what it waits for, and a lone stage it stalls. "" for nothing. */
+  memoryLine() {
+    const paused = [...(this.offline ?? [])].filter(([n, off]) => off.memory && !this.stagesHere?.has(n));
+    const lines = paused.map(([n, off]) => `#${n} is paused until ${this.stillBeside(off).length ? `the end of ${stagesText(this.stillBeside(off))}` : "a stage may start here"} (${off.memory.why})`);
+    if (this.stalled) lines.push(`${stagesText([this.stalled])} is stalled and the only one running here, so it is not paused (${this.stalled.why})`);
+    return lines.join("; ");
   }
 
   /**
@@ -5867,6 +5955,9 @@ export class Local {
       await this.dispatching;
       while (running.size) await Promise.allSettled(running.values());
     });
+    // A loop that ends after its tick (`once`) resumes nothing, so it pauses nothing.
+    const memory = once ? null : setInterval(() => this.watchMemory(), STALL.everyMs);
+    memory?.unref();
     let cleaned = 0;
     // The token GitHub refused (401: expired or revoked), or null. While set, nothing new starts; each tick reads the
     // token's source again and takes a new token once it passes the start's own check (checkToken), and once a minute
@@ -5967,7 +6058,7 @@ export class Local {
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       const paused = holdAll ? [] : await this.pausedHere(busy);
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
-      const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue)));
+      const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue))).map((r) => ({ ...r, waits: this.besideText(r.issue) ?? r.waits }));
       const starts = this.startHolds();
       // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
       const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
@@ -6127,8 +6218,9 @@ export class Local {
       const room = slots.box();
       const hold = room.why && !said.includes(startsHeld(room)) && !said.includes(room.why) ? `; holding new starts: ${room.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
+      const memoryLine = this.memoryLine();
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
@@ -6161,6 +6253,7 @@ export class Local {
       if (!ended) await tickPause(next, (w) => (this.wake = w));
       this.wake = null;
     }
+    clearInterval(memory);
   }
 }
 

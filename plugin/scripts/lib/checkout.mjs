@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { agentUser, exec, handed } from "./proc.mjs";
 import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
-import { holdIfStopped } from "./stop.mjs";
+import { holdIfStopped, stageStopSignal } from "./stop.mjs";
 import { orChain } from "./shell.mjs";
 import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
@@ -450,7 +450,12 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
   const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group ? { group } : {}) });
+  // In local mode's sandbox a stop ends the command with all it started, as it ends a harness pass: its memory goes back
+  // at once, and nothing of it outlives the stage. Linux only, where srt's process namespace ends with the command anyway.
+  const local = !asRunner && process.platform === "linux" && backend(childEnv).name === "local";
+  const ends = local ? AbortSignal.any([stageStopSignal(), ...(signal ? [signal] : [])]) : signal;
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(ends ? { signal: ends } : {}), ...(group || local ? { group: true } : {}) });
+  if (r.stopped) await holdIfStopped();
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
 }

@@ -449,10 +449,10 @@ export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {},
  */
 export const PRESSURE = Object.freeze({ memPsi: 10, memAvailable: 4 * GB });
 
-/** A PSI file's `some` line's average over `window` (avg10 or avg60), a percent; null when it cannot be read. */
-const psiSome = (file, window) => {
+/** A PSI file's `line` (`some`: a task waited; `full`: no task got on) over the last 10 seconds (avg10), a percent; null when it cannot be read. */
+const psiAvg10 = (file, line) => {
   try {
-    const m = new RegExp(`^some .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(readFileSync(file, "utf8"));
+    const m = new RegExp(`^${line} .*\\bavg10=(\\d+(?:\\.\\d+)?)`, "m").exec(readFileSync(file, "utf8"));
     return m ? Number(m[1]) : null;
   } catch {
     return null;
@@ -479,7 +479,7 @@ export function readPressure({ root = "/proc", cpus = availableParallelism() } =
   } catch {
     // not Linux
   }
-  return { memPsi: psiSome(join(root, "pressure", "memory"), "avg10"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
+  return { memPsi: psiAvg10(join(root, "pressure", "memory"), "some"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
 }
 
 /**
@@ -655,6 +655,52 @@ export function saturation(p, limits = PRESSURE, cpu = null) {
   if (p.memAvailable !== null && p.memAvailable < limits.memAvailable) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };
   return null;
 }
+
+/**
+ * When memory stalls a loop's running stages for so long that it pauses one: systemd-oomd's defaults, which it holds
+ * against the same measure (PSI `full` avg10): DefaultMemoryPressureLimit= 60% and DefaultMemoryPressureDurationSec=
+ * 30 s (oomd.conf(5), https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html). `everyMs`: how often a
+ * loop looks, the measure's own window, so no stretch goes unseen.
+ */
+export const STALL = Object.freeze({ full: 60, heldMs: 30_000, everyMs: 10_000 });
+
+/**
+ * How much of the last 10 seconds memory kept every task from getting on (PSI `full`): `{full, of}`, a percent, of this
+ * process's own control group (`group`), which holds every stage it started and counts their waits whoever took the
+ * memory, else of the machine (`machine`); null where neither reads (macOS, a kernel without PSI). `root` and `cgroups`:
+ * Linux's /proc and cgroup v2 tree, or a test's own.
+ */
+export function readStall({ root = "/proc", cgroups = "/sys/fs/cgroup" } = {}) {
+  let own = null;
+  try {
+    // cgroup v2's entry is hierarchy 0: `0::<path>`.
+    const entry = readFileSync(join(root, "self", "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
+    own = entry ? entry.slice(2).join(":") : null;
+  } catch {
+    // no cgroup v2
+  }
+  const group = own === null ? null : psiAvg10(join(cgroups, own, "memory.pressure"), "full");
+  if (group !== null) return { full: group, of: "group" };
+  const full = psiAvg10(join(root, "pressure", "memory"), "full");
+  return full === null ? null : { full, of: "machine" };
+}
+
+/**
+ * One look at a stall (`stall`, readStall) at `now`: `{since, held}`, since when it has been over STALL.full, and
+ * whether for STALL.heldMs. `since`: the last look's. While a stage is `ending` the count starts over: what its memory
+ * gives back shows only once it has ended.
+ */
+export function stallStep({ stall, since = null, ending = false, now }) {
+  if (!stall || stall.full <= STALL.full || ending) return { since: null, held: false };
+  const from = since ?? now;
+  return { since: from, held: now - from >= STALL.heldMs };
+}
+
+/** The stage a stalled loop pauses, of those it runs (`stages`, each with its start, `started`): the newest; null with fewer than two. */
+export const stageToPause = (stages) => (stages.length < 2 ? null : stages.reduce((a, b) => (b.started > a.started ? b : a)));
+
+/** A stall that lasted (stallStep `held`, over since `since`) in words, with its measure: a pause's reason. */
+export const stallText = (stall, since, now) => `memory pressure kept every task ${stall.of === "group" ? "of this loop" : "on this machine"} waiting ${pct(stall.full)} of the time (PSI full avg10, over ${STALL.full}% for ${Math.round((now - since) / 1000)} s)`;
 
 /**
  * How many new stages a loop may start now (resumes count as starts): `{room, force, why, limit, budget, held, pressure, cpu}`.

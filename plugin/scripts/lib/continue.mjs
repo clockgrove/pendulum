@@ -123,7 +123,7 @@ export function lastStage(ws, own) {
 
 /** The pause `last` recorded for a work stage to continue, or null. */
 const pauseOf = (last) => {
-  const p = last?.result?.exit === "paused" ? last.result.usageLimit?.continue : null;
+  const p = last?.result?.exit === "paused" ? (last.result.memory ?? last.result.usageLimit)?.continue : null;
   return p && typeof p === "object" && p.stage === "work" ? p : null;
 };
 
@@ -155,7 +155,7 @@ export function continueDecision({ last, now }) {
             ? ""
             : "another Codex login: a Codex thread never resumes under another login"
           : `${now.harness} starts a fresh session`;
-  return { continue: true, from, pause, carry };
+  return { continue: true, from, pause, carry, ...(last.result.memory ? { memory: true } : {}) };
 }
 
 /**
@@ -263,14 +263,15 @@ export async function restoreWorkSource(source, rebaseMode, restore) {
 /**
  * What a resumed session is told when its stage continues a pause: the checkout as it left it, and Pendulum's hand-off
  * folders, which are new for every stage (`dirs`: handoff.mjs handoffDirs), restated so a path it remembers is not used.
+ * `memory`: the pause was its loop's, for the machine's memory, not a usage limit's.
  */
-export function continuePrompt(dirs, { note = "" } = {}) {
-  return `Your previous run stopped at the provider's usage limit, which has now reset. Continue the same task from where it stopped, in the same checkout: your commits and uncommitted changes are as you left them. Do not redo finished steps. Pendulum's hand-off folders are new for this run and the earlier ones are gone: PENDULUM_IN is now ${dirs.in} and PENDULUM_OUT is now ${dirs.out}${dirs.handover ? `, and PENDULUM_HANDOVER is now ${dirs.handover}, laid afresh from what Pendulum published: make again there any hand-over edit you made before` : ""}. Pendulum's skills in the checkout are written afresh for this run by the Pendulum that runs it: read the skill your task card names again and follow it, not what you remember of it. $PENDULUM_IN/plan.md is your plan as Pendulum last saved it. Read $PENDULUM_IN/decisions.md again: it holds every maintainer decision, those made since you stopped included. Keep the current plan in $PENDULUM_OUT/plan.md, and write every other output the task card names (pr.md, exit.json) to the new $PENDULUM_OUT.${note ? ` ${note}` : ""}`;
+export function continuePrompt(dirs, { note = "", memory = false } = {}) {
+  return `Your previous run ${memory ? "was paused because this machine's memory was full, which has now passed" : "stopped at the provider's usage limit, which has now reset"}. Continue the same task from where it stopped, in the same checkout: your commits and uncommitted changes are as you left them. Do not redo finished steps. Pendulum's hand-off folders are new for this run and the earlier ones are gone: PENDULUM_IN is now ${dirs.in} and PENDULUM_OUT is now ${dirs.out}${dirs.handover ? `, and PENDULUM_HANDOVER is now ${dirs.handover}, laid afresh from what Pendulum published: make again there any hand-over edit you made before` : ""}. Pendulum's skills in the checkout are written afresh for this run by the Pendulum that runs it: read the skill your task card names again and follow it, not what you remember of it. $PENDULUM_IN/plan.md is your plan as Pendulum last saved it. Read $PENDULUM_IN/decisions.md again: it holds every maintainer decision, those made since you stopped included. Keep the current plan in $PENDULUM_OUT/plan.md, and write every other output the task card names (pr.md, exit.json) to the new $PENDULUM_OUT.${note ? ` ${note}` : ""}`;
 }
 
 /** The task card for a fresh session on a kept checkout (a continued stage whose session does not carry over). */
-export function keptPrompt(prompt, { note = "" } = {}) {
-  return `${prompt.trimEnd()}\n\n---\n\nAn earlier pass of this Objective stopped at the provider's usage limit before it finished. Its work is still in this checkout: its commits on the branch and its uncommitted changes. $PENDULUM_IN/plan.md is its plan as Pendulum last saved it. Continue from there; do not redo finished items.${note ? ` ${note}` : ""}`;
+export function keptPrompt(prompt, { note = "", memory = false } = {}) {
+  return `${prompt.trimEnd()}\n\n---\n\nAn earlier pass of this Objective ${memory ? "was paused because this machine's memory was full" : "stopped at the provider's usage limit"} before it finished. Its work is still in this checkout: its commits on the branch and its uncommitted changes. $PENDULUM_IN/plan.md is its plan as Pendulum last saved it. Continue from there; do not redo finished items.${note ? ` ${note}` : ""}`;
 }
 
 /**

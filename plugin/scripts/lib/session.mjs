@@ -16,7 +16,7 @@ import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { projectCardNote } from "./project.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
+import { MEMORY_PAUSE, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -3931,7 +3931,7 @@ export function gatewayDecisionFields(records) {
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
 }
 
-export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, reviewPasses = 1, time = null, faults = null, reviewer = null, lfsRequests = [], env = process.env }) {
+export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, memory = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, reviewPasses = 1, time = null, faults = null, reviewer = null, lfsRequests = [], env = process.env }) {
   mkdirSync(usageDir, { recursive: true });
   // Each pass's dollars to the millionth, as its ledger entry has them: every figure below is summed from these (#617).
   records = passMillionths(records);
@@ -3998,6 +3998,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // A stage a harness's usage limit ended (usageLimitExit): the harness, the reset and when it was met (ISO). A local
     // serve reads it to start no stage on that harness until the reset, and to resume the Objective after it.
     ...(usageLimit ? { usageLimit } : {}),
+    // One its loop paused for the machine's memory (stop.mjs stagePause), with the work pass's record as a usage limit's `continue`.
+    ...(memory ? { memory } : {}),
     // A Block on a usage limit or quota with no reset reported (`spent` above): the harness and the window when named.
     ...(spent ? { limitRefused: { harness: spent.harness, ...(typeof spent.limitType === "string" ? { limitType: spent.limitType } : {}) } } : {}),
     // How much of its account's usage limits the provider reported used (stageQuota): a local serve keeps it with the
@@ -4189,7 +4191,7 @@ export function endStep({ issue, exit, reason = "", applied = null, resetAt = nu
   if (a && exit === "blocked") out.next = a.next || nextOf(a.cause ?? "pendulum");
   if (a && exit === "question") Object.assign(out, { form: questionForm({ pr: a.pr ?? null, askOnIssue: !!a.askOnIssue }), pr: a.pr?.number ?? null });
   if (resetAt && Number.isFinite(Date.parse(resetAt))) out.resetAt = Date.parse(resetAt);
-  if (exit === "waiting" && event) out.event = event;
+  if ((exit === "waiting" || exit === "paused") && event) out.event = event;
   return out;
 }
 
@@ -4513,10 +4515,16 @@ export async function stopStage({ cause, label, repo, issue, pr = undefined, rec
 
 /**
  * A stopped stage's end (stopStage, and a review stage whose merge pass found the Objective stopped): `finish("stopped",
- * reason)` first (its usage, its spend line, its last progress line), then the Objective left stopped (`tidy`, stop.mjs
+ * reason)` first (its usage, its spend line, its last progress line; `paused` for its loop's pause, stop.mjs stagePause,
+ * with nothing after it: that loop resumes the Objective as it stands), then the Objective left stopped (`tidy`, stop.mjs
  * applyStop) for at most `tidyMs`: the dispatcher's stopped pass finishes what the tidy did not.
  */
 export async function stoppedEnd({ cause, label, repo, issue, pr = undefined, finish, opts, tidyMs = STOP_TIDY_MS, onEnded = () => {}, tidy = applyStop }) {
+  if (cause === MEMORY_PAUSE) {
+    await finish("paused", stopText(cause), null, null, { event: MEMORY_PAUSE });
+    onEnded();
+    return;
+  }
   await finish("stopped", stopText(cause, label));
   onEnded();
   let timer = null;

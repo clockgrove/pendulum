@@ -760,6 +760,8 @@ function actionLines(d, atZ) {
     const whole = s?.form === "pr" && s.pr ? `on PR #${s.pr}` : "in the Question comment on this issue";
     return [`> **What to do:** ${todo}`, ">", `> **Question:** ${plainText(clip((clean(s?.reason, 2000) ?? "").replace(/^question:\s*/i, ""), 300))} (whole ${whole})`];
   }
+  // Its loop's pause for the machine's memory (stop.mjs stagePause), its reason with the measure.
+  if (d.exit === "paused" && s?.event === "memory") return ["> **What to do:** nothing; Pendulum goes on by itself once the machine's memory has room.", ">", `> **Why:** ${why(s.reason)}`];
   if (d.exit === "paused") return [`> **What to do:** nothing; Pendulum goes on when the usage limit resets${s?.resetAt ? ` at ${atZ(s.resetAt)}` : ""}.`];
   if (d.exit === "waiting") {
     const b = [...eventsOf(d, "ci"), ...eventsOf(d, "commands")].findLast((e) => e.red === "base" && e.waitJobs?.length);

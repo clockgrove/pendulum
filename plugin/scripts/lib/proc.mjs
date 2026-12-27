@@ -1371,6 +1371,8 @@ function groupCarriesTag(pgid, tag) {
 
 /** The signals that stop a process with a live `group` run (its groups go first: stopGroups), or a local loop. */
 export const STOP_SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
+/** The signal a local loop pauses a stage with (stop.mjs onPause): none of STOP_SIGNALS, which end the stage with its session and spend unwritten. */
+export const PAUSE_SIGNAL = "SIGUSR2";
 
 function trackGroup(pid, tag, recordDir) {
   const record = recordDir ? join(recordDir, groupRecordName(pid)) : null;
