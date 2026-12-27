@@ -516,6 +516,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   // branch), so a head of it no record names is known too. One that cannot be fetched adds nothing: the branch's own
   // history holds every commit it is built on, and the recorded heads are read there.
   const aheadTips = [...new Set(ahead?.heads ?? [])];
+  const aheadRecorded = new Set(aheadTips);
   for (const n of new Set(ahead?.prs ?? [])) {
     const ref = `refs/pendulum/ahead/${n}`;
     if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/pull/${n}/head:${ref}`])).code === 0) aheadTips.push(ref);
@@ -878,19 +879,30 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * now) that the default branch's own head does not hold, or null. Deepest: the one with the fewest commits of `tip`
    * after it, so with two heads of one pull request under the branch it is the newer, and only the branch's own
    * commits come after it. No record's phase, relation or caller's argument enters.
+   * `unsure`: history does not say whether the commits before `sha` are the pull request's or the branch's own. A
+   * pull request's head now that lies on the branch's own line (its first parents) after a recorded head is the
+   * pull request fast-forwarded to the branch by a person, or the branch fast-forwarded to it: one graph for both.
+   * So is a branch with no commit after `sha`. Nothing is moved on a guess (box.update), and the branch stays carried.
    */
-  const builtOnOf = async (tip) => {
-    if (!tip) return null;
-    let best = null;
+  const builtOnAt = async (tip) => {
+    if (!tip) return { sha: null, unsure: false };
+    const found = [];
     for (const x of aheadTips) {
       const mb = await git(["merge-base", "--end-of-options", tip, x]);
       const c = mb.code === 0 ? mb.stdout.trim() : "";
       if (!c || (await git(["merge-base", "--is-ancestor", "--end-of-options", c, box.trunk])).code === 0) continue;
-      const after = Number(await must(["rev-list", "--count", `${c}..${tip}`]));
-      if (!best || after < best.after) best = { sha: c, after };
+      // Only the pull request's own line counts (its first parents): what it took in by a merge, the Objective's own
+      // branch when a person merged that into it, is not what the Objective was built on.
+      if (!(await must(["rev-list", "--first-parent", "--end-of-options", x, `^${box.trunk}`])).split("\n").includes(c)) continue;
+      found.push({ sha: c, recorded: aheadRecorded.has(x), after: Number(await must(["rev-list", "--count", `${c}..${tip}`])) });
     }
-    return best?.sha ?? null;
+    const best = found.reduce((a, b) => (!a || b.after < a.after ? b : a), null);
+    if (!best) return { sha: null, unsure: false };
+    const recorded = found.filter((f) => f.recorded && f.sha !== best.sha);
+    const ownLine = !found.some((f) => f.recorded && f.sha === best.sha) && recorded.length > 0 && (await must(["rev-list", "--first-parent", "--end-of-options", tip, `^${box.trunk}`])).split("\n").includes(best.sha);
+    return { sha: best.sha, unsure: ownLine || best.after === 0 };
   };
+  const builtOnOf = async (tip) => (await builtOnAt(tip)).sha;
 
   /**
    * The commit the Objective's branch, as GitHub has it, is built ahead on (builtOnOf), or null. Such a branch still has
@@ -898,6 +910,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * first (box.update).
    */
   box.carried = () => builtOnOf(expected);
+
+  /** Whether history cannot say which commits under the branch are its own (builtOnAt `unsure`): a person decides. */
+  box.builtOnUnsure = async () => !stack && (await builtOnAt(expected)).unsure;
 
   /** Whether Pendulum's update is owed: the default branch has moved past the branch, or the branch is built ahead and its stage is not (its blocker closed, merged or not, whether or not the default branch moved). */
   box.updateOwed = async () => (await box.behind()) > 0 || (!stack && !!(await box.carried()));
@@ -929,7 +944,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * replays, and the merge merges, only what the branch changed after it. A stage that runs on that commit moves nothing off it.
    */
   box.update = async (who) => {
-    const since = stack ? null : await builtOnOf(expected);
+    const on = stack ? { sha: null, unsure: false } : await builtOnAt(expected);
+    const since = on.sha;
+    // Which commits are the branch's own is not known: it is not moved, and the caller ends where a person sees it.
+    if (on.unsure) throw Object.assign(new Error(`history does not say which commits of ${branch} before ${since.slice(0, 7)} are its own and which its blocker's pull request's, so nothing is moved onto ${defaultBranch}`), { code: "built-on-unsure" });
     if (!(await box.holdsMerge({ since }))) {
       const sha = await box.rebase(who, { since });
       if (sha) return { sha, how: "rebase", draft: null };
@@ -965,7 +983,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   box.draft = async ({ from, onto, since = undefined }) => {
     // No caller names it: what `from` is built ahead on is read from its history (builtOnOf).
     if (since === undefined) since = stack ? null : await builtOnOf(from);
-    const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", ...(since ? [`--merge-base=${since}`] : []), from, onto]);
+    // `from` may have taken the default branch in after it was built (a catch-up merge, a person's): what that brought
+    // is not its own change either. The base is then `since` and that default-branch commit merged, as git's own merge
+    // makes one base of two; where those two conflict the base holds git's markers, so the file differs from it on
+    // both sides and is merged only where `from` and `onto` agree, else left as a conflict for the pass.
+    let under = since;
+    const shared = since ? await git(["merge-base", from, onto]) : null;
+    const mb = shared?.code === 0 ? shared.stdout.trim() : "";
+    if (mb && (await git(["merge-base", "--is-ancestor", mb, since])).code !== 0) {
+      const v = await git(["merge-tree", "--write-tree", "--no-messages", since, mb]);
+      const t = String(v.stdout ?? "").split("\n")[0].trim();
+      if ((v.code !== 0 && v.code !== 1) || !t) throw new Error(`git merge-tree exited ${v.code}`);
+      under = await must(["commit-tree", t, "-p", since, "-p", mb, "-m", `The base of ${branch}: ${since.slice(0, 7)} and ${mb.slice(0, 7)}`], { env: { ...gitEnv(), GIT_AUTHOR_NAME: box.author.name, GIT_AUTHOR_EMAIL: box.author.email, GIT_COMMITTER_NAME: box.author.name, GIT_COMMITTER_EMAIL: box.author.email } });
+    }
+    const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", ...(under ? [`--merge-base=${under}`] : []), from, onto]);
     const [tree, ...entries] = String(r.stdout ?? "").split("\0");
     if ((r.code !== 0 && r.code !== 1) || !tree) throw new Error(`git merge-tree exited ${r.code}`);
     // Each entry, until the empty one that ends them: `<mode> <oid> <stage>` TAB `<path>`.
@@ -978,7 +1009,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     }
     if (r.code === 1 && !stages.size) throw new Error("git merge-tree reported a conflict and named no conflicted file");
     const paths = [...stages.keys()].sort();
-    const out = { from, onto, since, sha: "", conflicts: [], stages, settled: [], generated: [], relock: [], shapes: new Map(), handover: conflictHandover(paths, { protectedList, srt }), person: [] };
+    const out = { from, onto, since, under, sha: "", conflicts: [], stages, settled: [], generated: [], relock: [], shapes: new Map(), handover: conflictHandover(paths, { protectedList, srt }), person: [] };
     if (out.handover.length) return out;
     // One side's change to a file, in lines: git's numstat of the base's blob against the side's.
     const changed = async (before, after) => {
@@ -1250,7 +1281,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       const opened = [...held].filter(([p, n]) => n > Math.max(ours.get(p) ?? 0, theirs.get(p) ?? 0)).map(([p]) => p);
       const sep = await markerLines(sha, null, SEPARATOR_LINES);
       const at = [...sep.keys()];
-      const mb = draft.since ? { code: 0, stdout: draft.since } : await git(["merge-base", from, onto]);
+      const mb = draft.since ? { code: 0, stdout: draft.under } : await git(["merge-base", from, onto]);
       const [sepOurs, sepTheirs, sepBase] = [await markerLines(from, at, SEPARATOR_LINES), await markerLines(onto, at, SEPARATOR_LINES), mb.code === 0 ? await markerLines(mb.stdout.trim(), at, SEPARATOR_LINES) : new Map()];
       const own = (p) => Math.max(sepOurs.get(p) ?? 0, sepTheirs.get(p) ?? 0, (sepOurs.get(p) ?? 0) + (sepTheirs.get(p) ?? 0) - (sepBase.get(p) ?? 0));
       const marked = [...new Set([...opened, ...[...sep].filter(([p, n]) => n > own(p)).map(([p]) => p)])].sort();
@@ -2649,6 +2680,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         return null;
       });
       if (!c) break;
+      // The branch is the person's now: a result Pendulum built before it (`landing`) is no rewrite of it any more.
+      landing = "";
       took = { from: took?.from ?? expected, to: c.now, tried: took?.tried ?? head, head: c.head, carried: c.carried + (took?.carried ?? 0), dropped: [...(took?.dropped ?? []), ...c.dropped] };
       took.lost = lostOf(took.dropped);
       took.renamed = new Map([...first].map(([copy, sha]) => [sha, copy]));

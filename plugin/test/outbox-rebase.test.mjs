@@ -276,3 +276,77 @@ test("#1729: a head of its blocker's pull request that no record names is found 
   const box = await open(r, { ahead: { heads: [], prs: [30] } });
   assert.equal(await box.carried(), on);
 });
+
+test("#1729: what a branch built ahead took in from the default branch since is not its own: a file the default branch then removes stays removed", async () => {
+  const { r, on } = builtAhead();
+  // The default branch gains a file, and the branch takes it in by a merge (a catch-up, "Update branch", a person's).
+  r.run(r.other, "checkout", "-q", "main");
+  r.put(r.other, "helper.txt", "helper\n");
+  r.run(r.other, "commit", "-q", "-m", "a helper");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin");
+  r.run(r.work, "merge", "-q", "--no-edit", "origin/main");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  // The default branch takes the helper out again, and the blocker merges.
+  r.run(r.other, "rm", "-q", "helper.txt");
+  r.run(r.other, "commit", "-q", "-m", "helper taken out");
+  r.run(r.other, "merge", "-q", "--squash", "pendulum/2");
+  r.run(r.other, "commit", "-q", "-m", "blocker (#2)");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { ahead: { heads: [on] } });
+  const up = await box.update({ name: "pendulum", email: "f@f" });
+  assert.equal(await box.push({ sha: up.sha }), true, box.error);
+  assert.deepEqual([up.how, r.run(r.origin, "diff", "--name-status", "main", "pendulum/1").split("\n")], ["merge", ["M\tapp.txt", "A\town.txt"]]);
+});
+
+test("#1729: a person's push the conflict pass's push meets ends Pendulum's leave to rewrite: an agent's head back on that result is refused", async () => {
+  const { r, on } = builtAhead();
+  r.run(r.other, "checkout", "-q", "main");
+  r.put(r.other, "app.txt", "1\n2\nIII\n");
+  r.run(r.other, "commit", "-q", "-m", "line three");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { sandboxed: true, ahead: { heads: [on] } });
+  const { draft } = await box.update({ name: "pendulum", email: "f@f" });
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  // A person pushes to the branch while the pass runs.
+  r.run(r.other, "fetch", "-q", "origin");
+  r.run(r.other, "checkout", "-q", "-B", "p1", "origin/pendulum/1");
+  r.put(r.other, "app.txt", "one\n2\na person's three\n");
+  r.run(r.other, "commit", "-q", "-m", "a person's commit");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const theirs = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.work, "app.txt", "1\n2\nthree and III\n");
+  const built = await box.result(draft);
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(box.took?.to, theirs);
+  r.run(r.work, "reset", "-q", "--hard", built.sha);
+  r.put(r.work, "fix.txt", "fix\n");
+  r.run(r.work, "commit", "-q", "-m", "fix");
+  assert.equal(await box.push(), false);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), theirs);
+});
+
+test("#1729: the Objective's own commits are never its blocker's because the blocker's pull request took them in: merged in, they stay its own; fast-forwarded to, nothing is moved on a guess", async () => {
+  const merged = builtAhead();
+  {
+    const { r, on } = merged;
+    r.put(r.other, "a2.txt", "blocker, later\n");
+    r.run(r.other, "commit", "-q", "-m", "blocker, later");
+    r.run(r.other, "fetch", "-q", "origin");
+    r.run(r.other, "merge", "-q", "--no-edit", "origin/pendulum/1");
+    r.run(r.other, "push", "-q", "origin", "HEAD:refs/pull/30/head");
+    const box = await open(r, { ahead: { heads: [on], prs: [30] } });
+    assert.deepEqual([await box.carried(), await box.builtOnUnsure()], [on, false]);
+    const up = await box.update({ name: "pendulum", email: "f@f" });
+    assert.deepEqual(r.run(box.mirror, "diff", "--name-only", "refs/remotes/origin/main", up.sha).split("\n"), ["app.txt", "own.txt"]);
+  }
+  const { r, on } = builtAhead();
+  const tip = r.run(r.work, "rev-parse", "HEAD");
+  r.run(r.other, "fetch", "-q", "origin");
+  r.run(r.other, "merge", "-q", "--ff-only", "origin/pendulum/1");
+  r.run(r.other, "push", "-q", "origin", "HEAD:refs/pull/30/head");
+  const box = await open(r, { ahead: { heads: [on], prs: [30] } });
+  assert.deepEqual([await box.carried(), await box.builtOnUnsure()], [tip, true]);
+  await assert.rejects(box.update({ name: "pendulum", email: "f@f" }), { code: "built-on-unsure" });
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), tip);
+});

@@ -907,6 +907,17 @@ async function main() {
     await finish("skipped", `${branch} holds commits it was built ahead on and its Blocked-by dependencies could not be read`);
     return;
   }
+  // History does not say which commits under the branch are its own and which its blocker's (outbox.mjs builtOnAt:
+  // a person fast-forwarded one branch to the other, or nothing comes after the commit it is built on): moving it
+  // could empty its PR or land its blocker's commits, so a person decides.
+  if (since && (await outbox.builtOnUnsure())) {
+    preparing.end();
+    const reason = `history does not say which commits of ${branch} before ${since.slice(0, 7)} are its own and which its blocker's pull request's, so Pendulum moves nothing onto ${defaultBranch}`;
+    const fix = `Fix by putting the commits that are this Objective's own on a branch from \`origin/${defaultBranch}\` and pushing it as \`${branch}\`, or restart the Objective.`;
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason, fix, cause: "work", notify: inputs.notify, stage: "rebase" }, token);
+    await finish("blocked", reason);
+    return;
+  }
   if (aheadNow === "built" && !stacked && !since) await aheadPhase(outbox.expected() ? "landed" : "dropped", outbox.expected() ? "rebase" : null);
   // The update went out as Pendulum made it (not set aside for a push it met): the record says how.
   const landedBy = async (up) => {
