@@ -1634,7 +1634,7 @@ async function main() {
   const local = backend().name === "local";
   // Every GitHub read of this stage is conditional (github.mjs keepStageReads, #1021): an unchanged page answers 304,
   // which the rate limit does not count. Locally the pages earlier stages on this machine read are its start.
-  const reads = keepStageReads(new ReadCache(), { file: local ? stageReadsFile(repo) : null });
+  const reads = keepStageReads(new ReadCache({ keptMs: Infinity }), { file: local ? stageReadsFile(repo) : null });
   // Locally this stage writes as a person: Pendulum's App id lets it know the App's own records (app-id.mjs primePendulumApp).
   if (local) await primePendulumApp(repo);
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
