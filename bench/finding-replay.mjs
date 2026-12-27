@@ -65,11 +65,13 @@ import { findingLine, findingMark, findingsOf, maintainerDecisions, protectedPat
 import { workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { stageEnv } from "./lib/stage-env.mjs";
 import { runHarness } from "../plugin/scripts/lib/harness.mjs";
-import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
+import { MODEL_DEFAULTS, logTo, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
 import { handoverMarker, handoverOf } from "../plugin/scripts/lib/handover.mjs";
 
 const run = promisify(execFile);
+// Its stdout is the report: what a read says of a wait on GitHub goes to stderr.
+logTo(process.stderr);
 const { values } = parseArgs({
   options: {
     set: { type: "string" },

@@ -308,10 +308,13 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
   await call("settings", () => rest(`repos/${full}`, { method: "PATCH", body: plan.settings }));
   const withBoard = board ? { ...plan, env: { ...plan.env, PENDULUM_PROJECT: board.id } } : plan;
   await call("first commit", () => firstCommit(full, { plan: withBoard, sha, label, plugin }));
-  // The repository was made just now, so each label is created without looking for it first; one it has already
-  // (422), such as a default of the organization's, is looked up as setup does.
-  for (const [name, color, description] of LABELS)
-    await call(`label ${name}`, () => rest(`repos/${full}/labels`, { method: "POST", body: { name, color, description } }).catch((e) => (e.status === 422 ? ensureLabel(repo, name, color, description, {}) : Promise.reject(e))));
+  // The labels in one request; when GitHub refuses any of them (a default of the organization's has its name), each by
+  // itself, one it has already (422) looked up as setup does.
+  await call("labels", () => graphql(...labelsMutation(made.node_id))).catch(async (e) => {
+    log(`${full}: labels: ${String(e.message).slice(0, 160)}; each by itself`);
+    for (const [name, color, description] of LABELS)
+      await call(`label ${name}`, () => rest(`repos/${full}/labels`, { method: "POST", body: { name, color, description } }).catch((x) => (x.status === 422 ? ensureLabel(repo, name, color, description, {}) : Promise.reject(x))));
+  });
   await call("ruleset", () => applyProtection(repo, { ciChecks: [CHECK], queue: plan.queue }, {}));
   await call("default token", () => applyDefaultToken(repo, {}));
   if (board) {
@@ -321,6 +324,13 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
   for (const [name, value] of Object.entries(plan.variables)) await call(`variable ${name}`, () => rest(`repos/${full}/actions/variables`, { method: "POST", body: { name, value } }));
   for (const name of ORG_SECRETS) await grantSecret(name, made, call, deadlineAt);
   return made;
+}
+
+/** graphql's arguments that create every label of setup's LABELS on the repository with node id `id`, in one mutation. */
+export function labelsMutation(id, labels = LABELS) {
+  const inputs = Object.fromEntries(labels.map(([name, color, description], n) => [`l${n}`, { repositoryId: id, name, color, description }]));
+  const keys = Object.keys(inputs);
+  return [`mutation(${keys.map((k) => `$${k}: CreateLabelInput!`).join(", ")}) { ${keys.map((k) => `${k}: createLabel(input: $${k}) { label { name } }`).join(" ")} }`, inputs];
 }
 
 // Each organization secret's grants, one at a time: GitHub keeps a secret's repository list as one record, and two
