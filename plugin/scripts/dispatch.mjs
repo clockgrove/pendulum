@@ -2740,7 +2740,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // Said as it turns Waiting (#1449): a Blocked one a person resumed would otherwise leave Blocked with no line.
     if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) {
       const open = openBlockersOf(issue, repo.full);
-      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed`);
+      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed, or on the last open one's finished pull request`);
     }
     await redraw(issue, r, state);
   }
