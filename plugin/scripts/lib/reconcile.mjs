@@ -1059,8 +1059,8 @@ export const keptOf = (issue, read) => ({ at: issue?.updated_at ?? null, count: 
 
 /**
  * What a pass keeps of a facts read against `issue` as its listing (asked for at `listedAt`) gave it: keptOf, unless
- * the comments came from another reader (`given`: an earlier listing's reads, serve's pendingReviews), which may be
- * older than this listing: stamped with it they would pass for current and hide what came between. Null then.
+ * the comments are older than this listing (`given`: another reader's, serve's pendingReviews, or this loop's own kept
+ * from before its stage's last edits, keptReads `since`): stamped with it they would pass for current and hide what came between. Null then.
  */
 export const keptStamp = (issue, read, { given = false, listedAt }) => (given ? null : { ...keptOf(issue, read), checked: listedAt });
 
@@ -1076,31 +1076,48 @@ export const labelsKey = (issue) => {
  * events}`), else null. GitHub moves an issue's `updated_at` for every comment written, edited or deleted, label, close
  * and edit of it, so the same `updated_at`, comment count and labels mean nothing they show has changed: no read is
  * made. readFacts still decides on the time now (githubNow), so a lease's expiry, a stall and a wake still fall due.
+ *
+ * `since`: when this process took the lease it holds on the Objective now (local.mjs `runs`), null for one it runs no
+ * stage of. Its stage edits its own comments all the time (the lease, the progress card), so there `updated_at` alone
+ * says nothing: a read whose listing was asked for after `since` stays good while the comment count and labels are the
+ * same and the lease it shows is live, so no stage of this loop is ever taken for one that went away.
  */
-export function keptReads(kept, issue) {
-  if (!kept?.at || kept.at !== issue?.updated_at || kept.count !== issue.comments || kept.labels !== labelsKey(issue)) return null;
+export function keptReads(kept, issue, { since = null, now = githubNow() } = {}) {
+  if (!kept?.at || kept.count !== issue?.comments || kept.labels !== labelsKey(issue)) return null;
+  const own = since !== null && kept.checked > since && leaseOf(kept.comments, issue.number, now)?.live === true;
+  if (kept.at !== issue.updated_at && !own) return null;
   return { comments: kept.comments, ...(kept.events ? { events: kept.events } : {}) };
 }
 
-/** keptReads as readFacts takes them (`{}` when not current), their authors' access checked as a read's would be (verifyAuthors). */
-export async function keptGiven(repo, kept, issue, opts) {
-  const reads = keptReads(kept, issue);
+/** keptReads (`since` as there) as readFacts takes them (`{}` when not current), their authors' access checked as a read's would be (verifyAuthors). */
+export async function keptGiven(repo, kept, issue, opts, { since = null } = {}) {
+  const reads = keptReads(kept, issue, { since });
   if (!reads) return {};
   return { comments: await verifyAuthors(repo, reads.comments, opts), ...(reads.events ? { events: await verifyAuthors(repo, reads.events, opts) } : {}) };
 }
 
 /**
+ * What a tick reads the facts of `issue` with, beside its own listing: `{read, given}`. `read` is what readFacts takes
+ * unread: no comments for one its listing shows with none, its kept reads (`kept`, keptGiven with `since`), and over
+ * both `known`, another reader's this tick (serve's pendingReviews). `given`: they may be older than the listing (keptStamp).
+ */
+export async function tickGiven(repo, kept, issue, opts, { known = null, since = null } = {}) {
+  const own = await keptGiven(repo, kept, issue, opts, { since });
+  return { read: { ...(issue.comments === 0 ? { comments: [] } : {}), ...own, ...(known ?? {}) }, given: !!known || (!!own.comments && kept.at !== issue.updated_at) };
+}
+
+/**
  * An issue's timeline for a pass that decides on it whatever its facts read: the one in `keptBy` (keptOf's, by number)
- * while the listing shows `issue` unchanged (keptGiven), else `read()`'s, kept beside the comments of the same listing.
+ * while the listing shows `issue` unchanged (keptGiven, `since` as there), else `read()`'s, kept beside those comments.
  * Its ETag alone would not do: a PR that mentions the issue is on its timeline with the repository's own `pushed_at`, so
  * a push to any branch changes the page (#1681). Throws when the read does.
  */
-export async function keptTimeline(repo, keptBy, issue, opts, read) {
-  const { events } = await keptGiven(repo, keptBy.get(issue.number), issue, opts);
+export async function keptTimeline(repo, keptBy, issue, opts, read, { since = null } = {}) {
+  const { events } = await keptGiven(repo, keptBy.get(issue.number), issue, opts, { since });
   if (events) return events;
   const made = await read();
   const kept = keptBy.get(issue.number);
-  if (keptReads(kept, issue)) keptBy.set(issue.number, { ...kept, events: made });
+  if (keptReads(kept, issue, { since })) keptBy.set(issue.number, { ...kept, events: made });
   return made;
 }
 
@@ -1109,8 +1126,8 @@ export async function keptTimeline(repo, keptBy, issue, opts, read) {
  * edited, and the issue's `updated_at` moved to the edit's, which is what GitHub moves it to. So the loop's own lease
  * renewal is never read back. Only for kept reads a listing found current after the loop's last write (local.mjs
  * renewHere): another comment, a deletion or a label change since then still differs in count or labels, and the next
- * change to the issue that is not this loop's renewal (a stage's progress line, at least every LIVE_EVERY_MS) reads it
- * all again. Null when the comment is not among them.
+ * change to the issue that is not this loop's renewal reads it all again, or for one whose stage runs in this loop
+ * (keptReads `since`) that stage's end does. Null when the comment is not among them.
  */
 export function keptAfterEdit(kept, c) {
   if (!kept || !c?.updated_at || !kept.comments.some((x) => x.id === c.id)) return null;

@@ -332,11 +332,11 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every Pendulum loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
+Every loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
-- **Order:** by priority, then paused stages, rebases, reviews, new work.
-- **Pace:** one stage starts per CPU reading (a minute or more), across every loop, and none while a stage started since the reading began holds a slot.
+- **Order:** `P0`, then paused stages, rebases and reviews, then new work.
+- **Pace:** one stage starts per CPU reading (a minute or more) across every loop, as soon as one admits it; none while a stage started since it began holds a slot.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
@@ -344,8 +344,8 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
 - **No loop starves:** a loop holding none starts one stage regardless.
-- **Equal CPU per loop** (Linux, systemd): use `systemd-run --user --scope -p CPUWeight=100 pendulum serve`; loops share a full CPU equally, however many threads each runs.
-- The tick line and `pendulum doctor` say what holds starts; the tick line names each Queued Objective held.
+- **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`, however many threads each runs.
+- The tick line and `pendulum doctor` say what holds starts; the first names each Queued Objective held and its own length.
 
 ### Settings and repins while `serve` runs
 

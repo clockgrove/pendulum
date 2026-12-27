@@ -4,7 +4,7 @@ import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { relationsSteps } from "../scripts/lib/github.mjs";
-import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
+import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, stageOrder, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -33,9 +33,32 @@ test("#1651: an Objective starts at the highest priority waiting for it, through
   assert.deepEqual(start([issue(20, ["P2"], "", by(21)), issue(21, ["P0"], "", by(20))]), [1, 9], "a cycle ends");
 });
 
-test("#1696: among equal priorities an Objective with an open PR starts first, the older PR before the newer", () => {
-  const issues = [issue(1, ["P1"]), issue(2, ["P1"]), issue(3, ["P1"]), issue(4, ["P0"]), issue(5, ["P2"])];
-  assert.deepEqual(selectReady({ issues, openPrs: { 2: 31, 3: 30, 5: 29 }, maxConcurrent: 10, dailyUsd: 100 }).ready, [4, 3, 2, 1, 5]);
+test("an Objective with an open PR or a paused stage takes max_concurrent's room before new work of any priority but P0; the older PR first, an early start last", () => {
+  const issues = [issue(1, ["P1"], "", { blockedBy: [{ number: 90, state: "open" }] }), issue(2, ["P1"]), issue(3, ["P1"]), issue(4, ["P0"]), issue(5, ["P2"]), issue(6), issue(7, ["P1"])];
+  const given = { issues, openPrs: { 2: 31, 3: 30, 5: 29 }, paused: [6], ahead: { 1: "#90" }, dailyUsd: 100 };
+  assert.deepEqual(selectReady({ ...given, maxConcurrent: 10 }).ready, [4, 3, 2, 5, 6, 7, 1]);
+  assert.deepEqual(selectReady({ ...given, maxConcurrent: 5 }).ready, [4, 3, 2, 5, 6]);
+  // Built ahead with its own PR open, it is under way.
+  assert.deepEqual(selectReady({ ...given, openPrs: { 1: 32 }, paused: [], maxConcurrent: 3 }).ready, [4, 1, 2]);
+});
+
+test("one order for every start: a P0, then work under way by priority, by who is waited for, by kind and by when it became due, then new work", () => {
+  const stage = (issue, kind, priority, more = {}) => ({ issue, kind, priority, ...more });
+  const stages = [
+    stage(1, "work", 1),
+    stage(2, "review", 2, { since: "2026-12-02T00:00:00Z" }),
+    stage(3, "review", 2, { since: "2026-12-01T00:00:00Z" }),
+    stage(4, "work", 2, { underWay: true }),
+    stage(5, "rebase", 2),
+    stage(6, "resume", 3),
+    stage(7, "review", 2, { since: "2026-12-03T00:00:00Z", waitedFor: true }),
+    stage(8, "review", 1),
+    stage(9, "work", 0),
+    stage(10, "review", 0),
+    // New work another waits for keeps its place in the new work.
+    stage(11, "work", 1, { waitedFor: true }),
+  ];
+  assert.deepEqual(stageOrder(stages).map((s) => s.issue), [10, 9, 8, 7, 5, 3, 2, 4, 6, 1, 11]);
 });
 
 test("#1157: only a summary counting no blocker at all skips the relations; GitHub's lagging open count never starts a blocked Objective", () => {

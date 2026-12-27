@@ -67,7 +67,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -931,27 +931,24 @@ export function releaseStops(stopped, given, released) {
 }
 
 /**
- * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
- * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: one
- * running when the reads began (`before`), a review this tick started after them (`started`, ended by now or not), or
- * one running now (`running`).
+ * The open PRs (`prs`, repository `full`'s listing) pendingReviews reads the Objective of, each `{pr, at, issue}` with
+ * its place in the listing: not a draft, not a fork's on a pendulum/<n> branch (objectiveOfPr), nor one in `busy`.
  */
-export const reusableReads = (reads, { before = [], started = [], running = [] }) => {
-  const skip = new Set([...before, ...started, ...running]);
+export const reviewable = (prs, full, busy) => prs.map((pr, at) => ({ pr, at, issue: objectiveOfPr(pr, full) })).filter((x) => x.issue && !x.pr.draft && !busy.has(x.issue));
+
+/**
+ * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
+ * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: a
+ * review this tick started after them (`started`, ended by now or not), or one running now (`running`). One running
+ * when the reads began is not among them (reviewable).
+ */
+export const reusableReads = (reads, { started = [], running = [] }) => {
+  const skip = new Set([...started, ...running]);
   return new Map([...(reads || [])].filter(([n]) => !skip.has(n)));
 };
 
 /** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every paused stage (`paused`) and review (`pending`) this loop owes, and each stage running here (`running`). */
 export const heldHere = ({ starts, paused = [], pending, running }) => ({ ...starts, ...Object.fromEntries(paused.map((n) => [n, "its paused stage resumes on this box"])), ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
-
-/** The kinds of stage a slot goes to, in their order within one priority: the nearer to merged, the sooner. */
-const SLOT_KINDS = ["resume", "rebase", "review", "work"];
-
-/**
- * Who takes serve's slots, in order (#1717), whatever starts it: `stages`, each `{issue, kind, priority, since?}`, by
- * priority (0 first), then by kind (SLOT_KINDS), then by `since`, when it became due. Those equal in all keep the order they came in.
- */
-export const slotOrder = (stages) => [...stages].sort((a, b) => a.priority - b.priority || SLOT_KINDS.indexOf(a.kind) - SLOT_KINDS.indexOf(b.kind) || String(a.since ?? "").localeCompare(String(b.since ?? "")));
 
 /**
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
@@ -3388,8 +3385,8 @@ export class Local {
    * answered. Serve's bound on its own calls per active Objective (#996): one PATCH a LEASE_RENEW_MS (12 an hour) and
    * no read for it, once a tick's listing asked for after that write found the issue unchanged (the kept read's
    * `checked`); the edit is then kept as GitHub made it (keptAfterEdit), so neither this renewal nor the tick reads the
-   * issue back. Its comments and timeline are read again only when something other than this loop's renewal changed
-   * the issue, once each per change, plus each tick's one listing of the open Objectives and one of the open PRs, shared
+   * issue back. While its stage runs here, its comments and timeline are read again only for a changed label or comment
+   * count, or once the lease the kept read shows has run out (keptReads `since`); after it, once per change; plus each tick's one listing of the open Objectives and one of the open PRs, shared
    * by every Objective. Without such a listing (a tick still to come) the renewal reads the comments (conditionally).
    */
   async renewHere(issue, who, opts, wroteAt) {
@@ -3468,6 +3465,9 @@ export class Local {
     }
     this.ceded?.delete(issue);
     (this.leased ??= new Set()).add(issue);
+    // The Objectives this loop runs a stage of now, and since when it holds their lease: a tick takes its kept reads of
+    // them (reconcile.mjs keptReads `since`).
+    const runs = (this.runs ??= new Map()).set(issue, Date.now());
     // Pendulum's mark of the pendulum:local label this process put on it, when the pick could not write it (backfillMark).
     await this.backfillMark(issue).catch((e) => log(`#${issue}: local-route mark: ${String(e?.message || e).slice(0, 120)}`));
     // One renewal at a time: while this machine's network is down a write waits for it (lib/network.mjs), and the
@@ -3493,6 +3493,7 @@ export class Local {
         return "ok";
       }
       lost = r.lost;
+      runs.delete(issue);
       log(`#${issue}: ${lost} holds it now; ending this loop's stage of it`);
       // `ended`: a stage of it ended here for the lost lease (a process killed, or stage() refusing to start one).
       const mark = { ended: false };
@@ -3538,6 +3539,9 @@ export class Local {
       failure = e;
       throw e;
     } finally {
+      // What a tick kept of it while the stage ran misses the stage's last edits: the next one reads it.
+      runs.delete(issue);
+      this.kept?.delete(issue);
       // The stage has ended: no renewal starts, and the one in flight is ended and has settled before the lease is
       // released, lapsed or kept below, so none writes it back after.
       const stopped = stopBeating();
@@ -5045,9 +5049,10 @@ export class Local {
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation
    * by a person who can push since it was asked (the dispatcher requeues those for work). The review applies the answer;
-   * with none since the Question, it is a Question again (review.mjs questionStands).
+   * with none since the Question, it is a Question again (review.mjs questionStands). One in `busy` (this loop runs a
+   * stage of it, or is about to) is due no review and is not read.
    */
-  async pendingReviews() {
+  async pendingReviews(busy = new Set()) {
     // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when
     // a PR may be one's), each review's issue, timeline and lease.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
@@ -5057,10 +5062,7 @@ export class Local {
     const hold = labelTrust(this.repo, cached);
     // Each Objective's reads, kept for this tick's dispatch (tickReads, reusableReads, #911); a few at a time.
     const reads = (this.tickReads = new Map());
-    await pooled(prs.map((pr, at) => ({ pr, at })), RELATION_READS, async ({ pr, at }) => {
-      // A fork's PR on a pendulum/<n> branch is not the Objective's (objectiveOfPr, as prFinder reads it).
-      const issue = objectiveOfPr(pr, this.repo.full);
-      if (!issue || pr.draft) return;
+    await pooled(reviewable(prs, this.repo.full, busy), RELATION_READS, async ({ pr, at, issue }) => {
       try {
         // The issue as this tick's listing gave it (pausedHere), with its kept comments and timeline while that shows
         // them current (keptReads, #996); else read.
@@ -5480,7 +5482,8 @@ export class Local {
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
    * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
-   * asks it again of the slots held at each take (slotFor).
+   * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
+   * next admits a start (paceOpens), else null.
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5502,7 +5505,8 @@ export class Local {
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
-    return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
+    const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
+    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5527,7 +5531,9 @@ export class Local {
    * answers how many it got (fewer when another loop on this machine took the last ones first; the first one is taken
    * whatever the count when this loop holds none, so no loop starves); `left()` is the room not yet taken; `box()` is
    * the machine's room (machineBox) as last read, `box` at first; `start(n, stage, task)` runs task on
-   * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took.
+   * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took; `opens()`,
+   * for a start left without a slot, is machineBox's `opens` read beside the slots taken so far, which leaves the CPU
+   * snapshot the next start's reading begins at.
    * The room is read when slots are taken or counted, never the tick's first reading: a dispatch's GitHub reads take
    * minutes, in which another loop's start would fail every take judged by a reading from before it.
    * `start`'s `since`: when the stage started, for one that runs already (taken up after a switch): its slot says so,
@@ -5592,7 +5598,8 @@ export class Local {
     const reclaim = (promised = 0) => {
       unclaimed = Math.max(0, held.length - promised);
     };
-    return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim };
+    const opens = () => this.machineBox(running.size + held.length).opens;
+    return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim, opens };
   }
 
   /**
@@ -5814,13 +5821,22 @@ export class Local {
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
     // A stage that ends wakes the tick's pause (#910): its slot and its Objective's next step are taken at once, not at
-    // the next interval. So does one that reaches its own process while a switch waits for it (awaitStage).
+    // the next interval. So does one that reaches its own process while a switch waits for it (awaitStage). One that ends
+    // while a tick runs (`ended`) leaves that tick no pause. Not one the same tick started: a resume or a review that
+    // finds nothing to run ends at once, every tick, and its next try waits the interval.
     this.wake = null;
-    const track = (n, p) =>
-      p.then((r) => {
+    let ticks = 0;
+    let ended = false;
+    const track = (n, p) => {
+      const startedIn = ticks;
+      return p.then((r) => {
         const why = stopHold(r);
         if (why) stopped.set(n, { why });
-      }).finally(() => this.wake?.());
+      }).finally(() => {
+        if (startedIn !== ticks) ended = true;
+        this.wake?.();
+      });
+    };
     const first = this.machineBox(0);
     let shownCap = Math.min(first.cap, first.budget);
     log(`machine budget: ${first.budget} Objective stage(s) at once on this machine, shared by every Pendulum loop here (${first.from === "setting" ? first.file : "from its CPU threads and memory"}); this loop: at most ${Math.min(first.cap, first.budget)}${first.cap > first.budget ? `, the budget (PENDULUM_LOCAL_MAX_CONCURRENT ${first.cap} is above it)` : " (PENDULUM_LOCAL_MAX_CONCURRENT)"}`);
@@ -5862,6 +5878,9 @@ export class Local {
     // checked again; a token the check refused is not, until its source changes.
     let againAt = Infinity;
     while (!this.stopping) {
+      const began = Date.now();
+      ticks += 1;
+      ended = false;
       if (refused !== null) {
         const now = this.tokenNow();
         const check = () =>
@@ -5947,18 +5966,15 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       const paused = holdAll ? [] : await this.pausedHere(busy);
-      // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
-      // reviews this tick starts join them below, ended by the dispatch or not.
-      const readWhile = new Set(running.keys());
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
-      const pending = (await this.pendingReviews()).filter((r) => !busy.has(r.issue) && !liveStage(this.ws(r.issue)));
+      const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue)));
       const starts = this.startHolds();
-      // An issue's priority to start by: its own, or the one the last dispatch found lent to it (startPriorities).
-      const rank = (issue, n) => Math.min(priorityOf(issue), this.priorities?.get(n) ?? Infinity);
-      // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (slotOrder).
+      // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
+      const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
+      // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (stageOrder).
       const due = new Map([
-        ...paused.map((n) => [n, { issue: n, kind: "resume", priority: rank(this.listing?.issues.get(n) ?? {}, n) }]),
-        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", priority: rank(r, r.issue) }])),
+        ...paused.map((n) => [n, { issue: n, kind: "resume", ...rank(this.listing?.issues.get(n) ?? {}, n) }]),
+        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }])),
       ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
@@ -5980,7 +5996,7 @@ export class Local {
       const startDue = (others) => {
         const mine = able();
         if (!mine.length) return;
-        const turns = slotOrder([...mine, ...others]).slice(0, slots.left()).filter((x) => due.has(x.issue));
+        const turns = stageOrder([...mine, ...others]).slice(0, slots.left()).filter((x) => due.has(x.issue));
         for (const x of turns.slice(0, slots.take(turns.length))) begin(x);
       };
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
@@ -5988,7 +6004,7 @@ export class Local {
       // What the dispatch may start, as far as is known before it: the picks the last one had no room for, and the
       // listing's Queued Objectives. One whose turn comes first keeps its slot through the dispatch, which says whether it starts.
       const queued = [...(this.listing?.issues.values() ?? [])].filter((i) => !stopCause(i, this.objectiveLabel()) && !(i.labels || []).some((l) => STATE_LABELS[typeof l === "string" ? l : l.name]) && (adopt || BACKENDS.local.trigger.routes(i, this.baseEnv())) && !this.limitHold(i.labels, i.number, i.updated_at ?? null));
-      const expected = new Map([...queued.map((i) => ({ issue: i.number, kind: "work", priority: rank(i, i.number) })), ...(this.noRoom ?? [])].map((x) => [x.issue, x]));
+      const expected = new Map([...queued.map((i) => ({ issue: i.number, kind: "work", ...rank(i, i.number) })), ...(this.noRoom ?? [])].map((x) => [x.issue, x]));
       const owed = new Set([...busy, ...due.keys(), ...stopped.keys(), ...Object.keys(starts).map(Number)]);
       startDue(waitLine ? [] : [...expected.values()].filter((x) => !owed.has(x.issue)));
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every stage this loop owes
@@ -6009,17 +6025,22 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
+      // When the CPU's pace is all that holds a pick or a due stage: the moment it next admits a start (takeSlots `opens`).
+      let opens = null;
       const tick = (fresh = false) => this.dispatchTick(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (picks) => {
           // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
-          const order = slotOrder([...able(), ...(waitLine ? [] : picks)]);
+          const order = stageOrder([...able(), ...(waitLine ? [] : picks)]);
           const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
-          if (got < picks.length) waiting = true;
+          if (got < picks.length) {
+            waiting = true;
+            if (!waitLine) opens = slots.opens();
+          }
           return { got, why: waitLine || startsHeld(slots.box()) };
         }, localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), localSince: (n) => this.runs?.get(n) ?? null, thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
@@ -6063,7 +6084,7 @@ export class Local {
       });
       const result = await this.dispatching;
       this.noRoom = result.noRoom ?? [];
-      this.priorities = result.priorities ?? null;
+      this.ranks = result.ranks ?? null;
       if (result.halted) {
         slots.spare();
         break;
@@ -6094,6 +6115,7 @@ export class Local {
       // What the dispatch left: the slots it took for this loop's own, those of a pick it then did not start, and any freed meanwhile.
       slots.reclaim(picks.length);
       startDue(waitLine ? [] : this.noRoom);
+      if (able().length) opens = slots.opens() ?? opens;
       // Each review still due, by what it waits for.
       const unstarted = pending.filter((r) => !busy.has(r.issue) && !picks.includes(r.issue));
       const slotWait = unstarted.length && (slots.left() && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
@@ -6106,7 +6128,7 @@ export class Local {
       const hold = room.why && !said.includes(startsHeld(room)) && !said.includes(room.why) ? `; holding new starts: ${room.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
@@ -6133,7 +6155,10 @@ export class Local {
       }
       const active = new Set(["Running", "In review", "Question"]);
       const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
-      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (this.wake = w));
+      // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
+      // found them, so a loop another one beat to it reads a later one from the winner's slot.
+      const next = Math.min(idle ? intervalMs * IDLE_TICKS : intervalMs, Math.max(0, (opens ?? Infinity) - Date.now()));
+      if (!ended) await tickPause(next, (w) => (this.wake = w));
       this.wake = null;
     }
   }
