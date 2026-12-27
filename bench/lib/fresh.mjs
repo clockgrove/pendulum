@@ -308,8 +308,8 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
   await call("settings", () => rest(`repos/${full}`, { method: "PATCH", body: plan.settings }));
   const withBoard = board ? { ...plan, env: { ...plan.env, PENDULUM_PROJECT: board.id } } : plan;
   await call("first commit", () => firstCommit(full, { plan: withBoard, sha, label, plugin }));
-  // The repository was made just now, so each label is created without looking for it first; one GitHub has already (422:
-  // a create sent again after its answer was lost) is looked up as setup does.
+  // The repository was made just now, so each label is created without looking for it first; one it has already
+  // (422), such as a default of the organization's, is looked up as setup does.
   for (const [name, color, description] of LABELS)
     await call(`label ${name}`, () => rest(`repos/${full}/labels`, { method: "POST", body: { name, color, description } }).catch((e) => (e.status === 422 ? ensureLabel(repo, name, color, description, {}) : Promise.reject(e))));
   await call("ruleset", () => applyProtection(repo, { ciChecks: [CHECK], queue: plan.queue }, {}));
