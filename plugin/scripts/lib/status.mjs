@@ -86,7 +86,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   }
   for (const p of open.filter((i) => i.sub_issues_summary?.total > 0)) {
     const s = p.sub_issues_summary;
-    rows.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], lines: null, unknown: s.total, unknownWhy: "not read (call budget)" });
+    rows.parents.push({ ...row(p), state: isObjective(p) ? objectiveState(p) : null, owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], lines: null, unknown: s.total, unknownWhy: "not read (call budget)" });
   }
   return rows;
 }
@@ -116,7 +116,7 @@ export function linkedPrsOf(d, n) {
  * home named: nothing asks for it, or the sub-issue that did closed without delivering it.
  */
 export function projectText(p) {
-  if (!p.lines) return "its list: not compared with its goal yet";
+  if (!p.lines) return `its list: never compared with its goal${p.state === "Blocked" ? ` (the compare did not finish: #${p.number} is Blocked)` : ""}; nothing has checked that its sub-issues cover it`;
   const n = (state) => p.lines.filter((l) => l.state === state).length;
   const none = p.lines.filter((l) => l.state === "none");
   return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${n("left")} left out, ${none.length} with no home${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;

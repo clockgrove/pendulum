@@ -3,18 +3,20 @@
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
 import { acceptanceEntries, openChildrenOf } from "./logic.mjs";
-import { compareIn, heldDeletions, lineStates, linesFor, linesIn } from "./project.mjs";
+import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
+import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineStates, linesFor, linesIn, listOf } from "./project.mjs";
 
 /**
- * The project Objective `issue` is part of, or null: `{parent, lines}`, its parent's number and the parent's lines it
- * is the home of (project.mjs linesFor). `read.parent(n)`: its parent issue (`{number, body}`) or null;
+ * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
+ * number and text, whether the parent's list was ever compared with its goal (its compare `record`), and the parent's
+ * lines it is the home of (project.mjs linesFor). `read.parent(n)`: its parent issue (`{number, body}`) or null;
  * `read.comments(n)`: an issue's comments; `own(c)`: whether a comment is Pendulum's.
  */
 export async function childProject({ issue, read, own }) {
   const parent = await read.parent(issue);
   if (!parent) return null;
   const record = compareIn(await read.comments(parent.number), parent.number, own);
-  return { parent: parent.number, lines: linesFor(issue, record, acceptanceEntries(parent.body)) };
+  return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
 
 /**
@@ -69,3 +71,77 @@ export async function renamedSince(mgit, from, to) {
   for (let i = 0; i + 2 < parts.length; i += 3) out[parts[i + 1]] = parts[i + 2];
   return out;
 }
+
+// ---------------------------------------------------------------- the second comparison
+
+/** The record's name, and its comment's marker kind on the parent, of the second comparison: what is being removed, listed again. */
+export const RELIST = "relist";
+/** The first line of parent `issue`'s second-comparison comment. */
+export const relistMark = (issue) => marker(issue, RELIST);
+/** That record among the parent's `comments`, by one `own(c)` accepts as Pendulum's; or null. */
+export function relistIn(comments, issue, own) {
+  const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(relistMark(issue)));
+  return c ? lastRecord(c.body, RELIST) : null;
+}
+
+/** The files `paths` as commit `base` holds them, `{path: blob id}`, read in Pendulum's mirror: what "the old code" is, for relistDue. */
+export async function blobsAt(mgit, base, paths) {
+  const out = {};
+  for (let i = 0; i < paths.length; i += 200) {
+    const d = await mgit(["ls-tree", "-z", base, "--", ...paths.slice(i, i + 200)]);
+    if (d.code !== 0) throw new Error(`git ls-tree failed (${d.code})`);
+    for (const row of nulList(d.stdout)) {
+      const tab = row.indexOf("\t");
+      out[row.slice(tab + 1)] = row.slice(0, tab).split(" ")[2];
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether a pull request that deletes `files` ({path: blob id at its base}) brings a second comparison (#1738): the
+ * project's list (`list`, compareSha of its entries) is not the one the last was made on (`record`, relistIn), or a
+ * file it deletes was not among those listed then, or has changed since. So it runs once for a project, and again
+ * only when the list or the old code changed.
+ */
+export const relistDue = (record, { list, files }) => !record || record.list !== list || Object.entries(files).some(([p, blob]) => record.files?.[p] !== blob);
+
+/** The second reader's prompt: what the deleted files' system does at commit `base`, listed without the project's list. */
+export function relistPrompt({ parent, title, base, deleted, tag }) {
+  return [
+    `A pull request of project #${parent} (${title}) deletes the files below. Before it merges, list what the thing they belong to does today. You are not shown the project's list: yours is made from the code alone, so that it can show what that list lacks.`,
+    `The files are gone from this checkout. Read them, and the rest of what they belong to, as commit ${base} holds them: \`git show ${base}:<path>\`, \`git ls-tree -r --name-only ${base} -- <folder>\`, \`git grep <words> ${base}\`. Read its code, its tests, its tools, its documents and its configuration: everything it lets a user, an author, an operator or a caller do, as those show it, not only what its main path does.`,
+    "A line is one sentence a reviewer could check: what someone can do with it, or what it keeps working. Not a function, a file or a step. One line per behaviour, at the size its tests and documents show it; list what the code does, and nothing you would add. For each line give `source`, the path that shows it, and `paths`, the files at that commit the behaviour needs.",
+    "Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema: `{\"lines\": [{\"text\", \"source\", \"paths\"}]}`.",
+    `<<<BEGIN ${tag}>>>\n${deleted.join("\n")}\n<<<END ${tag}>>>`,
+  ].join("\n\n");
+}
+
+/**
+ * The second comparison (#1738): an independent listing of what a pull request's deleted files belong to, as its base
+ * holds it, compared with the project's list. `parent` ({number, title, body}), `states` (project.mjs lineStates of
+ * the parent's entries, or null when its list was never compared), `call(prompt, schema, label)` (the reviewer's
+ * harness). Returns `{failed}` or `{homeless: [{text, source}], lines}`: the reader's lines the list does not have, and
+ * those it has in a line with no home (nothing asks for it, and nothing left it out).
+ */
+export async function secondCompare({ parent, base, deleted, states = null, call, tag }) {
+  const lines = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
+  if (!lines) return { failed: "the listing of what is removed" };
+  const entries = entriesOf(parent.body);
+  const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children: [], tag }), compareSchema({ entries, lines }), "relist-compare");
+  if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
+  const missing = new Set(compareOutcome({ entries, lines, answer }).missing.map((m) => m.text));
+  const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none").map((x) => x.id));
+  const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, String(m?.entry)]));
+  return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || none.has(under.get(i + 1))).map((l) => ({ text: l.text, source: l.source })) };
+}
+
+/** The second comparison's comment on the parent, below its marker line, with its record `{list, files, lines, homeless}`. */
+export const relistNote = ({ pr, list, files, lines, homeless }) =>
+  [`Pendulum listed again what pull request #${pr} removes, without this project's list, and compared the two: ${lines} line(s), ${homeless.length} with no home.`, ...(homeless.length ? ["", ...homeless.map((h) => `- ${h.text}${h.source ? ` (${h.source})` : ""}`)] : []), recordLine(RELIST, { list, files, lines, homeless: homeless.length })].join("\n");
+
+/** Its finding on the pull request, or null with nothing homeless: what would be lost that nothing asks for. */
+export const relistFinding = (parent, homeless, path) => (homeless.length ? { path, body: `Pendulum: what this pull request removes was listed again from the code, without project #${parent}'s list, and ${homeless.length} thing(s) it does have no home in that list: nothing asks for them, and nothing leaves them out. Each needs a line with a sub-issue that delivers it, or a maintainer's word on #${parent} that it goes.\n${homeless.map((h) => `- ${h.text}`).join("\n")}` } : null);
+
+/** What the second comparison is made on: the project's entries alone. */
+export const listSha = (body) => compareSha(entriesOf(body), []);

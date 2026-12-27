@@ -20,13 +20,14 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, setDraft, listIssuesByLabel, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -153,8 +154,8 @@ import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } 
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
-import { heldDeletionBody, ownNote, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
-import { childProject, deletedBetween, deletionsHeld, renamedSince } from "./lib/project-review.mjs";
+import { heldDeletionBody, uncheckedNote, ownNote, lineStates, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
+import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFinding, relistIn, relistMark, relistNote, renamedSince, secondCompare } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -321,7 +322,8 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
   return [
     `You are the Pendulum reviewer for the pull request on issue #${issue}: ${issueTitle}.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr) exactly. Read the repository as you need to.`,
     "Do NOT post anything to GitHub yourself: the job posts your findings. Your answer is one JSON object of this shape, which the run's answer schema checks; the end of this prompt says how to deliver it:",
-    '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "...", "deferred": false, "decision": null}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ...", "decision": null}]}\n```',
+    '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "...", "deferred": false, "decision": null}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ...", "decision": null}], "removal": {"kind": "none", "lost": "", "path": null, "asked": null}}\n```',
+    "`removal` says what the change takes away from anyone, whether or not the issue speaks of removing: read what the diff deletes and what it stops doing. `kind` is `none` when it takes away nothing a user, a caller, an author or an operator has; `moved` when what it removes was unused, or still works from another place; `behaviour` when someone loses something they can do or rely on today. For `behaviour`, `lost` names what in a sentence, `path` is the file it was in, and `asked` says where that loss is asked for: `issue` (the issue's own text), `project` (its project's list, when one is shown below), `decision` (a maintainer's decision recorded below), or null when nothing asks for it. Otherwise `lost` is empty and `path` and `asked` are null.",
     "Every field is given. `entry` is an acceptance entry's id exactly as listed below; on a comment about a repository rule or a Pendulum review rule rather than an entry it is null. `deferred` is false and `decision` null unless what follows calls for them. `acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show that everything the entry's words ask for holds (the pendulum-review-pr reference, \"Whole entries\"), `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
@@ -2779,7 +2781,7 @@ async function main() {
   // which this review judges, and the files this PR deletes that an open line of any project still needs, which go up
   // as Pendulum's own findings. A read that fails leaves the review as any other Objective's, and says so.
   const projectReads = {
-    parent: (n) => restCall(`repos/${repo.full}/issues/${n}/parent`, token).then((p) => (p?.number ? { number: p.number, body: p.body ?? "" } : null), (e) => (e?.status === 404 ? null : Promise.reject(e))),
+    parent: (n) => restCall(`repos/${repo.full}/issues/${n}/parent`, token).then((p) => (p?.number ? { number: p.number, title: p.title ?? "", body: p.body ?? "" } : null), (e) => (e?.status === 404 ? null : Promise.reject(e))),
     comments: (n) => listComments(repo, n, token),
     parents: () => listIssuesByLabel(repo, inputs.objectiveLabel, token),
     children: (n) => restCall(`repos/${repo.full}/issues/${n}/sub_issues?per_page=100`, { ...token, paginate: true }).then((r) => r || []),
@@ -2795,6 +2797,43 @@ async function main() {
   if (project?.lines.length) log(`project #${project.parent} counts on this Objective for line(s) ${project.lines.map((l) => l.id).join(", ")} of its list: the reviewer judges each`);
   const heldDeleted = alreadyReviewed ? [] : ((await deletionsHeld({ read: projectReads, own: ownNote }).catch(projectUnread("the projects' lists"))) ?? []);
   if (heldDeleted.length) log(`held: ${heldDeleted.map((h) => `${h.path} (line ${h.line} of #${h.project})`).join(", ")}`);
+  // The second comparison (project-review.mjs secondCompare): the first PR of a project that deletes files brings a
+  // listing of what they belong to, made on the reviewer's harness without the project's list, then compared with it.
+  // It runs before the reviewer's call and goes up with the review, once for a project unless its list or the old code
+  // changed. A listing that fails is said in the log and recorded nowhere, so the next review makes it.
+  let second = null;
+  if (project && !alreadyReviewed && !over()) {
+    try {
+      const deleted = await projectReads.deleted();
+      const files = deleted.length ? await blobsAt(outbox.git, outbox.base, deleted) : {};
+      const parentComments = deleted.length ? await projectReads.comments(project.parent) : [];
+      if (deleted.length && relistDue(relistIn(parentComments, project.parent, ownNote), { list: listSha(project.body), files })) {
+        await progress(`listing what this PR removes, for project #${project.parent}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness });
+        const call = async (prompt, schema, label) => {
+          const rec = await reviewerCall(io, { harness: inputs.reviewerHarness, model: inputs.reviewerModel, effort: inputs.reviewerEffort, prompt, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), schema, reviewer: true, cwd: checkout, env: reviewerEnv, timeoutMs: reviewCallTimeout(remainingMs(deadlineAt)) ?? undefined, eventsFile, label });
+          records.push(rec);
+          mark(rec);
+          return rec.structured ?? null;
+        };
+        let states = null;
+        if (project.compared) {
+          const children = [];
+          for (const c of await projectReads.children(project.parent)) children.push({ number: c.number, open: c.state === "open", lines: c.state === "open" ? null : linesIn(await projectReads.comments(c.number), c.number, ownNote) });
+          states = lineStates({ entries: acceptanceEntries(project.body), record: project.record, children });
+        }
+        const found = await secondCompare({ parent: { number: project.parent, title: project.title, body: project.body }, base: outbox.base, deleted, states, call, tag: randomBytes(8).toString("hex") });
+        if (found.failed) log(`project #${project.parent}: ${found.failed} gave no answer; the next review of this PR makes it`);
+        else {
+          await upsertComment(repo, project.parent, relistMark(project.parent), relistNote({ pr: pr.number, list: listSha(project.body), files, lines: found.lines, homeless: found.homeless }), token);
+          second = { findings: [relistFinding(project.parent, found.homeless, deleted[0])].filter(Boolean) };
+          log(`project #${project.parent}: what this PR removes was listed again: ${found.lines} line(s), ${found.homeless.length} with no home`);
+        }
+      }
+    } catch (e) {
+      if (outageMet(e) || e instanceof UsageLimitReached) throw e;
+      log(`project #${project.parent}: the second comparison was not made (${String(e?.message || e).slice(0, 160)})`);
+    }
+  }
   // The hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
   if (!alreadyReviewed) {
@@ -3115,15 +3154,16 @@ async function main() {
   const proofs = alreadyReviewed ? null : reviewProofs(baseProofs?.take(), { safetyOnly: inputs.reviewPolicy === SAFETY_ONLY });
   if (proofs) log(proofs.line);
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: heldDeleted.map((h) => ({ path: h.path, body: heldDeletionBody(h) })) })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: [...heldDeleted.map((h) => ({ path: h.path, body: heldDeletionBody(h) })), ...[removalFinding(answer.structured?.removal)].filter(Boolean), ...(second?.findings ?? [])] })
     : found
       ? reviewPost({ issue, review: null, diff, entries, foundation: found.review })
       : null;
   // The parent's lines this review judged (project.mjs linesNote): the record its project's state is computed from,
   // once this Objective closes. A line not delivered is the reviewer's own finding on the PR.
-  if (post && project?.lines.length && !alreadyReviewed) {
-    const judged = linesJudged(answer.structured, project.lines.map((l) => l.id));
-    await upsertComment(repo, issue, linesMark(issue), linesNote(project.parent, judged), token).catch((e) => log(`project lines: ${String(e?.message || e).slice(0, 120)}`));
+  if (post && project && !alreadyReviewed && (project.lines.length || !project.compared)) {
+    // A parent whose list was never compared with its goal (its compare failed, or has not run): said on the sub-issue.
+    const note = project.compared ? linesNote(project.parent, linesJudged(answer.structured, project.lines.map((l) => l.id))) : uncheckedNote(project.parent);
+    await upsertComment(repo, issue, linesMark(issue), note, token).catch((e) => log(`project lines: ${String(e?.message || e).slice(0, 120)}`));
   }
   if (post?.unjudged.length) log(`reviewer left ${post.unjudged.length} of ${entries.length} acceptance entr${entries.length === 1 ? "y" : "ies"} unjudged: ${post.unjudged.join(", ")}`);
   const comments = post ? post.comments : [];

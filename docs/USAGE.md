@@ -69,7 +69,8 @@ Several Objectives that deliver one goal are a project. Its parent is an Objecti
 - **Compare:** before any sub-issue starts, the parent's first stage compares its list with its goal. A reader that sees the goal and not the list makes its own. Pendulum's comment on the parent names each line no sub-issue asks for and each thing the goal asks that the list lacks; those are one Question. Sub-issues already started are never held.
 - **Wait:** the parent shows Waiting while a sub-issue is open; its comment says how many.
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines with no home.
-- **Deletions:** a PR deleting a file an open line needs gets a finding naming the line. Edits and moves are never held; leaving the line out on the parent lifts it.
+- **Deletions:** a PR deleting a file an open line needs gets a finding naming the line. Edits and moves are never held; taking the line out of the parent's list lifts it. The first PR of a project that deletes files also brings a second listing, of what they belong to, made without the list: what has no home there is a finding.
+- **Removals:** every review says whether the change takes behaviour away from anyone; a loss nothing asks for is a finding, in a project or not.
 - **Prove:** once none is open, the parent proves every line on the finished whole, end to end, and builds a small missing piece. A closed sub-issue is no proof.
 
 Objectives that dependencies link, with no parent, are read together once, by the first that can start. A dependency alone makes no project. If they serve one goal, that Objective asks one Question with a drafted parent: yes files it, no leaves them as they are. Started ones are never held.

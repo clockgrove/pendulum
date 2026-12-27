@@ -137,11 +137,12 @@ const clip = (t, n = 240) => (String(t).length > n ? `${String(t).slice(0, n - 1
  * line with none), and the record Pendulum decides on later (compareIn): `{sha, at, commit, homes, holds, left, paths,
  * uncovered: [ids], missing: n}`, `commit` the default branch's commit the reader read, which `paths` name files of.
  */
-export function compareNote(outcome, { sha, at, total, commit = null }) {
+export function compareNote(outcome, { sha, at, total, commit = null, reader = "" }) {
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const lines = [
     `Pendulum compared this project's list with its goal: ${count(total, "line", "lines")}; ${Object.keys(outcome.homes).length} asked for by a sub-issue, ${outcome.holds.length} already true, ${Object.keys(outcome.left).length} left out by a decision, ${outcome.uncovered.length} with no home.`,
   ];
+  if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...outcome.uncovered.map((u) => `- ${u.entry}: ${clip(u.text)}`));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...outcome.missing.map((m) => `- ${clip(m.text)}${m.source ? ` (${clip(m.source, 120)})` : ""}`));
   lines.push(recordLine(COMPARE, { sha, at, commit, homes: outcome.homes, holds: outcome.holds, left: outcome.left, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.entry), missing: outcome.missing.length }));
@@ -161,10 +162,11 @@ export function compareIn(comments, issue, own) {
 
 /**
  * Whether a parent's list is to be compared (again): it has no `record` (compareIn), or the record was made on other
- * entries or other sub-issues than it has now (compareSha, `children`: their numbers), or a person who can push wrote
- * on the parent since (`saidAt`, the newest such comment's time: a decision that may leave a line out or add one).
+ * entries or other sub-issues than it has now (compareSha, `children`: their numbers). A comment on the parent starts
+ * none: no model reads a waiting parent's comments, so nothing could tell a decision from a thank-you. The compare that
+ * is next due reads every maintainer's comment since, and the answer to its own Question starts one, as any answer does.
  */
-export const compareDue = (record, { entries = [], children = [], saidAt = null } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number }))) || (Number.isFinite(Date.parse(saidAt)) && !(Date.parse(saidAt) <= Date.parse(record.at)));
+export const compareDue = (record, { entries = [], children = [] } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number })));
 
 /**
  * The one Question a compare asks on the parent, or "": how many lines have no home, and the ways on. The lines
@@ -306,7 +308,10 @@ export function heldDeletions({ deleted = [], projects = [], renamed = {} }) {
 }
 
 /** A held deletion (heldDeletions) as Pendulum's own finding in the review: which line needs the file, and the ways on. */
-export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or have a maintainer leave the line out in a comment on #${h.project}; an edit of the file is not held.`;
+export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or take the line out of #${h.project}'s list, whose compare then runs again; an edit of the file is not held.`;
 
 /** Whether comment `c` is one Pendulum wrote, as the dispatcher reads its own records: by its login where it has one, else by an author who can push. */
 export const ownNote = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+
+/** The lines comment of a sub-issue whose parent's list was never compared with its goal: no line could be judged, and no record says one was. */
+export const uncheckedNote = (parent) => `Pendulum: project #${parent}'s list was never compared with its goal, so this review judged none of its lines, and nothing checked that the project's Objectives cover what it asks. The compare runs when #${parent} starts.`;

@@ -42,7 +42,7 @@ import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { ranWith, stageEfforts } from "./lib/choice.mjs";
+import { ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -1298,7 +1298,27 @@ async function main() {
   }
   if (kids.open > 0) {
     await progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
-    const call = judgeCall;
+    // The reader runs on the reviewer's harness and model, not the work's: a list by the model that wrote the first one
+    // shares its blind spots. On another harness than the work's it needs that harness's own credential, read here as
+    // the review stage reads it; where this stage cannot get one, the work harness reads, and the comment says which did.
+    const reader = { harness: inputs.reviewerHarness || inputs.harness, model: inputs.reviewerModel || "", effort: inputs.reviewerEffort || "", env: harnessEnv, stoodIn: "" };
+    if (reader.harness !== inputs.harness) {
+      const baseEnv = reviewerStageEnv(process.env);
+      const own = await credentialEnv({ harness: reader.harness, credential: inputs.credential, inputs, env: baseEnv }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) }));
+      if (own.failed || !Object.keys(own.env ?? {}).length) Object.assign(reader, { harness: inputs.harness, model: inputs.model || "", effort: efforts.work, stoodIn: `the reviewer's harness has no credential in this stage (${own.failed || "none read"})` });
+      else {
+        for (const v of Object.values(own.env)) mask(v);
+        reader.env = { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...own.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
+      }
+    }
+    if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
+    const call = async (prompt, schema, label) => {
+      const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      records.push(pass);
+      passes += 1;
+      return pass.structured ?? null;
+    };
     let end;
     let prior = null;
     try {
@@ -1306,7 +1326,7 @@ async function main() {
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       const children = (listed || []).map((c) => ({ number: c.number, title: c.title ?? "", state: c.state, entries: acceptanceEntries(c.body) }));
       end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions, call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total, commit: base }), token);
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total, commit: base, reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       if (e instanceof UsageLimitReached) throw e;
       end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };

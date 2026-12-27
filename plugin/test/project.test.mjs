@@ -5,10 +5,10 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { childProject, deletedBetween, deletionsHeld, renamedSince } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, deletedBetween, deletionsHeld, listSha, relistDue, relistFinding, renamedSince, secondCompare } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { draftOf, groupHolds, groupIn, groupMark, groupNote, groupSha, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
-import { acceptanceEntries } from "../scripts/lib/logic.mjs";
+import { acceptanceEntries, removalFinding } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
 import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, heldDeletions, lineStates, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
@@ -99,10 +99,10 @@ test("#1738: the compare record is read back from Pendulum's own comment only", 
   const read = compareIn(comments, 7, () => true);
   assert.deepEqual([read.id, read.sha, read.homes, read.uncovered], [5, "abc", { 1: 11 }, ["2", "3", "4"]]);
   assert.equal(marker(7, "compare"), compareMark(7));
-  // It stands until the list, the sub-issues or a maintainer's word on the parent changes.
-  const made = { entries, children: [11], saidAt: "2026-12-26T00:00:00Z" };
+  // It stands until the list or the sub-issues change; a comment on the parent starts none.
+  const made = { entries, children: [11] };
   const record = { ...read, sha: compareShaOf(made) };
-  assert.deepEqual([compareDue(null, made), compareDue(record, made), compareDue(record, { ...made, children: [11, 12] }), compareDue(record, { ...made, entries: entries.slice(1) }), compareDue(record, { ...made, saidAt: "2026-12-27T01:00:00Z" })], [true, false, true, true, true]);
+  assert.deepEqual([compareDue(null, made), compareDue(record, made), compareDue(record, { ...made, children: [11, 12] }), compareDue(record, { ...made, entries: entries.slice(1) })], [true, false, true, true]);
 });
 
 test("#1738: only a project's parent is told to prove the whole", () => {
@@ -118,7 +118,9 @@ const parentComments = [{ body: `${compareMark(7)}\n<!-- pendulum:compare ${JSON
 test("#1738: a sub-issue's review judges the parent's lines it is the home of", async () => {
   const read = { parent: async (n) => (n === 11 ? { number: 7, body: parentBody } : null), comments: async () => parentComments };
   const project = await childProject({ issue: 11, read, own: ownAll });
-  assert.deepEqual(project, { parent: 7, lines: [{ id: "1", text: "a player can start again" }] });
+  assert.deepEqual([project.parent, project.compared, project.lines], [7, true, [{ id: "1", text: "a player can start again" }]]);
+  // A parent whose list was never compared: said, never read as "no lines to judge".
+  assert.equal((await childProject({ issue: 11, read: { ...read, comments: async () => [] }, own: ownAll })).compared, false);
   assert.equal(await childProject({ issue: 12, read, own: ownAll }), null);
   // The reviewer's answer has a `lines` field only then, each line named by its id.
   assert.deepEqual(reviewSchema({ entries: [], lines: project.lines }).properties.lines.items.properties.line.enum, ["1"]);
@@ -184,6 +186,9 @@ test("#1738: git says which files a branch deletes and which it only moved", asy
     const head = await sha();
     assert.deepEqual(await deletedBetween(mgit, base, head), ["gone.mjs"]);
     assert.deepEqual(await renamedSince(mgit, base, head), { "moved.mjs": "here.mjs" });
+    // What "the old code" is for the second comparison: the deleted file's content at the base.
+    const blobs = await blobsAt(mgit, base, ["gone.mjs"]);
+    assert.deepEqual([Object.keys(blobs), relistDue({ list: "l", files: blobs }, { list: "l", files: blobs }), relistDue({ list: "l", files: { "gone.mjs": "0" } }, { list: "l", files: blobs })], [["gone.mjs"], false, true]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -227,4 +232,30 @@ test("#1738: a set's record is Pendulum's own, and a draft with no list is no pr
   assert.deepEqual([draftOf({ oneGoal: true, ...draft }), draftOf({ oneGoal: true, ...draft, lines: [] }), draftOf({ oneGoal: false, ...draft })], [draft, null, null]);
   // The parent filed from it is an Objective whose acceptance is the list.
   assert.deepEqual(acceptanceEntries(groupParentBody(draft)).map((e) => e.text), draft.lines);
+});
+
+test("#1738: a removal of behaviour nothing asks for is a finding, whatever the issue calls the change", () => {
+  const removal = { kind: "behaviour", lost: "saved games can no longer be exported", path: "old/export.mjs", asked: null };
+  assert.equal(removalFinding(removal).path, "old/export.mjs");
+  assert.deepEqual([removalFinding({ ...removal, asked: "project" }), removalFinding({ ...removal, kind: "moved" }), removalFinding({ kind: "none", lost: "", path: null, asked: null }), removalFinding(undefined)], [null, null, null, null]);
+  // Every review answers it: the field is required.
+  assert.deepEqual(reviewSchema({ entries: [] }).required, ["acceptance", "comments", "removal"]);
+});
+
+test("#1738: the second comparison lists what is removed without the project's list, and holds what has no home", async () => {
+  const seen = [];
+  const call = async (prompt, schema, label) => {
+    seen.push({ label, ids: schema.properties.mine?.items.properties.entry.enum ?? null });
+    if (label === "relist") return { lines: [{ text: "restart keeps the save", source: "old/restart.test.mjs", paths: [] }, { text: "authors list choices", source: "old/choices.mjs", paths: [] }, { text: "a save can be exported", source: "old/export.mjs", paths: [] }] };
+    return { mine: [{ line: 1, entry: "1", decision: null }, { line: 2, entry: "2", decision: null }, { line: 3, entry: null, decision: null }], entries: [] };
+  };
+  const states = [{ id: "1", state: "asked" }, { id: "2", state: "none" }, { id: "3", state: "true" }];
+  const found = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, call, tag: "t" });
+  // The reader lists before it is shown the list. Line 3 is in no line of the list; line 2 is in one with no home.
+  assert.deepEqual(seen, [{ label: "relist", ids: null }, { label: "relist-compare", ids: ["1", "2", "3", null] }]);
+  assert.deepEqual(found.homeless.map((h) => h.text), ["authors list choices", "a save can be exported"]);
+  assert.deepEqual([relistFinding(7, found.homeless, "old/export.mjs").path, relistFinding(7, [], "old/export.mjs")], ["old/export.mjs", null]);
+  // Once for a project: due again only when its list changes (or the old code, above).
+  const made = { list: listSha(parentBody), files: { "old/export.mjs": "b1" } };
+  assert.deepEqual([relistDue(null, made), relistDue(made, made), relistDue({ ...made, list: "other" }, made)], [true, false, true]);
 });

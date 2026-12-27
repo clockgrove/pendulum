@@ -2845,7 +2845,7 @@ export function ruleFileCandidates(paths = []) {
  * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
  * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
  * `foundation`. `lines`: the lines of a project's list the Objective is the home of ([{id}]); with some, the answer
- * judges each in `lines`, and with none the schema has no such field.
+ * judges each in `lines`, and with none the schema has no such field. `removal` (REMOVAL_SCHEMA) is always asked.
  */
 export function reviewSchema({ entries = [], decisions = [], foundation = false, lines = [] } = {}) {
   const ids = (entries || []).map((e) => String(e.id));
@@ -2858,7 +2858,26 @@ export function reviewSchema({ entries = [], decisions = [], foundation = false,
   const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
   // The lines of its project's list this Objective is the home of (project.mjs linesFor): judged only where it has some.
   const line = lines.length ? { lines: { type: "array", items: object({ line: one(lines.map((l) => String(l.id)), false), met: { type: "boolean" }, evidence: { type: "string" } }) } } : {};
-  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment }, ...line });
+  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment }, removal: REMOVAL_SCHEMA, ...line });
+}
+
+/** Where a removal of behaviour is asked for (reviewSchema `removal.asked`): the issue, its project's list, a maintainer's decision; null for nowhere. */
+export const REMOVAL_ASKED = Object.freeze(["issue", "project", "decision"]);
+/**
+ * The reviewer's required answer on what the change takes away (#1738): `kind`, `none` (it removes nothing anyone
+ * has), `moved` (what it removes was unused, or lives on elsewhere) or `behaviour` (users, callers, authors or
+ * operators lose something they have); for `behaviour`, `lost` says what and `path` where it was, and `asked` where
+ * that loss is asked for, null when nowhere.
+ */
+const REMOVAL_SCHEMA = { type: "object", additionalProperties: false, required: ["kind", "lost", "path", "asked"], properties: { kind: { type: "string", enum: ["none", "moved", "behaviour"] }, lost: { type: "string" }, path: { type: ["string", "null"] }, asked: { type: ["string", "null"], enum: [...REMOVAL_ASKED, null] } } };
+
+/**
+ * Pendulum's own finding for a reviewer's `removal` answer (REMOVAL_SCHEMA), or null: behaviour is lost and nothing
+ * asks for the loss. Any other answer, or none, is no finding: only a stated, unasked loss is.
+ */
+export function removalFinding(removal) {
+  if (removal?.kind !== "behaviour" || REMOVAL_ASKED.includes(removal.asked)) return null;
+  return { path: typeof removal.path === "string" && removal.path ? removal.path : undefined, body: `Pendulum: the reviewer found that this change removes behaviour someone has, and that neither the issue, its project's list nor a maintainer's decision asks for that: ${String(removal.lost ?? "").trim() || "it did not say what"}. Keep the behaviour, or have a maintainer say on the issue that it goes.` };
 }
 
 /**
