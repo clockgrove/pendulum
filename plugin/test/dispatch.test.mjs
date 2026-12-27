@@ -592,6 +592,26 @@ test("#1021: the pages a stage read go back to the reads file over the file's cu
   assert.deepEqual(pages, [["t1 repos/acme/app", '"a"'], ["t1 repos/acme/app/rulesets", '"r2"'], ["t1 repos/acme/app/collaborators", '"c"']]);
 });
 
+test("#1742: a loop's read cache keeps every page it read in the last two hours, however many or large, and drops what it stopped reading", async () => {
+  const { ReadCache, READ_KEPT_MS } = await import("../scripts/lib/github.mjs");
+  let now = 0;
+  const cache = new ReadCache({ now: () => now });
+  const page = { etag: "e", text: "x".repeat(20_000), link: null };
+  const keys = Array.from({ length: 2_500 }, (_, i) => `issues/${i}/comments`);
+  cache.set("a closed pull request", page);
+  let missed = 0;
+  // Each tick reads every page in turn, as the loop does.
+  for (const at of [0, READ_KEPT_MS / 2, READ_KEPT_MS, READ_KEPT_MS + 1]) {
+    now = at;
+    for (const k of keys) {
+      if (at && !cache.has(k)) missed++;
+      cache.set(k, page);
+    }
+  }
+  assert.equal(missed, 0);
+  assert.deepEqual([cache.size, cache.has("a closed pull request")], [keys.length, false]);
+});
+
 test("#1021: a full reads file drops the pages the fewest stages read first, an issue's or a PR's before those every start reads; keys part by token and Accept", async () => {
   const { keptPages, readKey } = await import("../scripts/lib/github.mjs");
   const page = (stages) => ({ etag: "e", text: "x".repeat(50), link: null, stages });

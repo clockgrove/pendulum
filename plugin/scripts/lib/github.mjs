@@ -1076,7 +1076,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const { r, text, cut = 0 } = res;
     readGitHubClock(r.headers.get("date"));
     if (kept && r.status === 304) {
-      // Kept again as the newest, so a page every stage reads is the last a full cache or file drops (keptPages).
+      // Kept again as the newest, so the cache keeps it (ReadCache) and a full file drops it last (keptPages).
       reads.delete(key);
       reads.set(key, kept);
       reads.read?.add(key);
@@ -1254,32 +1254,42 @@ export function saveReads(file, cache) {
 const keptBytes = (v) => 2 * (String(v?.text ?? "").length + String(v?.link ?? "").length);
 
 /**
- * rest's `cache` for a loop that runs for days (serve): at most `max` pages and about `maxBytes` of them kept, the one
- * written longest ago dropped first, so neither many URLs nor large pages pile up.
+ * How long a read cache keeps a page nobody reads: two of GitHub's rate-limit hours. A page read less often than once an
+ * hour costs one counted call when it comes, and a spent limit, which answers no read for up to an hour, loses no page.
+ */
+export const READ_KEPT_MS = 2 * 60 * 60_000;
+
+/**
+ * rest's `cache` for a loop that runs for days (serve): each page read (200 or 304) in the last READ_KEPT_MS, so what a
+ * loop no longer reads does not pile up. No bound on its size: a loop reads its pages in turn, so a cache smaller than
+ * one turn drops each page just before it is read again, and GitHub counts every read.
  */
 export class ReadCache extends Map {
-  constructor(max = 2000, maxBytes = 64 * 1024 * 1024) {
+  constructor({ now = Date.now } = {}) {
     super();
-    this.max = max;
-    this.maxBytes = maxBytes;
-    this.bytes = 0;
+    this.now = now;
+    this.at = new Map(); // key to when it was last read, the page read longest ago first
   }
 
   set(key, value) {
+    const now = this.now();
     this.delete(key);
     super.set(key, value);
-    this.bytes += keptBytes(value);
-    while (this.size > 1 && (this.size > this.max || this.bytes > this.maxBytes)) this.delete(this.keys().next().value);
+    this.at.set(key, now);
+    for (const [k, at] of this.at) {
+      if (now - at <= READ_KEPT_MS) break;
+      this.delete(k);
+    }
     return this;
   }
 
   delete(key) {
-    if (this.has(key)) this.bytes -= keptBytes(this.get(key));
+    this.at.delete(key);
     return super.delete(key);
   }
 
   clear() {
-    this.bytes = 0;
+    this.at.clear();
     super.clear();
   }
 }
