@@ -19,6 +19,7 @@ test("a list's next page is its Link's, or the one after a full page whose kept 
   assert.equal(nextPage("repos/o/r/issues/2/comments?per_page=2", items(2), null), "repos/o/r/issues/2/comments?per_page=2&page=2");
   assert.equal(nextPage("repos/o/r/actions/runs?per_page=2&page=2", { total_count: 4, workflow_runs: items(2) }, null), "repos/o/r/actions/runs?per_page=2&page=3");
   assert.equal(nextPage("repos/o/r/issues/2/comments?per_page=2", items(1), null), null);
+  assert.equal(nextPage("https://api.github.com/repositories/1/issues?per_page=2&after=Y3Vyc29y&page=2", items(2), null), null);
   assert.equal(nextPage("repos/o/r/rules/branches/main", items(3), null), null);
   assert.equal(nextPage("repos/o/r/issues/2/comments?per_page=2", null, null), null);
 });

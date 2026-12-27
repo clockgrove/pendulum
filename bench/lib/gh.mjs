@@ -31,14 +31,15 @@ export async function ghApi(path, { paginate = false, token } = {}) {
 
 /**
  * The page after `page` (read at `path`, with its Link header), or null. A full page is followed even when its Link
- * names none: a 304 answers with the Link kept from before, and the list may have grown past the page since.
+ * names none: a 304 answers with the Link kept from before, and the list may have grown past the page since. Not one
+ * read by a cursor (`after`), which a page number does not move on from.
  */
 export function nextPage(path, page, link) {
   const next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];
   if (next) return next;
   const list = Array.isArray(page) ? page : Object.values(page ?? {}).find(Array.isArray);
   const query = new URLSearchParams(path.split("?")[1]);
-  if (!list || list.length < (Number(query.get("per_page")) || 30)) return null;
+  if (!list || query.has("after") || list.length < (Number(query.get("per_page")) || 30)) return null;
   query.set("page", String((Number(query.get("page")) || 1) + 1));
   return `${path.split("?")[0]}?${query}`;
 }
