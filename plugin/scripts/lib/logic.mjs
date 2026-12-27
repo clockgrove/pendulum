@@ -1508,7 +1508,7 @@ export function usageLimitReason(r, { waited = false } = {}) {
  */
 export const openQuestion = (record) => {
   const qs = record?.questions ?? [];
-  if (!qs.length) return { exit: "question", reason: "an assumption would change a public contract or a recorded decision" };
+  if (!qs.length) return { exit: "question", reason: "a choice here is the owner's by the Question rule" };
   return { exit: "question", reason: `question: ${clip(qs[0])}`, question: qs.length === 1 ? qs[0] : qs.map((q, i) => `${i + 1}. ${q}`).join("\n\n") };
 };
 

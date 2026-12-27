@@ -2463,7 +2463,7 @@ async function main() {
   const exitsNow = exitsOf(commentsNow, issue).records ?? [];
   const ledgerNow = ledgerOf(commentsNow, issue);
   const splitPart = !closesWith(ledgerNow, exitsNow, pr.number);
-  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow).filter((n) => n !== pr.number).length });
+  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow, ledgerNow).filter((n) => n !== pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new

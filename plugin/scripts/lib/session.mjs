@@ -6449,7 +6449,10 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     const after = `its answer pass${round.rounds ? ` and ${round.rounds} more answer round(s)` : ""}`;
     Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${after}: ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
     delete decision.cause;
-    delete decision.question;
+    // The Question whole (questionComments): each open finding's own text, which quotes what is not delivered (#1731),
+    // and its place after it. The maintainer decides from this comment alone, on a phone.
+    const place = (c) => `${placeOf({ path: c.path, line: c.line ?? c.original_line ?? null })}${notes.has(String(c.id)) ? ` (${notes.get(String(c.id))})` : ""}`;
+    decision.question = `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${after}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason.\n\n${judged.map((c, i) => `${i + 1}. ${String(c.body ?? "").trim() || "(its text is on the PR)"}\n\nOn ${place(c)}.`).join("\n\n")}`;
     return decision;
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${round.bound})` });

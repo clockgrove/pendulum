@@ -16,7 +16,7 @@ import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffL
 import { codeSpan } from "./card-kit.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
-import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
+import { exitsOf, ledgerOf, mergedPartsOf } from "./reconcile.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planFilesAt, planFilesLine, planFilesOf, planHomeIn, planIn, planJsonFiles, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
@@ -1599,11 +1599,11 @@ export function replyOf(issue, r) {
  * (inputs.mjs resolveInputs `maxParts`): a count of PRs, not a spend bound (each part's jobs have their own max_usd).
  */
 export const MAX_PARTS = 6;
-/** The merged PRs of the Objective's earlier parts, oldest first, for $PENDULUM_IN/parts.md (partsText): the PRs whose merge its exit records follow (reconcile.mjs mergedPartsOf). */
+/** The merged PRs of the Objective's earlier parts, oldest first, for $PENDULUM_IN/parts.md (partsText): the PRs whose merge its exit records follow or its plan ledger books (reconcile.mjs mergedPartsOf). */
 export async function mergedParts(repo, issue, opts) {
-  const exits = exitsOf(await listComments(repo, issue, opts).catch(() => []), issue).records ?? [];
+  const comments = await listComments(repo, issue, opts).catch(() => []);
   const out = [];
-  for (const n of mergedPartsOf(exits)) {
+  for (const n of mergedPartsOf(exitsOf(comments, issue).records ?? [], ledgerOf(comments, issue))) {
     const p = await getPr(repo, n, opts).catch(() => null);
     if (p?.merged_at) out.push(p);
   }
