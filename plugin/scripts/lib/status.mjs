@@ -9,8 +9,10 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
+import { compareIn, lineStates, linesIn } from "./project.mjs";
+import { groupIn } from "./project-group.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
@@ -85,7 +87,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   }
   for (const p of open.filter((i) => i.sub_issues_summary?.total > 0)) {
     const s = p.sub_issues_summary;
-    rows.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], unknown: s.total, unknownWhy: "not read (call budget)" });
+    rows.parents.push({ ...row(p), state: isObjective(p) ? objectiveState(p) : null, owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], lines: null, unknown: s.total, unknownWhy: "not read (call budget)" });
   }
   return rows;
 }
@@ -107,6 +109,30 @@ export function metaRows(open, types) {
 export function linkedPrsOf(d, n) {
   const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
   return Array.isArray(nodes) ? nodes.filter((x) => x?.state === "OPEN").map((x) => ({ number: x.number, url: x.url, draft: !!x.isDraft })) : null;
+}
+
+/**
+ * The linked set Objective `n` was told about (project-group.mjs): `{members, judge}` when Pendulum's own record on it
+ * reads them as one project with no parent, else null. `comments`: its comments as read, or anything else for unread.
+ */
+export function toldOf(comments, n, own) {
+  const g = Array.isArray(comments) ? groupIn(comments, n, own) : null;
+  return g?.verdict === "project" ? { members: g.members ?? [], judge: g.judge ?? n } : null;
+}
+
+/** That notice in one line, for an Objective that still has no parent. */
+export const toldText = (t) => `with ${t.members.map((m) => `#${m}`).join(", ")} it looks like one project with no parent: the draft of one is in Pendulum's comment on #${t.judge}`;
+
+/**
+ * What is still missing from a project's whole, in one line (#1738): its parent row `p`'s `lines` (project.mjs
+ * lineStates; null when its list was not compared with its goal, or not read), counted by state, and each line with no
+ * home named: nothing asks for it, or the sub-issue that did closed without delivering it.
+ */
+export function projectText(p) {
+  if (!p.lines) return `its list: never compared with its goal${p.state === "Blocked" ? ` (the compare did not finish: #${p.number} is Blocked)` : ""}; nothing has checked that its sub-issues cover it`;
+  const n = (state) => p.lines.filter((l) => l.state === state).length;
+  const none = p.lines.filter((l) => l.state === "none");
+  return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${none.length} planned nowhere${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;
 }
 
 /**
@@ -457,6 +483,20 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
         r.command = blockedCommand(reason, b.number, b.repo);
       }
     }
+    // A project's parent (an Objective with sub-issues, project.mjs): each line of its list with its state, computed
+    // from its compare record and the lines its closed sub-issues' reviews judged. `lines` null: not compared yet.
+    for (const p of view.parents.filter((x) => x.owner === "pendulum")) {
+      const cs = yield* commentsOf(repo.full, p.number);
+      const record = Array.isArray(cs) ? compareIn(cs, p.number, own) : null;
+      if (!record) continue;
+      const homes = new Set(Object.values(record.homes ?? {}));
+      const children = [];
+      for (const c of p.children.filter((k) => k.repo === repo.full)) {
+        const judged = c.state === "closed" && homes.has(c.number) ? yield* commentsOf(repo.full, c.number) : null;
+        children.push({ number: c.number, open: c.state === "open", lines: Array.isArray(judged) ? linesIn(judged, c.number, own) : null });
+      }
+      p.lines = lineStates({ entries: acceptanceEntries(open.find((i) => i.number === p.number)?.body), record, children }).map((l) => ({ ...l, text: plain(l.text) }));
+    }
     // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
     yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings, here });
     yield* owedReads(repo, view, { budget, own, commentsOf });
@@ -600,8 +640,11 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
   for (const o of objectives) {
     const n = o.number;
     const f = { state: o.state, number: n, running };
+    // Its comments, where a read below has them: a linked set it was told about is read from them (toldOf).
+    let mine = null;
     if (o.state === "Running" || o.state === "Question" || o.state === "In review") {
       const cs = yield* commentsOf(repo.full, n);
+      mine = cs;
       const ok = Array.isArray(cs);
       if (o.state === "Running") f.progress = ok ? progressNowOf(cs, n, own) : cs;
       // The current Question's notices only: those since its label (the timeline), as the answer check reads them.
@@ -697,12 +740,14 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       if (queued && !f.blockers?.length && !unread(f.blockers)) {
         // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
         const cs = yield* commentsOf(repo.full, n);
+        mine = cs;
         f.held = Array.isArray(cs) ? heldOf(cs, n, own) : cs;
         max ??= yield* maxConcurrentRead(repo, budget);
         f.max = max;
       }
     }
     o.now = nowOf(f);
+    o.told = toldOf(mine, n, own);
     // A Running or In-review one may have stalled: its facts from these reads, reconciled (attentionRead).
     if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts, settings });
     const started = { local: o.route === "local", state: o.state };
@@ -861,7 +906,7 @@ export function renderStatus(v) {
   out.push("", "## Drafts with no reason", "");
   section(v.unexplained, (r) => `- ${link(r)}: a draft with no waiting label${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && c.repo === v.repo)) ? `\n  - ${toldText(o.told)}` : ""}`);
   out.push("", "## Owed hand-overs", "");
   for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);
@@ -875,6 +920,7 @@ export function renderStatus(v) {
       lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${blockedText(c)}` : ""}${titled(c)}`);
     }
     if (p.unknown) lines.push(`  - ${p.unknown} sub-issue(s) unknown: ${p.unknownWhy}`);
+    if (p.owner === "pendulum") lines.push(`  - ${projectText(p)}`);
     return lines.join("\n");
   });
   if (v.unknown.length) out.push("", "## Unknown", "", ...v.unknown.map((u) => `- ${u}`));

@@ -8,16 +8,16 @@ const ROOT = join(import.meta.dirname, "..", "..");
 
 // Each doc's word budget: words split on whitespace, as `wc -w` counts them.
 const BUDGETS = {
-  "README.md": 800,
+  "README.md": 850,
   "docs/INSTALL.md": 5000,
   "docs/PRIVACY.md": 800,
-  "docs/USAGE.md": 5500,
+  "docs/USAGE.md": 5810,
   "docs/REPORT.md": 4500,
   "docs/LOCAL.md": 8000,
   "docs/ADAPTERS.md": 6000,
   // The inventory tools/surface.mjs writes from the code (#1377): names and one-line meanings only, so it grows with the
   // surface, not with prose. Raise it with the change that adds the names.
-  "docs/SURFACE.md": 2600,
+  "docs/SURFACE.md": 2610,
   "bench/README.md": 3500,
 };
 

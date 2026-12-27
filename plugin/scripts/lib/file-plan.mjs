@@ -46,7 +46,8 @@ export const problemLine = (p) => `${p.file ? `${p.file}${p.line ? `:${p.line}` 
  * `context`, `files`, `labels`; or instead of the first four a `bodyFile`, planBodyFiles) unless `objective: false`, a
  * tracking issue (`body` or `bodyFile`) that only parents others. Every entry has a `priority`, P0 to P2, and, where the
  * owner has issue types (`types`, per issue-meta.mjs typeProblems; omitted: not checked), a `type` among them (#918).
- * `blockedBy` names Objectives' keys, with no cycle; `parent` names a tracking entry's key, within GitHub's limits.
+ * `blockedBy` names Objectives' keys, with no cycle; `parent` names another entry's key, within GitHub's limits: a
+ * tracking issue, or an Objective, which is then a project's parent (project.mjs) and starts once its sub-issues close.
  */
 export function planProblems(input, { types } = {}) {
   const out = [];
@@ -95,7 +96,9 @@ export function planProblems(input, { types } = {}) {
     if (o.parent !== undefined) {
       const p = byKey.get(o.parent);
       if (!p) bad(o.key, "parent", `${o.key}: parent ${o.parent} is no key of this plan`);
-      else if (p.objective !== false) bad(o.key, "parent", `${o.key}: parent ${o.parent} is an Objective; a parent is a tracking issue (objective: false)`);
+      // A parent waits for its sub-issues as it is; blocked by one, its compare could not run before they start. (The other
+      // way round is a cycle: blockerCycle.)
+      if (p && Array.isArray(p.blockedBy) && p.blockedBy.includes(o.key)) bad(p.key, "blocker", `${p.key}: blocked by its own sub-issue ${o.key}; a parent waits for its sub-issues as it is`, { fix: `drop ${o.key} from its "blockedBy"` });
     }
   }
   const children = new Map();
@@ -115,7 +118,7 @@ export function planProblems(input, { types } = {}) {
     if (depth > SUB_ISSUE_LEVELS) bad(o.key, "sub-issues", `${o.key}: ${depth} levels of sub-issues; GitHub takes ${SUB_ISSUE_LEVELS}`);
   }
   const cycle = blockerCycle(byKey);
-  if (cycle) bad(null, "blocker", `blockers form a cycle: ${cycle.join(" → ")}`);
+  if (cycle) bad(null, "blocker", `blockers form a cycle: ${cycle.join(" → ")} (an Objective that is a parent waits for each of its sub-issues as for a blocker)`);
   return out;
 }
 
@@ -129,7 +132,9 @@ function blockerCycle(byKey) {
     state.set(k, "open");
     path.push(k);
     const blockers = byKey.get(k)?.blockedBy;
-    for (const b of Array.isArray(blockers) ? blockers : []) {
+    // A parent Objective waits for its sub-issues as for blockers: a blocker that leads back through one never clears.
+    const kids = byKey.get(k)?.objective === false ? [] : [...byKey.values()].filter((o) => o.parent === k).map((o) => o.key);
+    for (const b of [...(Array.isArray(blockers) ? blockers : []), ...kids]) {
       if (!byKey.has(b)) continue;
       const c = visit(b);
       if (c) return c;
