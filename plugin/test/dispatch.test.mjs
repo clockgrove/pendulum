@@ -596,6 +596,8 @@ test("#1742: a loop's read cache keeps every page it read in the last two hours,
   const { ReadCache, READ_KEPT_MS } = await import("../scripts/lib/github.mjs");
   let now = 0;
   const cache = new ReadCache({ now: () => now });
+  const stage = new ReadCache({ now: () => now, keptMs: Infinity });
+  stage.set("rulesets", { etag: "r", text: "", link: null });
   const page = { etag: "e", text: "x".repeat(20_000), link: null };
   const keys = Array.from({ length: 2_500 }, (_, i) => `issues/${i}/comments`);
   cache.set("a closed pull request", page);
@@ -610,6 +612,9 @@ test("#1742: a loop's read cache keeps every page it read in the last two hours,
   }
   assert.equal(missed, 0);
   assert.deepEqual([cache.size, cache.has("a closed pull request")], [keys.length, false]);
+  // A stage's own cache keeps what it read once at its start, however long it runs.
+  stage.set("issues/1/comments", page);
+  assert.deepEqual([...stage.keys()], ["rulesets", "issues/1/comments"]);
 });
 
 test("#1021: a full reads file drops the pages the fewest stages read first, an issue's or a PR's before those every start reads; keys part by token and Accept", async () => {

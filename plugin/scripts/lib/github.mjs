@@ -1254,19 +1254,20 @@ export function saveReads(file, cache) {
 const keptBytes = (v) => 2 * (String(v?.text ?? "").length + String(v?.link ?? "").length);
 
 /**
- * How long a read cache keeps a page nobody reads: two of GitHub's rate-limit hours. A page read less often than once an
- * hour costs one counted call when it comes, and a spent limit, which answers no read for up to an hour, loses no page.
+ * How long a read cache keeps a page nobody reads: two of GitHub's rate-limit hours. A page read less often costs
+ * one counted call when it is, and a spent limit, which answers no read for up to an hour, loses no page.
  */
 export const READ_KEPT_MS = 2 * 60 * 60_000;
 
 /**
- * rest's `cache` for a loop that runs for days (serve): each page read (200 or 304) in the last READ_KEPT_MS, so what a
- * loop no longer reads does not pile up. No bound on its size: a loop reads its pages in turn, so a cache smaller than
+ * rest's `cache` for a loop that runs for days (serve): each page read (200 or 304) in the last `keptMs`, so what a
+ * loop no longer reads does not pile up; a stage, which ends within hours, keeps all of its own (Infinity). No bound on its size: a loop reads its pages in turn, so a cache smaller than
  * one turn drops each page just before it is read again, and GitHub counts every read.
  */
 export class ReadCache extends Map {
-  constructor({ now = Date.now } = {}) {
+  constructor({ now = Date.now, keptMs = READ_KEPT_MS } = {}) {
     super();
+    this.keptMs = keptMs;
     this.now = now;
     this.at = new Map(); // key to when it was last read, the page read longest ago first
   }
@@ -1277,7 +1278,7 @@ export class ReadCache extends Map {
     super.set(key, value);
     this.at.set(key, now);
     for (const [k, at] of this.at) {
-      if (now - at <= READ_KEPT_MS) break;
+      if (now - at <= this.keptMs) break;
       this.delete(k);
     }
     return this;
