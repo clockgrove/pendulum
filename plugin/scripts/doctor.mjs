@@ -51,6 +51,7 @@ import { OPENROUTER, OPENROUTER_KEY_SHAPE, readKeyLimits } from "./lib/adapters/
 import { GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
 import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
 import { openRedIssues } from "./lib/red-hold.mjs";
+import { readAlerts } from "./lib/red-fix.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
@@ -246,6 +247,23 @@ export function redLabelsVerdict({ labels = [], red = [], error = null }) {
   const one = red.length === 1;
   const named = red.map((r) => `#${r.number} (${r.labels.join(", ")})`).join(", ");
   return WARN("red labels", `${set}; ${named} ${one ? "is" : "are"} open and ${one ? "holds" : "hold"} every merge whose PR does not close or cite ${one ? "it" : "them"}`, `fix the default branch and close ${red.map((r) => `#${r.number}`).join(", ")}: the waiting PRs enqueue on the next tick`);
+}
+
+/**
+ * The labels whose alert starts a fix (`red_fix_labels`, #1751, lib/red-fix.mjs) and the open alerts (`alerts`,
+ * readAlerts; `error` when they could not be read): a PASS naming the setting, a WARN naming each open alert that starts
+ * none and why: somebody Pendulum does not trust opened, last edited or labelled it, or its one Objective has ended.
+ */
+export function redFixVerdict({ labels = [], alerts = [], error = null }) {
+  if (!labels.length) return PASS("red fixes", "PENDULUM_RED_FIX_LABELS is empty: an issue that says the default branch is red starts no work by itself");
+  const set = `PENDULUM_RED_FIX_LABELS is ${labels.map((l) => `\`${l}\``).join(", ")}`;
+  if (error) return WARN("red fixes", `${set}, but the open issues carrying them could not be read (${error}), so none starts its fix`, "give the token Issues read on the repository");
+  const free = alerts.filter((a) => !a.taken);
+  const refused = free.filter((a) => !a.vetted).map((a) => `#${a.number}`);
+  const tried = free.filter((a) => a.vetted && a.tried).map((a) => `#${a.number}`);
+  if (!refused.length && !tried.length) return PASS("red fixes", `${set}: an open issue with one gets one Objective that fixes the default branch`);
+  const why = [...(refused.length ? [`${refused.join(", ")}: opened, last edited or labelled by somebody who cannot push`] : []), ...(tried.length ? [`${tried.join(", ")}: still open after the Objective filed for it ended`] : [])];
+  return WARN("red fixes", `${set}; no fix starts for ${why.join("; ")}`, "take each over (assign it, or file an Objective that cites it); closing and reopening one whose Objective ended starts another");
 }
 
 /**
@@ -1166,6 +1184,9 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
   const redLabels = job || local ? inputs.redLabels : resolveInputs({ env: { PENDULUM_RED_LABELS: workflowValue(text, "PENDULUM_RED_LABELS") } }).redLabels;
   const red = redLabels.length ? await openRedIssues(repo, redLabels, { token }).then((list) => ({ list }), (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" })) : { list: [] };
   out.push(redLabelsVerdict({ labels: redLabels, red: red.list, error: red.error }));
+  const redFixLabels = job || local ? inputs.redFixLabels : resolveInputs({ env: { PENDULUM_RED_FIX_LABELS: workflowValue(text, "PENDULUM_RED_FIX_LABELS") } }).redFixLabels;
+  const alerts = redFixLabels.length ? await readAlerts(repo, { fixLabels: redFixLabels, objectiveLabel: inputs.objectiveLabel }, { token }).then((list) => ({ list }), (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" })) : { list: [] };
+  out.push(redFixVerdict({ labels: redFixLabels, alerts: alerts.list, error: alerts.error }));
 
   const rulesets = await listRulesets(repo, { token });
   let queue = false;

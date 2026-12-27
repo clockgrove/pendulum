@@ -33,6 +33,7 @@ import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCa
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
+import { closeRedFix, isRedFix, redFixAlerts, redFixBegun, redFixMoot, tendRedFixes } from "./lib/red-fix.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
@@ -48,7 +49,7 @@ import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
-import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
+import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord, reviewLost } from "./lib/relaunch.mjs";
@@ -487,6 +488,7 @@ export function restartStuckNote(n, ev, e, { comments = [], notify = null } = {}
  * start}` (stop.mjs goTrust's check of the start's actor: true, false or "unread"), `{refuse: go}` (Pendulum's one note
  * on a refused go). A Draft removal not yet on the timeline, or one with no Objective activation after it, waits; a
  * restart strictly later than the start (or in the same second, unless the start is a Draft release) stands for it.
+ * Pendulum's own start is a go for the fix Objective it files (red-fix.mjs) and for nothing else.
  */
 export function* startSteps(n, events, { label, issue }) {
   if (!events) {
@@ -508,6 +510,7 @@ export function* startSteps(n, events, { label, issue }) {
   const restart = Date.parse(restartedAt(commentsOf(events)));
   const started = Date.parse(start.created_at);
   if (restart > started || (!draft && restart === started)) return null;
+  if (redFixAlerts(issue?.body).length && pendulumEvent(start)) return null;
   const ok = yield { trust: start };
   if (ok === true) return null;
   if (ok === "unread") {
@@ -1244,6 +1247,26 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
   /** Do a writing action on an Objective under its lease (taken, then released): null when another pass holds it. */
   const under = (n, action, fn) => leasedWrite(n, action, () => withLease(repo, n, { ...me, action }, opts, fn), { retry });
+  // An alert that the default branch is red starts its own fix (#1751, red-fix.mjs): one Objective, filed here and picked
+  // by a later tick as any other. One whose alerts have all closed before its work began closes, under its lease, on its
+  // facts as read then.
+  if (inputs.redFixLabels.length && scope.full && !inputs.issue && !dryRun) {
+    try {
+      const fix = wanted.find(isRedFix);
+      const idle = (r) => !!r && !redFixBegun(r, me.holder);
+      if (fix && idle(recon[fix.number]) && (await redFixMoot(repo, fix, opts))) {
+        const closed = await under(fix.number, "close", async () => idle(await reread(fix)) && (await closeRedFix(repo, fix.number, opts), true));
+        if (closed) {
+          wanted = wanted.filter((i) => i !== fix);
+          statuses[fix.number] = "Done";
+          log(`  #${fix.number}: closed: every alert it was filed for closed before its work started`);
+        }
+      } else await tendRedFixes(repo, { fixLabels: inputs.redFixLabels, objectiveLabel: inputs.objectiveLabel, objectives: listed, actions: readToken0, log }, opts);
+    } catch (e) {
+      log(`alerts that the default branch is red: ${String(e?.message || e).slice(0, 160)}`);
+      retry("the default branch's alerts");
+    }
+  }
   // The projection is redrawn from the facts on every pass (#803): a state label or a card that no longer shows what
   // reconcile reads (a Blocked Objective a person resumed while every slot is taken) is corrected here, and nothing is
   // written when it already does. A stopped Objective's is the stopped pass's to clear, with its PR, after its grace.

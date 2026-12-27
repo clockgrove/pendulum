@@ -3775,6 +3775,8 @@ export const learnPendulumApp = (items) => {
   if (APP !== null && APP_BOT === null) for (const c of items || []) if (isPendulumApp(c)) break;
 };
 export const isPendulumAppBot = (item) => APP_BOT !== null && item?.user?.type === "Bot" && loginKey(item?.user?.login) === APP_BOT;
+/** A GraphQL `actor` (`__typename login`, a person's `databaseId`) as REST gives a user: GraphQL names a Bot without REST's `[bot]` suffix. */
+export const actorUser = (actor) => ({ login: actor.__typename === "Bot" ? `${actor.login}[bot]` : actor.login, type: actor.__typename, id: actor.databaseId });
 /** Whether a record comment is Pendulum's own on any route: by this process's login, or through Pendulum's own App. */
 export const ownRecord = (item) => isSelf(item) || isPendulumApp(item);
 /**

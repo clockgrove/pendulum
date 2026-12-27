@@ -12,6 +12,7 @@ import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
+import { issueTypesOf } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
 import { drive } from "./steps.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
@@ -1575,6 +1576,21 @@ export async function ensureLabel(repo, name, color, description, opts) {
   }
   await rest(`repos/${repo.full}/labels`, { ...opts, method: "POST", body: { name, color, description } });
   return true;
+}
+
+/**
+ * The issue types `repo`'s owner has (issue-meta.mjs issueTypesOf): an organization's enabled ones; none for a user
+ * account, whose GET orgs/{owner}/issue-types answers 404.
+ */
+export async function ownerIssueTypes(repo, opts) {
+  try {
+    return issueTypesOf(await rest(`orgs/${repo.owner}/issue-types`, opts));
+  } catch (e) {
+    if (e?.status === 404) return [];
+    // A token without the organization's read: a type is still required, and GitHub's answer to the filing decides it.
+    if (e?.status === 403) return null;
+    throw e;
+  }
 }
 
 /**
