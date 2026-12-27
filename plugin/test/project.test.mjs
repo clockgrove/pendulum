@@ -14,7 +14,7 @@ import { toldOf } from "../scripts/lib/status.mjs";
 import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { compare, compareAsks, compareSchema, deletedOfFinding, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -192,6 +192,10 @@ test("#1738: a held deletion waits for the open sibling that carries its line, a
   assert.deepEqual([shape(way("none")), f.path, deletedOfFinding(`${findingLine(f.record)}\n${f.body}`)], [[[], 1], "old/restart.mjs", { project: 7, key: K1, path: "old/restart.mjs" }]);
   // Delivered: nothing is held, and the pull request goes on by itself.
   assert.deepEqual(shape(way("proved")), [[], 0]);
+  // Before the merge: a sibling that carries the line makes it wait; a held deletion this pass raised no finding for
+  // (its own answer commit first made it, or the pass could not read the list) is not merged; one it raised, or none, merges.
+  const raised = way("none").found.map((h) => heldFinding(h).record.deleted);
+  assert.deepEqual([deletionAtMerge({ way: way("asked") }), deletionAtMerge({ way: way("none") }), deletionAtMerge({ way: way("none"), raised: [{ ...raised[0], path: "other.mjs" }] }), deletionAtMerge({ way: way("none"), raised }), deletionAtMerge({ way: way("proved") })], ["wait", "rerun", "rerun", "merge", "merge"]);
 });
 
 test("#1738: the deletion hold reads the deleting Objective's own parent, and no other project", async () => {

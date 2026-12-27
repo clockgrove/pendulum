@@ -200,7 +200,7 @@ export function compareQuestion(outcome) {
     `${n} thing${n === 1 ? "" : "s"} this project's goal asks for ${n === 1 ? "is" : "are"} planned nowhere:`,
     things.map((t, i) => `${i + 1}. ${t}`).join("\n"),
     "For each one, choose:",
-    ["- **Build it in its own Objective**: file one for it under this issue. That Objective builds it.", "- **Leave it to the end**: say so, and keep it (or add it) as a line of this issue's Acceptance list. Once the other Objectives have closed, this issue's own run builds every line of the list that is still not true. Right for a small one.", "- **Leave it out**: take its line out of this issue's Acceptance list; for a thing that is not in the list, say in a comment that the project does not include it. A line that stays in the list is built at the end. Pendulum does not ask about it again."].join("\n"),
+    ["- **Build it in its own Objective**: file one for it under this issue. That Objective builds it.", "- **Leave it to the end**: say so, and keep it (or add it) as a line of this issue's Acceptance list. Once the other Objectives have closed, this issue's own run builds every line of the list that is still not true. Right for a small one.", "- **Leave it out**: say in a comment here that the project does not include it and, when it is a line of this issue's Acceptance list, take that line out of the list. A line that stays in the list is built at the end. Pendulum does not ask about it again."].join("\n"),
     "Then resume this issue. The project's other Objectives go on meanwhile",
   ].join("\n\n");
 }
@@ -428,7 +428,7 @@ export const deletionMark = (issue) => marker(issue, "deletion");
  *  - `wait`: the open siblings that carry a held line, to be made Blocked-by of `issue`: the existing wait takes over,
  *    and the pull request goes on by itself once they have closed;
  *  - `already`: those among `wait` that block `issue` already;
- *  - `found`: the held lines that get an ordinary finding in the review instead (heldDeletionBody): nobody open carries
+ *  - `found`: the held lines that get an ordinary finding in the review instead (heldFinding): nobody open carries
  *    the line, or its sibling itself waits, directly or through others, for `issue`.
  * All empty: nothing is held.
  */
@@ -446,6 +446,18 @@ export const deletionWaitNote = (held, carriers) =>
   `Pendulum: this Objective's pull request deletes ${heldList(held)}, and ${carriers.map((n) => `#${n}`).join(", ")} ${carriers.length === 1 ? "is the Objective that delivers" : "are the Objectives that deliver"} what ${held.length === 1 ? "that line asks" : "those lines ask"}. Pendulum made this Objective blocked by ${carriers.length === 1 ? "it" : "them"}: it goes on by itself, from its pull request, once ${carriers.length === 1 ? "that one has" : "they have"} closed.`;
 
 /**
+ * What the stage does before the merge with the hold as read on the head then (deletionWay's `way`), on plain values:
+ * `wait` (an open sibling carries a line: the Objective is made to wait for it), `rerun` (a held deletion this pass
+ * raised no finding for, `raised` being the `{project, key, path}` of those it did: one the stage's own answer or fix
+ * commit first made, or one the pass could not read; no merge, and the next review stage raises it), else `merge`.
+ */
+export function deletionAtMerge({ way, raised = [] }) {
+  if (way.wait.length) return "wait";
+  const known = (h) => raised.some((d) => d.project === h.project && d.key === h.key && d.path === h.path);
+  return way.found.some((h) => !known(h)) ? "rerun" : "merge";
+}
+
+/**
  * A held deletion as Pendulum's own, ordinary finding in the review (deletionWay `found`): what is wrong and the ways
  * out. `why`: why it could not simply wait ("" when nobody open carries the line). Its record `{deleted: {project,
  * key, path}}` names it for the finding check (deletedOfFinding).
@@ -453,7 +465,7 @@ export const deletionWaitNote = (held, carriers) =>
 export const heldFinding = (h, why = "") => ({
   path: h.path,
   record: { deleted: { project: h.project, key: h.key, path: h.path } },
-  body: `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". ${why || "No open Objective of that project delivers the line"}. The ways out: keep the file in this pull request; or take the line out of #${h.project}'s Acceptance list; or file an Objective for the line under #${h.project}, and this one then waits for it by itself. An edit of the file is not held.`,
+  body: `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". ${why || "No open Objective of that project delivers the line"}. The ways out: keep the file in this pull request; or take the line out of #${h.project}'s Acceptance list and say in a comment on #${h.project} that the project does not include it; or file an Objective for the line under #${h.project} and, once Pendulum's compare comment on #${h.project} names that Objective for the line, mark this pull request ready: it then waits for that Objective by itself. A comment or a resolved thread alone does not settle this finding. An edit of the file is not held.`,
 });
 
 /** Such a finding's `{project, key, path}` from its text as GitHub holds it (on a line, or set out in a review's body), or null. */

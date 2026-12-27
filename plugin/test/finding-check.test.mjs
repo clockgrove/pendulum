@@ -306,6 +306,24 @@ test("#1738: a held deletion's finding that Pendulum reads as still standing sta
     assert.deepEqual([(await end(true, "answered")).open, (await end(true, "fixed")).open, (await end(false, "fixed")).resolved, (await end(undefined, "answered")).resolved], [[100], [100], [100], [100]]);
   }));
 
+test("#1738: a named test settles no project finding: the re-check decides it by its rule", async () => {
+  const repo = testRepo();
+  await asPendulum(async () => {
+    // A held deletion's finding and a project line's, each answered with a test that fails without the fix and passes with it.
+    const bodies = [`${findingLine({ deleted: { project: 7, key: "k1", path: "src/guard.mjs" } })}\nPendulum: this deletes a file a line needs. FINDING-HELD`, `${findingLine({ project: "k2" })}\nPendulum: project #7 counts on this Objective for a line. FINDING-LINE`];
+    for (const body of bodies) {
+      const lineComments = [raisedOn(repo.before, 100, "src/guard.mjs", 1, body)];
+      const toAnswer = await list(pr({ lineComments }));
+      const replies = JSON.stringify([fixedWith(100, "test/guard.test.mjs")]);
+      const w = pr({ lineComments: [...lineComments, ...ourReplies(replies, [100])] });
+      const fake = sure("unresolved");
+      const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
+      const r = await checked(w, { findings: toAnswer.map((f) => ({ ...f, stands: true, listed: true })), repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED });
+      assert.deepEqual([r.result.resolved, r.result.open, fake.prompts.length], [[], [100], 1]);
+    }
+  });
+});
+
 test("#718: the own file's hunk that answers a finding comes first, by its line on the commit it was raised on, even past 12,000 chars of hunks above it", async () => {
   const path = "docs/review.md";
   // 110 lines inserted above the finding (over 12,000 chars), then the fix at the finding's line 74 on the commit it was raised on.

@@ -2,7 +2,7 @@
 // Objective is the home of, which the reviewer then judges, and the deletions the pull request may not make yet. Each
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
-import { acceptanceEntries, openChildrenOf } from "./logic.mjs";
+import { acceptanceEntries } from "./logic.mjs";
 import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
 import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 

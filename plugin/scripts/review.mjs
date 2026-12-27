@@ -23,7 +23,7 @@ import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, listIssuesByLabel, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -154,7 +154,7 @@ import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } 
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
-import { deletedOfFinding, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
+import { deletedOfFinding, deletionAtMerge, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
 import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, projectParent, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
@@ -2778,13 +2778,12 @@ async function main() {
   // The files the default branch declares generated (`pendulum-generated`): listed in the reviewer's prompt, not shown.
   const generated = await outbox.generated(diffPaths(reviewDiff)).catch(() => new Set());
   // The project this Objective is part of (project-review.mjs, #1738): the lines of its parent's list it is the home of,
-  // which this review judges, and the files this PR deletes that an open line of any project still needs, which go up
-  // as Pendulum's own findings. A read that fails leaves the review as any other Objective's, and says so.
+  // which this review judges, and the files this PR deletes that an open line of that parent's list still needs: it
+  // waits for the sibling that carries the line, or the deletion goes up as Pendulum's own finding. A read that fails leaves the review as any other Objective's, and says so.
   const projectReads = {
     parent: (n) => restCall(`repos/${repo.full}/issues/${n}/parent`, token).then((p) => (p?.number ? p : null), (e) => (e?.status === 404 ? null : Promise.reject(e))),
     trusted: (n) => objectiveTrusted(repo, n, token).then((t) => t.ok),
     comments: (n) => listComments(repo, n, token),
-    parents: () => listIssuesByLabel(repo, inputs.objectiveLabel, token),
     children: (n) => restCall(`repos/${repo.full}/issues/${n}/sub_issues?per_page=100`, { ...token, paginate: true }).then((r) => r || []),
     renamed: (commit) => renamedSince(outbox.git, commit, outbox.base),
     deleted: () => deletedBetween(outbox.git, outbox.base, read.head),
@@ -2829,8 +2828,9 @@ async function main() {
   // (nobody open carries the line, its sibling waits for this Objective, or the relation could not be written) goes up
   // with the review as one ordinary finding of Pendulum's each (project.mjs heldFinding), which the answer pass, the
   // finding check and the Question for unresolved findings then take as any other. A head no reviewer reads again
-  // (covered: this stage's own answer and fix commits) gets them all the same, in a review of Pendulum's own, so a
-  // deletion that first appears in such a commit is not missed.
+  // (covered: an earlier stage's own answer and fix commits) gets them all the same, in a review of Pendulum's own. A
+  // deletion this stage's own answer or fix commit makes after this read, or a read that fails here, is met before
+  // the merge (deletionAtMerge): no merge, and the next stage's read raises it.
   const gateNow = await deletionGate(read.head).catch(projectUnread("its project's list"));
   const unwritten = gateNow?.way.wait.length
     ? await deletionWait(gateNow).catch((e) => {
@@ -4051,12 +4051,21 @@ async function main() {
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
     if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });
-    // The deletion hold again, in code, on the files the head deletes now (deletionGate), its first rule only: a
-    // sibling that carries the line and is still open makes this Objective wait for it. Anything else was the review's
-    // to raise, as a finding. A list that cannot be read, or a wait that cannot be made, Blocks.
+    // The deletion hold again, in code, on the files the head deletes now (deletionGate, project.mjs deletionAtMerge):
+    // an open sibling that carries the line makes this Objective wait for it. A held deletion this pass raised no
+    // finding for (the stage's own answer or fix commit first made it, or the pass could not read the list) is not
+    // merged: the review runs again (the label re-applied) and raises it. A list that cannot be read, or a wait that
+    // cannot be made, Blocks.
     if (decision.exit === "delivered" && !decision.rerun) {
       const gate = await exitStep(decision, "its project's list could not be read before the merge", () => deletionGate(outbox.expected() || pr.head.sha));
-      if (gate?.way.wait.length && decision.exit === "delivered") await exitStep(decision, `#${issue} could not be made to wait for ${gate.way.wait.map((n) => `#${n}`).join(", ")}, which a line needs a file this pull request deletes for`, () => deletionWait(gate));
+      const next = gate && decision.exit === "delivered" ? deletionAtMerge({ way: gate.way, raised: heldDeleted.map((f) => f.record.deleted) }) : "merge";
+      if (next === "wait") await exitStep(decision, `#${issue} could not be made to wait for ${gate.way.wait.map((n) => `#${n}`).join(", ")}, which a line needs a file this pull request deletes for`, () => deletionWait(gate));
+      if (next === "rerun") {
+        decision.rerun = true;
+        decision.reason = `PR #${pr.number} deletes ${[...new Set(gate.way.found.map((h) => h.path))].join(", ")}, which a line of project #${gate.way.found[0].project} still needs, and no finding says so yet; the review runs again to raise it`;
+        log(decision.reason);
+        await exitStep(decision, "a held deletion needs a finding and the review label could not be re-applied to run the review again", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      }
     }
     // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review
     // runs again (the label re-applied), and its answer pass applies the comment. Unreadable comments Block.

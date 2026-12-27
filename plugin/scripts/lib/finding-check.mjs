@@ -831,7 +831,8 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
   // The exact check: the test the reply names fails without the fix and passes with it (namedTestRunner). One that fails
   // on the head leaves the finding open; one that passes without the fix too, or cannot be checked, is no evidence, so
   // the reviewer's re-check judges that reply as any other, its note kept for the Block (`pre`).
-  const tested = answered.filter((f) => replies.get(String(f.id)).test);
+  // One of Pendulum's own project findings (project.mjs projectRule) is settled by its rule alone, never by a test.
+  const tested = answered.filter((f) => replies.get(String(f.id)).test && !projectRule(f.body));
   const pre = new Map();
   for (const f of tested) {
     const test = replies.get(String(f.id)).test;
@@ -849,7 +850,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const at = (x) => findingPlace(tested.find((f) => String(f.id) === String(x.id)));
     await say(`finding check: ${tested.length - failed.length - pre.size} of ${tested.length} named test(s) fail without the fix and pass with it${failed.length ? `; failed on the head: ${failed.slice(0, 5).map(at).join(", ")}${failed.length > 5 ? ` and ${failed.length - 5} more` : ""}` : ""}${pre.size ? `; no evidence from ${pre.size}, judged by the reviewer's re-check` : ""}`, { step: "check", tests: { proven: tested.length - failed.length - pre.size, of: tested.length, failed: failed.length } });
   }
-  const judged = answered.filter((f) => !replies.get(String(f.id)).test || pre.has(String(f.id)));
+  const judged = answered.filter((f) => !tested.includes(f) || pre.has(String(f.id)));
   if (judged.length) {
     const diffs = new Map();
     for (const from of new Set(judged.map((f) => f.raisedOn || since))) diffs.set(from, from ? await Promise.resolve(diffOf(from)).catch(() => null) : null);
