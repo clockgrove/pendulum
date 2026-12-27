@@ -16,12 +16,14 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { closedParentLines } from "./lib/project-review.mjs";
+import { sanitize } from "./lib/handoff.mjs";
+import { closedMark, closedNote, compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -47,7 +49,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -801,6 +803,8 @@ function* stopClosedPrSteps() {
  * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), book (the
  * closing merge's claim on the plan ledger, act.mjs bookClosingMerge, whenever its finish is due), card (its
  * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
+ * open-lines (a project's parent, one with sub-issues as its issue is listed, closed with lines of its list not
+ * proved: one comment that names them, project-review.mjs closedParentLines; no other closed Objective is read for it),
  * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
  * local loop's; `asPerson`: it acts under a person's login; `now`: the tick's clock; `note`: where its lines go (the log).
  * Returns {done, finished, owed}: whether it was tidied, whether its finish card was posted or updated, and `owed`, true
@@ -869,6 +873,18 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     } catch (e) {
       note(`  #${number}: Done record: ${String(e.message).slice(0, 120)}; its labels wait for the next tick`);
       return { done: false, finished };
+    }
+  }
+  // A project's parent closed with open lines is told so, once a close (#1750), at the tidy its finish or its labels
+  // bring: a card that only never reaches Done repeats nothing. It holds nothing; a passing failure waits for the
+  // next tick as the label's does (`owed`), up to FINISH_RETRY_MS after the close, and any other is said.
+  if (closed?.sub_issues_summary?.total > 0 && (due || labels.length)) {
+    try {
+      yield { write: "open-lines" };
+    } catch (e) {
+      const again = transientError(e) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
+      note(`  #${number}: its open lines: ${String(e?.message || e).slice(0, 120)}; ${again ? "they are read again at the next tick" : "the tidy goes on without them"}`);
+      if (again) return { done: false, finished, owed: true };
     }
   }
   // A label GitHub fails for now waits for the next tick, as the card does, with no finish recorded (`owed`). One it
@@ -2884,7 +2900,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
         const issue = recent.find((i) => i.number === number) ?? null;
         const usageToken = inputs.githubToken || token;
-        const step = (s) => {
+        const step = async (s) => {
           switch (s.read ?? s.write) {
             case "open-pr":
               return findPr(repo, `pendulum/${number}`, opts);
@@ -2896,6 +2912,26 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
               return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
+            case "open-lines": {
+              const comments = closedComments.get(number) ?? (await listComments(repo, number, opts));
+              return closedParentLines({
+                issue,
+                comments,
+                own: ownComment,
+                here: repo.full,
+                read: {
+                  children: (n) => rest(`repos/${repo.full}/issues/${n}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || []),
+                  comments: (n) => listComments(repo, n, opts),
+                  // Its newest pull request; when that merged, the merges its records name as followed and its reopenings.
+                  closing: async () => {
+                    const [pr = null] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${number}`)}&sort=created&direction=desc&per_page=20`, opts));
+                    if (!pr?.merged_at) return { pr };
+                    const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
+                    return { pr, followed: followedOf(exitsOf(comments, number).records), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
+                  },
+                },
+              }).then((open) => (open ? upsertComment(repo, number, closedMark(number), closedNote(open, { closed: issue.closed_at, plain: sanitize }), opts) : null));
+            }
             case "label":
               return project_(repo, number, "Done", opts, { board: project, note: log });
             case "card-move":

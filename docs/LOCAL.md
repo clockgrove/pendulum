@@ -80,8 +80,8 @@ pendulum accept-merge <issue> [--accept SHA]      # always refuses: no merge is 
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [<issue>] [--json] [--max-calls N]   # open issues and stalls; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
-pendulum file-plan <plan.json> [--check] [--release] [--json]   # file a plan of many Objectives as linked Drafts (Filing a plan)
-pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B] [--waiting REASON] [--untracked]   # one draft Objective (/pendulum:pendulum-file)
+pendulum file-plan <plan.json> [--check] [--release] [--json]   # file many Objectives as linked Drafts (Filing a plan)
+pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B] [--waiting REASON] [--parent N|none] [--untracked]   # one draft Objective (/pendulum:pendulum-file)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
 pendulum token set                                # save the token
 ```

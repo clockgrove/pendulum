@@ -53,8 +53,8 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
+import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planLines, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, parentGiven, parentNote, unlinkedNote, fileIssueSteps, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -741,15 +741,15 @@ export const COMMANDS = {
   },
   "file-issue": {
     args: [],
-    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, waiting: { value: "REASON" }, untracked: "bool" },
-    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : (untrackedClash(f.untracked === true, labelsGiven(f.labels)) ?? waitingProblem(f.waiting) ?? waitingClash(f.waiting, labelsGiven(f.labels)))),
-    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow; --waiting: what it waits for, as the label `waiting:REASON`); prints its URL, and for an Objective the size check to make before starting it (#918)",
+    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true }, waiting: { value: "REASON" }, parent: { value: "NUMBER|none" }, untracked: "bool" },
+    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : (parentGiven(f.parent).problem ?? untrackedClash(f.untracked === true, labelsGiven(f.labels)) ?? waitingProblem(f.waiting) ?? waitingClash(f.waiting, labelsGiven(f.labels)))),
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; in a repository Pendulum runs on it is a draft Objective (`--untracked`: a plain issue Pendulum does not follow; --waiting: what it waits for, as the label `waiting:REASON`; --parent: the number of the issue it is a sub-issue of, a project's parent Objective, or `none` for an Objective that stands alone: always give it, and without it the Objective is filed and told what is missing); prints its URL, and for an Objective the size check to make before starting it (#918)",
   },
   "file-plan": {
     args: ["plan"],
     flags: { ...WHERE, check: "bool", release: "bool", json: "bool" },
     check: (f) => (f.check && f.release ? "--check writes nothing and --release writes; run --check alone, and --release once it says the plan is filed and linked" : null),
-    about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, with bodyFile: PATH (a Markdown file relative to the plan, with ## Goal and ## Acceptance) in place of goal, acceptance, context and files, or a tracking issue {key, title, objective: false, body or bodyFile, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice; every problem (each body file's too, by line and section, with its fix) refuses the plan before any write, exit 1 (--check: validate, print the plan's waves by blockedBy alone (each wave's Objectives, the depth, the widest wave and the longest chain) and read what is filed, writing nothing; --release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: pendulum-file-plan/1 on stdout, {plan, file, checked, objectives: [{key, number, url, created, draft, body: {source, path, sha256}, blockedBy, parent}], shape: {waves: [[KEY]], depth, widest: {wave, size}, chain: [KEY]}, relations, released, problems, next: [{why, command}]}, the log on stderr)",
+    about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, separate?: why its Objectives serve no common goal, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, with bodyFile: PATH (a Markdown file relative to the plan, with ## Goal and ## Acceptance) in place of goal, acceptance, context and files, or a tracking issue {key, title, objective: false, body or bodyFile, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice; every problem (each body file's too, by line and section, with its fix) refuses the plan before any write, exit 1 (--check: validate, print the plan's waves by blockedBy alone (each wave's Objectives, the depth, the widest wave and the longest chain) and read what is filed, writing nothing; --release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: pendulum-file-plan/1 on stdout, {plan, file, checked, objectives: [{key, number, url, created, draft, body: {source, path, sha256}, blockedBy, parent}], shape: {waves: [[KEY]], depth, widest: {wave, size}, chain: [KEY]}, project: {stated, why, command}, relations, released, problems, next: [{why, command}]}, the log on stderr; a plan of two or more Objectives says whether they are one project, by an Objective as the others' parent or by `separate`, and one that does not is filed all the same and told what is missing, `project`)",
   },
   report: {
     args: [],
@@ -7036,6 +7036,9 @@ async function filePlanCommand(planFile, flags) {
     if (flags.json) process.stdout.write(`${JSON.stringify(record)}\n`);
     return code;
   };
+  const said = (record) => {
+    for (const line of planLines(record)) log(line);
+  };
   const types = await ownerIssueTypes(repo, opts);
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
   // --release reads no body, so body files moved or edited after the filing do not hold it back.
@@ -7093,7 +7096,7 @@ async function filePlanCommand(planFile, flags) {
   if (flags.check) {
     const { filed } = await drive(filedPlanSteps(plan), perform);
     const record = filePlanRecord(plan, planFile, { checked: true, filed, bodies, relations: { ...relationsOf(plan, filed), added: 0 } }, commands);
-    log(planSummary(record));
+    said(record);
     for (const line of planShapeLines(record.shape)) log(line);
     return done(record, 0);
   }
@@ -7107,14 +7110,14 @@ async function filePlanCommand(planFile, flags) {
       return done(record, 1);
     }
     const record = filePlanRecord(plan, planFile, { filed: r.filed, bodies, relations, released: r.released }, commands);
-    log(planSummary(record));
+    said(record);
     return done(record, 0);
   }
   // The labels the plan puts on, each made first where the repository lacks it.
   for (const name of new Set(plan.objectives.flatMap(planLabels))) await ensureLabel(repo, name, "ededed", "", opts);
   const r = await drive(filePlanSteps(plan, { zone, bodies }), perform);
   const record = filePlanRecord(plan, planFile, { filed: r.filed, created: r.created, bodies, relations: { planned: relationsOf(plan, new Map()).planned, added: r.relations, missing: 0 } }, commands);
-  log(planSummary(record));
+  said(record);
   return done(record, 0);
 }
 
@@ -7140,14 +7143,18 @@ function filedWhole(i, types, cmd) {
 }
 
 /**
- * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B] [--waiting REASON] [--untracked]` (#918): one issue, with its native
+ * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B] [--waiting REASON] [--parent NUMBER|none] [--untracked]` (#918): one issue, with its native
  * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
  * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
  * its URL alone on stdout. In a repository with Pendulum's workflow the issue is a draft Objective by default
  * (filedLabels). That a draft is one, with the command that starts it (draftNote), is said on stderr, with the size
- * check (SIZE_CHECK), which an agent that filed without the pendulum-file skill has not read. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
+ * check (SIZE_CHECK), which an agent that filed without the pendulum-file skill has not read. `--parent NUMBER` links
+ * it as that issue's sub-issue, `--parent none` says it stands alone (issue-meta.mjs parentGiven); an Objective filed
+ * with neither is told so, with the command that links it (parentNote). Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
  */
 async function fileIssueCommand(flags) {
+  // stdout is the issue's URL alone: the log (a wait on GitHub's rate limit, say) goes to stderr.
+  logTo(process.stderr);
   let body;
   try {
     body = readFileSync(resolve(flags.body), "utf8");
@@ -7163,20 +7170,40 @@ async function fileIssueCommand(flags) {
     process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
     return 1;
   }
-  const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
-  const filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
-  const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
-  try {
+  // The parent it is filed under is read first: one that is no issue here refuses the filing before any write.
+  const { parent = null, unsaid = false } = parentGiven(flags.parent);
+  let filed = labels;
+  const perform = async (s) => {
+    if (s.read === "issue") return rest(`repos/${repo.full}/issues/${s.number}`, opts).catch((e) => (e?.status === 404 || e?.status === 410 ? null : Promise.reject(e)));
+    if (s.write === "sub-issue") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } });
+    const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
+    filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
+    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
     filedWhole(i, types, "file-issue");
+    return i;
+  };
+  let r;
+  try {
+    r = await drive(fileIssueSteps({ parent }), perform);
   } catch (e) {
+    if (!e?.filedIssue) throw e;
     process.stderr.write(`${e.message}\n`);
     return 1;
   }
+  if (r.refused) {
+    process.stderr.write(`pendulum file-issue: not filed; nothing was written. --parent ${parent} is no issue of ${repo.full}\n`);
+    return 1;
+  }
+  const i = r.issue;
   process.stdout.write(`${i.html_url}\n`);
+  const say = (line) => process.stderr.write(`pendulum file-issue: ${line}\n`);
+  if (r.unlinked) say(unlinkedNote({ repo: repo.full, number: i.number, parent, id: i.id, why: String(r.unlinked?.message || r.unlinked).slice(0, 120) }));
+  if (r.warning) say(r.warning);
   const draft = draftNote(filed, { start: haltCommand("start", i.number, repo.full), accepted: acceptanceEntries(body).length > 0 });
-  if (draft) process.stderr.write(`pendulum file-issue: #${i.number} is ${draft}${filed !== labels ? " (--untracked files a plain issue)" : ""}\n`);
-  if (isObjective(filed)) process.stderr.write(`pendulum file-issue: ${SIZE_CHECK}\n`);
-  return 0;
+  if (draft) say(`#${i.number} is ${draft}${filed !== labels ? " (--untracked files a plain issue)" : ""}`);
+  if (isObjective(filed)) say(SIZE_CHECK);
+  if (isObjective(filed) && unsaid) say(parentNote({ repo: repo.full, id: i.id }));
+  return r.unlinked ? 1 : 0;
 }
 
 async function handoverForPerson(issue, flags) {
