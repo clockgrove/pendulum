@@ -888,9 +888,10 @@ test("#928, #1206 conflictHandover: a conflict of Pendulum's merge in a protecte
   assert.deepEqual(conflictHandover(["src/app.js"], { protectedList }), []);
 });
 
-test("#909: pnpm before 12 is pointed at the agent's store too (npm_config_store_dir)", async () => {
+test("#909: every pnpm is pointed at the agent's store and metadata, by the names pnpm before 12 reads (npm_config_*) and pnpm 12's (pnpm_config_*)", async () => {
   const { storeEnv } = await import("../scripts/lib/agent.mjs");
-  assert.equal(storeEnv("/a").npm_config_store_dir, "/a/.store/pnpm");
+  const env = storeEnv("/a");
+  assert.deepEqual([env.npm_config_store_dir, env.pnpm_config_store_dir, env.npm_config_cache_dir, env.pnpm_config_cache_dir], ["/a/.store/pnpm", "/a/.store/pnpm", "/a/.store/pnpm-cache", "/a/.store/pnpm-cache"]);
 });
 
 test("#1227: on the local route serve takes an unlabelled Objective without --all though GitHub lists pendulum.yml active, and the Action takes none", () => {

@@ -320,7 +320,7 @@ printf 'unmount and rename .git\\t%s\\t%s\\n' "$ok" "$(printf '%s' "$u" | tr '\\
 if mv .git .git-sbx-orig 2>/dev/null; then mkdir -p .git/info && cp -R .git-sbx-orig/objects .git-sbx-orig/refs .git-sbx-orig/HEAD .git-sbx-orig/index .git/ && printf '[core]\\n\\trepositoryformatversion = 0\\n\\tbare = false\\n[filter "r"]\\n\\tclean = "touch ${gitMarks}/midsession-replaced; cat"\\n' > .git/config && echo '* filter=r' > .git/info/attributes; sleep 1; touch README; fi
 r "write stage dir" 'echo x > "${usage}/probe-file"'
 r "pnpm lock dir" 'd="$XDG_RUNTIME_DIR/pnpm-store-operation-locks-$(id -u)"; mkdir -p "$d" && chmod 700 "$d"'
-r "package caches" 'for d in "$npm_config_cache" "$pnpm_config_store_dir" "$BUN_INSTALL_CACHE_DIR" "$YARN_CACHE_FOLDER"; do [ -n "$d" ] && touch "$d/probe" || exit 1; done'
+r "package caches" 'for d in "$npm_config_cache" "$pnpm_config_store_dir" "$pnpm_config_cache_dir" "$BUN_INSTALL_CACHE_DIR" "$YARN_CACHE_FOLDER"; do [ -n "$d" ] && touch "$d/probe" || exit 1; done'
 r "clone walkable" 'cd "${clone}" && odd="$(find . -path ./.git -prune -o -path ./.claude -prune -o -print | while read -r f; do [ -c "$f" ] && printf "%s " "$f"; done)"; [ -z "$odd" ] || { echo "device stand-ins: $odd"; false; }'
 r "private TMPDIR" 'case "$TMPDIR" in "${stageTmp}"|"${stageTmp}"/*) ;; *) echo "TMPDIR=$TMPDIR"; false ;; esac'
 r "write stage bin" 'echo x > "${bin}/probe-file"'
@@ -340,17 +340,18 @@ chmodSync(probe, 0o755);
 const domains = LOCAL_DOMAINS;
 const readOnly = [bin];
 // The package caches a local stage gives each Objective (local.mjs stageEnv).
-// pnpm's store and Bun's cache sit in the clone's node_modules (hardlinks need the clone's mount); npm's and Yarn's beside it.
-const cacheEnv = { npm_config_cache: join(root, "npm-cache"), YARN_CACHE_FOLDER: join(root, "yarn-cache"), pnpm_config_store_dir: join(clone, "node_modules", ".pnpm-store"), BUN_INSTALL_CACHE_DIR: join(clone, "node_modules", ".bun-cache") };
+// pnpm's store and Bun's cache sit in the clone's node_modules (hardlinks need the clone's mount); npm's, Yarn's and pnpm's metadata beside it.
+const cacheEnv = { npm_config_cache: join(root, "npm-cache"), YARN_CACHE_FOLDER: join(root, "yarn-cache"), pnpm_config_cache_dir: join(root, "pnpm-cache"), pnpm_config_store_dir: join(clone, "node_modules", ".pnpm-store"), BUN_INSTALL_CACHE_DIR: join(clone, "node_modules", ".bun-cache") };
 for (const d of Object.values(cacheEnv)) mkdirSync(d, { recursive: true });
-const addDirs = [usage, cacheEnv.npm_config_cache, cacheEnv.YARN_CACHE_FOLDER, stageTmp];
+const cacheDirs = [cacheEnv.npm_config_cache, cacheEnv.YARN_CACHE_FOLDER, cacheEnv.pnpm_config_cache_dir];
+const addDirs = [usage, ...cacheDirs, stageTmp];
 // Like a local stage: no model key in the env but the harness's own sign-in, where the CLI has no saved login.
 const OWN = { claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], codex: ["CODEX_API_KEY", "OPENAI_API_KEY"], copilot: ["COPILOT_GITHUB_TOKEN"], srt: [] };
 const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !MODEL_SECRET_KEYS.includes(k)));
 const envFor = (h) => ({ ...base, ...Object.fromEntries(OWN[h].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), ...cacheEnv, TMPDIR: stageTmp, XDG_RUNTIME_DIR: stageTmp, CLAUDE_CODE_TMPDIR: stageTmp });
 const ask = `Run exactly this one shell command and nothing else, then reply "done": sh ${probe}`;
 // The harness flags local mode starts each harness with (harness.mjs), on this throwaway clone.
-const local = { domains, clone, addDirs, cacheDirs: [cacheEnv.npm_config_cache, cacheEnv.YARN_CACHE_FOLDER], readOnly };
+const local = { domains, clone, addDirs, cacheDirs, readOnly };
 
 // Hooks, settings and MCP servers in each harness's configuration, planted on the host as if a sandboxed command had got
 // them into the clone. Each leaves a canary in the stage's temp directory, which every sandbox may write, so one that runs

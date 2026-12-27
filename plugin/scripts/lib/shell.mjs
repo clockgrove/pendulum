@@ -156,6 +156,29 @@ export function simpleCommand(command) {
 }
 
 /**
+ * The words of each command of a `||` chain (one entry for a command alone), or null for anything else: a command that
+ * does not parse, a second statement, `&&`, a pipeline, a group, `!`, a background job, a redirection, an assignment
+ * before a command or a word that is not one fixed string.
+ */
+export function orChain(command) {
+  let tree;
+  try {
+    tree = parse(String(command ?? ""));
+  } catch {
+    return null;
+  }
+  if (tree?.errors?.length || tree?.shebang || tree?.commands?.length !== 1) return null;
+  const [{ command: c, background }] = tree.commands;
+  if (background || (c?.type === "AndOr" && !c.operators.every((o) => o === "||"))) return null;
+  const chain = (c?.type === "AndOr" ? c.commands : [c]).map((x) => {
+    if (x?.type !== "Command" || !x.name || x.prefix?.length) return null;
+    const words = [x.name, ...(x.suffix || [])];
+    return words.every((w) => w.type === "Word" && literal(w)) ? words.map((w) => segments(w).map((s) => s.lit).join("")) : null;
+  });
+  return chain.every(Boolean) ? chain : null;
+}
+
+/**
  * What a shell command refers to in the repository, read from its bash syntax tree. `ctx`: `cwd` (from the root, where
  * it runs), `errexit` (it runs under `bash -e`, as setup and install do; a package.json script does not), `env` (the
  * environment it starts with) and `roots` (absolute directories that are the repository: an absolute path under one is

@@ -328,8 +328,34 @@ export function* allIssuesSteps() {
   }
 }
 
+/** How many sub-issues the plan names under each of its entries, by key; none for one with none. */
+const childrenOf = (plan) => {
+  const kids = new Map();
+  for (const o of plan.objectives) if (o.parent) kids.set(o.parent, (kids.get(o.parent) ?? 0) + 1);
+  return kids;
+};
+
+/** Whether GitHub counts fewer blockers or sub-issues on an entry's issue (`f`, filedOf) than the plan names. */
+const short = (o, f, kids) => f.blockedBy < (o.blockedBy?.length ?? 0) || f.subIssues < (kids.get(o.key) ?? 0);
+
 /**
- * Filing as steps: every issue of the repository (allIssuesSteps), `{write: "issue", key, title, body, labels, type}` for
+ * The plan's issues already filed (filedOf), from every issue of the repository (allIssuesSteps). One whose count is
+ * short of the plan's is read again by its number: the listing trails a relation linked seconds before, too.
+ */
+function* filedNowSteps(plan) {
+  const filed = filedOf(plan.plan, yield* allIssuesSteps());
+  const kids = childrenOf(plan);
+  for (const o of plan.objectives) {
+    const f = filed.get(o.key);
+    if (!f || !short(o, f, kids)) continue;
+    const now = filedOf(plan.plan, [yield { read: "issue", number: f.number }].filter(Boolean)).get(o.key);
+    if (now) filed.set(o.key, now);
+  }
+  return filed;
+}
+
+/**
+ * Filing as steps: the plan's issues there now (filedNowSteps), `{write: "issue", key, title, body, labels, type}` for
  * each entry not filed yet (answer `{number, id, url}`; the body from planBody, with the entry's body file's text from
  * `bodies`, planBodyFiles), then for each relation GitHub's count says is missing:
  * `{read: "blocked-by" | "sub-issues", number}` (the numbers there now) when the issue existed before this run, and
@@ -337,7 +363,7 @@ export function* allIssuesSteps() {
  * Returns `{filed: Map key → {number, url, labels}, created: [keys], relations: n}`.
  */
 export function* filePlanSteps(plan, { zone = "", bodies = new Map() } = {}) {
-  const filed = filedOf(plan.plan, yield* allIssuesSteps());
+  const filed = yield* filedNowSteps(plan);
   const fresh = new Set();
   for (const o of plan.objectives) {
     if (filed.has(o.key)) continue;
@@ -380,7 +406,7 @@ export function* filePlanSteps(plan, { zone = "", bodies = new Map() } = {}) {
 
 /** The plan's issues already filed (filedOf), read and nothing written: what `--check` reports. */
 export function* filedPlanSteps(plan) {
-  return { filed: filedOf(plan.plan, yield* allIssuesSteps()) };
+  return { filed: yield* filedNowSteps(plan) };
 }
 
 /**
@@ -388,8 +414,7 @@ export function* filedPlanSteps(plan) {
  * sub-issues the plan names; `missing`, how many GitHub counts short of them (an entry not filed counts all of its own).
  */
 export function relationsOf(plan, filed) {
-  const kids = new Map();
-  for (const o of plan.objectives) if (o.parent) kids.set(o.parent, (kids.get(o.parent) ?? 0) + 1);
+  const kids = childrenOf(plan);
   let planned = 0;
   let missing = 0;
   for (const o of plan.objectives) {
@@ -514,19 +539,18 @@ export function planSummary(record) {
 }
 
 /**
- * Release as steps: every issue of the repository (allIssuesSteps), then `{write: "undraft", number}` for each of the plan's Objectives still a
+ * Release as steps: the plan's issues there now (filedNowSteps), then `{write: "undraft", number}` for each of the plan's Objectives still a
  * Draft. Refused (`{missing}`, nothing written) while any entry of the plan is not filed, or GitHub counts fewer of its
  * blockers or sub-issues than the plan names: a partly filed plan would start Objectives whose blockers are not linked.
  * Returns `{filed, released: [numbers]}` or `{filed, missing: [keys]}`, `filed` as filedOf reads it.
  */
 export function* releasePlanSteps(plan) {
-  const filed = filedOf(plan.plan, yield* allIssuesSteps());
-  const kids = new Map();
-  for (const o of plan.objectives) if (o.parent) kids.set(o.parent, (kids.get(o.parent) ?? 0) + 1);
+  const filed = yield* filedNowSteps(plan);
+  const kids = childrenOf(plan);
   // Filed, and its relations linked by GitHub's own counts: a filing run cut short before its relations is not done.
   const missing = plan.objectives.filter((o) => {
     const f = filed.get(o.key);
-    return !f || f.blockedBy < (o.blockedBy?.length ?? 0) || f.subIssues < (kids.get(o.key) ?? 0);
+    return !f || short(o, f, kids);
   }).map((o) => o.key);
   if (missing.length) return { filed, missing };
   const released = [];
