@@ -4,7 +4,8 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blockerUnfinished, builtOnCandidate } from "../scripts/lib/ahead-start.mjs";
-import { lastRecord, selectReady } from "../scripts/lib/logic.mjs";
+import { CHURN, markChurn } from "../scripts/lib/finish-card.mjs";
+import { lastRecord, rebaseCostMarker, rebaseCostOf, selectReady } from "../scripts/lib/logic.mjs";
 import { rebaseNotice } from "../scripts/lib/session.mjs";
 
 const HEAD = "b".repeat(40);
@@ -54,4 +55,12 @@ test("#1729: an Objective built ahead is picked despite its one blocker, after t
 test("#1729: the send-back that puts a built-ahead branch onto the default branch counts toward no rebase limit", () => {
   const body = rebaseNotice(7, { head: { sha: HEAD }, base: { ref: "main" }, mergeable_state: "clean" }, 2, 3, null, false, true);
   assert.deepEqual(lastRecord(body, "sendback"), { n: 2, limit: 3, on: "blocker", from: HEAD, overtaken: true });
+});
+
+test("#1729: the move of a built-ahead Objective onto the default branch is its own overhead row on the finish card, with what it cost", () => {
+  const stage = (rebase) => ({ kind: "rebase", ...rebaseCostOf(rebaseCostMarker(rebase)) });
+  const stages = [stage({ usd: 0, conflict: false, restack: true }), stage({ usd: 0.4, conflict: true, restack: true }), stage({ usd: 0, conflict: false })];
+  markChurn(stages);
+  assert.deepEqual(stages.map((s) => [s.churn[0].row, s.usd]), [["restack-clean", 0], ["restack-conflict", 0.4], ["rebase-clean", 0]]);
+  assert.deepEqual(["restack-clean", "restack-conflict"].map((row) => typeof CHURN[row]), ["string", "string"]);
 });

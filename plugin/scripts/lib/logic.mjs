@@ -4060,11 +4060,12 @@ export function decisionSpendOf(body, { date = null } = {}) {
 /**
  * The rebase line a send-back's work stage writes into its progress comment on every route (#277): `usd` the stage's
  * known dollars (0 for a clean rebase with no harness run, null when nothing was reported), its runs of unknown cost as
- * the spend line carries them (`usdUnknown`, `usdUnknownWhy`: stageSpendLine) and whether it was a conflict pass. The
+ * the spend line carries them (`usdUnknown`, `usdUnknownWhy`: stageSpendLine), whether it was a conflict pass, and
+ * `restack` when it put an Objective built ahead onto the default branch after its blocker closed (#1729, ahead.mjs). The
  * worker sums the earlier ones on the issue for its progress line (rebaseTally) and the scorecard reads the same lines.
  */
-export const rebaseCostMarker = ({ usd, conflict, usdUnknown = 0, usdUnknownWhy = [], usdByBilling = null, billing = null }) =>
-  `<!-- pendulum:rebase-cost ${JSON.stringify({ usd: Number.isFinite(usd) ? usd : null, conflict: !!conflict, ...unknownRead({ usdUnknown, usdUnknownWhy }), ...billingParts({ usdByBilling, billing }) })} -->`;
+export const rebaseCostMarker = ({ usd, conflict, restack = false, usdUnknown = 0, usdUnknownWhy = [], usdByBilling = null, billing = null }) =>
+  `<!-- pendulum:rebase-cost ${JSON.stringify({ usd: Number.isFinite(usd) ? usd : null, conflict: !!conflict, ...(restack ? { restack: true } : {}), ...unknownRead({ usdUnknown, usdUnknownWhy }), ...billingParts({ usdByBilling, billing }) })} -->`;
 
 /**
  * A figure's billing (usage.mjs BILLING) as a spend or rebase line carries it: its dollars by kind (`usdByBilling`) and the
@@ -4096,22 +4097,24 @@ const rebaseUsd = (usd, unknown, byBilling = null) => (usd === null ? `unknown${
  * its runs of unknown cost, and, when the earlier rebases could be read (`before`, rebaseTally; null unread), which
  * rebase of the Objective it is and what all of them cost.
  */
-export function rebaseLine({ usd, conflict, passes = 0, usdUnknown = 0, usdByBilling = null }, before = null) {
-  const how = !passes ? "clean, no model run" : conflict ? "a conflict pass" : `clean, ${passes} fix pass(es)`;
+export function rebaseLine({ usd, conflict, restack = false, passes = 0, usdUnknown = 0, usdByBilling = null }, before = null) {
+  const moved = !passes ? "clean, no model run" : conflict ? "a conflict pass" : `clean, ${passes} fix pass(es)`;
+  // Built ahead: the move of its own commits onto the default branch, once its blocker closed.
+  const how = restack ? `onto the default branch after its blocker closed, ${moved}` : moved;
   const own = usdUnknown > 0 ? usdUnknown : usd === null ? 1 : 0;
   const cost = rebaseUsd(usd, own, usdByBilling);
   if (!before) return `rebase (${how}): ${cost}`;
   return `rebase ${before.count + 1} of this Objective (${how}): ${cost}; all its rebases: ${spendText({ usd: before.usd + (usd ?? 0), unknown: before.unknown + own, byBilling: addBilling(before.byBilling, usdByBilling) })}`;
 }
 
-/** The rebase line in one comment body: {usd, conflict, usdUnknown?, usdUnknownWhy?}, or null when it has none (or a broken one). */
+/** The rebase line in one comment body: {usd, conflict, restack, usdUnknown?, usdUnknownWhy?}, or null when it has none (or a broken one). */
 export function rebaseCostOf(body) {
   const m = /^<!-- pendulum:rebase-cost (\{[^\n]*\}) -->$/m.exec(body || "");
   if (!m) return null;
   try {
     const v = JSON.parse(m[1]);
     const usd = typeof v.usd === "number" && Number.isFinite(v.usd) && v.usd >= 0 ? v.usd : null;
-    return { usd, conflict: v.conflict === true, ...unknownRead(v), ...billingParts(v) };
+    return { usd, conflict: v.conflict === true, restack: v.restack === true, ...unknownRead(v), ...billingParts(v) };
   } catch {
     return null;
   }

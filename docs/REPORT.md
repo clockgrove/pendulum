@@ -118,7 +118,7 @@ Each `objectives` row holds:
 Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), from each stage's spend and rebase lines. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
 
 - `asked`: `{what, usd, unknownRuns}`, `what` one of `work`, `review`, `answer`, `fix`, `decision` (decision calls inside a stage) or `sandbox` (the cloud sandbox vendor).
-- `churn`: the overhead Pendulum caused, `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `catch-up`, `judge`, `block`.
+- `churn`: the overhead Pendulum caused, `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `restack-conflict`, `restack-clean` (an Objective built ahead moved onto the default branch after its blocker closed), `catch-up`, `judge`, `block`.
 - The rows add up to the Objective's stage dollars; decision calls outside a stage and runs the budget stopped are in neither. Reasons for unknown runs are per stage, in `unknown.items`.
 
 ## Per merged Objective

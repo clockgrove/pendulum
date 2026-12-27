@@ -347,7 +347,7 @@ async function main() {
       // line names this rebase alone. The rebase line is set before that read, so a stop's write carries it.
       const read = outage ? null : () => listComments(repo, issue, token);
       const passesRan = records.filter((r) => r && !r.noRun && !r.decision).length;
-      rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, passes: passesRan }, read)}`;
+      rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, restack: rebaseStage.restack, passes: passesRan }, read)}`;
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
@@ -515,7 +515,7 @@ async function main() {
     const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs);
+    if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs, rebaseStage.restack);
     if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: "stopped", reason: why, credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
     progress.flushNow();
   };
@@ -898,6 +898,8 @@ async function main() {
       rebaseStage = { conflict: rebaseConflict };
       // Its card is a Rebase's from its next write on; posted at the stage's start (#1072), it named no kind before.
       progress.rebaseStage();
+      // Built ahead: this rebase is the move onto the default branch, counted apart from a send-back's (finish-card.mjs).
+      rebaseStage.restack = !!since;
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);
       await landedBy(up);

@@ -1196,10 +1196,10 @@ export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ?
  * after it outlasts the stop; then the earlier rebases are read (`read`, the issue's comments; null reads none) for the
  * exit line's words (logic.mjs rebaseLine), `passes` the harness passes that ran.
  */
-export async function rebaseExitLine(progress, issue, { cost, conflict, passes = 0 }, read = null) {
-  progress.rebase({ ...cost, conflict });
+export async function rebaseExitLine(progress, issue, { cost, conflict, restack = false, passes = 0 }, read = null) {
+  progress.rebase({ ...cost, conflict, restack });
   const comments = read ? await read().catch(() => null) : null;
-  return rebaseLine({ ...cost, conflict, passes }, comments ? rebaseTally(comments, issue) : null);
+  return rebaseLine({ ...cost, conflict, restack, passes }, comments ? rebaseTally(comments, issue) : null);
 }
 
 /**
@@ -1207,11 +1207,11 @@ export async function rebaseExitLine(progress, issue, { cost, conflict, passes =
  * its passes' known dollars as the stop read them (stop.mjs stoppedRecords) and their runs of unknown cost (a pass cut
  * short, one still running: usage.mjs UNKNOWN_WHY), through logic.mjs rebaseCost.
  */
-export function stoppedRebase(progress, conflict, recs = []) {
+export function stoppedRebase(progress, conflict, recs = [], restack = false) {
   if (progress.rebased()) return;
   const priced = recs.some((r) => r && !r.noRun && typeof r.usd === "number" && Number.isFinite(r.usd));
   const usage = { usd: priced ? Math.round(sumSpend(recs).usd * 1e4) / 1e4 : null, ...unknownOf(recs) };
-  progress.rebase({ ...rebaseCost(usage, { records: recs }), conflict });
+  progress.rebase({ ...rebaseCost(usage, { records: recs }), conflict, restack });
 }
 
 /**

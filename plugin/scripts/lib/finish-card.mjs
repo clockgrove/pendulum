@@ -243,7 +243,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const time = timeRead(from.time);
     // Its steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps; null for none.
     const steps = stepsOf(c.body);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(from.reviewPasses) ? { reviewPasses: from.reviewPasses } : {}), ...(pause ? { pause } : {}), steps };
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, restack: !!rebase?.restack, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(from.reviewPasses) ? { reviewPasses: from.reviewPasses } : {}), ...(pause ? { pause } : {}), steps };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -351,6 +351,9 @@ export function objectiveSpend({ issue, comments = [], records = [], mine = isSe
  * What of each stage Pendulum's own churn caused (#517), as `churn` (a list), from what the stage's own records say,
  * never inferred; anything else stays the work the issue asked for:
  * - `rebase-conflict` / `rebase-clean`, the whole stage: a send-back's rebase after other PRs merged (its rebase line);
+ * - `restack-conflict` / `restack-clean`, the whole stage: the move of an Objective built ahead onto the default
+ *   branch once its blocker closed (#1729, its rebase line's `restack`): what starting it early cost, beside the wait
+ *   it saved;
  * - `catch-up`, its `conflict` passes: a work or review stage's conflict pass on the default branch, caused by another
  *   merge: a work stage's when the default branch changed a workflow during the run and the branch conflicts with it
  *   (worker.mjs catchConflict) or before a resumed work pass on a branch that conflicts with it (worker.mjs firstDraft,
@@ -363,7 +366,7 @@ export function markChurn(stages) {
   for (const s of stages) {
     s.churn = [];
     if (s.kind === "rebase") {
-      s.churn.push({ row: s.conflict ? "rebase-conflict" : "rebase-clean", whole: true });
+      s.churn.push({ row: `${s.restack ? "restack" : "rebase"}-${s.conflict ? "conflict" : "clean"}`, whole: true });
       continue;
     }
     if (s.byPass?.conflict) s.churn.push({ row: "catch-up", kinds: ["conflict"] });
@@ -1035,6 +1038,8 @@ export const ASKED = Object.freeze({ work: "Work", review: "Review", answer: "An
 export const CHURN = Object.freeze({
   "rebase-conflict": "Rebases after other PRs merged (conflict)",
   "rebase-clean": "Rebases after other PRs merged (clean)",
+  "restack-conflict": "Moves onto the default branch after its blocker merged (conflict)",
+  "restack-clean": "Moves onto the default branch after its blocker merged (clean)",
   "catch-up": "Catch-up runs on a conflict with the default branch",
   judge: "Reviews run again only to judge answers",
   block: "Runs repeated after a Block",
@@ -1116,7 +1121,7 @@ export function spendBreakdown(d) {
 }
 
 /** The breakdown's rows as the cost chart labels them: short names, each with its figure. */
-const CHART_CHURN = Object.freeze({ "rebase-conflict": "Overhead: rebases", "rebase-clean": "Overhead: rebases", "catch-up": "Overhead: catch-up runs", judge: "Overhead: judging again", block: "Overhead: after a Block" });
+const CHART_CHURN = Object.freeze({ "rebase-conflict": "Overhead: rebases", "rebase-clean": "Overhead: rebases", "restack-conflict": "Overhead: built ahead", "restack-clean": "Overhead: built ahead", "catch-up": "Overhead: catch-up runs", judge: "Overhead: judging again", block: "Overhead: after a Block" });
 
 /** The breakdown's tables (spendBreakdown): the work the issue asked for, then the overhead apart. */
 function breakdownTables(b) {
