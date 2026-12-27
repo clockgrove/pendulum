@@ -22,6 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { compareDue, compareIn, projectHolds } from "./lib/project.mjs";
+import { groupHolds, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
 import { NO_ROOM, acceptanceEntries, openChildrenOf, personAnswer, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
@@ -658,6 +659,39 @@ async function projectWaits(repo, wanted, recon, statuses, opts) {
 }
 
 /**
+ * The linked Objectives with no parent (lib/project-group.mjs, #1738): each set Blocked-by dependencies join is judged
+ * once, by its first member that can start, and its members no stage has worked wait for that, or for the one Question
+ * it asks. Returns {number: reason} for those. The Objective named to judge gets its record here, which its stage
+ * reads; one that has a parent already is recorded so and judges nothing. Only an Objective whose relations and
+ * comments this tick read is counted: unknown joins no set.
+ */
+async function groupWaits(repo, wanted, recon, statuses, { dryRun, ...opts }) {
+  const here = new Set(wanted.filter((i) => Array.isArray(i.blockedBy) && Array.isArray(recon[i.number]?.facts.read?.comments)).map((i) => i.number));
+  const by = new Map(wanted.map((i) => [i.number, i]));
+  const sets = linkedSets([...here].map((n) => ({ number: n, blockedBy: by.get(n).blockedBy.filter((b) => b.state === "open" && (!b.repo || b.repo === repo.full)).map((b) => b.number) })));
+  const of = (n) => {
+    const f = recon[n].facts;
+    return { fresh: !(f.exits?.length > 0) && !f.pr, ready: statuses[n] === "Queued" && !openBlockersOf(by.get(n), repo.full).count, project: openChildrenOf(by.get(n)).total > 0, record: groupIn(f.read.comments, n, ownComment) };
+  };
+  const holds = groupHolds({ sets, of });
+  const held = { ...holds.held };
+  if (dryRun) return held;
+  for (const j of holds.judges) {
+    try {
+      const parent = await rest(`repos/${repo.full}/issues/${j.number}/parent`, opts).then((p) => p?.number ?? null, (e) => (e?.status === 404 ? null : Promise.reject(e)));
+      await upsertComment(repo, j.number, groupMark(j.number), groupNote({ sha: j.sha, members: j.members, verdict: parent ? "parent" : null }), opts);
+      // Part of a project already: nothing is judged, and nobody waits.
+      if (parent) for (const n of j.members) delete held[n];
+    } catch (e) {
+      // Not named: nobody waits for a judge that was not told, and the next tick names it again.
+      log(`  #${j.number}: linked set: ${String(e?.message || e).slice(0, 120)}`);
+      for (const n of j.members) delete held[n];
+    }
+  }
+  return held;
+}
+
+/**
  * What each Objective of this tick waits on, where a phone shows it (#1550, waiting-note.mjs): its after-labels and its
  * comment, from the relations already read for the starts, written only where they differ. `statuses`: each one's
  * state this tick; `started`: the ones this tick picked, Running from now. Returns whether any label was taken off.
@@ -1180,7 +1214,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   // A project's parent with open sub-issues whose list is to be compared (project.mjs compareDue) compares first: its
   // start does not wait for them, and those of them no stage has worked wait for it.
-  const projectHeld = await projectWaits(repo, wanted, recon, statuses, opts);
+  const projectHeld = { ...(await groupWaits(repo, wanted, recon, statuses, { ...opts, dryRun })), ...(await projectWaits(repo, wanted, recon, statuses, opts)) };
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
   /** Do a writing action on an Objective under its lease (taken, then released): null when another pass holds it. */

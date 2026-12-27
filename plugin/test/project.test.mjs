@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childProject, deletedBetween, deletionsHeld, renamedSince } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
+import { draftOf, groupHolds, groupIn, groupMark, groupNote, groupSha, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
+import { acceptanceEntries } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
 import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, heldDeletions, lineStates, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
@@ -196,4 +198,33 @@ test("#1738: the lines record is read only from Pendulum's own comment on the su
 test("#1738: a project asks once about a line with no home", () => {
   const outcome = { uncovered: [{ id: "2" }], missing: [] };
   assert.deepEqual([compareAsks(outcome, null), compareAsks(outcome, { uncovered: ["2"], missing: 0 }), compareAsks({ uncovered: [{ id: "2" }, { id: "3" }], missing: [] }, { uncovered: ["2"], missing: 0 }), compareAsks({ uncovered: [], missing: ["x"] }, { uncovered: [], missing: 0 })], [true, false, true, true]);
+});
+
+test("#1738: linked Objectives with no parent are judged once, and one already started is never held", () => {
+  // #1 blocks #2 blocks #3; #4 stands alone; #5 and #6 are linked and #6 is a parent itself.
+  const sets = linkedSets([{ number: 1, blockedBy: [] }, { number: 2, blockedBy: [1] }, { number: 3, blockedBy: [2] }, { number: 4, blockedBy: [] }, { number: 5, blockedBy: [6] }, { number: 6, blockedBy: [] }]);
+  assert.deepEqual(sets, [[1, 2, 3], [5, 6]]);
+  const facts = { 1: { fresh: false }, 2: { fresh: true, ready: true }, 3: { fresh: true, ready: false }, 5: { fresh: true, ready: true }, 6: { fresh: true, ready: true, project: true } };
+  const sha = groupSha([1, 2, 3]);
+  const holds = (more = {}) => groupHolds({ sets, of: (n) => ({ ...facts[n], ...more[n] }) });
+  // #2 is the first that can start: it judges. #3 waits for it; #1 runs already and is not held; a set with a parent is left alone.
+  assert.deepEqual([holds().judges, Object.keys(holds().held)], [[{ number: 2, members: [1, 2, 3], sha }], ["3"]]);
+  // Named, its stage not ended: not named again, and #3 still waits.
+  assert.deepEqual([holds({ 2: { record: { sha, verdict: null } } }).judges, Object.keys(holds({ 2: { record: { sha, verdict: null } } }).held)], [[], ["3"]]);
+  // Judged no project: nobody waits. Judged a project: those not started wait for the one answer, then no more.
+  assert.deepEqual(holds({ 2: { record: { sha, members: [1, 2, 3, 9], verdict: "none" } } }), { judges: [], held: {} });
+  // A member joined since that verdict: the set is judged again.
+  assert.deepEqual(holds({ 2: { fresh: false, record: { sha, members: [1, 2], verdict: "none" } } }).judges, []);
+  assert.deepEqual(holds({ 2: { record: { sha, members: [1, 2], verdict: "none" } } }).judges.map((j) => j.number), [2]);
+  assert.deepEqual(Object.keys(holds({ 2: { fresh: false, record: { sha, verdict: "project" } } }).held), ["3"]);
+  assert.deepEqual(holds({ 2: { fresh: false, record: { sha: "an older set", verdict: "project", settled: true } } }), { judges: [], held: {} });
+});
+
+test("#1738: a set's record is Pendulum's own, and a draft with no list is no project", () => {
+  const draft = { title: "One engine", goal: "Players keep what they have.", lines: ["a player can start again"] };
+  const body = `${groupMark(2)}\n${groupNote({ sha: "s", members: [1, 2], verdict: "project", draft })}`;
+  assert.deepEqual([groupIn([{ body }], 2, () => true)?.draft, groupIn([{ body }], 2, () => false)], [draft, null]);
+  assert.deepEqual([draftOf({ oneGoal: true, ...draft }), draftOf({ oneGoal: true, ...draft, lines: [] }), draftOf({ oneGoal: false, ...draft })], [draft, null, null]);
+  // The parent filed from it is an Objective whose acceptance is the list.
+  assert.deepEqual(acceptanceEntries(groupParentBody(draft)).map((e) => e.text), draft.lines);
 });

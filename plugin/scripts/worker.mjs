@@ -21,7 +21,7 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, fileIssue, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -50,6 +50,8 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
+import { ANSWER_SCHEMA, JUDGE_SCHEMA, answerPrompt, draftOf, groupIn, groupMark, groupNote, groupQuestion, judgePrompt, parentBody } from "./lib/project-group.mjs";
+import { PRIORITIES } from "./lib/issue-meta.mjs";
 import { COMPARE_STEP, compare, compareAsks, compareIn, compareMark, compareNote, compareQuestion, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
@@ -1237,15 +1239,66 @@ async function main() {
   // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
   // Question, and with none the parent waits for its sub-issues, which go on either way.
   const kids = rebaseMode ? { open: 0 } : openChildrenOf(issueData);
+  // One judging read of this stage (a project's compare, a linked set's judgement): a session of its own on the work
+  // harness, its answer by `schema`, its cost in this stage's records.
+  const judgeCall = async (prompt, schema, label) => {
+    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+    records.push(pass);
+    passes += 1;
+    return pass.structured ?? null;
+  };
+  // A linked set this Objective was named to judge (lib/project-group.mjs): whether it and the Objectives its
+  // dependencies join are one project with no parent. No: it goes on to its own work. Yes: one Question with the
+  // drafted parent; on the answer, the parent is filed with the set as its sub-issues, or the set goes on as it is.
+  if (!rebaseMode && !kids.total) {
+    let asks = null;
+    try {
+      const group = groupIn(await listComments(repo, issue, token), issue, ownNote);
+      const tag = randomBytes(8).toString("hex");
+      const note = (fields) => upsertComment(repo, issue, groupMark(issue), groupNote({ sha: group.sha, members: group.members, ...fields }), token);
+      if (group && !group.verdict) {
+        await progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+        const members = [];
+        for (const n of group.members) members.push(n === issue ? { number: n, title: issueData.title, body: issueData.body } : await getIssue(repo, n, token).then((d) => ({ number: n, title: d.title, body: d.body })));
+        const answer = await judgeCall(judgePrompt({ members, tag }), JUDGE_SCHEMA, "group");
+        const draft = draftOf(answer);
+        // No answer is no verdict: the set stays to be judged, by this Objective's next stage.
+        if (answer && !draft) await note({ verdict: "none", why: String(answer.why ?? "").slice(0, 300) });
+        if (draft) {
+          await note({ verdict: "project", draft, why: String(answer.why ?? "").slice(0, 300) });
+          asks = groupQuestion(group.members);
+        }
+      } else if (group?.verdict === "project" && !group.settled && group.draft) {
+        const answer = await judgeCall(answerPrompt({ draft: group.draft, decisions, tag }), ANSWER_SCHEMA, "group-answer");
+        const lines = (Array.isArray(answer?.lines) ? answer.lines : []).map((l) => String(l).trim()).filter(Boolean);
+        if (answer?.answer === "yes" && lines.length) {
+          const filed = await fileIssue(repo, { title: group.draft.title, body: parentBody({ ...group.draft, lines }), labels: [inputs.objectiveLabel, ...(issueData.labels || []).map((l) => (typeof l === "string" ? l : l.name)).filter((l) => PRIORITIES.includes(l))], type: issueData.type?.name ?? null }, token);
+          for (const n of group.members) {
+            const id = n === issue ? issueData.id : (await getIssue(repo, n, token)).id;
+            await restCall(`repos/${repo.full}/issues/${filed.number}/sub_issues`, { ...token, method: "POST", body: { sub_issue_id: id } });
+          }
+          await note({ verdict: "project", settled: true, parent: filed.number });
+          log(`filed #${filed.number} as the parent of ${group.members.map((n) => `#${n}`).join(", ")}`);
+        } else if (answer?.answer === "no") {
+          // On every member, so the answer outlives this Objective: the set is never asked about again.
+          for (const n of group.members) await upsertComment(repo, n, groupMark(n), groupNote({ sha: group.sha, members: group.members, verdict: "project", settled: true }), token);
+        }
+        else asks = groupQuestion(group.members);
+      }
+    } catch (e) {
+      if (e instanceof UsageLimitReached) throw e;
+      log(`linked set: not judged (${String(e?.message || e).slice(0, 160)}); this Objective goes on with its own work`);
+    }
+    if (asks) {
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "question", reason: asks, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
+      await finish("question", asks);
+      return;
+    }
+  }
   if (kids.open > 0) {
     await progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
-    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
-    const call = async (prompt, schema, label) => {
-      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
-      records.push(pass);
-      passes += 1;
-      return pass.structured ?? null;
-    };
+    const call = judgeCall;
     let end;
     let prior = null;
     try {

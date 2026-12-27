@@ -72,6 +72,8 @@ Several Objectives that deliver one goal are a project. Its parent is an Objecti
 - **Deletions:** a PR deleting a file an open line needs gets a finding naming the line. Edits and moves are never held; leaving the line out on the parent lifts it.
 - **Prove:** once none is open, the parent proves every line on the finished whole, end to end, and builds a small missing piece. A closed sub-issue is no proof.
 
+Objectives that dependencies link, with no parent, are read together once, by the first that can start. A dependency alone makes no project. If they serve one goal, that Objective asks one Question with a drafted parent: yes files it, no leaves them as they are. Started ones are never held.
+
 ## Choose the harness and models
 
 The workflow's settings below are the repository's defaults, which doctor lists; a label overrides one for its Objective alone.
