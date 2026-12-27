@@ -106,6 +106,8 @@ import { landFiles } from "./lib/land.mjs";
 import { baseGaps, mediumBase, mediumObjectives } from "./lib/medium.mjs";
 import { smallObjectives } from "./lib/small.mjs";
 import { drillRecord } from "./lib/objective.mjs";
+import { logTo } from "../plugin/scripts/lib/inputs.mjs";
+import { waitOutages } from "../plugin/scripts/lib/network.mjs";
 
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
@@ -114,6 +116,10 @@ const usage = (m) => {
   process.stderr.write(`${m}\nSee the header of bench/drill.mjs.\n`);
   process.exit(64);
 };
+// Its stdout is its data (a report, a verdict): what a read says of a wait on GitHub goes to stderr. A spent allowance or
+// a lost network is waited out, as a stage does; a scenario's own bound still ends it.
+logTo(process.stderr);
+waitOutages();
 // A bad argument (an option value that starts with -, such as a range given as -x..HEAD) is a usage error, never a crash.
 let parsed;
 try {

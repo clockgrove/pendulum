@@ -64,15 +64,15 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 
 ### Projects
 
-Several Objectives that deliver one goal are a project. Its parent is an Objective of the same repository (a plain tracking issue is none): the others are its sub-issues, and its acceptance entries list what the whole must do.
+Several Objectives that deliver one goal are a project. Its parent is an Objective of the same repository (a plain tracking issue is none): the others are its sub-issues, and its acceptance entries list what the whole must do. Filing says it: `file-issue --parent NUMBER|none`, a plan's `parent` or `separate`.
 
 - **Compare:** the parent's first stage compares list and goal: a reader that sees the goal and not the list makes its own, on the reviewer's model (and harness, locally). What the goal asks and nothing builds is one Question; an answer brings the compare again. Unstarted sub-issues wait for it while the parent can run. A Blocked-by between a parent and its own sub-issue is removed.
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines planned nowhere.
-- **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none, a review finding: keep the file; take the line out and say so on the parent; or file an Objective for it and mark the PR ready once the parent's compare names it. Edits and moves never are. A compared project's first PR deleting files is listed a second time: anything unasked is a finding.
-- **Removals:** every review says whether the change removes behaviour; an unasked loss is a finding.
+- **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none, a review finding: keep the file; take the line out and say so on the parent; or file an Objective for it and mark the PR ready once the parent's compare names it. Edits and moves never are. A compared project's first PR deleting files is listed again: anything unasked is a finding.
+- **Removals:** every review names removed behaviour; an unasked loss is a finding.
 - **Prove:** the parent shows Waiting while a sub-issue is open; once none is, it proves every line on the whole and builds a small missing piece; only taking a line out of the list drops it.
 
-Objectives that dependencies link, with no parent, are read together once; nothing waits or asks. If they serve one goal, its comment drafts the parent: have your agent file it, or file it with them as sub-issues. `pendulum status` shows it.
+Objectives linked by dependencies, with no parent, are read together once; nothing waits or asks. If they serve one goal, a comment drafts the parent to file with them as sub-issues; `pendulum status` shows it.
 
 ## Choose the harness and models
 
@@ -87,7 +87,7 @@ A label overrides the workflow's setting, which doctor lists, for its Objective 
 | `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: the work's, except Codex given a ChatGPT login (never an API key) and no reviewer model or effort. |
 
 - **Apply them when you file,** beside `pendulum:draft`; `gh label create <name>` makes one.
-- **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names; otherwise the Objective Blocks before any spend. The same rule covers removing Draft or `pendulum:merge-hold` and applying `pendulum:restart` or `pendulum:review-trigger`; no other bot or App can.
+- **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft or `pendulum:merge-hold` and applying `pendulum:restart` or `pendulum:review-trigger`; no other bot or App can.
 - **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. For Copilot, only the id's form is checked.
 - **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the other model prefixes. Drop the date suffix, or make the model the repository default.
 - **Every route honours it.** A harness lacking its secret on Actions, or its CLI and sandbox locally, Blocks. `/pendulum:pendulum-run --here` uses your session's harness and model, whatever the labels say.
@@ -204,7 +204,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
-- **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out). A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
+- **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 - **Push to an Objective's branch anytime.** A stage takes your push as the head, carrying its commits onto it; one that conflicts gets a pass to redo it. If it cannot run or ends early, the stage Blocks, naming where the commit is kept.
 - **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it (Pendulum's or a writer's citation), until it closes.
 - **A red default branch starts its fix:** an open issue with a `PENDULUM_RED_FIX_LABELS` label, opened, last edited and labelled by GitHub Actions or a writer, gets a P0 Objective unless taken (an assignee, or an open Objective or PR citing it). One is open at a time, naming every such issue. Each gets one try until reopened; doctor's `red fixes` row names those left.

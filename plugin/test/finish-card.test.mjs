@@ -633,3 +633,15 @@ test("#617: a card whose rows' cents are shared out to the total says so once, i
   assert.ok(drawn.includes(`\nBars show recorded dollars only. ${SHARED_NOTE} CI minutes are not included.\n`));
   assert.equal(drawn.split(SHARED_NOTE).length, 2);
 });
+
+test("#1750: the Done pass looks for open lines on a closed parent only; a passing failure waits for the next tick, a refusal does not stop the tidy", async () => {
+  const parent = { number: 3, labels: STATE, due: false, closed: { ...closedIssue(3), sub_issues_summary: { total: 2, completed: 1 } }, local: false, asPerson: false };
+  assert.deepEqual((await tidy(parent)).steps, ["open-lines", "label", "card-move", "stop"]);
+  assert.deepEqual(await tidy(parent, { "open-lines": refused(502) }), { result: { done: false, finished: false, owed: true }, steps: ["open-lines"] });
+  assert.deepEqual(await tidy(parent, { "open-lines": refused(403) }), { result: { done: true, finished: false }, steps: ["open-lines", "label", "card-move", "stop"] });
+  // Past the retry window a passing failure no longer holds the tidy.
+  assert.deepEqual((await tidy({ ...parent, now: new Date(+NOW + 48 * 3600_000) }, { "open-lines": refused(502) })).result, { done: true, finished: false });
+  assert.deepEqual((await tidy({ ...parent, closed: { ...closedIssue(3), sub_issues_summary: { total: 0, completed: 0 } } })).steps, ["label", "card-move", "stop"]);
+  // A tidy only its card brings (no finish due, no state label) reads nothing again.
+  assert.deepEqual((await tidy({ ...parent, labels: [] })).steps, ["label", "card-move", "stop"]);
+});

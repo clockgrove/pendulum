@@ -389,6 +389,49 @@ export function lineStates({ entries = [], record = null, children = [] }) {
   });
 }
 
+/** The lines of a parent's list that are not proved (lineStates): what a parent closed by hand leaves open (#1750). */
+export const openLines = (states) => (states || []).filter((l) => l.state !== "proved");
+
+/** The marker of Pendulum's comment on a closed parent that names its open lines (closedNote). */
+export const closedMark = (issue) => marker(issue, "closed-lines");
+
+/**
+ * What Pendulum says on a project's parent that was closed (`closed`: the issue's `closed_at`) while lines of its list
+ * were not proved (`open`, openLines), under closedMark: each line and where it stands, its text clipped and made
+ * plain (`plain`: handoff.mjs sanitize, so no line of the list mentions anyone or closes an issue from Pendulum's
+ * comment). It reports and nothing more: nothing is reopened and nothing waits for it. Its record names the close it
+ * speaks of and the lines by key, without their text (closedIn).
+ */
+export function closedNote(open, { closed, plain = (t) => t }) {
+  const stands = (l) =>
+    l.state === "asked"
+      ? `#${l.issue}, which asks for it, is still open`
+      : l.state === "true"
+        ? "the repository did it when the list was compared; nothing proved it on the finished whole"
+        : l.issue
+          ? `#${l.issue}, which asked for it, is closed, and its review did not find the line delivered`
+          : "no sub-issue asked for it";
+  return [
+    `Pendulum: this project's parent was closed while ${open.length} line(s) of its list are not proved:`,
+    "",
+    ...open.map((l) => `- ${l.id}. ${plain(clip(l.text))}: ${stands(l)}`),
+    "",
+    "Pendulum reopened nothing, and nothing waits for this.",
+    recordLine("unproved", { closed, lines: open.map((l) => ({ id: l.id, key: l.key, state: l.state, ...(l.issue ? { issue: l.issue } : {}) })) }),
+  ].join("\n");
+}
+
+/**
+ * A closed parent's open lines as Pendulum reported them for this close (closedNote; `closed`: the issue's
+ * `closed_at`) among its `comments`: `[{id, key, state, issue}]`, or null when it said nothing of this close: a report
+ * of an earlier close says nothing of a parent reopened since.
+ */
+export function closedIn(comments, issue, own, closed) {
+  const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(closedMark(issue)));
+  const record = c ? lastRecord(c.body, "unproved") : null;
+  return record && record.closed === closed && Array.isArray(record.lines) ? record.lines : null;
+}
+
 /**
  * The deletions a pull request may not make yet (#1738): each file it deletes (`deleted`, as git reports them: a rename
  * is no deletion) that a line of its own project still needs. `project`: the deleting Objective's direct parent, and

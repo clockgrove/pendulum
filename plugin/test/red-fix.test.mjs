@@ -95,14 +95,14 @@ test("#1751: nothing an alert says becomes part of the Objective's own text, how
 test("#1751: Pendulum's App vouches for the fix Objective it wrote and starts it, and for nothing else", () => {
   const repo = { owner: "acme", name: "app", full: "acme/app" };
   const ok = (author, body, editor = null) => trustVerdict(repo, { body, title: "t", author, editor, lastEditedAt: editor && at(3), labels: labels(OBJECTIVE), renames: { nodes: [] } }, (login) => (login === "writer" ? "write" : "read")).ok;
-  const start = (login, body) => {
+  const start = (login, body, user = { login: "pendulum-acme[bot]", type: "Bot" }) => {
     const events = [{ event: "labeled", label: { name: OBJECTIVE }, created_at: at(0), actor: { login, type: "Bot" } }];
-    return startSteps(50, events, { label: OBJECTIVE, issue: { number: 50, body } }).next().done === true;
+    return startSteps(50, events, { label: OBJECTIVE, issue: { number: 50, body, user } }).next().done === true;
   };
   try {
     setSelf("pendulum-acme[bot]");
     assert.deepEqual([ok(APP, fixBody), ok(APP, fixBody, WRITER), ok(APP, fixBody, STRANGER), ok(APP, "Build it."), ok(STRANGER, fixBody), ok(ACTIONS, fixBody)], [true, true, false, false, false, false]);
-    assert.deepEqual([start("pendulum-acme[bot]", fixBody), start("pendulum-acme[bot]", "Build it."), start("other[bot]", fixBody)], [true, false, false]);
+    assert.deepEqual([start("pendulum-acme[bot]", fixBody), start("pendulum-acme[bot]", "Build it."), start("other[bot]", fixBody), start("pendulum-acme[bot]", fixBody, { login: "stranger", type: "User" })], [true, false, false, false]);
     assert.deepEqual([isRedFix({ body: fixBody, user: { login: "pendulum-acme[bot]", type: "Bot" } }), isRedFix({ body: fixBody, user: { login: "stranger", type: "User" } })], [true, false]);
     // A process writing with the job's own token: any workflow posts as it, so it vouches for no text.
     setSelf(JOB_TOKEN_LOGIN);

@@ -26,6 +26,7 @@ const OWNERS = {
   lines: ["lib/project.mjs"],
   "red-fix": ["lib/red-fix.mjs"],
   relist: ["lib/project-review.mjs"],
+  unproved: ["lib/project.mjs"],
   image: ["lib/image.mjs"],
   lease: ["lib/reconcile.mjs"],
   moved: ["lib/logic.mjs", "lib/overlap.mjs"],
