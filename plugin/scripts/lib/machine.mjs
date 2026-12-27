@@ -611,6 +611,17 @@ export function cpuRoom(cpu, held, newer) {
  */
 export const cpuFits = (room, from) => (holders) => !room || takenSince(holders, from) === 0;
 
+/**
+ * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
+ * the last of them took its slot is a whole window old, as a reading then begins there (windowBase). Later than now
+ * whenever the pace holds a start now. Null with none left since, or with a holder whose time does not read.
+ */
+export function paceOpens(shots, holders) {
+  const last = Math.max(...holders.map((h) => Date.parse(h.since)));
+  const from = Math.min(...shots.filter((s) => s.at >= last).map((s) => s.at));
+  return Number.isFinite(from) ? from + CPU_WINDOW_MS : null;
+}
+
 const threads = (n) => Number(n.toFixed(1));
 /** A cpuRoom as one line, for the tick line and doctor: the pace, and the busy threads where they were read. */
 export function cpuLine(room, cpus) {

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/pendulum/web/mark-240.png" width="120" height="120" alt="The Pendulum mark">
+  <img src="assets/brand/pendulum/icon-256.png" width="120" height="120" alt="The Pendulum mark">
 </p>
 
 <h1 align="center">Clockgrove Pendulum</h1>

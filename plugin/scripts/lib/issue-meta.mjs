@@ -75,6 +75,62 @@ export const waitingClash = (reason, labels) => (reason !== undefined && isObjec
 export const SIZE_CHECK = "before starting it, check it is one outcome: what someone would use without the rest is its own Objective, unless small and in the same code, and the further places a \"works in every ...\" entry covers are one more where they need work of their own. Its limits, storage, tests and docs stay with it. Split it now if not (the pendulum-file skill, Size it).";
 
 /**
+ * `pendulum file-issue --parent` as given (#1750): `{parent: NUMBER}` (the issue is filed as that one's sub-issue),
+ * `{parent: null}` ("none": it stands alone), `{unsaid: true}` (not given: filed as before, and told, parentNote), or
+ * `{problem}` for anything else. Whether an Objective is part of a bigger project is said by whoever files it.
+ */
+export function parentGiven(value) {
+  if (value === undefined) return { unsaid: true };
+  if (value === "none") return { parent: null };
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? { parent: n } : { problem: `--parent takes the parent issue's number, or "none" for an Objective that stands alone, not ${JSON.stringify(value)}` };
+}
+
+/** The command that makes the issue with GitHub's `id` a sub-issue of `parent` (a number, or a placeholder to fill in) in `repo`. */
+export const parentCommand = ({ repo, parent = "PARENT", id }) => `gh api -X POST repos/${repo}/issues/${parent}/sub_issues -F sub_issue_id=${id}`;
+
+/**
+ * What `pendulum file-issue` says of the parent `p` (the issue as GitHub gives it) an Objective is filed under, or
+ * null: closed, or no Objective, it is no project's parent, so nothing compares the parts with a goal.
+ */
+export const parentWarning = (p) => {
+  const what = [...(p.state === "closed" ? ["closed"] : []), ...(isObjective((p.labels || []).map((l) => (typeof l === "string" ? l : l?.name))) ? [] : ["no Objective"])];
+  return what.length ? `#${p.number} is ${what.join(" and ")}, so it is no project's parent: nothing will compare what is filed under it with a goal. A project's parent is an open Objective whose acceptance entries list what the whole must do` : null;
+};
+
+/** What `pendulum file-issue` says when the issue was filed and GitHub refused the link under `parent`: the command to run, and not to file again. */
+export const unlinkedNote = ({ repo, number, parent, id, why }) => `#${number} was filed, but GitHub did not link it under #${parent} (${why}). Do not file it again; link it: ${parentCommand({ repo, parent, id })}`;
+
+/**
+ * `pendulum file-issue`'s writes as steps (steps.mjs), for `parent` (parentGiven: a number, or null for none): `{read:
+ * "issue", number}` (the parent, null when GitHub has none; read first, so one that is no issue refuses the filing
+ * before any write), `{write: "issue"}` (the filing; answers the issue) and `{write: "sub-issue", number, child}` (the
+ * link, `child` the filed issue's id). Returns `{refused: true}`, or `{issue, warning, unlinked}`: parentWarning's
+ * line, and the error of a link GitHub refused, after which the issue stands filed.
+ */
+export function* fileIssueSteps({ parent = null }) {
+  let warning = null;
+  if (parent !== null) {
+    const p = yield { read: "issue", number: parent };
+    if (!p || p.pull_request) return { refused: true };
+    warning = parentWarning(p);
+  }
+  const issue = yield { write: "issue" };
+  let unlinked = null;
+  if (parent !== null) {
+    try {
+      yield { write: "sub-issue", number: parent, child: issue.id };
+    } catch (e) {
+      unlinked = e;
+    }
+  }
+  return { issue, warning, unlinked };
+}
+
+/** What `pendulum file-issue` tells whoever filed an Objective without `--parent`: what is missing, and the command that settles it. */
+export const parentNote = ({ repo, id }) => `it was not said whether it is part of a bigger project. If it is, link it under the project's parent Objective (PARENT: its number): ${parentCommand({ repo, id })}. If it stands alone, nothing more is needed. Say it when filing: --parent NUMBER or --parent none`;
+
+/**
  * The labels `pendulum file-issue` files with (#1597): in a repository Pendulum runs on (`runsHere`), an issue asked for
  * without the Objective label is made a draft Objective, so Pendulum follows it, unless the filer said `untracked`.
  */

@@ -1,16 +1,18 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
+import { startRanks } from "../scripts/lib/logic.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
+import { fakeProc } from "./fixtures/machine.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 
@@ -410,16 +412,23 @@ test("#1109 resume: an Objective it runs no stage of is released naming what com
   );
 });
 
-test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched while they were read or since", async () => {
+test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched since they were read", async () => {
   const { reusableReads } = await import("../scripts/local.mjs");
   const reads = new Map([[1, { comments: [] }], [2, { comments: [] }], [3, { comments: [] }]]);
-  assert.deepEqual([...reusableReads(reads, { before: [2], running: [3] }).keys()], [1]);
+  assert.deepEqual([...reusableReads(reads, { running: [2, 3] }).keys()], [1]);
+});
+
+test("serve: an Objective a stage of this loop runs is not read for a review: nor a draft PR's, nor a fork's", async () => {
+  const { reviewable } = await import("../scripts/local.mjs");
+  const pr = (n, more = {}) => ({ number: n + 10, draft: false, head: { ref: `pendulum/${n}`, repo: { full_name: "acme/app" } }, ...more });
+  const prs = [pr(1), pr(2), pr(3, { draft: true }), pr(4, { head: { ref: "pendulum/4", repo: { full_name: "fork/app" } } }), pr(5)];
+  assert.deepEqual(reviewable(prs, "acme/app", new Set([1])).map(({ issue, at }) => [issue, at]), [[2, 1], [5, 4]]);
 });
 
 test("#911 serve: a review this tick started after the reads keeps dispatch off them, though it ended before the dispatch", async () => {
   const { reusableReads } = await import("../scripts/local.mjs");
   const reads = new Map([[1, { comments: [] }], [4, { comments: [] }]]);
-  assert.deepEqual([...reusableReads(reads, { before: [], started: [4], running: [] }).keys()], [1]);
+  assert.deepEqual([...reusableReads(reads, { started: [4], running: [] }).keys()], [1]);
 });
 
 test("#1352 serve: one stage per Objective here: a resume whose stage has no record yet and the review its tick lists for the same Objective start one stage; a second start finds the first and does nothing", async (t) => {
@@ -490,7 +499,7 @@ const listed = (byNumber) => new Map(Object.entries(byNumber).map(([n, labels]) 
  * Without `picks` it stops before its dispatch; with them, its localTake is asked for them once `during(machine, loop)` ran. `limited`: those whose account's usage limit is spent.
  * What it starts, in order, and what localTake answered.
  */
-async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], picks = null, limited = [], during = () => {} }) {
+async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], ranks = null, picks = null, limited = [], during = () => {} }) {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const started = [];
   let got = null;
@@ -501,6 +510,7 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
     machine: { home },
     children: new Set(),
     noRoom,
+    ranks,
     stopOnSignals() {},
     async refreshSettings() {},
     applyLocalLimits() {},
@@ -539,6 +549,18 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
 }
 
 const P = (issue, p, since = null) => ({ issue, labels: [`P${p}`], since });
+
+test("serve: a slot goes to a P2's review before new P1 work, listed or picked, and to a P0's start before either", async (t) => {
+  t.after(stopWaiting);
+  const start = async (p) => (await oneTick({ room: 1, pending: [P(1, 2)], issues: { 7: [`P${p}`] }, picks: [{ issue: 7, priority: p }] })).started;
+  assert.deepEqual([await start(1), await start(0)], [["review 1"], ["work 7"]]);
+  // A Queued P1 the last dispatch found with an open PR keeps its slot from it.
+  const begun = { priority: 1, underWay: true };
+  assert.deepEqual((await oneTick({ room: 1, pending: [P(1, 2)], issues: { 7: ["P1"] }, ranks: new Map([[7, begun]]), picks: [{ issue: 7, ...begun }] })).started, ["work 7"]);
+  // A slot that frees while the dispatch runs is weighed the same way.
+  const { got, started } = await oneTick({ room: 0, pending: [P(1, 2)], picks: [{ issue: 7, priority: 1 }], during: (machine) => (machine.room = 1) });
+  assert.deepEqual([got, started], [0, ["review 1"]]);
+});
 
 test("#1717 serve: a slot goes by priority, then the kind of stage, then since when a review is due", async (t) => {
   t.after(stopWaiting);
@@ -580,17 +602,140 @@ test("#1717 serve: a slot kept for a rebase that is not ready goes to a review t
   assert.deepEqual([line.includes("PR #11"), /PR #12\b[^;]*its rebase/.test(line)], [true, true]);
 });
 
+/** What a dispatch's GitHub reads take of a mocked clock: 2 s. */
+const reads = async (loop) => {
+  loop.reading = true;
+  await tickPause(2_000, () => {});
+  loop.reading = false;
+};
+
+/**
+ * Loops (`loops`, each what it overrides) serving side by side for `forS` seconds of a mocked clock, on one machine under
+ * `load` (fakeProc's) and at an interval of 300 s. Each dispatch takes 2 s and then wants two starts, whose stages never
+ * end. Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
+ */
+async function served(t, loops, { forS, load = {} }) {
+  t.after(stopWaiting);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const t0 = Date.now();
+  const at = () => (Date.now() - t0) / 1000;
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  mkdirSync(join(home, ".cache", "pendulum"), { recursive: true });
+  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages: 24 }));
+  const proc = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
+  writeFileSync(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n");
+  const out = loops.map(() => ({ ticks: [], starts: [] }));
+  const all = loops.map((more, i) => {
+    let next = 1;
+    const loop = bareLoop({
+      pendulum: { version: "0.0.0", root: home },
+      machine: { home, proc },
+      children: new Set(),
+      stopOnSignals() {},
+      async refreshSettings() {},
+      applyLocalLimits() {},
+      followPin: async () => false,
+      async cleanup() {},
+      async recheckStarts() {},
+      objectiveLabel: () => "pendulum:objective",
+      actionState: async () => null,
+      machineWait: async () => ({}),
+      probeGate: () => null,
+      pausedHere: async () => [],
+      pendingReviews: async () => [],
+      startHolds: () => ({}),
+      runObjective: () => (out[i].starts.push(at()), new Promise(() => {})),
+      async dispatchTick(inputs, { localTake }) {
+        out[i].ticks.push(at());
+        await reads(this);
+        const picks = [next++, next++].map((issue) => ({ issue, kind: "work", priority: 2 }));
+        const { got } = localTake(picks, new Map());
+        return { ready: picks.slice(0, got).map((p) => p.issue), noRoom: picks.slice(got), spentToday: 0 };
+      },
+      ...more,
+    });
+    return loop;
+  });
+  const lines = await logged(async () => {
+    const ends = all.map((loop) => loop.serve({ intervalMs: 300_000 }));
+    // A second passes once every loop pauses or waits for its dispatch.
+    const settle = async () => {
+      do await new Promise(setImmediate);
+      while (all.some((loop) => !loop.wake && !loop.reading));
+    };
+    for (let s = 0; s < forS; s += 1) {
+      await settle();
+      t.mock.timers.tick(1_000);
+    }
+    await settle();
+    for (const loop of all) loop.stopping = true;
+    t.mock.timers.tick(300_000);
+    void Promise.allSettled(ends);
+  });
+  return { loops: out, took: lines.flatMap((l) => /tick: .* (\d+) s\s*$/.exec(l)?.[1] ?? []).map(Number) };
+}
+
+test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
+  const { loops: [a, b], took } = await served(t, [{}, {}], { forS: 240 });
+  // The first loop to look each time takes the reading's one start; each loop holding none starts its first.
+  assert.deepEqual([a.starts, b.starts], [[2, 64, 126, 188], [2]]);
+  assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
+  assert.deepEqual(took, Array(8).fill(2));
+});
+
+test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {
+  const reviewed = [];
+  const loop = {
+    pendingReviews: async () => [1, 2, 3].filter((n) => !reviewed.some((r) => r.n === n)).map((n) => ({ ...P(n, 1), pr: n + 10 })),
+    limitHold: () => null,
+    withLease: (n, stage, fn) => fn({ act: async () => {} }),
+    review: (n) => (reviewed.push({ n, at: Date.now() }), new Promise(() => {})),
+    async dispatchTick() {
+      await reads(this);
+      return { spentToday: 0, ready: [], noRoom: [] };
+    },
+  };
+  await served(t, [loop], { forS: 100 });
+  // The second starts beside the first, taken as the reading began.
+  assert.deepEqual(reviewed.map((r) => (r.at - reviewed[0].at) / 1000), [0, 2, 62]);
+});
+
+test("serve: starts the machine's memory holds wait the interval", async (t) => {
+  const { loops: [a] } = await served(t, [{}], { forS: 400, load: { mem: 40 } });
+  assert.deepEqual([a.ticks, a.starts], [[0, 302], [2]]);
+});
+
+test("serve: a stage that ends while a tick runs starts the next tick right after it; a resume that ends in the tick that started it does not", async (t) => {
+  let end;
+  const none = { spentToday: 0, ready: [], noRoom: [] };
+  const seen = { ticks: [], resumed: 0 };
+  const loop = {
+    pausedHere: async () => [5],
+    resume: async () => ((seen.resumed += 1), { exit: "skipped" }),
+    runObjective: () => new Promise((r) => (end = r)),
+    async dispatchTick() {
+      seen.ticks.push(Date.now());
+      await reads(this);
+      if (seen.ticks.length === 1) return { ...none, ready: [7] };
+      if (seen.ticks.length === 2) end({ exit: "delivered" });
+      return none;
+    },
+  };
+  await served(t, [loop], { forS: 700 });
+  assert.deepEqual([seen.ticks.map((x) => (x - seen.ticks[0]) / 1000), seen.resumed], [[0, 302, 304, 606], 4]);
+});
+
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
 
 test("#1628 dispatch: a rebase others wait for starts first", () => {
-  const ready = startOrder({ sentBack: [4, 9], heldOn: { 7: 9 }, ready: [2, 4], issues: ranked({ 2: 1, 4: 1, 9: 1 }) });
-  assert.deepEqual(ready, [9, 4, 2]);
+  const ranks = startRanks({ issues: ranked({ 2: 1, 4: 1, 7: 1, 9: 1 }), waits: { 7: 9 } });
+  assert.deepEqual(startOrder({ sentBack: [4, 9], ready: [2, 4], ranks }).map((s) => s.issue), [9, 4, 2]);
 });
 
-test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before other work of its own priority", () => {
+test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before new work of any other priority", () => {
   const issues = ranked({ 1: 0, 2: 1, 3: 2, 4: 1, 5: 2, 6: 0 });
-  const order = (heldOn) => startOrder({ sentBack: [5, 4], heldOn, ready: [1, 2, 3], issues });
-  assert.deepEqual(order({}), [1, 4, 2, 5, 3]);
+  const order = (waits) => startOrder({ sentBack: [5, 4], ready: [1, 2, 3], ranks: startRanks({ issues, waits }) }).map((s) => s.issue);
+  assert.deepEqual(order({}), [1, 4, 5, 2, 3]);
   assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
 });
 

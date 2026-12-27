@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -994,6 +994,46 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
   const before = keptOf(issue, { comments });
   const after = keptStamp(answered, { comments }, { given: true, listedAt: 1 }) ?? before;
   assert.equal(keptReads(after, answered), null);
+});
+
+test("an Objective whose stage runs in this loop keeps its read through the stage's edits, until a label, a comment, the stage's end or a lease gone quiet", async () => {
+  const SINCE = NOW - 60_000;
+  const issue = { number: 7, updated_at: at(0), comments: 2, labels: [{ name: "pendulum:objective" }, { name: "pendulum:running" }] };
+  const comments = [comment(1, "plan"), leased(2, { holder: "loop:stage:7", route: "local", action: "work" }, 0)];
+  const kept = { ...keptOf(issue, { comments, events: [] }), checked: NOW };
+  const edited = { ...issue, updated_at: at(1) };
+  const taken = (listed, { since = SINCE, now = NOW + 60_000, from = kept } = {}) => keptReads(from, listed, { since, now })?.comments ?? null;
+  assert.equal(taken(edited), comments);
+  assert.deepEqual(
+    {
+      label: taken({ ...edited, labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] }),
+      comment: taken({ ...edited, comments: 3 }),
+      // No stage of this loop: ended since the listing, or another loop's.
+      ended: taken(edited, { since: null }),
+      // Read before this stage took the lease.
+      before: taken(edited, { since: NOW + 1 }),
+      // Its lease, as that read shows it, has run out by now.
+      quiet: taken(edited, { now: NOW + LEASE_MS }),
+    },
+    { label: null, comment: null, ended: null, before: null, quiet: null },
+  );
+});
+
+test("a read kept through a stage's edits is never kept as the newer listing's, and its timeline is not read again either", async () => {
+  const repo = { full: "acme/app" };
+  const now = Date.now();
+  const stamp = new Date(now).toISOString();
+  const issue = { number: 7, updated_at: stamp, comments: 1, labels: [] };
+  const comments = [comment(2, leaseBody(7, { holder: "loop:stage:7", route: "local", action: "work", since: stamp, renewed: now }), { created: stamp })];
+  const kept = { ...keptOf(issue, { comments, events: [{ event: "labeled" }] }), checked: now };
+  const edited = { ...issue, updated_at: new Date(now + 1000).toISOString() };
+  const running = await tickGiven(repo, kept, edited, {}, { since: now - 1 });
+  const same = await tickGiven(repo, kept, issue, {}, { since: now - 1 });
+  assert.deepEqual([running.read.comments, running.given, same.given], [comments, true, false]);
+  assert.equal(keptStamp(edited, running.read, { given: running.given, listedAt: now + 1000 }), null);
+  let reads = 0;
+  await keptTimeline(repo, new Map([[7, kept]]), edited, {}, async () => ((reads += 1), []), { since: now - 1 });
+  assert.equal(reads, 0);
 });
 
 test("#1681: a kept timeline is read again only once its issue's listing changed, and a kept PR only once what GitHub has of it did", async () => {

@@ -6,7 +6,7 @@
 // (GitHub's issue dependencies only; relations it cannot read keep the issue
 // unpicked); drop Running, Blocked, Question and In review
 // (Project card Status, falling back to the pendulum:* labels the worker also sets);
-// order P0, P1, P2 (its own or a waiting one's), then number; cap at max_concurrent minus running; start
+// order them (logic.mjs stageOrder: P0, work under way, new work); cap at max_concurrent minus running; start
 // nothing when today's spend (usage artifacts uploaded today) has reached
 // daily_usd. In-review PRs merge, update and go back for their rebase in the
 // merge order (lib/overlap.mjs).
@@ -16,16 +16,18 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { closedParentLines } from "./lib/project-review.mjs";
+import { sanitize } from "./lib/handoff.mjs";
+import { closedMark, closedNote, compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -47,7 +49,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -414,16 +416,10 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
 export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
 
 /**
- * The Objectives a tick starts, in order: by priority (logic.mjs startPriorities, over `issues`, `repo`, `statuses` and
- * `waits`), and within one the PRs sent back to rebase first, being nearest to merged (`sentBack`, those a sibling waits
- * for before the rest), then the other `ready` ones in the order they came. `heldOn` is what this tick itself held in the
- * merge order, {number: the number it waits for}: newer than the notes `waits` was read from.
+ * The stages a tick starts, in order (logic.mjs stageOrder), each `{issue, kind, ...its rank}`: the PRs sent back to
+ * rebase (`sentBack`) and the other `ready` Objectives, by `ranks` (logic.mjs startRanks).
  */
-export function startOrder({ sentBack, heldOn, ready, issues, repo = null, statuses = {}, waits = {} }) {
-  const waitedOn = new Set(Object.values(heldOn));
-  const priority = startPriorities({ issues, repo, statuses, waits: { ...waits, ...heldOn } });
-  return [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n)), ...ready.filter((n) => !sentBack.includes(n))].sort((a, b) => priority.get(a) - priority.get(b));
-}
+export const startOrder = ({ sentBack, ready, ranks }) => stageOrder([...sentBack.map((n) => [n, "rebase"]), ...ready.filter((n) => !sentBack.includes(n)).map((n) => [n, "work"])].map(([issue, kind]) => ({ issue, kind, ...ranks.get(issue) })));
 
 /**
  * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded
@@ -716,9 +712,10 @@ async function groupJudging(repo, wanted, recon, statuses, { dryRun, ...opts }) 
 /**
  * What each Objective of this tick waits on, where a phone shows it (#1550, waiting-note.mjs): its after-labels and its
  * comment, from the relations already read for the starts, written only where they differ. `statuses`: each one's
- * state this tick; `started`: the ones this tick picked, Running from now. Returns whether any label was taken off.
+ * state this tick; `started`: the ones this tick picked, Running from now; `kept`: the kept reads (keptOf), which lose
+ * one whose comment this edits, so the next tick sees the edit and does not write it again. Returns whether any label was taken off.
  */
-async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends }, opts) {
+async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends, kept }, opts) {
   const zone = repositoryZone();
   let removed = false;
   for (const issue of wanted) {
@@ -734,6 +731,7 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     const w = waitingWrites({ number: issue.number, here: repo.full, state: p && read && state === "Queued" ? "Waiting" : state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children: openChildrenOf(issue), comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     if (!w.add.length && !w.remove.length && !w.note) continue;
     removed = (await applyWaitingWrites(repo, issue.number, w, opts)) || removed;
+    if (w.note) kept.delete(issue.number);
     issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add).map((name) => ({ name }));
   }
   return removed;
@@ -805,6 +803,8 @@ function* stopClosedPrSteps() {
  * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), book (the
  * closing merge's claim on the plan ledger, act.mjs bookClosingMerge, whenever its finish is due), card (its
  * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
+ * open-lines (a project's parent, one with sub-issues as its issue is listed, closed with lines of its list not
+ * proved: one comment that names them, project-review.mjs closedParentLines; no other closed Objective is read for it),
  * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
  * local loop's; `asPerson`: it acts under a person's login; `now`: the tick's clock; `note`: where its lines go (the log).
  * Returns {done, finished, owed}: whether it was tidied, whether its finish card was posted or updated, and `owed`, true
@@ -873,6 +873,18 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     } catch (e) {
       note(`  #${number}: Done record: ${String(e.message).slice(0, 120)}; its labels wait for the next tick`);
       return { done: false, finished };
+    }
+  }
+  // A project's parent closed with open lines is told so, once a close (#1750), at the tidy its finish or its labels
+  // bring: a card that only never reaches Done repeats nothing. It holds nothing; a passing failure waits for the
+  // next tick as the label's does (`owed`), up to FINISH_RETRY_MS after the close, and any other is said.
+  if (closed?.sub_issues_summary?.total > 0 && (due || labels.length)) {
+    try {
+      yield { write: "open-lines" };
+    } catch (e) {
+      const again = transientError(e) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
+      note(`  #${number}: its open lines: ${String(e?.message || e).slice(0, 120)}; ${again ? "they are read again at the next tick" : "the tidy goes on without them"}`);
+      if (again) return { done: false, finished, owed: true };
     }
   }
   // A label GitHub fails for now waits for the next tick, as the card does, with no finish recorded (`owed`). One it
@@ -990,7 +1002,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1198,7 +1210,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
-  // `given`: its comments came from another reader's earlier listing (`known`), so they are not kept (keptStamp).
+  // `given`: its comments are from an earlier listing (`known`, or this loop's own stage's, `since`), so they are not kept as this one's (keptStamp).
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
@@ -1221,11 +1233,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // have written one since the listing.
   // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
   // has touched since (serve's pendingReviews, #911), taken rather than read again.
-  // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again.
+  // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again, and
+  // so does one whose stage runs in this loop (`localSince`: since when it holds its lease, or null), asked at each read:
+  // a stage that ended after the listing is read.
+  const since = (n) => localSince?.(n) ?? null;
   const readIn = (list) =>
     pooled(list, RELATION_READS, async (issue) => {
-      const theirs = known?.get(issue.number) ?? null;
-      return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
+      const { read, given } = await tickGiven(repo, keptReadsOf.get(issue.number), issue, cached, { known: known?.get(issue.number), since: since(issue.number) });
+      return reread(issue, read, { given });
     });
   await readIn(issues);
   // A narrowed tick reads the rest of this route's Objectives once the Running count is needed (a start), for their
@@ -1405,7 +1420,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const timelines = {};
   // Split parts whose merge was followed this tick: the next part is Queued.
   const nextParts = [];
-  const timelineHere = (issue) => keptTimeline(repo, keptReadsOf, issue, cached, () => timelineOf(repo, issue.number, reads)).catch(() => null);
+  const timelineHere = (issue) => keptTimeline(repo, keptReadsOf, issue, cached, () => timelineOf(repo, issue.number, reads), { since: since(issue.number) }).catch(() => null);
   const draftHeld = async (n, events) => {
     const hold = await draftActivationHold(events, n, inputs.objectiveLabel, mayGo);
     if (!hold) return false;
@@ -2578,11 +2593,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     reviewResumed.push(n);
     log(`  #${n}: resumed after a stop in review; PR #${prNumber} is ready again and its review goes on`);
   }
-  // What each Objective's own note says it waits for in the merge order, for the priority that lends (startPriorities).
-  const waits = Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue]));
+  // What each Objective waits for in the merge order, for the priority that lends (startRanks): as its own note says, and
+  // as this tick itself held it, which is newer.
+  const waits = { ...Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue])), ...heldOn };
   // Each Objective's own open PR (`pendulum/<n>` in this repository, prFinder), from the facts read above. One whose part
   // merged this tick has facts from before the merge; its next part is new work.
-  const openPrs = Object.fromEntries(wanted.filter((i) => recon[i.number]?.facts.pr?.state === "open" && !nextParts.includes(i.number)).map((i) => [i.number, recon[i.number].facts.pr.number]));
+  const begun = wanted.map((i) => i.number).filter((n) => recon[n] && !nextParts.includes(n));
+  const openPrs = Object.fromEntries(begun.filter((n) => recon[n].facts.pr?.state === "open").map((n) => [n, recon[n].facts.pr.number]));
+  // `paused`: those whose newest record is a stage's pause or wait, PR or none.
+  const rankBy = { issues: wanted, repo: repo.full, statuses, waits, openPrs, paused: begun.filter((n) => ["paused", "waiting"].includes(recon[n].facts.exits?.at(-1)?.kind)) };
   // Built ahead (#1729, ahead-start.mjs): a Queued Objective of this route whose one open blocker has finished code
   // (its PR ready, its work delivered, as this tick reconciled it) may start on that code. Each one picked has that PR
   // read once more before it starts (its files and its head's checks, aheadStart below): only a pick costs the reads.
@@ -2597,13 +2616,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     selectReady({
       ahead: Object.fromEntries(Object.entries(aheadOn).map(([n, on]) => [n, `#${on.number}`])),
       deferred,
-      waits,
-      openPrs,
-      issues: wanted,
-      repo: repo.full,
+      ...rankBy,
       running,
       held,
-      statuses,
       maxConcurrent: inputs.issue ? running + 1 : inputs.maxConcurrent,
       dailyUsd: inputs.dailyUsd,
       spentToday,
@@ -2665,8 +2680,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
   const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
-  // A PR sent back to rebase takes a slot before other work of its priority.
-  if (!inputs.issue) picked.ready = startOrder({ sentBack, heldOn, ready: picked.ready, issues: wanted, repo: repo.full, statuses, waits });
+  const ranks = startRanks(rankBy);
+  // The PRs sent back to rebase take their place among the picks before the room is counted.
+  if (!inputs.issue) picked.ready = startOrder({ sentBack, ready: picked.ready, ranks }).map((s) => s.issue);
   if (sentBack.length && !inputs.issue) roomHold(picked, Math.max(0, inputs.maxConcurrent - running), "max_concurrent reached");
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
@@ -2693,15 +2709,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const quotaWhy = quotaHold(picked, spent);
   if (quotaWhy) log(quotaWhy);
   // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
-  // Running idle. localTake(stages, priorities): the loop reads that room, takes slots of its machine's budget now, before
-  // any pick is labelled, for the picks and its own waiting reviews in one order (local.mjs slotOrder), and answers how
+  // Running idle. localTake(stages): the loop reads that room, takes slots of its machine's budget now, before
+  // any pick is labelled, for the picks and its own waiting reviews in one order (logic.mjs stageOrder), and answers how
   // many of the picks got one (`got`) and what holds the rest (`why`: the machine's budget or load, the loop's own cap, or
   // a switch to a new pinned release). `noRoom`: the picks it had none for, which its next tick weighs against its reviews.
-  const priorities = localTake ? startPriorities({ issues: wanted, repo: repo.full, statuses, waits: { ...waits, ...heldOn } }) : null;
   let noRoom = [];
   if (localTake && picked.ready.length) {
-    const stages = picked.ready.map((n) => ({ issue: n, kind: sentBack.includes(n) ? "rebase" : "work", priority: priorities.get(n) }));
-    const { got, why } = localTake(stages, priorities);
+    const stages = startOrder({ sentBack: picked.ready.filter((n) => sentBack.includes(n)), ready: picked.ready, ranks });
+    const { got, why } = localTake(stages);
     noRoom = stages.slice(got);
     roomHold(picked, got, why);
   }
@@ -2837,7 +2852,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // Labels taken off this tick: the after-labels nothing carries are deleted once the tidies below are done.
-  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends }, opts));
+  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).
@@ -2885,7 +2900,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
         const issue = recent.find((i) => i.number === number) ?? null;
         const usageToken = inputs.githubToken || token;
-        const step = (s) => {
+        const step = async (s) => {
           switch (s.read ?? s.write) {
             case "open-pr":
               return findPr(repo, `pendulum/${number}`, opts);
@@ -2897,6 +2912,26 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
               return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
+            case "open-lines": {
+              const comments = closedComments.get(number) ?? (await listComments(repo, number, opts));
+              return closedParentLines({
+                issue,
+                comments,
+                own: ownComment,
+                here: repo.full,
+                read: {
+                  children: (n) => rest(`repos/${repo.full}/issues/${n}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || []),
+                  comments: (n) => listComments(repo, n, opts),
+                  // Its newest pull request; when that merged, the merges its records name as followed and its reopenings.
+                  closing: async () => {
+                    const [pr = null] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${number}`)}&sort=created&direction=desc&per_page=20`, opts));
+                    if (!pr?.merged_at) return { pr };
+                    const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
+                    return { pr, followed: followedOf(exitsOf(comments, number).records), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
+                  },
+                },
+              }).then((open) => (open ? upsertComment(repo, number, closedMark(number), closedNote(open, { closed: issue.closed_at, plain: sanitize }), opts) : null));
+            }
             case "label":
               return project_(repo, number, "Done", opts, { board: project, note: log });
             case "card-move":
@@ -3074,7 +3109,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, priorities, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, ranks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

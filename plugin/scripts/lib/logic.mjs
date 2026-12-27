@@ -1240,25 +1240,48 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
 const STOPPED = new Set(["Blocked", "Question", "Done"]);
 
 /**
- * Each of `issues`' priority to start by (#1651), a Map by number: the highest of its own and of the Objectives among
- * them that wait for it, directly or through others: blocked by it (`blockedBy`, open, in this `repo`), or waiting for
- * its PR in the merge order (`waits`, {number: the number it waits for}). One in STOPPED lends nothing.
+ * What each of `issues` starts by (stageOrder), a Map by number of `{priority, waitedFor, underWay}`. `priority` (#1651):
+ * the highest of its own and of the Objectives among them that wait for it, directly or through others: blocked by it
+ * (`blockedBy`, open, in this `repo`), or waiting for its PR in the merge order (`waits`, {number: the number it waits
+ * for}). One in STOPPED lends nothing. `waitedFor`: one of those waits for it. `underWay`: it has an open PR of its own
+ * (`openPrs`, {number: the PR's number}) or its stage is paused (`paused`, numbers).
  */
-export function startPriorities({ issues, repo = null, statuses = {}, waits = {} }) {
-  const best = new Map(issues.map((i) => [i.number, priorityOf(i)]));
+export function startRanks({ issues, repo = null, statuses = {}, waits = {}, openPrs = {}, paused = [] }) {
+  const ranks = new Map(issues.map((i) => [i.number, { priority: priorityOf(i), waitedFor: false, underWay: Object.hasOwn(openPrs, i.number) || paused.includes(i.number) }]));
   const edges = issues
     .filter((i) => !STOPPED.has(statuses[i.number]))
-    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number]].filter((n) => best.has(n)).map((n) => [i.number, n]));
+    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number]].filter((n) => ranks.has(n)).map((n) => [ranks.get(i.number), ranks.get(n)]));
+  for (const [, on] of edges) on.waitedFor = true;
   // Until nothing moves: a priority only ever rises, so a cycle ends too.
   for (let moved = true; moved; ) {
     moved = false;
-    for (const [waiter, n] of edges) {
-      if (best.get(waiter) >= best.get(n)) continue;
-      best.set(n, best.get(waiter));
+    for (const [waiter, on] of edges) {
+      if (waiter.priority >= on.priority) continue;
+      on.priority = waiter.priority;
       moved = true;
     }
   }
-  return best;
+  return ranks;
+}
+
+/** The kinds of stage that take a slot: the nearer to merged, the sooner. Each but new `work` has its Objective under way. */
+const STAGE_KINDS = ["resume", "rebase", "review", "work"];
+
+/**
+ * Who starts first, wherever starts compete (`max_concurrent`'s room, a machine's slots): `stages`, each `{issue, kind,
+ * priority, waitedFor?, underWay?, since?}` (startRanks, STAGE_KINDS), in order. A P0 goes first, whatever it needs;
+ * then work under way before work that has not started, whatever their priorities, since every wait brings an open PR
+ * more conflicts. Work under way goes by priority, then those another Objective waits for, then by kind, then by
+ * `since`, when it became due; new work by priority. Those equal in all keep the order they came in.
+ */
+export function stageOrder(stages) {
+  const place = ({ kind, priority, waitedFor, underWay }) => {
+    const begun = underWay || kind !== "work";
+    return [priority === 0 ? 0 : 1, begun ? 0 : 1, priority, begun && waitedFor ? 0 : 1, STAGE_KINDS.indexOf(kind)];
+  };
+  const placed = stages.map((stage) => ({ stage, at: place(stage) }));
+  const compare = (a, b) => a.at.map((x, i) => x - b.at[i]).find((d) => d !== 0) ?? String(a.stage.since ?? "").localeCompare(String(b.stage.since ?? ""));
+  return placed.sort(compare).map((x) => x.stage);
 }
 
 /**
@@ -1271,11 +1294,11 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
  *               today, usage.mjs UNKNOWN_WHY: shown beside the figure, never counted as dollars), billingToday (the
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
- *  waits:      {number: the number whose PR it waits for in the merge order} (startPriorities)
- *  openPrs:    {number: its own open PR's number}, for each that has one: among equal priorities it starts before one
- *               without, the older PR first, since every wait of a written PR brings it more conflicts (#1696)
+ *  waits:      {number: the number whose PR it waits for in the merge order} (startRanks)
+ *  openPrs:    {number: its own open PR's number}, for each that has one, and
+ *  paused:     the numbers of those whose stage is paused: under way (stageOrder); of equal ones the older PR first (#1696)
  *  ahead:      {number: the name of the one open blocker it may be built ahead on} (#1729, ahead-start.mjs): that
- *               blocker holds it no more; among equal priorities it starts after the ones no blocker holds
+ *               blocker holds it no more; it starts after its equals (stageOrder) that no blocker holds
  *  deferred:   {number: reason} for issues that wait before their next start (a vendor quota's backoff)
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
@@ -1283,10 +1306,10 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
  * those whose readiness this tick could not decide.
  */
-export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, ahead = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, paused = [], ahead = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
-  const candidates = [];
+  const free = [];
   for (const issue of issues) {
     const state = statuses[issue.number] ?? "Queued";
     if (state === "Running") running += 1;
@@ -1315,13 +1338,14 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
       skipped.push({ number: issue.number, reason: held[issue.number], code: UNDECIDED });
       continue;
     }
-    candidates.push(issue);
+    free.push(issue);
   }
-  const priority = startPriorities({ issues, repo, statuses, waits });
+  const ranks = startRanks({ issues, repo, statuses, waits, openPrs, paused });
   const prRank = (i) => openPrs[i.number] ?? Number.MAX_SAFE_INTEGER;
-  // At one priority, an Objective no blocker holds starts before one built ahead: the slot goes first to work nothing can undo.
+  // Of equals, an Objective no blocker holds starts before one built ahead: the slot goes first to work nothing can undo.
   const early = (i) => (Object.hasOwn(ahead, i.number) ? 1 : 0);
-  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || early(a) - early(b) || prRank(a) - prRank(b) || a.number - b.number);
+  free.sort((a, b) => early(a) - early(b) || prRank(a) - prRank(b) || a.number - b.number);
+  const candidates = stageOrder(free.map(({ number }) => ({ number, kind: "work", ...ranks.get(number) })));
   if (Number.isFinite(repoRunning)) running = repoRunning;
 
   if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {

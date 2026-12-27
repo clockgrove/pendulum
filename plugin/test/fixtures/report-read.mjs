@@ -115,6 +115,9 @@ export function answerFrom(w, { login = null } = {}) {
       case "standing":
         // No request: the owed hand-over's check (owed.mjs standingRun), on the objects the GraphQL answer gave.
         return w.standing(step);
+      case "closed":
+        // The Objectives closed inside the Done window (status.mjs closedParentReads).
+        return page(step, w.closed ?? []);
       case "linked":
         return { repository: Object.fromEntries(step.batch.map((n) => [`i${n}`, { closedByPullRequestsReferences: { nodes: w.linked?.[n] ?? [] } }])) };
       default:
