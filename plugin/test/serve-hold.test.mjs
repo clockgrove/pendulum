@@ -1,16 +1,17 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
+import { fakeProc } from "./fixtures/machine.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 
@@ -578,6 +579,129 @@ test("#1717 serve: a slot kept for a rebase that is not ready goes to a review t
   assert.deepEqual(started, ["review 1"]);
   const line = lines.find((l) => l.includes("tick: "));
   assert.deepEqual([line.includes("PR #11"), /PR #12\b[^;]*its rebase/.test(line)], [true, true]);
+});
+
+/** What a dispatch's GitHub reads take of a mocked clock: 2 s. */
+const reads = async (loop) => {
+  loop.reading = true;
+  await tickPause(2_000, () => {});
+  loop.reading = false;
+};
+
+/**
+ * Loops (`loops`, each what it overrides) serving side by side for `forS` seconds of a mocked clock, on one machine under
+ * `load` (fakeProc's) and at an interval of 300 s. Each dispatch takes 2 s and then wants two starts, whose stages never
+ * end. Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
+ */
+async function served(t, loops, { forS, load = {} }) {
+  t.after(stopWaiting);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const t0 = Date.now();
+  const at = () => (Date.now() - t0) / 1000;
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  mkdirSync(join(home, ".cache", "pendulum"), { recursive: true });
+  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages: 24 }));
+  const proc = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
+  writeFileSync(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n");
+  const out = loops.map(() => ({ ticks: [], starts: [] }));
+  const all = loops.map((more, i) => {
+    let next = 1;
+    const loop = bareLoop({
+      pendulum: { version: "0.0.0", root: home },
+      machine: { home, proc },
+      children: new Set(),
+      stopOnSignals() {},
+      async refreshSettings() {},
+      applyLocalLimits() {},
+      followPin: async () => false,
+      async cleanup() {},
+      async recheckStarts() {},
+      objectiveLabel: () => "pendulum:objective",
+      actionState: async () => null,
+      machineWait: async () => ({}),
+      probeGate: () => null,
+      pausedHere: async () => [],
+      pendingReviews: async () => [],
+      startHolds: () => ({}),
+      runObjective: () => (out[i].starts.push(at()), new Promise(() => {})),
+      async dispatchTick(inputs, { localTake }) {
+        out[i].ticks.push(at());
+        await reads(this);
+        const picks = [next++, next++].map((issue) => ({ issue, kind: "work", priority: 2 }));
+        const { got } = localTake(picks, new Map());
+        return { ready: picks.slice(0, got).map((p) => p.issue), noRoom: picks.slice(got), spentToday: 0 };
+      },
+      ...more,
+    });
+    return loop;
+  });
+  const lines = await logged(async () => {
+    const ends = all.map((loop) => loop.serve({ intervalMs: 300_000 }));
+    // A second passes once every loop pauses or waits for its dispatch.
+    const settle = async () => {
+      do await new Promise(setImmediate);
+      while (all.some((loop) => !loop.wake && !loop.reading));
+    };
+    for (let s = 0; s < forS; s += 1) {
+      await settle();
+      t.mock.timers.tick(1_000);
+    }
+    await settle();
+    for (const loop of all) loop.stopping = true;
+    t.mock.timers.tick(300_000);
+    void Promise.allSettled(ends);
+  });
+  return { loops: out, took: lines.flatMap((l) => /tick: .* (\d+) s\s*$/.exec(l)?.[1] ?? []).map(Number) };
+}
+
+test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
+  const { loops: [a, b], took } = await served(t, [{}, {}], { forS: 240 });
+  // The first loop to look each time takes the reading's one start; each loop holding none starts its first.
+  assert.deepEqual([a.starts, b.starts], [[2, 64, 126, 188], [2]]);
+  assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
+  assert.deepEqual(took, Array(8).fill(2));
+});
+
+test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {
+  const reviewed = [];
+  const loop = {
+    pendingReviews: async () => [1, 2, 3].filter((n) => !reviewed.some((r) => r.n === n)).map((n) => ({ ...P(n, 1), pr: n + 10 })),
+    limitHold: () => null,
+    withLease: (n, stage, fn) => fn({ act: async () => {} }),
+    review: (n) => (reviewed.push({ n, at: Date.now() }), new Promise(() => {})),
+    async dispatchTick() {
+      await reads(this);
+      return { spentToday: 0, ready: [], noRoom: [] };
+    },
+  };
+  await served(t, [loop], { forS: 100 });
+  // The second starts beside the first, taken as the reading began.
+  assert.deepEqual(reviewed.map((r) => (r.at - reviewed[0].at) / 1000), [0, 2, 62]);
+});
+
+test("serve: starts the machine's memory holds wait the interval", async (t) => {
+  const { loops: [a] } = await served(t, [{}], { forS: 400, load: { mem: 40 } });
+  assert.deepEqual([a.ticks, a.starts], [[0, 302], [2]]);
+});
+
+test("serve: a stage that ends while a tick runs starts the next tick right after it; a resume that ends in the tick that started it does not", async (t) => {
+  let end;
+  const none = { spentToday: 0, ready: [], noRoom: [] };
+  const seen = { ticks: [], resumed: 0 };
+  const loop = {
+    pausedHere: async () => [5],
+    resume: async () => ((seen.resumed += 1), { exit: "skipped" }),
+    runObjective: () => new Promise((r) => (end = r)),
+    async dispatchTick() {
+      seen.ticks.push(Date.now());
+      await reads(this);
+      if (seen.ticks.length === 1) return { ...none, ready: [7] };
+      if (seen.ticks.length === 2) end({ exit: "delivered" });
+      return none;
+    },
+  };
+  await served(t, [loop], { forS: 700 });
+  assert.deepEqual([seen.ticks.map((x) => (x - seen.ticks[0]) / 1000), seen.resumed], [[0, 302, 304, 606], 4]);
 });
 
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));

@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5480,7 +5480,8 @@ export class Local {
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
    * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
-   * asks it again of the slots held at each take (slotFor).
+   * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
+   * next admits a start (paceOpens), else null.
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5502,7 +5503,8 @@ export class Local {
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
-    return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
+    const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
+    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5527,7 +5529,9 @@ export class Local {
    * answers how many it got (fewer when another loop on this machine took the last ones first; the first one is taken
    * whatever the count when this loop holds none, so no loop starves); `left()` is the room not yet taken; `box()` is
    * the machine's room (machineBox) as last read, `box` at first; `start(n, stage, task)` runs task on
-   * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took.
+   * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took; `opens()`,
+   * for a start left without a slot, is machineBox's `opens` read beside the slots taken so far, which leaves the CPU
+   * snapshot the next start's reading begins at.
    * The room is read when slots are taken or counted, never the tick's first reading: a dispatch's GitHub reads take
    * minutes, in which another loop's start would fail every take judged by a reading from before it.
    * `start`'s `since`: when the stage started, for one that runs already (taken up after a switch): its slot says so,
@@ -5592,7 +5596,8 @@ export class Local {
     const reclaim = (promised = 0) => {
       unclaimed = Math.max(0, held.length - promised);
     };
-    return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim };
+    const opens = () => this.machineBox(running.size + held.length).opens;
+    return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim, opens };
   }
 
   /**
@@ -5814,13 +5819,22 @@ export class Local {
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
     // A stage that ends wakes the tick's pause (#910): its slot and its Objective's next step are taken at once, not at
-    // the next interval. So does one that reaches its own process while a switch waits for it (awaitStage).
+    // the next interval. So does one that reaches its own process while a switch waits for it (awaitStage). One that ends
+    // while a tick runs (`ended`) leaves that tick no pause. Not one the same tick started: a resume or a review that
+    // finds nothing to run ends at once, every tick, and its next try waits the interval.
     this.wake = null;
-    const track = (n, p) =>
-      p.then((r) => {
+    let ticks = 0;
+    let ended = false;
+    const track = (n, p) => {
+      const startedIn = ticks;
+      return p.then((r) => {
         const why = stopHold(r);
         if (why) stopped.set(n, { why });
-      }).finally(() => this.wake?.());
+      }).finally(() => {
+        if (startedIn !== ticks) ended = true;
+        this.wake?.();
+      });
+    };
     const first = this.machineBox(0);
     let shownCap = Math.min(first.cap, first.budget);
     log(`machine budget: ${first.budget} Objective stage(s) at once on this machine, shared by every Pendulum loop here (${first.from === "setting" ? first.file : "from its CPU threads and memory"}); this loop: at most ${Math.min(first.cap, first.budget)}${first.cap > first.budget ? `, the budget (PENDULUM_LOCAL_MAX_CONCURRENT ${first.cap} is above it)` : " (PENDULUM_LOCAL_MAX_CONCURRENT)"}`);
@@ -5862,6 +5876,9 @@ export class Local {
     // checked again; a token the check refused is not, until its source changes.
     let againAt = Infinity;
     while (!this.stopping) {
+      const began = Date.now();
+      ticks += 1;
+      ended = false;
       if (refused !== null) {
         const now = this.tokenNow();
         const check = () =>
@@ -6009,11 +6026,16 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
+      // When the CPU's pace is all that holds a pick or a due stage: the moment it next admits a start (takeSlots `opens`).
+      let opens = null;
       const tick = (fresh = false) => this.dispatchTick(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (picks) => {
           // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
           const order = slotOrder([...able(), ...(waitLine ? [] : picks)]);
           const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
-          if (got < picks.length) waiting = true;
+          if (got < picks.length) {
+            waiting = true;
+            if (!waitLine) opens = slots.opens();
+          }
           return { got, why: waitLine || startsHeld(slots.box()) };
         }, localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
@@ -6094,6 +6116,7 @@ export class Local {
       // What the dispatch left: the slots it took for this loop's own, those of a pick it then did not start, and any freed meanwhile.
       slots.reclaim(picks.length);
       startDue(waitLine ? [] : this.noRoom);
+      if (able().length) opens = slots.opens() ?? opens;
       // Each review still due, by what it waits for.
       const unstarted = pending.filter((r) => !busy.has(r.issue) && !picks.includes(r.issue));
       const slotWait = unstarted.length && (slots.left() && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
@@ -6106,7 +6129,7 @@ export class Local {
       const hold = room.why && !said.includes(startsHeld(room)) && !said.includes(room.why) ? `; holding new starts: ${room.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
@@ -6133,7 +6156,10 @@ export class Local {
       }
       const active = new Set(["Running", "In review", "Question"]);
       const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
-      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (this.wake = w));
+      // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
+      // found them, so a loop another one beat to it reads a later one from the winner's slot.
+      const next = Math.min(idle ? intervalMs * IDLE_TICKS : intervalMs, Math.max(0, (opens ?? Infinity) - Date.now()));
+      if (!ended) await tickPause(next, (w) => (this.wake = w));
       this.wake = null;
     }
   }
