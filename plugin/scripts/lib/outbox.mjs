@@ -867,6 +867,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   box.holds = async (sha) => !!expected && (await git(["merge-base", "--is-ancestor", "--end-of-options", sha, expected])).code === 0;
 
   /**
+   * #1729, the one rule on what a branch built ahead carries, read from the commits alone: the first of `heads` (each a
+   * head some record says the Objective was built on) that the branch as GitHub has it holds and the default branch's own head does not, or null. Such a branch still has its
+   * blocker's commits under its own: it is never ready for review, and its own commits go onto the default branch
+   * first (box.update's `since`). Whatever a record's phase or the issue's relations say, this decides.
+   */
+  box.carried = async (heads) => {
+    if (!expected) return null;
+    for (const h of new Set(heads || [])) {
+      if ((await git(["merge-base", "--is-ancestor", "--end-of-options", h, expected])).code !== 0) continue;
+      if ((await git(["merge-base", "--is-ancestor", "--end-of-options", h, box.trunk])).code !== 0) return h;
+    }
+    return null;
+  };
+
+  /**
    * Bring the Objective's branch up to date with the default branch by a rebase onto it in a worktree of the mirror, with
    * Pendulum's identity and no hooks. Returns the new commit, or null when the rebase conflicts (it is aborted, and the
    * update is a merge: box.update). `since`: the commit the branch was built ahead on (#1729): only the commits after it,
@@ -1022,7 +1037,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
       const left = [out.conflicts.length ? `the conflicts in ${listed(out.conflicts)} are left for the conflict pass` : "", out.relock.length ? `${listed(out.relock.map((r) => r.path))} ${out.relock.length > 1 ? "are" : "is"} regenerated from the default branch's` : ""].filter(Boolean);
       const draftNote = left.length ? `\n\nPendulum's draft: ${left.join("; ")}.` : "";
-      out.sha = await must(["commit-tree", merge, "-p", from, "-p", onto, "-m", `Merge ${defaultBranch} into ${branch}${draftNote}`], { env: { ...gitEnv(), ...who } });
+      // Built ahead (`since`): the default branch is the one parent, so the branch holds none of its blocker's commits.
+      out.sha = await must(["commit-tree", merge, ...(since ? [] : ["-p", from]), "-p", onto, "-m", `${since ? `Put ${branch}'s own commits onto ${defaultBranch}` : `Merge ${defaultBranch} into ${branch}`}${draftNote}`], { env: { ...gitEnv(), ...who } });
     } finally {
       rmSync(index, { force: true });
     }
@@ -1060,6 +1076,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const DRAFT_REF = "draft";
   // The last merge box.result built: a push whose head holds it records its move as that merge's (box.onMoved `resolved`).
   let builtMerge = "";
+  // The merge Pendulum built for a branch built ahead (#1729): its own commits on the default branch, no parent of the branch's.
+  let landing = "";
   // The untracked files the checkout held when it was put on a draft (putOnFromMirror): what a pass found, not what it left.
   let strayBefore = new Set();
   /** The checkout's untracked files that git does not ignore, read as the agent. */
@@ -1125,9 +1143,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     } catch (e) {
       return { problem: `Pendulum could not read what the pass changed in the checkout: ${String(e?.message || e).slice(0, 200)}` };
     }
-    const script = 'set -e; cd "$1"; t="$(git write-tree)"; git -c user.name="$2" -c user.email="$3" commit-tree "$t" -p "$4" -p "$5" -m "$6"';
-    const message = `Merge ${defaultBranch} into ${branch}`;
-    const built = await exec(...boxed(["sh", "-c", script, "sh", checkout, name, email, draft.from, draft.onto, message]), { env: agentEnv });
+    const script = 'set -e; cd "$1"; t="$(git write-tree)"; if [ -n "$4" ]; then git -c user.name="$2" -c user.email="$3" commit-tree "$t" -p "$4" -p "$5" -m "$6"; else git -c user.name="$2" -c user.email="$3" commit-tree "$t" -p "$5" -m "$6"; fi';
+    const message = draft.since ? `Put ${branch}'s own commits onto ${defaultBranch}` : `Merge ${defaultBranch} into ${branch}`;
+    const built = await exec(...boxed(["sh", "-c", script, "sh", checkout, name, email, draft.since ? "" : draft.from, draft.onto, message]), { env: agentEnv });
     const sha = built.code === 0 ? String(built.stdout).trim() : "";
     return sha ? { sha, unstaged } : { problem: `Pendulum could not build the merge from the checkout's index: ${gitError(built.stderr) || `exit ${built.code}`}` };
   };
@@ -1198,8 +1216,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const builtCheck = async (draft, sha) => {
     const { from, onto } = draft;
     builtMerge = sha;
+    if (draft.since) landing = sha;
     const parents = (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").slice(1);
-    if (parents.join(" ") !== `${from} ${onto}`) return { problem: `the merge Pendulum built has parents ${parents.map((x) => x.slice(0, 7)).join(", ")}, not ${from.slice(0, 7)} and ${onto.slice(0, 7)}` };
+    if (parents.join(" ") !== (draft.since ? onto : `${from} ${onto}`)) return { problem: `the merge Pendulum built has parents ${parents.map((x) => x.slice(0, 7)).join(", ")}, not ${from.slice(0, 7)} and ${onto.slice(0, 7)}` };
     try {
       const held = await markerLines(sha);
       const [ours, theirs] = [await markerLines(from, [...held.keys()]), await markerLines(onto, [...held.keys()])];
@@ -2454,7 +2473,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     // #1206: only Pendulum rewrites the branch's history (its own update, pushed as `sha`); an agent's head in a sandboxed
     // checkout that does not contain the branch as Pendulum last pushed it (a rebase, amend, reset or squash of its own,
     // finished or not) is refused, and the branch on GitHub stays as it is.
-    if (!sha && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(await rewrittenRefusal(head, agentHead));
+    // A branch built ahead whose own commits Pendulum put onto the default branch in a conflict pass (`landing`, the
+    // merge it built with the default branch as its one parent) is Pendulum's rewrite too.
+    const landed = !!landing && (await git(["merge-base", "--is-ancestor", landing, head])).code === 0;
+    if (!sha && !landed && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(await rewrittenRefusal(head, agentHead));
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.
       if (onto) await sync(head, agentHead);

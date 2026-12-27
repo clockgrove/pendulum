@@ -40,6 +40,24 @@ export function aheadBody(issue, { phase, on, pr, head, how = null }) {
   return `${aheadMarker(issue)}\nPendulum: built on #${on}'s pull request #${pr} at ${String(head).slice(0, 7)}, before it merged${landed}. ${TAILS[phase]}\n${recordLine("ahead", { phase, on, pr, head, ...(how ? { how } : {}) })}`;
 }
 
+/**
+ * What a work stage runs on, from the newest record and the issue's blockers as read (pure): `stack`, the head that
+ * stands in for the default branch while the record says `built` and the blocker it names is open, else null. `held`
+ * when the record says `built` and the blockers could not be read: unknown, never closed, so the stage does nothing.
+ */
+export function stackOf(record, { blockers = [], unread = false } = {}) {
+  const built = record?.phase === "built";
+  if (built && unread) return { stack: null, held: true };
+  return { stack: built && blockers.includes(builtOnName(record)) ? record.head : null, held: false };
+}
+
+/**
+ * Whether a work stage's end is the wait for its blockers in place of a ready PR (pure): its PR's branch still
+ * carries a head it was built ahead on (`carried`, outbox.mjs box.carried, read from the commits as pushed), and the
+ * stage would mark the PR ready: a delivery, or a wait on the default branch's red (base-wait.mjs).
+ */
+export const endsBuiltAhead = ({ exit, pr, carried }) => !!pr && !!carried && (exit === "delivered" || exit === "waiting");
+
 /** The marker of Pendulum's built-on line in the Objective's own PR body (handoff.mjs builtOnPr). */
 export const builtOnLineMarker = (issue) => marker(issue, "built-on-line");
 

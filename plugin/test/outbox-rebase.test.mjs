@@ -173,12 +173,17 @@ test("#1729: once its blocker is squash-merged, changed since, only the Objectiv
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const main = r.run(r.other, "rev-parse", "HEAD");
   const box = await open(r);
-  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  // Read from the commits, with no record and no relation to say so: the branch holds the head, the default branch does not.
+  const since = await box.carried(["0".repeat(40), on]);
+  assert.equal(since, on);
+  const up = await box.update({ name: "pendulum", email: "f@f" }, { since });
   assert.equal(up.how, "rebase");
   const show = (path) => r.run(box.mirror, "show", `${up.sha}:${path}`);
   assert.deepEqual([show("app.txt"), show("own.txt"), r.run(box.mirror, "rev-list", "--parents", "-n", "1", up.sha)], ["ONE\n2\nthree", "own", `${up.sha} ${main}`]);
   // And it goes out: the blocker's commits it no longer holds are not read as the stage's own change.
   assert.equal(await box.push({ sha: up.sha }), true, box.error);
+  // Pushed, it holds that head no more: no later stage moves it again, whatever its record says.
+  assert.equal(await box.carried([on]), null);
 });
 
 test("#1729: own commits that conflict with the default branch are merged from the head they were built on, so only their own lines conflict", async () => {
@@ -194,4 +199,36 @@ test("#1729: own commits that conflict with the default branch are merged from t
   assert.deepEqual([up.sha, up.draft.conflicts, up.draft.since], [null, ["app.txt"], on]);
   const lines = r.run(box.mirror, "show", `${up.draft.sha}:app.txt`).split("\n");
   assert.deepEqual([lines.slice(0, 2), lines.filter((l) => l === "=======").length], [["ONE", "2"], 1]);
+  // The merge's one parent is the default branch: the branch it becomes holds none of the blocker's commits.
+  assert.equal(r.run(box.mirror, "rev-list", "--parents", "-n", "1", up.draft.sha), `${up.draft.sha} ${up.draft.onto}`);
+  assert.equal((await box.git(["merge-base", "--is-ancestor", on, up.draft.sha])).code, 1);
+});
+
+test("#1729: a branch built on a blocker that closed unmerged, or whose relation is gone, is read from its commits: it carries that head until its own commits are moved off it", async () => {
+  const { r, on } = builtAhead();
+  // Nothing of the blocker reaches the default branch, and nothing but the commits says what the branch is built on.
+  const box = await open(r);
+  assert.deepEqual([await box.carried([on]), await box.carried([]), await box.behind()], [on, null, 0]);
+  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  // Its own change to line three was made on the blocker's line one: without it, only its own lines are left to merge.
+  assert.deepEqual(up.sha ? r.run(box.mirror, "diff", "--name-only", "refs/remotes/origin/main", up.sha).split("\n") : up.draft.conflicts, ["app.txt", "own.txt"]);
+  assert.equal(r.run(box.mirror, "show", `${up.sha}:app.txt`), "1\n2\nthree");
+});
+
+test("#1729: a conflict pass's result for a branch built ahead has the default branch as its one parent, goes out, and leaves the branch holding none of its blocker's commits", async () => {
+  const { r, on } = builtAhead();
+  r.run(r.other, "checkout", "-q", "main");
+  r.run(r.other, "merge", "-q", "--squash", "pendulum/2");
+  r.put(r.other, "app.txt", "ONE\n2\nIII\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker (#2), and line three");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { sandboxed: true });
+  const { draft } = await box.update({ name: "pendulum", email: "f@f" }, { since: await box.carried([on]) });
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  // The pass resolves the one file both changed.
+  r.put(r.work, "app.txt", "ONE\n2\nthree and III\n");
+  const built = await box.result(draft);
+  assert.deepEqual([built.marked, r.run(box.mirror, "rev-list", "--parents", "-n", "1", built.sha)], [[], `${built.sha} ${draft.onto}`]);
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual([r.run(r.origin, "rev-parse", "pendulum/1"), await box.carried([on]), r.run(r.origin, "diff", "--name-only", "main", "pendulum/1").split("\n")], [built.sha, null, ["app.txt", "own.txt"]]);
 });

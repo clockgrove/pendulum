@@ -4107,14 +4107,14 @@ export function rebaseLine({ usd, conflict, restack = false, passes = 0, usdUnkn
   return `rebase ${before.count + 1} of this Objective (${how}): ${cost}; all its rebases: ${spendText({ usd: before.usd + (usd ?? 0), unknown: before.unknown + own, byBilling: addBilling(before.byBilling, usdByBilling) })}`;
 }
 
-/** The rebase line in one comment body: {usd, conflict, restack, usdUnknown?, usdUnknownWhy?}, or null when it has none (or a broken one). */
+/** The rebase line in one comment body: {usd, conflict, restack? (true only), usdUnknown?, usdUnknownWhy?}, or null when it has none (or a broken one). */
 export function rebaseCostOf(body) {
   const m = /^<!-- pendulum:rebase-cost (\{[^\n]*\}) -->$/m.exec(body || "");
   if (!m) return null;
   try {
     const v = JSON.parse(m[1]);
     const usd = typeof v.usd === "number" && Number.isFinite(v.usd) && v.usd >= 0 ? v.usd : null;
-    return { usd, conflict: v.conflict === true, restack: v.restack === true, ...unknownRead(v), ...billingParts(v) };
+    return { usd, conflict: v.conflict === true, ...(v.restack === true ? { restack: true } : {}), ...unknownRead(v), ...billingParts(v) };
   } catch {
     return null;
   }

@@ -2688,10 +2688,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         unlabelled.add(n);
         return;
       }
+      let wroteAhead = null;
       if (aheadOn[n]?.fresh) {
         const { record } = aheadOn[n];
         try {
-          await writeAhead(repo, n, record, opts);
+          wroteAhead = await writeAhead(repo, n, record, opts);
           log(`  #${n}: starts ahead of ${builtOnName(record)}, on its PR #${record.pr} at ${record.head.slice(0, 7)}`);
         } catch (e) {
           log(`#${n}: what it is built on could not be recorded (${String(e?.message || e).slice(0, 120)}); not started this tick`);
@@ -2708,6 +2709,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const took = await takeLease(repo, n, { ...me, action: "start work" }, opts).catch((e) => ({ ok: false, error: e }));
       if (!took.ok) {
         log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
+        // The record this pass wrote names a head no stage of its own is built on: another pass's start writes its own.
+        if (wroteAhead?.id) await rest(`repos/${repo.full}/issues/comments/${wroteAhead.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`#${n}: the record of a start that did not happen could not be removed (${String(e?.message || e).slice(0, 120)})`));
         unlabelled.add(n);
         return;
       }
@@ -3178,7 +3181,8 @@ const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "st
  * more for each, whatever woke it. `listed`: the open Objectives as listed, drafts out; `routes`: this route's;
  * `maxConcurrent`: the repository's cap. GitHub keeps one pending run of the dispatcher (its concurrency group), so an
  * event's run replaces a full tick still pending (a job's last step after its slot freed, an issue closing). A Queued
- * Objective the event does not name, with a slot free, is the start that tick owed: full then. Both read from the
+ * Objective the event does not name, with a slot free, is the start that tick owed: full then. So is one waiting on a
+ * single blocker when a check ended on a branch of an Objective that blocks others (#1729). Both read from the
  * listing (its state labels, GitHub's open blocker count), and only to choose what to read: every decision is still on
  * the facts read.
  */
@@ -3188,7 +3192,12 @@ export function tickScope(eventName, payload, { listed = [], routes = () => true
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
   // A Waiting label lags its last blocker's close by a tick: GitHub's open count says it is ready (#1356).
   const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l) && l !== PROJECTION.Waiting.label) && !(i.issue_dependencies_summary?.blocked_by > 0));
-  return owed && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
+  // #1729: a check's end on a blocker's branch may be what its waiting dependent starts on (ahead-start.mjs): one with
+  // that single open blocker and no stage yet is a start this tick may owe too, read from the listing's counts.
+  const quiet = (i) => !labelNames(i).some((l) => STATE_LABELS.includes(l) && l !== PROJECTION.Waiting.label);
+  const blocks = (eventName === "check_suite" || eventName === "workflow_run") && listed.some((i) => named.includes(i.number) && i.issue_dependencies_summary?.blocking > 0);
+  const ahead = blocks && listed.some((i) => !named.includes(i.number) && routes(i) && quiet(i) && i.issue_dependencies_summary?.blocked_by === 1);
+  return (owed || ahead) && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
 }
 
 /** How long after its close a closed Objective's finish counts as possibly due on any Actions tick (closedHere, #1038). */

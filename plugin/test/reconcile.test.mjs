@@ -121,6 +121,14 @@ test("#1729: an Objective built ahead on its blocker's PR is not held by that bl
   assert.deepEqual([restack.stage, restack.restack], ["work", true]);
   // Blockers counted and not read are unknown, never none.
   is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: true } }, "In review", "wait");
+  // A second blocker added while it waits holds nothing more: its draft waits for both, and its work is not built again.
+  assert.equal(is(blocked(["#3", "#4"], built), "In review", "wait").event, "blocker");
+  // The hold of a ready mark leaves a `stopped` record: the wait goes on from it, to the same restack, with no new pass.
+  const held = { exits: [...built.exits, exit("stopped", -8, { pr: 40 })], pr: open({ draft: true }) };
+  assert.equal(is(blocked(["#3"], held), "In review", "wait").event, "blocker");
+  assert.equal(is(blocked([], held), "In review", "send back").restack, true);
+  // A person's go after that stop is theirs: its work starts.
+  is(blocked([], { ...held, go: at(-1) }), "Queued", "start work");
   // The stage itself stops on any blocker but the one it is built on.
   const live = { number: 7, state: "open", labels: [{ name: "pendulum:objective" }], blockedBy: [{ number: 3, state: "open", repo: null }] };
   assert.equal(stopCause(live, "pendulum:objective"), "blocked");

@@ -18,8 +18,10 @@ export function builtOnCandidate(issue, facts, here) {
   const on = issue.blockedBy.filter((b) => b.state === "open");
   if (open.count !== 1 || open.unseen || on.length !== 1 || (on[0].repo && on[0].repo !== here)) return null;
   if (facts.ahead?.unread) return null;
-  if (facts.ahead?.phase === "built") return facts.ahead.on === on[0].number ? { number: on[0].number, record: facts.ahead } : null;
-  return facts.exits.length || facts.pr ? null : { number: on[0].number, record: null };
+  const begun = facts.exits.length > 0 || !!facts.pr;
+  // A record with nothing built on it names a head that may be gone (its blocker restarted): it starts as a new one.
+  if (facts.ahead?.phase === "built" && begun) return facts.ahead.on === on[0].number ? { number: on[0].number, record: facts.ahead } : null;
+  return begun ? null : { number: on[0].number, record: null };
 }
 
 /**
@@ -42,33 +44,31 @@ export function blockerUnfinished(r) {
 }
 
 /**
- * Whether commit `sha`'s checks are done with none failed, as a merge counts them: the `ci_checks` setting's names
- * (`ciChecks`), else the default branch's required checks, else every check on the commit. A commit with no check at
- * all has passed none.
+ * The record to start an Objective ahead with on blocker `on`'s PR (`{phase: "built", on, pr, head}`), or `{why}`,
+ * from what GitHub answered (pure). `pr`: that PR as this tick reconciled it ({number, head}). `files`: the files it
+ * changes: none on a protected path (`protectedList`: a branch holding such a change is one Pendulum's own token may
+ * not push). `names`: the checks a merge of it waits for (the `ci_checks` setting's, else the default branch's
+ * required checks); `runs`: its head's check runs and statuses: every named one done, none failed. A repository that
+ * names no check starts nothing ahead: nothing says the head's code works, and Pendulum merges no PR there either.
+ * `now`: the PR read once more after the files, which say nothing of `pr.head` once the PR has moved on from it.
  */
-export async function headPassed(repo, sha, ciChecks, opts) {
-  const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
-  const runs = [...(await checkRuns(repo, sha, opts)), ...statusChecks(await rest(`repos/${repo.full}/commits/${sha}/status`, opts))];
-  const on = names.length ? names : [...new Set(runs.map((x) => x.name))];
-  const e = evaluateChecks(on, runs);
-  return on.length > 0 && e.done && e.green;
+export function aheadVerdict({ on, pr, files, protectedList, names, runs, now }) {
+  const guarded = protectedTouched(files, protectedList);
+  if (guarded.length) return { why: `#${on}'s PR #${pr.number} changes protected paths (${guarded.slice(0, 3).join(", ")})` };
+  if (!names.length) return { why: `no check is named for #${on}'s PR #${pr.number} (ci_checks, or the default branch's required checks)` };
+  const e = evaluateChecks(names, runs);
+  if (!e.done || !e.green) return { why: `#${on}'s PR #${pr.number} has checks that are not done, or failed, on ${pr.head.slice(0, 7)}` };
+  if (now?.head?.sha !== pr.head || now.state !== "open" || now.draft) return { why: `#${on}'s PR #${pr.number} changed while it was read` };
+  return { record: { phase: "built", on, pr: pr.number, head: pr.head } };
 }
 
-/**
- * The record to start Objective `issue` ahead with (`{phase: "built", on, pr, head}`), or `{why}`: blocker `on`'s PR
- * (`r`, blockerUnfinished) read on GitHub once more. Its changed files touch no protected path (`protectedList`: a
- * branch holding such a change is one Pendulum's own token may not push), and its head's checks have passed.
- */
+/** aheadVerdict for blocker `on` (`r`: its facts and decision, blockerUnfinished), its PR read on GitHub once more. */
 export async function aheadStart(repo, { on, r, ciChecks, protectedList }, opts) {
   const unfinished = blockerUnfinished(r);
   if (unfinished) return { why: `#${on}: ${unfinished}` };
   const pr = r.facts.pr;
   const files = ((await rest(`repos/${repo.full}/pulls/${pr.number}/files?per_page=100`, { ...opts, paginate: true })) || []).map((x) => x?.filename);
-  const guarded = protectedTouched(files, protectedList);
-  if (guarded.length) return { why: `#${on}'s PR #${pr.number} changes protected paths (${guarded.slice(0, 3).join(", ")})` };
-  if (!(await headPassed(repo, pr.head, ciChecks, opts))) return { why: `#${on}'s PR #${pr.number} has checks that are not done, or failed, on ${pr.head.slice(0, 7)}` };
-  // The files read are the PR's as it stands now: they say nothing of `pr.head` once the PR has moved on from it.
-  const now = await rest(`repos/${repo.full}/pulls/${pr.number}`, opts);
-  if (now?.head?.sha !== pr.head || now.state !== "open" || now.draft) return { why: `#${on}'s PR #${pr.number} changed while it was read` };
-  return { record: { phase: "built", on, pr: pr.number, head: pr.head } };
+  const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
+  const runs = [...(await checkRuns(repo, pr.head, opts)), ...statusChecks(await rest(`repos/${repo.full}/commits/${pr.head}/status`, opts))];
+  return aheadVerdict({ on, pr, files, protectedList, names, runs, now: await rest(`repos/${repo.full}/pulls/${pr.number}`, opts) });
 }

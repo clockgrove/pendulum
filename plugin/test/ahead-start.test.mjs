@@ -3,8 +3,10 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blockerUnfinished, builtOnCandidate } from "../scripts/lib/ahead-start.mjs";
-import { aheadBody, builtOnBodyLine } from "../scripts/lib/ahead.mjs";
+import { aheadVerdict, blockerUnfinished, builtOnCandidate } from "../scripts/lib/ahead-start.mjs";
+import { aheadBody, builtOnBodyLine, endsBuiltAhead, stackOf } from "../scripts/lib/ahead.mjs";
+import { continueDecision, pauseRecord } from "../scripts/lib/continue.mjs";
+import { cleanFetch } from "../scripts/lib/seed.mjs";
 import { prTextOf, withBuiltOnLine } from "../scripts/lib/handoff.mjs";
 import { CHURN, aheadLine, aheadTime, markChurn } from "../scripts/lib/finish-card.mjs";
 import { lastRecord, rebaseCostMarker, rebaseCostOf, selectReady } from "../scripts/lib/logic.mjs";
@@ -28,7 +30,7 @@ test("#1729: only an Objective with nothing built, and one open blocker in its o
   // One built on that blocker already goes on from its record; on another blocker it waits.
   const record = { phase: "built", on: 3, pr: 30, head: HEAD };
   assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), { exits: [{ kind: "stopped", stage: "work" }], pr: null, ahead: record }, "acme/app"), { number: 3, record });
-  assert.equal(builtOnCandidate(listed(7, [[4, "open"]]), { exits: [], pr: null, ahead: record }, "acme/app"), null);
+  assert.equal(builtOnCandidate(listed(7, [[4, "open"]]), { exits: [{ kind: "stopped", stage: "work" }], pr: null, ahead: record }, "acme/app"), null);
 });
 
 test("#1729: a blocker has finished code once its work stage delivered its ready PR, that PR is its whole plan and it waits on no blocker of its own", () => {
@@ -90,4 +92,51 @@ test("#1729: the pull request of an Objective built ahead says what it is built 
   const kept = prTextOf({ issue: 7, parsed: { title: "t", body: `${line}\n\nNew text.` }, existing: { title: "t", body: said }, checks: line, footer: "Closes #7" });
   assert.equal(kept.body, `${line}\n\nNew text.\n\nCloses #7\n`);
   assert.equal(withBuiltOnLine(said, 7, ""), plain);
+});
+
+test("#1729: a work stage runs on its blocker's head only while the record says built and that blocker is read open", () => {
+  const record = { phase: "built", on: 3, pr: 30, head: HEAD };
+  const at = (r, o) => stackOf(r, o);
+  assert.deepEqual(at(record, { blockers: ["#3"] }), { stack: HEAD, held: false });
+  // Closed, or another's: the default branch. Not read: unknown, so the stage does nothing either way.
+  assert.deepEqual([at(record, { blockers: [] }).stack, at(record, { blockers: ["#4"] }).stack, at({ ...record, phase: "landed" }, { blockers: ["#3"] }).stack, at(null, { blockers: ["#3"] }).stack], [null, null, null, null]);
+  assert.deepEqual(at(record, { blockers: [], unread: true }), { stack: null, held: true });
+});
+
+test("#1729: a stage whose pushed branch still carries the head it was built on ends waiting for its blockers, never with a ready PR", () => {
+  const pr = { number: 40 };
+  const ends = (exit, more = {}) => endsBuiltAhead({ exit, pr, carried: HEAD, ...more });
+  // A delivery, and a wait on the default branch's red, both mark the PR ready: neither does while it carries that head.
+  assert.deepEqual([ends("delivered"), ends("waiting"), ends("blocked"), ends("question")], [true, true, false, false]);
+  assert.deepEqual([ends("delivered", { carried: null }), ends("delivered", { pr: null })], [false, false]);
+});
+
+test("#1729: a paused stage built ahead continues on its kept checkout only while it is still built on that head", () => {
+  const guards = { branch: "", restart: null, running: "2030-01-01T00:00:00Z", text: "t" };
+  const last = (stack) => ({ name: "usage-work-x", result: { exit: "paused", usageLimit: { continue: pauseRecord({ ...guards, stack, harness: "claude" }) } } });
+  const now = (stack) => ({ ...guards, stack, harness: "claude" });
+  assert.equal(continueDecision({ last: last(HEAD), now: now(HEAD) }).continue, true);
+  // Its blocker closed during the pause: nothing was pushed, so the checkout, on that blocker's commits, is not gone on from.
+  assert.deepEqual(continueDecision({ last: last(HEAD), now: now(null) }).changed, ["stack"]);
+});
+
+test("#1729: an install on a blocker's unmerged code is no clean fetch of the default branch's: it fills no shared store", () => {
+  const install = { resumed: false, ok: true, choice: { source: "auto", installs: [{ fetchOnly: true }] } };
+  assert.deepEqual([cleanFetch(install), cleanFetch({ ...install, stacked: true })], [true, false]);
+});
+
+test("#1729: an Objective starts ahead only on a PR that changes no protected path and whose named checks are done and green on the head read", () => {
+  const pr = { number: 30, head: HEAD };
+  const run = (name, conclusion) => ({ name, status: conclusion ? "completed" : "in_progress", conclusion, started_at: "2030-01-01T00:00:00Z" });
+  const ok = { on: 3, pr, files: ["src/a.mjs"], protectedList: [".github/"], names: ["test"], runs: [run("test", "success"), run("review (pendulum/3)", null)], now: { state: "open", draft: false, head: { sha: HEAD } } };
+  // Pendulum's own review job, still running on that head, is no named check: it holds nothing up.
+  assert.deepEqual(aheadVerdict(ok), { record: { phase: "built", on: 3, pr: 30, head: HEAD } });
+  const why = (more) => typeof aheadVerdict({ ...ok, ...more }).why;
+  assert.deepEqual([why({ files: ["src/a.mjs", ".github/workflows/ci.yml"] }), why({ runs: [run("test", null)] }), why({ runs: [run("test", "failure")] }), why({ runs: [] }), why({ names: [] }), why({ now: { ...ok.now, head: { sha: "c".repeat(40) } } }), why({ now: { ...ok.now, draft: true } })], Array(7).fill("string"));
+});
+
+test("#1729: a built record nothing was built on is not started from again: its blocker's PR is read anew", () => {
+  const facts = (more) => ({ exits: [], pr: null, ahead: { phase: "built", on: 3, pr: 30, head: HEAD, commentId: 1 }, ...more });
+  assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), facts(), "acme/app"), { number: 3, record: null });
+  assert.equal(builtOnCandidate(listed(7, [[3, "open"]]), facts({ pr: { number: 40 } }), "acme/app").record.head, HEAD);
 });

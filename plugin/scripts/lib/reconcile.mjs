@@ -832,6 +832,12 @@ export function aheadOf(comments, issue, { writersKnown = true } = {}) {
 }
 
 /**
+ * Every head a trusted record since Objective `issue`'s last restart says it was built ahead on, whatever its phase:
+ * the commits a branch of it may still carry (outbox.mjs box.carried reads whether it does).
+ */
+export const aheadHeads = (comments, issue) => [...new Set(recordsOf(sinceRestartOf(comments), aheadMarker(issue)).ours.map((c) => aheadIn(c.body)?.head).filter(Boolean))];
+
+/**
  * The open blockers that hold Objective `f` (its `issue.blocked`), less the one it was built ahead on while its
  * record says `built` (ahead.mjs): that blocker's code is the branch's base, so its being open stops no work stage.
  */
@@ -1252,8 +1258,23 @@ function decide(f) {
   const holding = ready ? (issue.blocked ?? []) : holdingBlockers(f);
   const started = ((d.state === "Running" || d.state === "In review") && !theirs) || untidy;
   if (issue.blocked?.length && started && f.ahead?.unread) return { state: d.state, action: "wait", event: "read", why: "who wrote what it was built on could not be read; nothing rests on that" };
+  // Waiting built ahead, its PR a draft: every open blocker is what it waits for already, one added since included.
+  if (d.action === "wait" && d.event === BLOCKER_EVENT && !ready) return d;
   if (holding.length && started) return { state: "Queued", action: "hold", why: `blocked by ${issue.blocked.join(", ")}` };
   return d;
+}
+
+/**
+ * The wait of an Objective built ahead whose stage ended with its PR a draft on its blocker's code (#1729): while any
+ * blocker is open it waits, holding no slot; with none, its own commits go onto the default branch (a send-back's
+ * rebase stage, which marks the PR ready and asks for its review). Blockers counted and not read are unknown, never none.
+ */
+function aheadWait(f) {
+  const { pr } = f;
+  if (f.issue.blockersUnread) return { state: "In review", action: "wait", event: "read", why: "its Blocked-by dependencies could not be read; nothing rests on that" };
+  if (f.issue.blocked?.length) return { state: "In review", action: "wait", event: BLOCKER_EVENT, until: null, why: `built ahead; its PR is a draft until ${f.issue.blocked.join(", ")} ${f.issue.blocked.length > 1 ? "have" : "has"} closed` };
+  if (pr?.state !== "open") return { state: "In review", action: "wait", event: "pr", why: "its PR is not open" };
+  return { state: "In review", action: "send back", stage: "work", restack: true, why: `every blocker has closed: PR #${pr.number}'s own commits go onto the default branch` };
 }
 
 /** decide's answer from the lease and the exit records, once nothing GitHub settled or a person set decides it. */
@@ -1269,6 +1290,10 @@ function onRecords(f, last, exited) {
   const back = (stage) => (stage === "review" ? "In review" : "Running");
   switch (last.kind) {
     case "stopped":
+      // Held while it waited built ahead (a second blocker, a ready mark on its draft: act.mjs "hold"): its work is
+      // finished as before the hold, so it waits on, and no stage builds it again. A person's go starts its work.
+      if (f.exits.at(-2)?.kind === "waiting" && f.exits.at(-2).event === BLOCKER_EVENT && f.exits.at(-2).pr === last.pr && pr?.state === "open" && !later(f.go, last.at)) return aheadWait(f);
+    // falls through
     case "followed":
       return { state: "Queued", action: "start work", stage: "work", why: last.kind === "followed" ? "the next part starts from the default branch" : "started again after its stop" };
     case "answered":
@@ -1307,12 +1332,7 @@ function onRecords(f, last, exited) {
       // Built ahead (#1729): its stage ended with its PR a draft on its blocker's code. It waits, holding no slot, while
       // any blocker is open; with none, its own commits go onto the default branch (a send-back's rebase stage, which
       // marks the PR ready and asks for its review). Blockers counted and not read are unknown, never none.
-      if (last.event === BLOCKER_EVENT) {
-        if (f.issue.blockersUnread) return { state: "In review", action: "wait", event: "read", why: "its Blocked-by dependencies could not be read; nothing rests on that" };
-        if (f.issue.blocked?.length) return { state: "In review", action: "wait", event: BLOCKER_EVENT, until: null, why: `built ahead; its PR is a draft until ${f.issue.blocked.join(", ")} ${f.issue.blocked.length > 1 ? "have" : "has"} closed` };
-        if (pr?.state !== "open") return { state: "In review", action: "wait", event: "pr", why: "its PR is not open" };
-        return { state: "In review", action: "send back", stage: "work", restack: true, why: `every blocker has closed: PR #${pr.number}'s own commits go onto the default branch` };
-      }
+      if (last.event === BLOCKER_EVENT) return aheadWait(f);
       const ready = pr?.state === "open" && !pr.draft;
       const due = Number.isFinite(Date.parse(last.until)) && f.now >= Date.parse(last.until);
       const event = last.event || (last.kind === "paused" ? "pause" : "wait");

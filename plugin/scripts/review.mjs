@@ -22,7 +22,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, setDraft, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -63,7 +63,8 @@ import { claimOf, partBrief, planIn, planProofsIn } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
-import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
+import { EXIT_KINDS, aheadHeads, aheadOf, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -2239,6 +2240,22 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
+  // #1729, the one rule before any review: the branch holds no head the Objective was built ahead on that the default
+  // branch lacks (outbox.mjs box.carried, read from the commits, whatever a record or the issue's relations say). One
+  // that does is made a draft again and waits for its blockers; with none open its own commits go onto the default
+  // branch first (reconcile.mjs: the send-back that follows), so a blocker's commits are never reviewed or merged here.
+  const aheadNotes = await listComments(repo, issue, token);
+  const stillOn = await outbox.carried(aheadHeads(aheadNotes, issue));
+  if (stillOn) {
+    preparing.end();
+    await dropLabel();
+    const on = aheadOf(aheadNotes, issue);
+    const reason = `PR #${pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
+    log(reason);
+    await setDraft(repo, pr.number, true, token);
+    await finish("waiting", reason, null, null, { event: BLOCKER_EVENT, on: on?.on ? builtOnName(on) : null });
+    return;
+  }
   // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
   // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
   outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
