@@ -69,7 +69,7 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, exitSince, resolveMerge, unpushedSaid } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
@@ -1927,6 +1927,8 @@ async function main() {
     decision.builtOn = builtOnName(ahead);
     decision.reason = `built on ${decision.builtOn}'s pull request #${ahead.pr} at ${ahead.head.slice(0, 7)}, before it merged; PR #${pr.number} stays a draft until every Blocked-by issue has closed`;
   }
+  // Its PR says what it is built on and what it waits for only while that holds (handoff.mjs builtOnPr).
+  if (pr && builtOn) pr = await builtOnPr(repo, pr, { issue, record: ahead }, token);
   if (decision.exit === "delivered" && pr && conflict) {
     // Ready, unvalidated and unlabelled: the dispatcher sends a ready In-review PR that conflicts back to a worker.
     pr = await markReady(repo, pr, token);

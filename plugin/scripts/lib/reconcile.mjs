@@ -40,7 +40,7 @@ export const PROJECTION = Object.freeze({
 });
 export const STATE_LABELS = Object.freeze(Object.values(PROJECTION).map((p) => p.label).filter(Boolean));
 /** The Waiting label's description, as setup creates it and doctor checks it. */
-export const WAITING_DESCRIPTION = "Waiting on an open Blocked-by dependency; starts by itself when it closes";
+export const WAITING_DESCRIPTION = "Waiting on an open Blocked-by issue; starts when it closes, or earlier on its finished PR";
 
 /**
  * The state an Objective's projection shows for reconcile's `decision` (#1356): Waiting for a Queued one, not

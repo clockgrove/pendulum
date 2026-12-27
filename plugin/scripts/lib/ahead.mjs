@@ -40,6 +40,16 @@ export function aheadBody(issue, { phase, on, pr, head, how = null }) {
   return `${aheadMarker(issue)}\nPendulum: built on #${on}'s pull request #${pr} at ${String(head).slice(0, 7)}, before it merged${landed}. ${TAILS[phase]}\n${recordLine("ahead", { phase, on, pr, head, ...(how ? { how } : {}) })}`;
 }
 
+/** The marker of Pendulum's built-on line in the Objective's own PR body (handoff.mjs builtOnPr). */
+export const builtOnLineMarker = (issue) => marker(issue, "built-on-line");
+
+/**
+ * That line, for a record still `built`: what the pull request is built on and what it waits for. The PR carries it
+ * only while that holds: it comes off once the branch's own commits are on the default branch.
+ */
+export const builtOnBodyLine = (issue, { on, pr, head }) =>
+  `${builtOnLineMarker(issue)}\nPendulum built this on #${on}'s pull request #${pr} at ${String(head).slice(0, 7)}, which has not merged, so the changes shown include that pull request's. It stays a draft until #${on} closes; Pendulum then moves its own commits onto the default branch and its review starts.`;
+
 /** The record a comment's body holds (`{phase, on, pr, head, how}`), null for none or one that lacks a field. */
 export function aheadIn(body) {
   const r = lastRecord(body, "ahead");

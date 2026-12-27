@@ -31,6 +31,7 @@ import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
+import { aheadIn, aheadMarker } from "./ahead.mjs";
 import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
@@ -482,6 +483,32 @@ function blockedWaits({ repo, timeline, blockers, started, stages }) {
 }
 
 /**
+ * What starting an Objective before its blocker merged saved (#1729), from recorded times alone (pure): how long its
+ * stages ran from its built-ahead record on (`comments`: Pendulum's own, ahead.mjs) while the blocker that record names
+ * was still open (`blockers`, as blockedWaits reads them), overlapping stages once. It stands beside the `restack` rows,
+ * the cost of moving the work onto the default branch afterwards. Returns {on, ms}; null with no record, one whose work
+ * was dropped, or a blocker GitHub did not show.
+ */
+export function aheadTime({ repo, issue, comments, blockers, stages }) {
+  const note = (comments || []).filter((c) => String(c.body || "").split("\n", 1)[0] === aheadMarker(issue)).at(-1);
+  const rec = note ? aheadIn(note.body) : null;
+  const blocker = rec && rec.phase !== "dropped" ? (blockers || []).find((b) => blockerId(b, repo) === `${repo}#${rec.on}`) : null;
+  if (!blocker) return null;
+  const until = blocker.state === "closed" ? ms(blocker.closed_at) : Infinity;
+  if (Number.isNaN(until)) return null;
+  const from = ms(note.created_at);
+  return { on: rec.on, ms: unionMs(stages.filter((s) => s.start && ms(s.start) >= from).map((s) => [ms(s.start), Math.min(ms(s.end), until)])) };
+}
+
+/** The card's line for it: the time the early start put to use, and what the move onto the default branch cost after it. */
+export function aheadLine(ahead, churn) {
+  if (!ahead) return "";
+  const moves = (churn || []).filter((r) => r.row === "restack-clean" || r.row === "restack-conflict");
+  const cost = moves.length ? `the move onto the default branch after it took ${moves.map((r) => `${many(r.stages, "stage")} (${stageCost(r)})`).join(" and ")}` : "its commits are not on the default branch yet";
+  return `**Built ahead:** its stages ran ${durationText(ahead.ms)} while its blocker #${ahead.on} was still open; ${cost}.`;
+}
+
+/**
  * The blocking issues a card's blocked-by waits need read (postFinishCard): each one a `blocked_by_added` event of the
  * issue timeline names before `before` (the first stage's start: a relation added later is no wait before it), once, as
  * {repo (owner/name), number}. None with no `before`.
@@ -632,6 +659,8 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     // The run's recorded waits (#589, #614): the issues that blocked it before its first stage, and the time on hold after
     // each Blocked or Question notice and each paused stage until the next stage started, no time in two of them (apart).
     holds,
+    // What its early start saved (#1729): how long its stages ran while the blocker it was built on was still open.
+    ahead: aheadTime({ repo, issue: n, comments: own.filter((c) => inRun(c.created_at)), blockers, stages }),
     planned: own.some((c) => (c.body || "").startsWith(marker(n, "plan")) && inRun(c.created_at)),
     // The scorecard's first activation without the restart window.
     labelled: labelTime(issue, timeline, label, null, { comments, mine }),
@@ -1312,6 +1341,8 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
     drawn = !!bars;
     parts.push("**Where the money went**", ...(bars ? [bars] : []), ...breakdownTables(where));
   }
+  const early = aheadLine(d.ahead, where.churn);
+  if (early) parts.push(early);
   parts.push(notesLine(t, where, drawn, sharedOut([...costs, ...(where.shown ? [...where.asked, ...where.churn] : [])])));
   const named = t.usd > 0 ? kindsOf(t.usd, t.byBilling) : [];
   // Dollars no record names a billing for: not recorded, never called billed or API-equivalent.
@@ -1403,6 +1434,8 @@ export function finishSummary(d) {
     stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
     asked: b.asked.map((r) => ({ part: r.part ?? null, what: r.what ?? "sandbox", ...money(r) })),
     churn: b.churn.map((r) => ({ row: r.row, stages: r.stages, ...money(r) })),
+    // What its early start saved (#1729, aheadTime): null for an Objective not built ahead.
+    ahead: d.ahead ? { on: d.ahead.on, ms: d.ahead.ms } : null,
     // Where the wall clock went (#1224, objective-time.mjs objectiveTime), each moment once; null with no clock.
     time: d.time ?? null,
     // An end other than a merge (#589): its kind and time; `merged` is then null, so no reader takes it for a merge.
@@ -1609,6 +1642,7 @@ export function readSummary(body, n) {
     stages,
     asked,
     churn,
+    ahead: countOf(v.ahead?.on) && countOf(v.ahead?.ms) !== undefined ? { on: v.ahead.on, ms: v.ahead.ms } : null,
     // Where the wall clock went (#1224): null on a card with none, or a broken one.
     time: timeRollupRead(v.time),
   };

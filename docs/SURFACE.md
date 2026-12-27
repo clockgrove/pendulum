@@ -132,7 +132,7 @@ Setup makes the first 27; Pendulum makes the others when it first uses them.
 | `pendulum:objective` | An Objective for Pendulum to build unattended |
 | `pendulum:running` | Pendulum worker running (fallback for the Project card) |
 | `pendulum:in-review` | Pendulum PR open, reviewer pass pending or done |
-| `pendulum:waiting` | Waiting on an open Blocked-by dependency; starts by itself when it closes |
+| `pendulum:waiting` | Waiting on an open Blocked-by issue; starts when it closes, or earlier on its finished PR |
 | `pendulum:active` | A Pendulum stage is working on this now |
 | `pendulum:queued` | Started; a worker takes it once a slot is free or its pause is over |
 | `pendulum:building` | A worker is building it |
@@ -214,7 +214,7 @@ pendulum --version
 Pendulum writes hidden HTML comments into issue and PR comments and reads them back.
 
 - **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `ahead`, `asked-again`, `block`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `finished`, `harness`, `held`, `image`, `lease`, `ledger`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `relaunch`, `release`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `updated`, `waited`, `waiting`.
-- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `ahead`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
+- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `ahead`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `built-on-line`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
 
 ## Block causes
 

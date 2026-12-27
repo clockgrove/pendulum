@@ -4,7 +4,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blockerUnfinished, builtOnCandidate } from "../scripts/lib/ahead-start.mjs";
-import { CHURN, markChurn } from "../scripts/lib/finish-card.mjs";
+import { aheadBody, builtOnBodyLine } from "../scripts/lib/ahead.mjs";
+import { prTextOf, withBuiltOnLine } from "../scripts/lib/handoff.mjs";
+import { CHURN, aheadLine, aheadTime, markChurn } from "../scripts/lib/finish-card.mjs";
 import { lastRecord, rebaseCostMarker, rebaseCostOf, selectReady } from "../scripts/lib/logic.mjs";
 import { rebaseNotice } from "../scripts/lib/session.mjs";
 
@@ -63,4 +65,29 @@ test("#1729: the move of a built-ahead Objective onto the default branch is its 
   markChurn(stages);
   assert.deepEqual(stages.map((s) => [s.churn[0].row, s.usd]), [["restack-clean", 0], ["restack-conflict", 0.4], ["rebase-clean", 0]]);
   assert.deepEqual(["restack-clean", "restack-conflict"].map((row) => typeof CHURN[row]), ["string", "string"]);
+});
+
+test("#1729: the finish card says how long an Objective built ahead ran while its blocker was still open, beside the move's cost", () => {
+  const at = (m) => `2030-01-01T10:${String(m).padStart(2, "0")}:00Z`;
+  const note = (phase) => ({ created_at: at(5), body: aheadBody(7, { phase, on: 3, pr: 4, head: HEAD }) });
+  // One stage before the record, the stage built ahead (10 of its 15 minutes before the blocker closed), one after.
+  const stages = [{ start: at(0), end: at(2) }, { start: at(10), end: at(25) }, { start: at(30), end: at(40) }];
+  const read = (phase, blocker) => aheadTime({ repo: "o/r", issue: 7, comments: [note(phase)], blockers: [{ repo: "o/r", number: 3, ...blocker }], stages });
+  const ahead = read("landed", { state: "closed", closed_at: at(20) });
+  assert.deepEqual(ahead, { on: 3, ms: 600_000 });
+  // Still open: every stage from the record on. Dropped, the work was never on the blocker's code.
+  assert.deepEqual([read("built", { state: "open", closed_at: null }).ms, read("dropped", { state: "closed", closed_at: at(20) })], [1_500_000, null]);
+  assert.equal(aheadLine(ahead, [{ row: "restack-conflict", stages: 1, usd: 0.4, cents: 40, unknown: 0 }]), "**Built ahead:** its stages ran 10 min while its blocker #3 was still open; the move onto the default branch after it took 1 stage ($0.40).");
+});
+
+test("#1729: the pull request of an Objective built ahead says what it is built on and waits for, until its commits are on the default branch", () => {
+  const plain = "The change.\n\nCloses #7\n";
+  const line = builtOnBodyLine(7, { on: 3, pr: 4, head: HEAD });
+  assert.equal(line.split("\n")[1], "Pendulum built this on #3's pull request #4 at bbbbbbb, which has not merged, so the changes shown include that pull request's. It stays a draft until #3 closes; Pendulum then moves its own commits onto the default branch and its review starts.");
+  const said = withBuiltOnLine(plain, 7, line);
+  assert.equal(said, `${line}\n\n${plain}`);
+  // A later publish of the harness's text keeps it, and the harness's own copy of it is no second one.
+  const kept = prTextOf({ issue: 7, parsed: { title: "t", body: `${line}\n\nNew text.` }, existing: { title: "t", body: said }, checks: line, footer: "Closes #7" });
+  assert.equal(kept.body, `${line}\n\nNew text.\n\nCloses #7\n`);
+  assert.equal(withBuiltOnLine(said, 7, ""), plain);
 });
