@@ -47,7 +47,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptTimeline, keptStamp, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -716,9 +716,10 @@ async function groupJudging(repo, wanted, recon, statuses, { dryRun, ...opts }) 
 /**
  * What each Objective of this tick waits on, where a phone shows it (#1550, waiting-note.mjs): its after-labels and its
  * comment, from the relations already read for the starts, written only where they differ. `statuses`: each one's
- * state this tick; `started`: the ones this tick picked, Running from now. Returns whether any label was taken off.
+ * state this tick; `started`: the ones this tick picked, Running from now; `kept`: the kept reads (keptOf), which lose
+ * one whose comment this edits, so the next tick sees the edit and does not write it again. Returns whether any label was taken off.
  */
-async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends }, opts) {
+async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends, kept }, opts) {
   const zone = repositoryZone();
   let removed = false;
   for (const issue of wanted) {
@@ -734,6 +735,7 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     const w = waitingWrites({ number: issue.number, here: repo.full, state: p && read && state === "Queued" ? "Waiting" : state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children: openChildrenOf(issue), comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     if (!w.add.length && !w.remove.length && !w.note) continue;
     removed = (await applyWaitingWrites(repo, issue.number, w, opts)) || removed;
+    if (w.note) kept.delete(issue.number);
     issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add).map((name) => ({ name }));
   }
   return removed;
@@ -990,7 +992,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1198,7 +1200,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
-  // `given`: its comments came from another reader's earlier listing (`known`), so they are not kept (keptStamp).
+  // `given`: its comments are from an earlier listing (`known`, or this loop's own stage's, `since`), so they are not kept as this one's (keptStamp).
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
@@ -1221,11 +1223,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // have written one since the listing.
   // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
   // has touched since (serve's pendingReviews, #911), taken rather than read again.
-  // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again.
+  // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again, and
+  // so does one whose stage runs in this loop (`localSince`: since when it holds its lease, or null), asked at each read:
+  // a stage that ended after the listing is read.
+  const since = (n) => localSince?.(n) ?? null;
   const readIn = (list) =>
     pooled(list, RELATION_READS, async (issue) => {
-      const theirs = known?.get(issue.number) ?? null;
-      return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
+      const { read, given } = await tickGiven(repo, keptReadsOf.get(issue.number), issue, cached, { known: known?.get(issue.number), since: since(issue.number) });
+      return reread(issue, read, { given });
     });
   await readIn(issues);
   // A narrowed tick reads the rest of this route's Objectives once the Running count is needed (a start), for their
@@ -1405,7 +1410,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const timelines = {};
   // Split parts whose merge was followed this tick: the next part is Queued.
   const nextParts = [];
-  const timelineHere = (issue) => keptTimeline(repo, keptReadsOf, issue, cached, () => timelineOf(repo, issue.number, reads)).catch(() => null);
+  const timelineHere = (issue) => keptTimeline(repo, keptReadsOf, issue, cached, () => timelineOf(repo, issue.number, reads), { since: since(issue.number) }).catch(() => null);
   const draftHeld = async (n, events) => {
     const hold = await draftActivationHold(events, n, inputs.objectiveLabel, mayGo);
     if (!hold) return false;
@@ -2837,7 +2842,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // Labels taken off this tick: the after-labels nothing carries are deleted once the tidies below are done.
-  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends }, opts));
+  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).

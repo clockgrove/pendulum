@@ -931,13 +931,19 @@ export function releaseStops(stopped, given, released) {
 }
 
 /**
- * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
- * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: one
- * running when the reads began (`before`), a review this tick started after them (`started`, ended by now or not), or
- * one running now (`running`).
+ * The open PRs (`prs`, repository `full`'s listing) pendingReviews reads the Objective of, each `{pr, at, issue}` with
+ * its place in the listing: not a draft, not a fork's on a pendulum/<n> branch (objectiveOfPr), nor one in `busy`.
  */
-export const reusableReads = (reads, { before = [], started = [], running = [] }) => {
-  const skip = new Set([...before, ...started, ...running]);
+export const reviewable = (prs, full, busy) => prs.map((pr, at) => ({ pr, at, issue: objectiveOfPr(pr, full) })).filter((x) => x.issue && !x.pr.draft && !busy.has(x.issue));
+
+/**
+ * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
+ * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: a
+ * review this tick started after them (`started`, ended by now or not), or one running now (`running`). One running
+ * when the reads began is not among them (reviewable).
+ */
+export const reusableReads = (reads, { started = [], running = [] }) => {
+  const skip = new Set([...started, ...running]);
   return new Map([...(reads || [])].filter(([n]) => !skip.has(n)));
 };
 
@@ -3388,8 +3394,8 @@ export class Local {
    * answered. Serve's bound on its own calls per active Objective (#996): one PATCH a LEASE_RENEW_MS (12 an hour) and
    * no read for it, once a tick's listing asked for after that write found the issue unchanged (the kept read's
    * `checked`); the edit is then kept as GitHub made it (keptAfterEdit), so neither this renewal nor the tick reads the
-   * issue back. Its comments and timeline are read again only when something other than this loop's renewal changed
-   * the issue, once each per change, plus each tick's one listing of the open Objectives and one of the open PRs, shared
+   * issue back. While its stage runs here, its comments and timeline are read again only for a changed label or comment
+   * count, or once the lease the kept read shows has run out (keptReads `since`); after it, once per change; plus each tick's one listing of the open Objectives and one of the open PRs, shared
    * by every Objective. Without such a listing (a tick still to come) the renewal reads the comments (conditionally).
    */
   async renewHere(issue, who, opts, wroteAt) {
@@ -3468,6 +3474,9 @@ export class Local {
     }
     this.ceded?.delete(issue);
     (this.leased ??= new Set()).add(issue);
+    // The Objectives this loop runs a stage of now, and since when it holds their lease: a tick takes its kept reads of
+    // them (reconcile.mjs keptReads `since`).
+    const runs = (this.runs ??= new Map()).set(issue, Date.now());
     // Pendulum's mark of the pendulum:local label this process put on it, when the pick could not write it (backfillMark).
     await this.backfillMark(issue).catch((e) => log(`#${issue}: local-route mark: ${String(e?.message || e).slice(0, 120)}`));
     // One renewal at a time: while this machine's network is down a write waits for it (lib/network.mjs), and the
@@ -3493,6 +3502,7 @@ export class Local {
         return "ok";
       }
       lost = r.lost;
+      runs.delete(issue);
       log(`#${issue}: ${lost} holds it now; ending this loop's stage of it`);
       // `ended`: a stage of it ended here for the lost lease (a process killed, or stage() refusing to start one).
       const mark = { ended: false };
@@ -3538,6 +3548,9 @@ export class Local {
       failure = e;
       throw e;
     } finally {
+      // What a tick kept of it while the stage ran misses the stage's last edits: the next one reads it.
+      runs.delete(issue);
+      this.kept?.delete(issue);
       // The stage has ended: no renewal starts, and the one in flight is ended and has settled before the lease is
       // released, lapsed or kept below, so none writes it back after.
       const stopped = stopBeating();
@@ -5045,9 +5058,10 @@ export class Local {
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation
    * by a person who can push since it was asked (the dispatcher requeues those for work). The review applies the answer;
-   * with none since the Question, it is a Question again (review.mjs questionStands).
+   * with none since the Question, it is a Question again (review.mjs questionStands). One in `busy` (this loop runs a
+   * stage of it, or is about to) is due no review and is not read.
    */
-  async pendingReviews() {
+  async pendingReviews(busy = new Set()) {
     // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when
     // a PR may be one's), each review's issue, timeline and lease.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
@@ -5057,10 +5071,7 @@ export class Local {
     const hold = labelTrust(this.repo, cached);
     // Each Objective's reads, kept for this tick's dispatch (tickReads, reusableReads, #911); a few at a time.
     const reads = (this.tickReads = new Map());
-    await pooled(prs.map((pr, at) => ({ pr, at })), RELATION_READS, async ({ pr, at }) => {
-      // A fork's PR on a pendulum/<n> branch is not the Objective's (objectiveOfPr, as prFinder reads it).
-      const issue = objectiveOfPr(pr, this.repo.full);
-      if (!issue || pr.draft) return;
+    await pooled(reviewable(prs, this.repo.full, busy), RELATION_READS, async ({ pr, at, issue }) => {
       try {
         // The issue as this tick's listing gave it (pausedHere), with its kept comments and timeline while that shows
         // them current (keptReads, #996); else read.
@@ -5964,11 +5975,8 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       const paused = holdAll ? [] : await this.pausedHere(busy);
-      // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
-      // reviews this tick starts join them below, ended by the dispatch or not.
-      const readWhile = new Set(running.keys());
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
-      const pending = (await this.pendingReviews()).filter((r) => !busy.has(r.issue) && !liveStage(this.ws(r.issue)));
+      const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue)));
       const starts = this.startHolds();
       // An issue's priority to start by: its own, or the one the last dispatch found lent to it (startPriorities).
       const rank = (issue, n) => Math.min(priorityOf(issue), this.priorities?.get(n) ?? Infinity);
@@ -6041,7 +6049,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), localSince: (n) => this.runs?.get(n) ?? null, thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.

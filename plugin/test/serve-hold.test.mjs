@@ -411,16 +411,23 @@ test("#1109 resume: an Objective it runs no stage of is released naming what com
   );
 });
 
-test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched while they were read or since", async () => {
+test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched since they were read", async () => {
   const { reusableReads } = await import("../scripts/local.mjs");
   const reads = new Map([[1, { comments: [] }], [2, { comments: [] }], [3, { comments: [] }]]);
-  assert.deepEqual([...reusableReads(reads, { before: [2], running: [3] }).keys()], [1]);
+  assert.deepEqual([...reusableReads(reads, { running: [2, 3] }).keys()], [1]);
+});
+
+test("serve: an Objective a stage of this loop runs is not read for a review: nor a draft PR's, nor a fork's", async () => {
+  const { reviewable } = await import("../scripts/local.mjs");
+  const pr = (n, more = {}) => ({ number: n + 10, draft: false, head: { ref: `pendulum/${n}`, repo: { full_name: "acme/app" } }, ...more });
+  const prs = [pr(1), pr(2), pr(3, { draft: true }), pr(4, { head: { ref: "pendulum/4", repo: { full_name: "fork/app" } } }), pr(5)];
+  assert.deepEqual(reviewable(prs, "acme/app", new Set([1])).map(({ issue, at }) => [issue, at]), [[2, 1], [5, 4]]);
 });
 
 test("#911 serve: a review this tick started after the reads keeps dispatch off them, though it ended before the dispatch", async () => {
   const { reusableReads } = await import("../scripts/local.mjs");
   const reads = new Map([[1, { comments: [] }], [4, { comments: [] }]]);
-  assert.deepEqual([...reusableReads(reads, { before: [], started: [4], running: [] }).keys()], [1]);
+  assert.deepEqual([...reusableReads(reads, { started: [4], running: [] }).keys()], [1]);
 });
 
 test("#1352 serve: one stage per Objective here: a resume whose stage has no record yet and the review its tick lists for the same Objective start one stage; a second start finds the first and does nothing", async (t) => {
