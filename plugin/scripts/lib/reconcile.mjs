@@ -17,6 +17,7 @@ import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume, resumedPair } from "./commands-resume.mjs";
 import { PENDULUM_VERSION } from "./inputs.mjs";
+import { BLOCKER_EVENT, BUILT_AHEAD_LABEL, aheadIn, aheadMarker, builtOnName } from "./ahead.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -39,7 +40,7 @@ export const PROJECTION = Object.freeze({
 });
 export const STATE_LABELS = Object.freeze(Object.values(PROJECTION).map((p) => p.label).filter(Boolean));
 /** The Waiting label's description, as setup creates it and doctor checks it. */
-export const WAITING_DESCRIPTION = "Waiting on an open Blocked-by dependency; starts by itself when it closes";
+export const WAITING_DESCRIPTION = "Waiting on an open Blocked-by issue; starts when it closes, or earlier on its finished PR";
 
 /**
  * The state an Objective's projection shows for reconcile's `decision` (#1356): Waiting for a Queued one, not
@@ -73,6 +74,7 @@ export const PR_STATUS = Object.freeze({
   "pendulum:conflict": { color: WAITS, description: "Its PR conflicts with the default branch; its rebase waits for another PR" },
   "pendulum:checks": { color: WAITS, description: "Its PR waits for CI, its own or the default branch's" },
   "pendulum:merging": { color: WAITS, description: "Its PR is reviewed; in the merge queue or waiting its turn to merge" },
+  [BUILT_AHEAD_LABEL]: { color: WAITS, description: "Built on a blocker's unmerged PR; a draft until that closes, then rebased and reviewed" },
   "pendulum:needs-person": { color: PERSON, description: "Its PR is ready, and a person has to merge it or settle what holds it" },
   "pendulum:paused": { color: PERSON, description: "Its PR is stopped by a person, or by an open issue it is blocked by" },
   "pendulum:question": { color: PERSON, description: "Pendulum opened a draft PR with a question" },
@@ -86,6 +88,7 @@ export const stageStatus = (stage, exits, n) => (stage === "review" ? "pendulum:
 const WAIT_STATUS = {
   checks: "pendulum:checks", base: "pendulum:checks", red: "pendulum:checks",
   queue: "pendulum:merging", order: "pendulum:merging",
+  [BLOCKER_EVENT]: BUILT_AHEAD_LABEL,
   person: "pendulum:needs-person", "account-labels": "pendulum:needs-person",
   ready: "pendulum:paused",
   lease: null, read: null, review: null, pr: null, stop: null, merged: null,
@@ -110,6 +113,8 @@ export function prStatus(f, d, done = null) {
     const settled = !f.lease?.live && !f.lease?.unread && !f.issue.blockersUnread;
     return settled && (state === "Queued" || state === "Running") ? "pendulum:queued" : null;
   }
+  // Built ahead (ahead.mjs): its draft PR waits for its blocker to close, and goes on by itself.
+  if (!d.stops && (done?.action ?? d.action) === "wait" && d.event === BLOCKER_EVENT) return BUILT_AHEAD_LABEL;
   if (d.stops || f.issue.blocked?.length) return "pendulum:paused";
   if (state === "Queued" || state === "Running") return "pendulum:fix-queued";
   if (state !== "In review") return null;
@@ -815,6 +820,39 @@ export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
 }
 
 /**
+ * What Objective `issue` was built ahead on (ahead.mjs aheadIn: `{phase, on, pr, head, how}`, with `commentId`), from
+ * the newest trusted record since its last restart; null for none, `{unread: true}` when one is there whose author
+ * cannot be checked for now: unknown, never none.
+ */
+export function aheadOf(comments, issue, { writersKnown = true } = {}) {
+  const { ours, unread } = recordsOf(sinceRestartOf(comments), aheadMarker(issue), { writersKnown });
+  if (unread) return { unread: true };
+  const c = ours.findLast((x) => aheadIn(x.body));
+  return c ? { ...aheadIn(c.body), commentId: c.id } : null;
+}
+
+/**
+ * What Objective `issue` may be built ahead on, from every trusted record since its last restart, whatever its phase:
+ * `heads` (each head a record names) and `prs` (each pull request). Hints for outbox.mjs builtOnOf, which reads the
+ * branch's history against them. `unread` when a record is there whose author cannot be checked for now: no answer,
+ * never "built on nothing".
+ */
+export function aheadRefs(comments, issue, { writersKnown = true } = {}) {
+  const { ours, unread } = recordsOf(sinceRestartOf(comments), aheadMarker(issue), { writersKnown });
+  const recs = ours.map((c) => aheadIn(c.body)).filter(Boolean);
+  return { heads: [...new Set(recs.map((r) => r.head))], prs: [...new Set(recs.map((r) => r.pr))], unread: !!unread };
+}
+
+/**
+ * The open blockers that hold Objective `f` (its `issue.blocked`), less the one it was built ahead on while its
+ * record says `built` (ahead.mjs): that blocker's code is the branch's base, so its being open stops no work stage.
+ */
+export const holdingBlockers = (f) => {
+  const on = f.ahead?.phase === "built" ? builtOnName(f.ahead) : null;
+  return (f.issue.blocked ?? []).filter((b) => b !== on);
+};
+
+/**
  * Whether PR `pr`'s merge closes the Objective (`Closes #N`) or leaves it open for the next part (`Refs #N`): it closes
  * when nothing of the plan is left once its claim is booked (`claim`: the stage's own, else the newest its records
  * name). No ledger closes nothing.
@@ -884,7 +922,8 @@ export function stageCardOf(comments, issue) {
  * `{relaunch, reason, cause}`), `resume` (this pass is the local loop that may take a paused or lost stage of its own
  * up again now) and the settings `autoMerge`, `pauseMs`. `maxParts`, the repository's max_parts setting as the pass
  * read it, has no default: every pass gives it (partCap). A wait is no fact a pass adds: it is read from the exit
- * record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf). `blocked`: the
+ * record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf). `ahead`: what
+ * it was built ahead on (aheadOf). `blocked`: the
  * open issues that block it, as read and named (openBlockers), on `issue.blocked`; null, counted and not read, sets
  * `issue.blockersUnread`.
  */
@@ -898,6 +937,7 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
     lease: lease?.unread || exits.unread ? { unread: true } : lease,
     exits: exits.records ?? [],
     ledger: ledgerOf(comments, issue.number, { writersKnown }),
+    ahead: aheadOf(comments, issue.number, { writersKnown }),
     pr: prFact(pr),
     holder: null,
     go: null,
@@ -1214,11 +1254,33 @@ function decide(f) {
   // under another's lease stops itself first (stop.mjs stopCause "blocked"); this pass's own is decided above.
   // A PR a person keeps a draft, or closed unmerged, is that person's call already, and stays theirs. A hold whose
   // record is written and whose PR is still ready (a step GitHub refused, a person's ready mark) is tidied again.
+  // Not the blocker it was built ahead on (#1729, holdingBlockers): its work stage runs on that blocker's code, and its
+  // PR, a draft, waits for it. That PR marked ready is held as any other: a ready PR with an open blocker could merge
+  // the blocker's change with its own. A record whose writer could not be checked decides nothing either way.
   const d = onRecords(f, last, exited);
   const theirs = d.action === "wait" && (d.event === "ready" || d.event === "pr");
   const untidy = last?.kind === "stopped" && pr?.state === "open" && (!pr.draft || pr.review);
-  if (issue.blocked?.length && (((d.state === "Running" || d.state === "In review") && !theirs) || untidy)) return { state: "Queued", action: "hold", why: `blocked by ${issue.blocked.join(", ")}` };
+  const ready = pr?.state === "open" && !pr.draft;
+  const holding = ready ? (issue.blocked ?? []) : holdingBlockers(f);
+  const started = ((d.state === "Running" || d.state === "In review") && !theirs) || untidy;
+  if (issue.blocked?.length && started && f.ahead?.unread) return { state: d.state, action: "wait", event: "read", why: "who wrote what it was built on could not be read; nothing rests on that" };
+  // Waiting built ahead, its PR a draft: every open blocker is what it waits for already, one added since included.
+  if (d.action === "wait" && d.event === BLOCKER_EVENT && !ready) return d;
+  if (holding.length && started) return { state: "Queued", action: "hold", why: `blocked by ${issue.blocked.join(", ")}` };
   return d;
+}
+
+/**
+ * The wait of an Objective built ahead whose stage ended with its PR a draft on its blocker's code (#1729): while any
+ * blocker is open it waits, holding no slot; with none, its own commits go onto the default branch (a send-back's
+ * rebase stage, which marks the PR ready and asks for its review). Blockers counted and not read are unknown, never none.
+ */
+function aheadWait(f) {
+  const { pr } = f;
+  if (f.issue.blockersUnread) return { state: "In review", action: "wait", event: "read", why: "its Blocked-by dependencies could not be read; nothing rests on that" };
+  if (f.issue.blocked?.length) return { state: "In review", action: "wait", event: BLOCKER_EVENT, until: null, why: `built ahead; its PR is a draft until ${f.issue.blocked.join(", ")} ${f.issue.blocked.length > 1 ? "have" : "has"} closed` };
+  if (pr?.state !== "open") return { state: "In review", action: "wait", event: "pr", why: "its PR is not open" };
+  return { state: "In review", action: "send back", stage: "work", restack: true, why: `every blocker has closed: PR #${pr.number}'s own commits go onto the default branch` };
 }
 
 /** decide's answer from the lease and the exit records, once nothing GitHub settled or a person set decides it. */
@@ -1234,6 +1296,10 @@ function onRecords(f, last, exited) {
   const back = (stage) => (stage === "review" ? "In review" : "Running");
   switch (last.kind) {
     case "stopped":
+      // Held while it waited built ahead (a second blocker, a ready mark on its draft: act.mjs "hold"): its work is
+      // finished as before the hold, so it waits on, and no stage builds it again. A person's go starts its work.
+      if (f.exits.at(-2)?.kind === "waiting" && f.exits.at(-2).event === BLOCKER_EVENT && f.exits.at(-2).pr === last.pr && pr?.state === "open" && !later(f.go, last.at)) return aheadWait(f);
+    // falls through
     case "followed":
       return { state: "Queued", action: "start work", stage: "work", why: last.kind === "followed" ? "the next part starts from the default branch" : "started again after its stop" };
     case "answered":
@@ -1269,6 +1335,10 @@ function onRecords(f, last, exited) {
       // label is back on: the pass that read its event puts it there. Any other is over when its time has come, or
       // when the local loop that paused it takes it up again (`resume`).
       if (later(f.go, last.at)) return { state: "Queued", action: "start work", stage: "work", why: `a person resumed it after its ${last.kind === "paused" ? "pause" : "wait"}` };
+      // Built ahead (#1729): its stage ended with its PR a draft on its blocker's code. It waits, holding no slot, while
+      // any blocker is open; with none, its own commits go onto the default branch (a send-back's rebase stage, which
+      // marks the PR ready and asks for its review). Blockers counted and not read are unknown, never none.
+      if (last.event === BLOCKER_EVENT) return aheadWait(f);
       const ready = pr?.state === "open" && !pr.draft;
       const due = Number.isFinite(Date.parse(last.until)) && f.now >= Date.parse(last.until);
       const event = last.event || (last.kind === "paused" ? "pause" : "wait");

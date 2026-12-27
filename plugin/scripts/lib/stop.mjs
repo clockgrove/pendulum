@@ -254,15 +254,17 @@ export const blockersUnread = (issue) => issue?.issue_dependencies_summary?.tota
  * "unlabeled" (its Objective label is off), "restart" (a restart is asked for: its running stage stops first, and
  * nothing starts until the dispatcher has restarted it), "blocked" (an issue that blocks it is open, among the
  * relations read onto it: withBlockers; it goes on by itself once every one has closed), or null: it may run.
+ * `ahead`: the blocker a work stage built ahead runs on (ahead.mjs builtOnName), which stops that stage no more than a
+ * closed one; only that stage gives it, so the review job and the merge pass still stop on it.
  */
-export function stopCause(issue, label) {
+export function stopCause(issue, label, { ahead = null } = {}) {
   if (!issue) return null;
   if (issue.state && issue.state !== "open") return "closed";
   if (isDraft(issue)) return "draft";
   if (!names(issue).includes(label)) return "unlabeled";
   // `restarted`: a restart recorded after the reader's stage began (objectiveReader), its label already gone.
   if (names(issue).includes(RESTART_LABEL) || issue.restarted === true) return "restart";
-  if (blockersOn(issue).length) return "blocked";
+  if (blockersOn(issue).some((b) => b !== ahead)) return "blocked";
   return null;
 }
 
@@ -305,17 +307,19 @@ export const heldText = (blockers) => `blocked by ${blockers?.length ? blockers.
  * stage's stop (stopText).
  */
 export function stageCause(issue, label) {
-  const cause = stopCause(issue, label);
-  if (cause === "blocked") stageHeldBy(blockersOn(issue));
+  const cause = stopCause(issue, label, { ahead: STOP.ahead });
+  if (cause === "blocked") stageHeldBy(blockersOn(issue).filter((b) => b !== STOP.ahead));
   return cause;
 }
+/** The blocker this process's work stage is built ahead on (ahead.mjs builtOnName), or null: stageCause's `ahead`. */
+export const stageBuiltOn = (name) => void (STOP.ahead = name ?? null);
 /** The blockers a stage's stop names (stopText), when another read than its own found them (the merge pass's). */
 export const stageHeldBy = (blockers) => void (STOP.blockers = blockers ?? []);
 
 // This process's stage: whether a stop was asked for (its cause), the abort its harness passes listen to, who ends it
 // (`exit`), and whether its own exit is under way (`committed`: an exit being applied, or a merge), which a later stop
 // never overrides.
-const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [] };
+const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [], ahead: null };
 
 /** The signal every harness pass of this stage is stopped by (harness.mjs runOnce). */
 export const stageStopSignal = () => STOP.ctl.signal;
@@ -398,6 +402,7 @@ export function resetStageStop() {
   STOP.exit = false;
   STOP.committed = false;
   STOP.blockers = [];
+  STOP.ahead = null;
 }
 
 /**

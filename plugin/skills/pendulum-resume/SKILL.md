@@ -23,7 +23,7 @@ Run `pendulum status --json` (outside a clone add `--repo OWNER/NAME`) and take 
 
 Show the number, title, state, reason and what has changed since. On a yes, run `pendulum resume <issue> --repo OWNER/NAME --json` and relay `from`, `to` and `next`:
 
-- **Exit 0:** resumed, or it was already. A `to` of Waiting is held by the open issues in `blockers` and starts by itself once they close. For a local Objective, `next` names `pendulum serve` when none runs on this machine.
+- **Exit 0:** resumed, or it was already. A `to` of Waiting is held by the open issues in `blockers` and starts by itself once they close, or on the last open one's PR once that is ready with passing checks. For a local Objective, `next` names `pendulum serve` when none runs on this machine.
 - **Exit 1:** refused, nothing written. Relay `refused.reason` and offer `next`. Never change the labels by hand to get around a refusal: it means a stage still holds the work or the resume would not count ([codes](reference.md#resume)).
 - **Exit 2:** written, not read back yet. Run the same command again; it writes only what is missing.
 
