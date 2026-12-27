@@ -382,7 +382,8 @@ export function lineStates({ entries = [], record = null, children = [] }) {
  * since a record was made, so a line's file is followed to its name now. Only a deletion is held, never an edit, and
  * only for a line neither proved nor left out. A line that counts on the Objective whose pull request this is (`by`,
  * its issue number) holds nothing of it: that pull request is how the line gets delivered, removing the file included.
- * Returns `[{path, project, line, text}]`.
+ * Returns `[{path, project, line, key, text, carrier}]`: `carrier` the open sub-issue the line counts on, or null when
+ * nobody open carries it (nothing asks for it, or the one that did closed without delivering it).
  */
 export function heldDeletions({ deleted = [], projects = [], renamed = {}, by = null }) {
   const gone = new Set(deleted);
@@ -393,7 +394,8 @@ export function heldDeletions({ deleted = [], projects = [], renamed = {}, by = 
       if (!open.has(line)) continue;
       for (const path of paths) {
         const now = renamed[path] ?? path;
-        if (gone.has(now)) out.push({ path: now, project: p.number, line: open.get(line).id, text: open.get(line).text });
+        const l = open.get(line);
+        if (gone.has(now)) out.push({ path: now, project: p.number, line: l.id, key: l.key, text: l.text, carrier: l.state === "asked" ? (l.issue ?? null) : null });
       }
     }
   }
@@ -401,17 +403,61 @@ export function heldDeletions({ deleted = [], projects = [], renamed = {}, by = 
 }
 
 /** A held deletion (heldDeletions) as Pendulum's own finding in the review: which line needs the file, and the ways on. */
-export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or take the line out of #${h.project}'s list; an edit of the file is not held. Pendulum checks this again before it merges, whatever is answered here.`;
+export const heldDeletionBody = (h) => `Pendulum: this deletes \`${h.path}\`, which line ${h.line} of project #${h.project} still needs: "${clip(h.text)}". Nothing shows that line working without the file yet. Keep the file until the Objective that delivers the line has merged with the line judged delivered, or leave it open for a maintainer, who decides whether the project leaves the line out; an edit of the file is not held.`;
 
 /** Whether comment `c` is one Pendulum wrote, as the dispatcher reads its own records: by its login where it has one, else by an author who can push. */
 export const ownNote = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
 
+/** The record's name, and its comment's marker kind on the deleting Objective, of a deletion hold. */
+export const DELETION = "deletion";
+export const deletionMark = (issue) => marker(issue, DELETION);
+/** What names one held line in that record: its project and the line's key. */
+export const heldId = (h) => `${h.project}:${h.key}`;
+/** The deletion record on an Objective (`{at, asked: [heldId]}`: the Question asked, and when), by Pendulum's own comment; or null. */
+export function deletionIn(comments, issue, own) {
+  const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(deletionMark(issue)));
+  return c ? lastRecord(c.body, DELETION) : null;
+}
+
 /**
- * The Question that holds a pull request at its merge (the deletion hold, repeated in code on the head as it is then):
- * `held` as heldDeletions gives it. Only a person ends it, and no answer on the pull request does.
+ * What becomes of a pull request whose head deletes files that open lines of a project name (#1738), on plain values:
+ * `held` (heldDeletions), `issue` the deleting Objective, `waits` `{number: [the open issues that block it]}` as read
+ * (the carriers and whatever they wait for), `answered` the held lines (heldId) a maintainer answered Pendulum's
+ * Question about. Returns
+ *  - `wait`: the open sub-issues that carry a held line, to be made Blocked-by of `issue`: the existing wait takes
+ *    over, and the pull request goes on by itself once they have closed and the line reads delivered;
+ *  - `cycle`: the held lines whose carrier itself waits, directly or through others, for `issue`: a Question;
+ *  - `open`: the held lines nobody open carries and no maintainer has answered for: a finding, then a Question;
+ *  - `already`: the carriers among `wait` that block `issue` already.
+ * All empty: nothing is held.
+ */
+export function deletionWay({ held = [], issue, waits = {}, answered = [] }) {
+  const reaches = (from, seen = new Set()) => from === issue || (!seen.has(from) && (seen.add(from), (waits[from] ?? []).some((n) => reaches(n, seen))));
+  const carried = held.filter((h) => h.carrier !== null && h.carrier !== issue);
+  const cycle = carried.filter((h) => reaches(h.carrier));
+  const wait = [...new Set(carried.filter((h) => !cycle.includes(h)).map((h) => h.carrier))];
+  return { wait, already: wait.filter((n) => (waits[issue] ?? []).includes(n)), cycle, open: held.filter((h) => h.carrier === null && !answered.includes(heldId(h))) };
+}
+
+const heldList = (held) => held.map((h) => `\`${h.path}\` (line ${h.line} of #${h.project}: "${clip(h.text)}")`).join("; ");
+
+/** The one comment on the deleting Objective when it is made to wait for the Objectives that carry the lines (`held` with a carrier). */
+export const deletionWaitNote = (held, carriers) =>
+  `Pendulum: this Objective's pull request deletes ${heldList(held)}, and ${carriers.map((n) => `#${n}`).join(", ")} ${carriers.length === 1 ? "is the Objective that delivers" : "are the Objectives that deliver"} what ${held.length === 1 ? "that line asks" : "those lines ask"}. Pendulum made this Objective blocked by ${carriers.length === 1 ? "it" : "them"}: it goes on by itself, from its pull request, once ${carriers.length === 1 ? "that one has" : "they have"} closed.`;
+
+/** The Question when that wait cannot be made: a `cycle` (the carrier waits for this Objective), or `failed`, why the relation could not be written. */
+export const deletionCycleQuestion = (pr, issue, held, failed = "") =>
+  `question: PR #${pr} deletes ${heldList(held)}. ${[...new Set(held.map((h) => `#${h.carrier}`))].join(", ")} delivers that, so #${issue} should wait for it, and ${failed ? `Pendulum could not make it wait (${failed})` : `it waits, directly or through others, for #${issue} itself`}. Decide which goes first: ${failed ? `add the Blocked-by relation on #${issue} by hand` : `take away the dependency that makes it wait for #${issue}`}, or have this PR keep the file; then mark this PR ready.`;
+
+/** The comment that records that Question on the deleting Objective (`at`: when it was asked), so that a maintainer's answer after it is known as one. */
+export const deletionAskedNote = (held, at) => `Pendulum asked on this Objective's pull request about ${heldList(held)}: no open Objective delivers what the line asks.\n${recordLine(DELETION, { at, asked: held.map(heldId) })}`;
+
+/**
+ * The Question that holds a pull request at its merge when nobody open carries a line its head still deletes a file
+ * of: `held` as heldDeletions gives it, and each way out, a maintainer's answer that leaves the line out included.
  */
 export const heldQuestion = (pr, held) =>
-  `question: PR #${pr} deletes ${held.length} file(s) that a project's list still counts on, and Pendulum does not merge it while it does: ${held.map((h) => `${h.path} (line ${h.line} of #${h.project}: "${clip(h.text)}")`).join("; ")}. Either the line's own sub-issue delivers it first, or a maintainer takes the line out of that project's list; then mark this PR ready. An answer here changes nothing: Pendulum checks the list again before it merges.`;
+  `question: PR #${pr} deletes ${heldList(held)}, and no open Objective of that project delivers what the line asks. Choose: have this PR keep the file; or file an Objective for the line under the project, and this PR waits for it by itself; or say in a comment here that the project leaves the line out. Then mark this PR ready.`;
 
 /** The lines comment of a sub-issue whose parent's list was never compared with its goal: no line could be judged, and no record says one was. */
 export const uncheckedNote = (parent) => `Pendulum: project #${parent}'s list was never compared with its goal, so this review judged none of its lines, and nothing checked that the project's Objectives cover what it asks. The compare runs when #${parent} starts.`;

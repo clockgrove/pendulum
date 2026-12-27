@@ -54,7 +54,7 @@ Several Objectives that deliver one goal are a project when the goal says more t
 3. **Start the parent with the set.** Its first stage compares the list with the goal: a reader that is shown the goal and not the list makes a list of its own. Sub-issues not yet started wait for that only while the parent can start. With anything the goal asks that nothing builds, the parent asks one Question that lists each. Show the user those lines only, and ask once for all of them: an Objective more, left to the parent's own run at the end, or left out. Their answer on the parent, then a resume, brings the compare again; the sub-issues go on meanwhile.
 4. **The parent then waits for its sub-issues**, and its comment says how many are open. Once none is, it proves every line on the finished whole, end to end, and builds what small piece is missing. Tests that take the whole are its entries, not a sub-issue's.
 
-While a line is open, the review of a sub-issue judges the lines that count on it, and a pull request that deletes a file such a line still needs does not merge: the line's sub-issue delivers it first, or the line leaves the list. `pendulum status` names the lines planned nowhere.
+While a line is open, the review of a sub-issue judges the lines that count on it, and an Objective whose pull request deletes a file such a line still needs is made to wait for the sub-issue that delivers the line. With no such sub-issue open it asks: keep the file, file one, or leave the line out. `pendulum status` names the lines planned nowhere.
 
 A change of mind is an edit of the parent's list: a reworded line counts as a new one. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
 

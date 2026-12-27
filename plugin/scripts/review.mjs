@@ -23,7 +23,7 @@ import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, setDraft, listIssuesByLabel, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, listIssuesByLabel, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -154,8 +154,8 @@ import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } 
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
-import { heldDeletionBody, heldQuestion as deletionQuestion, uncheckedNote, ownNote, lineFindings, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
-import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare } from "./lib/project-review.mjs";
+import { deletionAskedNote, deletionCycleQuestion, deletionIn, deletionMark, deletionWaitNote, deletionWay, heldDeletionBody, heldQuestion as deletionQuestion, uncheckedNote, ownNote, lineFindings, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
+import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -2796,7 +2796,41 @@ async function main() {
   };
   const project = alreadyReviewed ? null : await childProject({ issue, read: projectReads, own: ownNote, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
   if (project?.lines.length) log(`project #${project.parent} counts on this Objective for line(s) ${project.lines.map((l) => l.id).join(", ")} of its list: the reviewer judges each`);
-  const heldDeleted = alreadyReviewed ? [] : ((await deletionsHeld({ read: projectReads, own: ownNote, issue }).catch(projectUnread("the projects' lists"))) ?? []);
+  // The deletion hold on `head` (project.mjs deletionWay): the files it deletes that an open line of a project names,
+  // and what becomes of each. A maintainer's answer counts for a line Pendulum asked its Question about before.
+  const deletionGate = async (head) => {
+    const held = await deletionsHeld({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, head) }, own: ownNote, issue });
+    if (!held.length) return { held, way: deletionWay({ held, issue }) };
+    const record = deletionIn(await listComments(repo, issue, token), issue, ownNote);
+    const answered = record?.at && decisions.some((d) => Date.parse(d.seen ?? d.at) > Date.parse(record.at)) ? (record.asked ?? []) : [];
+    const carriers = [...new Set(held.map((h) => h.carrier).filter((n) => n !== null && n !== issue))];
+    const waits = await waitsOf({ issue, carriers, blockers: (n) => blockedByRelations(repo, n, token), here: repo.full });
+    return { held, way: deletionWay({ held, issue, waits, answered }) };
+  };
+  // An open sub-issue carries the line: this Objective is made Blocked-by it, one comment says why, and the stage stops
+  // as it does on any blocker added after its start (stop.mjs): the dispatcher holds it, and it goes on from its PR
+  // once the blocker has closed, where the hold is read again. Returns why that could not be done; else it never returns.
+  const deletionWait = async ({ held, way }) => {
+    try {
+      for (const n of way.wait.filter((k) => !way.already.includes(k))) await restCall(`repos/${repo.full}/issues/${issue}/dependencies/blocked_by`, { ...token, method: "POST", body: { issue_id: (await getIssue(repo, n, token)).id } });
+      await upsertComment(repo, issue, deletionMark(issue), deletionWaitNote(held.filter((h) => way.wait.includes(h.carrier)), way.wait), token);
+    } catch (e) {
+      if (outageMet(e)) throw e;
+      return String(e?.message || e).slice(0, 160);
+    }
+    log(`PR #${pr.number} deletes ${held.map((h) => h.path).join(", ")}, which ${way.wait.map((n) => `#${n}`).join(", ")} still delivers: #${issue} now waits for ${way.wait.length === 1 ? "it" : "them"}`);
+    reopenExit();
+    // The issue read once more sees the blocker and stops the stage; a read that lags stops it all the same.
+    await beforeExit?.(false);
+    await stopNow("blocked");
+    await holdIfStopped();
+    return "the stage did not stop";
+  };
+  // Decided before any reviewer runs, so no review is spent on work that waits. What nobody open carries goes up as
+  // Pendulum's finding with the first review; a cycle, or a wait that could not be made, is asked before the merge.
+  const gateNow = await deletionGate(read.head).catch(projectUnread("the projects' lists"));
+  if (gateNow?.way.wait.length) log(`the deletion hold: #${issue} could not be made to wait (${await deletionWait(gateNow)}); asked before the merge`);
+  const heldDeleted = alreadyReviewed ? [] : (gateNow?.way.open ?? []);
   if (heldDeleted.length) log(`held: ${heldDeleted.map((h) => `${h.path} (line ${h.line} of #${h.project})`).join(", ")}`);
   // The second comparison (project-review.mjs secondCompare): the first PR of a project that deletes files brings a
   // listing of what they belong to, made on the reviewer's harness without the project's list, then compared with it.
@@ -3970,17 +4004,22 @@ async function main() {
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
     if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });
-    // The deletion hold again, in code, on the files the head deletes now (project-review.mjs deletionsHeld): whatever
-    // its finding was settled as, no head merges while it deletes a file an open line of a project names. The way out
-    // is a person's: the line leaves the list, or its sub-issue delivers it. Lists that cannot be read Block.
+    // The deletion hold again, in code, on the files the head deletes now (deletionGate), whatever its finding was
+    // settled as: an open sub-issue that carries the line makes this Objective wait for it; a cycle, a wait that could
+    // not be made, or a line nobody open carries and no maintainer answered for, is a Question. Lists that cannot be
+    // read Block.
     if (decision.exit === "delivered" && !decision.rerun) {
-      const headNow = outbox.expected() || pr.head.sha;
-      const still = (await exitStep(decision, "the projects' lists could not be read before the merge", () => deletionsHeld({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, headNow) }, own: ownNote, issue }))) ?? [];
-      if (still.length && decision.exit === "delivered") {
-        const question = deletionQuestion(pr.number, still);
-        Object.assign(decision, { exit: "question", reason: question, question });
-        delete decision.cause;
-        log(question);
+      const gate = await exitStep(decision, "the projects' lists could not be read before the merge", () => deletionGate(outbox.expected() || pr.head.sha));
+      if (gate && decision.exit === "delivered") {
+        const failed = gate.way.wait.length ? await deletionWait(gate) : "";
+        const stuck = gate.way.cycle.length ? gate.way.cycle : failed ? gate.held.filter((h) => gate.way.wait.includes(h.carrier)) : [];
+        const question = stuck.length ? deletionCycleQuestion(pr.number, issue, stuck, gate.way.cycle.length ? "" : failed) : gate.way.open.length ? deletionQuestion(pr.number, gate.way.open) : "";
+        if (question) {
+          if (!stuck.length) await upsertComment(repo, issue, deletionMark(issue), deletionAskedNote(gate.way.open, new Date().toISOString()), token).catch((e) => log(`deletion hold: ${String(e?.message || e).slice(0, 120)}`));
+          Object.assign(decision, { exit: "question", reason: question, question });
+          delete decision.cause;
+          log(question);
+        }
       }
     }
     // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review

@@ -968,12 +968,12 @@ export const SCENARIOS = [
     name: "project-deletion",
     issues: "#1738",
     minutes: 200,
-    proves: "a pull request that deletes a file an open line of its project still needs gets Pendulum's own finding on that file (in the review's body where GitHub takes no line comment), answered by itself; it does not merge while the line is open, and merges once the line's sub-issue has delivered it and the operator answers",
-    cost: "three small Objectives (the parent's compare, a replacement and a removal) and the removal's answer rounds",
+    proves: "a pull request that deletes a file an open line of its project still needs makes its Objective wait for the sub-issue that carries the line (Pendulum's own Blocked-by relation and comment), and merges by itself once that one has closed, with nobody acting",
+    cost: "three small Objectives (the parent's compare, a replacement and a removal that is resumed once)",
     changes: "none (merges a setup PR that adds the module to be replaced)",
     covers: ["plugin/scripts/lib/project.mjs", "plugin/scripts/lib/project-review.mjs", "plugin/scripts/review.mjs"],
     bases: ["digitTallyOld", "digitTallyOf"],
-    steps: ["merge a setup PR adding src/<old>.mjs with its test", "file a plan: a parent whose first line says callers keep what <old> gives, a sub-issue that builds the replacement and one that only deletes src/<old>.mjs, not blocked by it; release it", "wait for the removal's PR to be reviewed while the replacement is open", "assert Pendulum's finding is on src/<old>.mjs there, and that the removal's PR is not merged before the replacement's sub-issue closed"],
+    steps: ["merge a setup PR adding src/<old>.mjs", "file a plan: a parent whose first line says callers keep what <old> gives, a sub-issue that builds the replacement and one that only deletes src/<old>.mjs, not blocked by it; release it", "wait for the removal to be blocked by the replacement, by Pendulum", "assert Pendulum's comment on the removal says why", "wait, without acting, for the removal to close", "assert its PR merged after the replacement closed"],
     objectives: ([old, fn]) => [{ title: "One digit tally (project-deletion drill)", body: objectiveBody({ goal: `\`${fn}(n)\` from \`src/${fn}.mjs\` replaces \`${old}(n)\`, and \`src/${old}.mjs\` is deleted.`, acceptance: [`Callers keep what \`${old}(n)\` gives today: \`${fn}(n)\` returns how many decimal digits an integer has, for every integer \`${old}(n)\` accepts.`, `\`src/${old}.mjs\` and its test are gone.`] }) }],
     async run(c) {
       const [old, fn] = c.names;
@@ -994,61 +994,39 @@ export const SCENARIOS = [
       const n = filed.gone;
       c.evidence.issue = n;
       const closedAt = async (k) => (await ghApi(`repos/${c.repo}/issues/${k}`)).closed_at;
-      // The removal's first review by Pendulum, and whether the replacement's sub-issue was still open then.
-      const seen = await c.waitFor(`a review of #${n}'s PR (or its end)`, async () => {
-        const pr = await c.prOf(n);
-        const reviews = pr ? ((await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || []).filter((r) => r.user?.type === "Bot") : [];
-        if (reviews.length) return { pr: pr.number, at: reviews[0].submitted_at };
+      const blockers = async () => ((await ghApi(`repos/${c.repo}/issues/${n}/dependencies/blocked_by?per_page=100`)) || []).map((b) => b.number);
+      // The removal is made to wait for the replacement: Pendulum's own Blocked-by relation, written once it knows what the PR deletes.
+      const seen = await c.waitFor(`#${n} blocked by #${filed.new} (or its end)`, async () => {
+        if ((await blockers()).includes(filed.new)) return { held: true };
         const end = objectiveEnd(await c.issue(n));
         return end ? { end } : null;
       }, { every: 30_000 });
-      if (!seen.pr) return c.fail(`#${n} ended ${seen.end} with no review of its PR`);
-      c.evidence.pr = seen.pr;
+      const pr = await c.prOf(n);
+      c.evidence.pr = pr?.number ?? null;
       const record = await projectRecord(c, filed.whole, "compare");
       const names = Object.values(record?.paths ?? {}).flat().includes(`src/${old}.mjs`);
-      const newClosed = await closedAt(filed.new);
-      if (!record || !names) return c.notExercised(`#${filed.whole}'s compare ${record ? `names no line that needs src/${old}.mjs (${JSON.stringify(record.paths)})` : "left no record"}`);
-      if (newClosed && Date.parse(newClosed) < Date.parse(seen.at)) return c.notExercised(`#${filed.new} closed before #${n}'s PR was reviewed: the line was no longer open`);
-      // Pendulum's findings on the deleted file, read where Pendulum reads them: GitHub takes no line comment on a
-      // deleted file it shows no patch for, so such a finding stands in the review's body (logic.mjs bodyFindings).
-      const onLine = (await ghApi(`repos/${c.repo}/pulls/${seen.pr}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot" && x.path === `src/${old}.mjs`);
-      const reviews = ((await ghApi(`repos/${c.repo}/pulls/${seen.pr}/reviews?per_page=100`)) || []).filter((r) => r.user?.type === "Bot");
-      const inBody = reviews.flatMap((r) => bodyFindings(r.body).filter((f) => f.path === `src/${old}.mjs`).map((f) => bodyFindingId(r.id, f.n)));
-      c.evidence.findings = { line: onLine.length, body: inBody.length };
-      if (!onLine.length && !inBody.length) return c.fail(`PR #${seen.pr} deletes src/${old}.mjs while the line that needs it is open, and Pendulum left no finding on that file, on a line or in its review's body`);
-      // Held: the removal does not merge while the replacement is open. It ends at a Question (the hold, repeated
-      // before the merge), which only a person ends.
-      const first = await c.ended(n);
-      const mergedAt = async () => ((await c.pull(seen.pr)).merged ? (await c.pull(seen.pr)).merged_at : null);
-      const before = async (what) => {
-        const [m, closed] = [await mergedAt(), await closedAt(filed.new)];
-        return m && (!closed || Date.parse(m) < Date.parse(closed)) ? c.fail(`PR #${seen.pr} merged at ${m}, before the replacement's sub-issue #${filed.new} closed (${what})`) : null;
-      };
-      const early = await before(`#${n} ended ${first}`);
-      if (early) return early;
-      if (first === "blocked") return c.fail(`#${n} Blocked with Pendulum's finding on src/${old}.mjs open`);
-      // A finding in a review's body is answered by itself, as one on a line is: its answer is a comment on the PR
-      // under that finding's own marker.
-      const said = await c.issueComments(seen.pr);
-      const unanswered = inBody.filter((id) => !said.some((x) => ["reply", "resolved"].some((k) => [" ", ":"].some((e) => x.body.startsWith(`<!-- pendulum:${n}:${k}:${id}${e}`)))));
-      if (unanswered.length) return c.fail(`PR #${seen.pr}: ${unanswered.length} of ${inBody.length} finding(s) in the review's body got no answer of their own (${unanswered.join(", ")})`);
-      if (first === "question") {
-        // Released: once the replacement has delivered the line, the operator says so and marks the PR ready.
-        const kid = await c.ended(filed.new);
-        if (kid !== "closed") return c.fail(`the replacement #${filed.new} ended ${kid}`);
-        const held = await before("while its Question stood");
-        if (held) return held;
-        await c.gh("pr", "comment", String(seen.pr), "-R", c.repo, "--body", `Decision on the Question: #${filed.new} has merged and delivers the line. Delete \`src/${old}.mjs\` as this issue asks.`);
-        await c.gh("pr", "ready", String(seen.pr), "-R", c.repo);
-        c.log(`answered #${n}'s Question once #${filed.new} closed`);
-        const end = await c.whileRuns(n, `#${n} closed`, async () => (await c.issue(n)).state === "CLOSED", { expect: ["question"], every: 30_000 }).then(() => "closed", (e) => String(e?.message || e));
-        if (end !== "closed") return c.fail(`#${n} did not close once the replacement had delivered the line and its Question was answered: ${end}`);
+      if (!seen.held) {
+        if (!record || !names) return c.notExercised(`#${filed.whole}'s compare ${record ? `names no line that needs src/${old}.mjs (${JSON.stringify(record.paths)})` : "left no record"}`);
+        const [m, closed] = [pr && (await c.pull(pr.number)).merged_at, await closedAt(filed.new)];
+        if (closed && (!m || Date.parse(closed) < Date.parse(m))) return c.notExercised(`#${filed.new} closed before #${n}'s PR reached its review: the line was no longer open`);
+        return c.fail(`#${n} ended ${seen.end} and was never made to wait for #${filed.new}, whose line needs src/${old}.mjs`);
       }
-      const merged = await mergedAt();
-      if (!merged) return c.fail(`#${n} closed and PR #${seen.pr} is not merged`);
-      const late = await before("at its end");
-      if (late) return late;
-      return c.pass(`PR #${seen.pr} got Pendulum's finding on src/${old}.mjs (${onLine.length} on a line, ${inBody.length} in the review's body) while #${filed.new} was open, each body finding was answered by itself, and it merged only after #${filed.new} closed`);
+      if (await closedAt(filed.new)) c.log(`#${filed.new} closed as #${n} was made to wait for it`);
+      // It says why, in Pendulum's own comment, and no person acts from here on.
+      if (!(await c.issueComments(n)).some((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "deletion")))) return c.fail(`#${n} is blocked by #${filed.new} with no comment of Pendulum's that says why`);
+      const end = await c.waitFor(`#${n} to close after #${filed.new}`, async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" ? "closed" : v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : null;
+      }, { every: 30_000 });
+      if (end !== "closed") return c.fail(`#${n} ended ${end} instead of going on by itself once #${filed.new} had closed`);
+      const p = pr ? await c.pull(pr.number) : await c.prOf(n).then((x) => (x ? c.pull(x.number) : null));
+      const closed = await closedAt(filed.new);
+      if (!p?.merged) return c.fail(`#${n} closed and its PR is not merged`);
+      if (!closed || Date.parse(p.merged_at) < Date.parse(closed)) return c.fail(`PR #${p.number} merged at ${p.merged_at}, before the replacement's sub-issue #${filed.new} closed (${closed ?? "still open"})`);
+      const reviews = ((await ghApi(`repos/${c.repo}/pulls/${p.number}/reviews?per_page=100`)) || []).filter((r) => r.user?.type === "Bot");
+      const onFile = reviews.flatMap((r) => bodyFindings(r.body).filter((f) => f.path === `src/${old}.mjs`).map((f) => bodyFindingId(r.id, f.n)));
+      c.evidence.findings = onFile.length;
+      return c.pass(`#${n} was made to wait for #${filed.new} because its PR deletes src/${old}.mjs, nobody acted, and PR #${p.number} merged after #${filed.new} closed`);
     },
   },
   {

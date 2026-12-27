@@ -69,9 +69,9 @@ Several Objectives that deliver one goal are a project. Its parent is an Objecti
 - **Compare:** the parent's first stage compares its list with its goal: a reader that sees the goal and not the list makes its own (the reviewer's harness locally, the work's on Actions). What the goal asks and nothing builds is one Question listing it; an answer brings the compare again. Unstarted sub-issues wait only while the parent can start.
 - **Wait:** the parent shows Waiting while a sub-issue is open.
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines planned nowhere.
-- **Deletions:** a PR deleting a file an open line needs gets a finding naming the line and does not merge, whatever is answered, until the line's sub-issue delivers it or the line leaves the list. Edits and moves are never held. In a compared project, the first PR that deletes files brings a second listing of what they belong to, made without the list: what nothing asks for is a finding.
+- **Deletions:** an Objective whose PR deletes a file an open line needs is made blocked by the sub-issue that delivers the line, and goes on once it closes. With none open: a finding, then a Question; an answer leaving the line out lifts it. Edits and moves are never held. In a compared project, the first PR that deletes files brings a second listing of what they belong to, made without the list: anything unasked is a finding.
 - **Removals:** every review says whether the change takes behaviour away; an unasked loss is a finding, project or not.
-- **Prove:** once none is open, the parent proves every line on the finished whole and builds a small missing piece. A closed sub-issue is no proof.
+- **Prove:** once none is open, the parent proves every line on the finished whole and builds a small missing piece.
 
 Objectives that dependencies link, with no parent, are read together once, by the first that can start; nobody waits. If they serve one goal, that one asks a Question with a drafted parent: yes files it (a draft where Pendulum's App files it: take the label off), no leaves them.
 

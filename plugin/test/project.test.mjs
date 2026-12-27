@@ -5,12 +5,12 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { draftOf, groupJudges, groupIn, groupMark, groupNote, groupSha, linkedSets, parentBody as groupParentBody, parentLabels } from "../scripts/lib/project-group.mjs";
 import { acceptanceEntries, bodyFindings, openBlockersOf, removalFinding, reviewBody } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, dropOwnBlockers, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionAskedNote, deletionIn, deletionMark, deletionWay, dropOwnBlockers, heldDeletions, heldId, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -154,13 +154,36 @@ test("#1738: only the deletion of a file an open line names is held, under its n
   const states = [{ id: "1", key: K1, text: "a", state: "proved" }, { id: "2", key: K2, text: "b", state: "asked" }];
   const projects = [{ number: 7, record: compared, states }];
   // Line 2 is open and names old/choices.mjs; line 1 is proved, so its file may go.
-  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs", "old/restart.mjs", "other.mjs"], projects }), [{ path: "old/choices.mjs", project: 7, line: "2", text: "b" }]);
+  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs", "old/restart.mjs", "other.mjs"], projects }), [{ path: "old/choices.mjs", project: 7, line: "2", key: K2, text: "b", carrier: null }]);
   // The line counts on the very Objective whose pull request deletes the file: that is its delivery, and holds nothing.
   const own2 = [{ number: 7, record: compared, states: [{ ...states[1], issue: 12 }] }];
   assert.deepEqual([heldDeletions({ deleted: ["old/choices.mjs"], projects: own2, by: 12 }), heldDeletions({ deleted: ["old/choices.mjs"], projects: own2, by: 13 }).length], [[], 1]);
   // Moved since the list was compared: the deletion of its new name is held.
   assert.deepEqual(heldDeletions({ deleted: ["kept/choices.mjs"], projects, renamed: { "old/choices.mjs": "kept/choices.mjs" } }).map((h) => h.path), ["kept/choices.mjs"]);
   assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], projects: [{ number: 7, record: compared, states: [{ id: "2", key: K2, text: "b", state: "left" }] }] }), []);
+});
+
+test("#1738: a held deletion waits for the sub-issue that carries its line, and asks only where nothing can deliver it", async () => {
+  // #12's pull request deletes the file line 1 names; line 1 counts on #11.
+  const states = (state) => [{ id: "1", key: K1, text: "a", state, issue: 11 }];
+  const held = (state) => heldDeletions({ deleted: ["old/restart.mjs"], projects: [{ number: 7, record: compared, states: states(state) }], by: 12 });
+  const way = (state, more = {}) => deletionWay({ held: held(state), issue: 12, ...more });
+  const shape = (w) => [w.wait, w.cycle.length, w.open.length];
+  // Its carrier is open: #12 is made to wait for #11, and nobody is asked.
+  assert.deepEqual(shape(way("asked")), [[11], 0, 0]);
+  assert.deepEqual([way("asked", { waits: { 12: [11] } }).already, way("asked").already], [[11], []]);
+  // #11 itself waits for #12, directly or through #13: that relation would close a cycle, so it is a Question.
+  assert.deepEqual([shape(way("asked", { waits: { 11: [12] } })), shape(way("asked", { waits: { 11: [13], 13: [12] } }))], [[[], 1, 0], [[], 1, 0]]);
+  // The read of who waits for whom follows the carrier's blockers, open ones of this repository only.
+  const relations = { 12: [], 11: [{ number: 13, state: "open" }, { number: 14, state: "closed" }, { number: 15, state: "open", repo: "o/other" }], 13: [{ number: 12, state: "open", repo: HERE }] };
+  assert.deepEqual(await waitsOf({ issue: 12, carriers: [11], blockers: async (n) => relations[n], here: HERE }), { 12: [], 11: [13], 13: [12] });
+  // Nobody open carries it (its carrier closed without delivering it): a finding, then a Question, until a maintainer answers for it.
+  const gone = held("none");
+  assert.deepEqual([shape(way("none")), shape(way("none", { answered: gone.map(heldId) }))], [[[], 0, 1], [[], 0, 0]]);
+  const asked = deletionIn([{ body: `${deletionMark(12)}\n${deletionAskedNote(gone, "2026-12-27T00:00:00Z")}` }], 12, ownAll);
+  assert.deepEqual([asked.at, asked.asked], ["2026-12-27T00:00:00Z", gone.map(heldId)]);
+  // Delivered: nothing is held, and the pull request goes on by itself.
+  assert.deepEqual(shape(way("proved")), [[], 0, 0]);
 });
 
 test("#1738: a pull request that deletes nothing reads no project, and a held deletion is Pendulum's own finding", async () => {

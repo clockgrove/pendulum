@@ -55,6 +55,23 @@ export async function deletionsHeld({ read, own, issue = null }) {
 /** A sub-issue as GitHub lists it (`c`) with its lines record, as lineStates reads it: closed as not planned, it proved nothing. */
 export const childState = (c, lines) => ({ number: c.number, open: c.state === "open", completed: c.state_reason !== "not_planned", lines });
 
+/**
+ * Who waits for whom, as far as a deletion hold needs it: `{number: [its open blockers of this repository]}` for
+ * `issue` and for each of `carriers` and whatever those wait for. `blockers(n)`: an issue's Blocked-by relations as
+ * GitHub gives them (`{number, state, repo}`); `here`: the repository.
+ */
+export async function waitsOf({ issue, carriers, blockers, here }) {
+  const waits = {};
+  const todo = [issue, ...carriers];
+  while (todo.length) {
+    const n = todo.pop();
+    if (Object.hasOwn(waits, n)) continue;
+    waits[n] = (await blockers(n)).filter((b) => b.state === "open" && (!b.repo || String(b.repo).toLowerCase() === String(here).toLowerCase())).map((b) => b.number);
+    if (n !== issue) todo.push(...waits[n]);
+  }
+  return waits;
+}
+
 const nulList = (text) => String(text).split("\0").filter(Boolean);
 
 /**
