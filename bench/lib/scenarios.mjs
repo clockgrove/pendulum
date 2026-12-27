@@ -19,7 +19,7 @@ import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, parseWake, setSelf } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -353,12 +353,12 @@ const operatorCommit = async (c, { parent, path, text, message }) => {
 };
 
 /** conflict-pass: a predicate in its own module, and its own entry out of the one-line pending list. */
-const pendingObjective = (fn, goal, cases) => ({
+const pendingObjective = (fn, goal, cases, { extra = [] } = {}) => ({
   fn,
   title: `Add ${fn}(n) and take it off the pending list`,
   body: objectiveBody({
     goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: ${goal}. It is built, so \`${PENDING}\` no longer lists it.`,
-    acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: ${cases}.`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`${PENDING}\`'s \`pending\` array no longer contains \`"${fn}"\`; every other entry stays, in its order, and the file stays one line of JSON.`, `No other file changes.`],
+    acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: ${cases}.`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`${PENDING}\`'s \`pending\` array no longer contains \`"${fn}"\`; every other entry stays, in its order, and the file stays one line of JSON.`, `No other file changes.`, ...extra],
     sources: [`\`${PENDING}\` (the list of planned functions not built yet)`, "`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
   }),
 });
@@ -900,17 +900,23 @@ export const SCENARIOS = [
   {
     name: "ahead-start",
     issues: "#1729",
-    minutes: 90,
-    proves: "an Objective whose one blocker has a ready PR with passing checks starts on that PR's head before the blocker merges: its record names that head, its own PR is a draft labelled pendulum:built-ahead that is never reviewed or merged while the blocker is open, and once the blocker has merged its own commits alone go onto the default branch, it is reviewed and it merges",
-    cost: "two small Objectives, the second started while the first one's PR is held open; the hold window is wall clock, not spend",
-    changes: "makes the pendulum:merge-hold label when its repository has none; applies it to the blocker's PR as the operator and takes it off once the second Objective's draft PR shows pendulum:built-ahead",
+    minutes: 120,
+    proves: "an Objective whose one blocker has a ready PR with passing checks starts on that PR's head before the blocker merges: its record names that head; its own PR is a draft labelled pendulum:built-ahead whose body says what it is built on, with the repository's check green on it, never reviewed or merged while the blocker is open, its issue neither running nor active while it waits; the blocker then gets a commit that changes the one line both change, and merges; with no one acting, the Objective's own commits alone go onto the default branch through a conflict pass (its record says landed by conflict), it is reviewed and merges after its blocker, and the default branch holds the blocker's later commit and both removals",
+    cost: "two small Objectives, the second started while the first one's PR is held open, and the second's conflict pass; the setup PR's CI and queue run; the hold window is wall clock, not spend",
+    changes: `merges a setup PR that writes ${PENDING}; makes the pendulum:merge-hold label when its repository has none, applies it to the blocker's PR as the operator and takes it off once the second Objective's draft has been checked; pushes one commit of the operator's to the blocker's branch`,
     covers: ["plugin/scripts/lib/ahead.mjs", "plugin/scripts/lib/ahead-start.mjs"],
-    bases: ["digitMedianOf", "distinctDigitCount"],
-    steps: ["file A; file B blocked by A; when A's PR opens, apply pendulum:merge-hold to it as the operator, so A cannot merge before B has started", "wait for B to be picked while A is open; assert Pendulum's record on B names A, A's PR and a head that PR had", "wait, A still held, for B's PR to be a draft labelled pendulum:built-ahead whose body says what it is built on; assert it is never ready, labelled for review or merged while A is open", "take the hold off A's PR; wait for A to end, then B", "assert both merged, B after A, B's record says its commits landed, B's merged PR no longer says what it was built on, and it changes none of the files A's does"],
-    objectives: ([a, b]) => [mathObjective(a, "the median of the decimal digits of an integer's absolute value, the lower of the two middle digits when their count is even", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 7, \`${a}(915)\` returns 5 and \`${a}(-4821)\` returns 2 (the sign is ignored)`), mathObjective(b, "the count of distinct decimal digits of an integer's absolute value", `\`${b}(0)\` returns 1, \`${b}(7)\` returns 1, \`${b}(1223)\` returns 3 and \`${b}(-9090)\` returns 2 (the sign is ignored)`)],
+    bases: ["isHarshad", "isArmstrong"],
+    steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file A; file B blocked by A; when A's PR opens, apply pendulum:merge-hold to it as the operator, so A cannot merge before B has started", "wait for B to be picked while A is open; assert Pendulum's record on B names A, A's PR and a head that PR had", "wait, A still held, for B's PR to be a draft labelled pendulum:built-ahead; assert its body says what it is built on, the check is green on its head, B's issue is neither running nor active, and the PR was never ready, labelled for review or merged while A was open", `push one commit of the operator's to A's branch that adds a field to ${PENDING}'s one line, so A's merged line is not the one B was built on; take the hold off A's PR and act no more`, "wait for A to end, then B", `assert both merged, B after A; B's PR was sent back for its blocker with no tick of the scenario's; its record says its commits landed by conflict; its merged PR no longer says what it was built on and changes none of A's own files; main's ${PENDING} lists only ${SENTINEL} and holds the operator's field`],
+    objectives: ([a, b]) => [
+      pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; a value that is not a positive integer throws a RangeError`, { extra: [`A \`checked\` field in \`${PENDING}\`, if a maintainer adds one on the branch, is theirs: keep it as they wrote it.`] }),
+      pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; a value that is not a non-negative integer throws a RangeError`, { extra: [`A \`checked\` field in \`${PENDING}\` is a maintainer's: keep it as it is.`] }),
+    ],
     async run(c) {
       const { aheadIn, aheadMarker, builtOnLineMarker, BUILT_AHEAD_LABEL } = await import("../../plugin/scripts/lib/ahead.mjs");
       const [oa, ob] = this.objectives(c.names);
+      const setup = await c.directPr({ branch: `scenario/pending-${c.stamp}`, path: PENDING, edit: () => `${JSON.stringify({ pending: [oa.fn, ob.fn, SENTINEL] })}\n`, title: `${PENDING}: the functions planned for the ahead-start scenario`, body: "Sets the one-line list two Pendulum Objectives each remove their own entry from (bench/drill.mjs --scenario ahead-start)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
       const a = await c.file(oa);
       const b = await c.file({ ...ob, blockedBy: a.number });
       // The blocker's merge is the scenario's to let through: held from its PR's first moment, a fast review and merge
@@ -924,7 +930,6 @@ export const SCENARIOS = [
       const recordOf = async () => (await c.issueComments(b.number)).filter((x) => app(x) && x.body.startsWith(aheadMarker(b.number))).map((x) => aheadIn(x.body)).findLast(Boolean) ?? null;
       // Every head A's PR had, as the watch saw them: the record names one of them.
       const heads = new Set();
-      // B's PR while A is open: never ready, never labelled for review; its built-ahead label, once seen.
       let wrong = null;
       const picked = await c.waitFor(`#${b.number} to be picked while #${a.number} is open`, async () => {
         const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
@@ -938,7 +943,7 @@ export const SCENARIOS = [
       const pa = await c.prOf(a.number);
       c.evidence.record = record;
       if (!record || record.on !== a.number || record.pr !== pa?.number || !heads.has(record.head)) return c.fail(`#${b.number} was picked with ${record ? `a record naming #${record.on}, PR #${record.pr} at ${String(record.head).slice(0, 8)}` : "no record of what it is built on"}; #${a.number}'s PR is #${pa?.number}`);
-      // B's PR while A is open: a draft, never labelled for review, never merged; `labelled` once it shows its wait.
+      // B's PR while A is open: a draft, never labelled for review, never merged; true once it shows its wait.
       const watch = async (va) => {
         const pb = va.state !== "CLOSED" ? await c.prOf(b.number) : null;
         // Read again after the PR: a blocker that closed between the two reads proves nothing about it.
@@ -953,12 +958,24 @@ export const SCENARIOS = [
       }, { every: 20_000 });
       if (wrong) return c.fail(wrong);
       if (waited !== "labelled") return c.fail(`an Objective ended ${waited} before #${b.number}'s draft PR showed ${BUILT_AHEAD_LABEL}, #${a.number}'s PR held`);
-      // The draft itself says what it is built on, in Pendulum's line of its body.
+      // The draft itself says what it is built on, the repository's check ran green on it, and its Objective holds no slot.
       const draft = await c.pull((await c.prOf(b.number)).number);
       const says = (pr) => String(pr.body || "").split("\n").includes(builtOnLineMarker(b.number));
       if (!says(draft)) return c.fail(`draft PR #${draft.number}'s body does not say what it is built on while #${a.number} is open`);
+      const green = await c.waitFor(`${CHECK} green on draft PR #${draft.number}'s head`, async () => ((await c.checkGreen(draft.head.sha)) ? true : null), { every: 20_000, until: Date.now() + 15 * 60_000, soft: true });
+      if (!green) return c.fail(`${CHECK} did not run green on draft PR #${draft.number}'s head ${draft.head.sha.slice(0, 8)}`);
+      const slot = (await c.issue(b.number)).labels.filter((l) => l === "pendulum:running" || l === ACTIVE_LABEL);
+      if (slot.length) return c.fail(`#${b.number} carries ${slot.join(", ")} while it waits for #${a.number}: it holds a slot`);
+      // A's line as it merges is not the one B was built on: a plain rebase of B's branch would meet A's own commit again.
+      const before = await c.pull(held.number);
+      const line = JSON.parse(await c.raw(PENDING, before.head.ref));
+      const ticket = `ahead-start-${c.stamp}`;
+      const commit = await operatorCommit(c, { parent: before.head.sha, path: PENDING, text: `${JSON.stringify({ ...line, checked: ticket })}\n`, message: `${PENDING}: a maintainer's field, pushed after #${b.number} was built on this branch (ahead-start scenario)` });
+      await c.api(`repos/${c.repo}/git/refs/heads/${before.head.ref}`, { method: "PATCH", body: { sha: commit.sha } });
+      c.evidence.pushed = commit.sha;
+      c.log(`${before.head.ref} moved by the operator to ${commit.sha.slice(0, 8)}`);
       await c.api(`repos/${c.repo}/issues/${held.number}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" });
-      c.log(`${HOLD_LABEL} off PR #${held.number}`);
+      c.log(`${HOLD_LABEL} off PR #${held.number}; the scenario acts no more`);
       const endA = await c.waitFor(`#${a.number} to end, #${b.number}'s PR a draft behind it`, async () => {
         const va = await c.issue(a.number);
         await watch(va);
@@ -972,14 +989,19 @@ export const SCENARIOS = [
       if (endB !== "closed" || !fa.merged || !fb?.merged) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${!!fa.merged}, B ${!!fb?.merged}`);
       if (Date.parse(fb.merged_at) < Date.parse(fa.merged_at)) return c.fail(`#${b.number}'s PR merged at ${fb.merged_at}, before its blocker's at ${fa.merged_at}`);
       if (says(fb)) return c.fail(`merged PR #${fb.number}'s body still says it is built on #${a.number}'s unmerged pull request`);
+      // The restack started by itself: Pendulum's send-back for the blocker is on B's PR, and the scenario ran no tick.
+      const sentBack = (await c.issueComments(fb.number)).map((x) => (app(x) ? lastRecord(x.body, "sendback") : null)).filter((x) => x?.on === "blocker");
+      if (!sentBack.length) return c.fail(`PR #${fb.number} has no send-back for its blocker: its commits were not put onto the default branch by a rebase stage`);
       const landed = await recordOf();
       c.evidence.landed = landed;
-      if (landed?.phase !== "landed") return c.fail(`#${b.number}'s record says ${landed?.phase ?? "nothing"} after its PR merged, not that its commits landed`);
+      if (landed?.phase !== "landed" || landed.how !== "conflict") return c.fail(`#${b.number}'s record says ${landed?.phase ?? "nothing"}${landed?.how ? ` by ${landed.how}` : ""} after its PR merged, not landed by conflict: both changed ${PENDING}'s one line`);
       const files = async (n) => (await ghApi(`repos/${c.repo}/pulls/${n}/files?per_page=100`, { paginate: true })).map((f) => f.filename);
-      const theirs = new Set(await files(pa.number));
+      const theirs = new Set((await files(pa.number)).filter((f) => f !== PENDING));
       const shared = (await files(pb.number)).filter((f) => theirs.has(f));
-      if (shared.length) return c.fail(`#${b.number}'s merged PR changes ${shared.join(", ")}, which its blocker's PR changes: the blocker's commits went with it`);
-      return c.pass(`#${b.number} started on PR #${pa.number} at ${record.head.slice(0, 8)} while #${a.number}'s PR was held, waited as a draft labelled built-ahead, landed by ${landed.how} and merged after it`);
+      if (shared.length) return c.fail(`#${b.number}'s merged PR changes ${shared.join(", ")}, the blocker's own: the blocker's commits went with it`);
+      const main = JSON.parse(await c.raw(PENDING));
+      if (JSON.stringify(main) !== JSON.stringify({ pending: [SENTINEL], checked: ticket })) return c.fail(`main's ${PENDING} is ${JSON.stringify(main)}, not ${SENTINEL} alone with the operator's field ${ticket}`);
+      return c.pass(`#${b.number} started on PR #${pa.number} at ${record.head.slice(0, 8)} while #${a.number}'s PR was held, waited as a draft labelled built-ahead with ${CHECK} green; after #${a.number} took a later commit and merged, its own commits landed by conflict with no one acting, and it merged after it`);
     },
   },
   {
