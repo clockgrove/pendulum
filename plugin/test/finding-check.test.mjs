@@ -13,7 +13,7 @@ import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handled
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, governingLock, handledReply, lockfileChanged, maintainerDecisions, marker, packageInstallChanged, packageOutsideLockChanged, pnpmImporters, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { findingLine, PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, governingLock, handledReply, lockfileChanged, maintainerDecisions, marker, packageInstallChanged, packageOutsideLockChanged, pnpmImporters, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -873,7 +873,7 @@ test("#1334: a package.json change under an unchanged lockfile leaves the named 
 test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Question past the rounds names it", async () => {
   const repo = testRepo();
   await asPendulum(async () => {
-    const lineComments = [raisedOn(repo.before, 200, "src/store.mjs", 9, "AGENTS.md rule 3: FINDING-B, a second store")];
+    const lineComments = [raisedOn(repo.before, 200, "src/store.mjs", 9, `${findingLine({ entry: null })}\nAGENTS.md rule 3: FINDING-B, a second store`)];
     const replies = JSON.stringify([fixedWith(200, "test/store.test.mjs")]);
     const w = pr({ lineComments: [...lineComments, ...ourReplies(replies, [200])] });
     const fake = sure("fixed");
@@ -895,8 +895,9 @@ test("#516: a named test that fails on the head keeps the finding open with no r
     assert.equal(asked.exit, "question");
     assert.ok(asked.reason.startsWith(`question: 1 reviewer finding(s) still unsettled on PR #12 after its answer pass and 2 more answer round(s): src/store.mjs:9 (${note}).`), asked.reason);
     // #1731: the Question carries the finding's own text, and its place after it.
-    const said = asked.question.indexOf(String(open[0].body).trim());
-    assert.ok(open[0].body.trim() && said > 0 && said < asked.question.indexOf("src/store.mjs:9"), asked.question);
+    const said = asked.question.indexOf("1. AGENTS.md rule 3: FINDING-B, a second store\n");
+    assert.ok(said > 0 && said < asked.question.indexOf("src/store.mjs:9"), asked.question);
+    assert.ok(!asked.question.includes(findingLine({ entry: null })), asked.question);
   });
 });
 
