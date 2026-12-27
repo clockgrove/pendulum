@@ -12,7 +12,7 @@
 // event starts, or `serve`'s next one) enqueues the PR with no step of a person's.
 // A PR already in the merge queue stays there. With no labels named, nothing here runs.
 import { closingIssues, graphql, listIssuesByLabel } from "./github.mjs";
-import { isPendulumAppBot, isSelf, quietRef } from "./logic.mjs";
+import { actorUser, isPendulumAppBot, isSelf, quietRef } from "./logic.mjs";
 import { labelTrust } from "./stop.mjs";
 
 /**
@@ -69,12 +69,17 @@ export async function redIssuesCited(repo, labels, opts) {
 export async function citedBy(events, trusted) {
   const out = [];
   for (const e of events || []) {
-    if (e?.isCrossRepository !== false || !Number.isInteger(e.source?.number) || !e.actor?.login) continue;
-    // GraphQL names a Bot without REST's `[bot]` suffix; Pendulum's own logins are kept in REST's form.
-    const user = { login: e.actor.__typename === "Bot" ? `${e.actor.login}[bot]` : e.actor.login, type: e.actor.__typename, id: e.actor.databaseId };
-    if (isSelf({ user }) || isPendulumAppBot({ user }) || (await trusted(user)) === true) out.push(e.source.number);
+    if (e?.isCrossRepository !== false || !Number.isInteger(e.source?.number)) continue;
+    if (await vouchedActor(e.actor, trusted)) out.push(e.source.number);
   }
   return out;
+}
+
+/** Whether GraphQL `actor` is Pendulum (its own login, or its App's bot) or a writer (`trusted`, stop.mjs labelTrust). */
+export async function vouchedActor(actor, trusted) {
+  if (!actor?.login) return false;
+  const user = actorUser(actor);
+  return isSelf({ user }) || isPendulumAppBot({ user }) || (await trusted(user)) === true;
 }
 
 /** The issues of this repository PR `prNumber` closes (github.mjs closingIssues: its closingIssuesReferences, keywords and links made by hand alike). */

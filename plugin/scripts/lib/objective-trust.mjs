@@ -18,7 +18,8 @@ import { choiceLabels, choiceOf, chosenInputs, foundationLabel, hostsOf, hostsPr
 import { planComment, planTextMarker, stampPlan } from "./handoff.mjs";
 import { waitOnAccounts } from "./account-wait.mjs";
 import { ACCOUNT_LABEL_PREFIX, NO_ACCOUNT, accountLabelNote, routeAccount, routeAccounts, routeAutoAccounts, routeTwoLine } from "./accounts.mjs";
-import { pinnedMaintainer, selfLogin, writersRepo } from "./logic.mjs";
+import { JOB_TOKEN_LOGIN, actorUser, isPendulumAppBot, isSelf, learnPendulumApp, pinnedMaintainer, selfLogin, writersRepo } from "./logic.mjs";
+import { redFixAlerts } from "./red-fix.mjs";
 
 const WRITE = new Set(["admin", "write", "maintain"]);
 const ACTOR = "__typename login ... on User { databaseId }";
@@ -62,6 +63,13 @@ function vouchesGiven(repo, actor, permission) {
   return p === undefined ? undefined : WRITE.has(p);
 }
 
+/** Whether this actor is Pendulum's own App: never the job's token, which any workflow in the repository posts as. */
+function pendulumBot(actor) {
+  if (actor?.__typename !== "Bot") return false;
+  const user = actorUser(actor);
+  return user.login !== JOB_TOKEN_LOGIN && (isSelf({ user }) || isPendulumAppBot({ user }));
+}
+
 /** vouchesGiven, its permission read (`gh.permission`) when it needs one. */
 async function vouches(repo, actor, opts, gh) {
   const v = vouchesGiven(repo, actor, () => undefined);
@@ -73,6 +81,7 @@ async function vouches(repo, actor, opts, gh) {
  * editor, title, labels, the latest rename) and `permission(login)`, each person's collaborator permission: its author,
  * its last editor when the body was edited, and when the title was renamed the actor of its latest rename (that rename
  * naming the title now; renamer), can push to `repo` or are pinned maintainers. A title never renamed is the author's.
+ * Pendulum's own App vouches for one kind of issue, the fix Objective it wrote (red-fix.mjs), and for no other.
  * Returns {ok, reason, body, people}: `body` and `title` from the node (the caller acts on exactly the text they vouch
  * for), `people` the [role, login] pairs who vouch for it, `reason` a fixed line ending in `so <what>`; or `{ask}`, the
  * actor whose permission it needs next (`permission` gave undefined for it).
@@ -83,10 +92,12 @@ export function trustVerdict(repo, node, permission, what = "Pendulum acts on no
   const editor = node?.editor ?? null;
   // An edited body whose editor cannot be read (a deleted account) has no one to vouch for the edit.
   const edited = !!editor || !!node?.lastEditedAt;
+  const ownFix = pendulumBot(author) && redFixAlerts(body).length > 0;
+  const vouched = (actor) => (ownFix && pendulumBot(actor)) || vouchesGiven(repo, actor, permission);
   const roles = [["author", author], ...(edited && !(editor?.login && author?.login && editor.login === author.login && editor.__typename === author.__typename) ? [["last editor", editor]] : [])];
   for (const [role, actor] of roles) {
     if (!actor?.login) return { ok: false, role, reason: `the issue's ${role} could not be read, so ${what}`, body };
-    const v = vouchesGiven(repo, actor, permission);
+    const v = vouched(actor);
     if (v === undefined) return { ask: actor };
     if (!v) return { ok: false, role, reason: `the issue's ${role} \`${shown(actor)}\` cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
   }
@@ -102,7 +113,7 @@ export function trustVerdict(repo, node, permission, what = "Pendulum acts on no
     const by = renamer({ actor: r?.actor ?? null, to: r?.currentTitle }, title);
     if (!by) return { ok: false, role: "title renamer", reason: `who set the issue's title as it is now could not be read, so ${what}`, body };
     if (!roles.some(([, a]) => sameActor(a, by))) {
-      const v = vouchesGiven(repo, by, permission);
+      const v = vouched(by);
       if (v === undefined) return { ask: by };
       if (!v) return { ok: false, role: "title renamer", reason: `the issue's title was last renamed by \`${shown(by)}\`, who cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
       people.push(["title renamer", by.login]);
@@ -159,6 +170,8 @@ export function issueTrust(t, issueData) {
 
 /** issueTrust on the issue as read now (objectiveTrusted). */
 export async function trustedIssue(repo, issue, issueData, opts) {
+  // A process that writes as a person knows Pendulum's App as an author from what REST says of the issue.
+  learnPendulumApp([issueData]);
   return issueTrust(await objectiveTrusted(repo, issue, opts), issueData);
 }
 

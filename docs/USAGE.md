@@ -26,10 +26,10 @@ An Objective is a feature or epic, delivered in one or more PRs. A quick fix is 
 - **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
 - **File it with both `pendulum:objective` and `pendulum:draft`.**
 - **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. It starts once its blockers close, or early on its last open blocker's ready, green PR: its own PR, a draft naming that one, is rebased and reviewed after the blocker closes, and the finish card gives the time run early beside the rebase's cost. One added after the start stops it as Draft does until all close; it then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
-- **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
+- **Say what you have decided.** Otherwise the worker takes the simplest reading and records it as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
-- **To run it locally,** label it `pendulum:local`. With no Action running Objectives, `pendulum serve` takes every Objective and labels it so ([LOCAL.md](LOCAL.md), Routing).
+- **To run it locally,** label it `pendulum:local`. With no Action running Objectives, `pendulum serve` takes and labels every one ([LOCAL.md](LOCAL.md), Routing).
 
 ```markdown
 ## Goal
@@ -76,7 +76,7 @@ Objectives linked by dependencies, with no parent, are read together once; nothi
 
 ## Choose the harness and models
 
-The workflow's settings below are the repository's defaults, which doctor lists; a label overrides one for its Objective alone.
+A label overrides the workflow's setting, which doctor lists, for its Objective alone.
 
 | Label | Overrides |
 | --- | --- |
@@ -88,7 +88,7 @@ The workflow's settings below are the repository's defaults, which doctor lists;
 
 - **Apply them when you file,** beside `pendulum:draft`; `gh label create <name>` makes one.
 - **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft or `pendulum:merge-hold` and applying `pendulum:restart` or `pendulum:review-trigger`; no other bot or App can.
-- **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. Copilot's catalog is unreadable before a run: only the id's form is checked.
+- **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. For Copilot, only the id's form is checked.
 - **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the other model prefixes. Drop the date suffix, or make the model the repository default.
 - **Every route honours it.** A harness lacking its secret on Actions, or its CLI and sandbox locally, Blocks. `/pendulum:pendulum-run --here` uses your session's harness and model, whatever the labels say.
 - **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins.
@@ -101,16 +101,14 @@ The workflow's settings below are the repository's defaults, which doctor lists;
 Label an Objective `pendulum:foundation` when later work builds on what it adds: a shared type, schema, error table, command registry, file format or test fixture. Its review runs a second reviewer call, the foundation pass.
 
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
-- **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
-- **It runs beside the usual pass:** the review takes as long as the slower.
+- **One review:** it runs beside the usual pass, and one answer pass answers both.
 - **Its call is within `max_usd`.** Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
 - **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review-trigger` to start one now). A PR already waiting to merge merges on its earlier review.
 
 ## Open a network host for one Objective
 
-Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowed_domains` (`PENDULUM_LOCAL_DOMAINS` in local mode). Open more for one Objective with a `pendulum:host:<host>` label each.
+Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowed_domains` (`PENDULUM_LOCAL_DOMAINS` in local mode). Open more for one Objective, on every route and stage, with a `pendulum:host:<host>` label each.
 
-- **It opens the host to this Objective's sandboxes alone,** on every route and stage.
 - **Who applied it counts,** as for a model label.
 - **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. A label holds 36 characters of host; a longer one goes in the repository setting.
 - **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine.
@@ -118,7 +116,7 @@ Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowe
 
 ## Run an experiment
 
-Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendulum:experiment:opus`. `pendulum report --compare sonnet,opus` shows the arms side by side ([REPORT.md](REPORT.md#compare-two-arms)).
+Tag each Objective with its arm, such as `pendulum:experiment:sonnet`. `pendulum report --compare sonnet,opus` shows the arms side by side ([REPORT.md](REPORT.md#compare-two-arms)).
 
 - **The label only tags** and is never an edit; set the arm's model or setting yourself.
 - **Who applied it counts,** as for a model label; the report lists untrusted ones outside the arm.
@@ -208,7 +206,8 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 - **Push to an Objective's branch anytime.** A stage takes your push as the head, carrying its commits onto it; one that conflicts gets a pass to redo it. If it cannot run or ends early, the stage Blocks, naming where the commit is kept.
-- **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it (Pendulum's or a writer's citation), until it closes. Doctor's `red labels` row shows both.
+- **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it (Pendulum's or a writer's citation), until it closes.
+- **A red default branch starts its fix:** an open issue with a `PENDULUM_RED_FIX_LABELS` label, opened, last edited and labelled by GitHub Actions or a writer, gets a P0 Objective unless taken (an assignee, or an open Objective or PR citing it). One is open at a time, naming every such issue. Each gets one try until reopened; doctor's `red fixes` row names those left.
 
 ### Review policy
 
