@@ -64,7 +64,7 @@ test("the pause's record goes through the real usageLimitExit into result.json, 
   const ws = mkdtempSync(join(tmpdir(), "cont-rec-"));
   const now = guardsNow();
   const pause = pauseRecord({ ...now });
-  assert.deepEqual(Object.keys(CONTINUE_GUARDS), ["branch", "restart", "running", "text", "stack"]);
+  assert.deepEqual(Object.keys(CONTINUE_GUARDS), ["branch", "restart", "running", "text"]);
   assert.deepEqual(pause, { stage: "work", branch: now.branch, restart: now.restart, running: now.running, text: now.text, harness: "claude", login: now.login });
   assert.match(pause.login, /^[0-9a-f]{16}$/, "a hash of the login folder, never its path");
   await pausedStage(ws, 1, { pause });

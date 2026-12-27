@@ -50,8 +50,8 @@ const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, filter: (src) 
  * gives, or a build of a source package, could write the caches. What such an install wrote may be shared: local
  * mode's seed (seedable) and, on Actions, the work job's store cache (agent.mjs keepStore).
  */
-export const cleanFetch = ({ resumed, continued = false, restored = false, stacked = false, ok, choice }) =>
-  !resumed && !continued && !restored && !stacked && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
+export const cleanFetch = ({ resumed, continued = false, restored = false, ok, choice }) =>
+  !resumed && !continued && !restored && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
 
 /**
  * Whether a first stage's install may make the seed: the Objective's first stage on this machine (`first`), with no

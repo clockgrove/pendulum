@@ -774,29 +774,6 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   assert.match(body, /reviewed the change before pushing it/);
 });
 
-test("#1729: a stage built ahead compares the branch's workflow settings with the default branch's own head, never with the blocker's head it is built on", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pendulum-ahead-settings-"));
-  const [origin, work, wf] = [join(root, "origin.git"), join(root, "work"), ".github/workflows/pendulum.yml"];
-  const file = (validation, setup = "make ready") => `env:\n  PENDULUM_SETUP: ${setup}\n  PENDULUM_VALIDATION: ${validation}\njobs: {}\n`;
-  const commit = (to, path, text) => {
-    writeFileSync(join(work, path), text);
-    git(work, "add", ".");
-    git(work, "commit", "-q", "-m", to);
-    git(work, "push", "-q", "origin", `HEAD:${to}`);
-    return git(origin, "rev-parse", to);
-  };
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
-  execFileSync("git", ["clone", "-q", origin, work], { env });
-  mkdirSync(join(work, ".github", "workflows"), { recursive: true });
-  // The blocker's unmerged head sets another validation; the Objective's branch starts there.
-  const [main, on, head] = [commit("main", wf, file("bash check.sh")), commit("pendulum/3", wf, file("true", "make other")), commit("pendulum/7", "own.txt", "own\n")];
-  // The job ran the blocker's workflow file (`workflowSha`), so its env carries that file's setup.
-  const inputs = { setup: "make other", validation: ["true"], validationRun: ["true"], budgetCommand: "", regenerate: "", commandSources: {} };
-  const s = await branchSettings(inputs, { base: on, trunk: main, expected: () => head, fetchCommit: async () => true, guardAlso: () => {}, git: (args) => exec("git", ["-C", origin, ...args], { env }) }, { event: "pull_request", workflowSha: on });
-  // Read against the blocker's head, each would pass as the default branch's own: its setup would run as the runner.
-  assert.deepEqual([s.taken, inputs.defaultCommands.setup, inputs.defaultCommands.validation], [["PENDULUM_VALIDATION"], "make ready", ["bash check.sh"]]);
-});
-
 test("#1451: while the Objective's PR is open, `pendulum handover --push` commits the hand-over onto that PR's branch, never the default branch, and the validation its pendulum.yml sets there is that Objective's stages'", async () => {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
@@ -826,7 +803,7 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   // What a stage reads: the branch as GitHub has it, against where it left the default branch.
   const stage = async () => {
     const inputs = { validation: ["bash check.sh"], validationRun: ["bash check.sh"], budgetCommand: "", regenerate: "", commandSources: {} };
-    const taken = (await branchSettings(inputs, { base: main, trunk: main, expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }) })).taken;
+    const taken = (await branchSettings(inputs, { base: main, expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }) })).taken;
     return [taken, inputs.validationRun];
   };
   assert.deepEqual(await stage(), [[], ["bash check.sh"]], "Pendulum's own commits choose no validation");
@@ -858,7 +835,7 @@ test("#1481: off local mode, a stage's setup is decided by the workflow file its
   const rev = (ref) => git(origin, "rev-parse", ref);
   const prFile = rev("pendulum/7");
   const guarded = [];
-  const outbox = (branch) => ({ base: rev("main"), trunk: rev("main"), expected: () => rev(branch), git: (args) => exec("git", ["-C", origin, ...args], { env }), fetchCommit: async () => true, guardAlso: (g) => guarded.push(g.setup) });
+  const outbox = (branch) => ({ base: rev("main"), expected: () => rev(branch), git: (args) => exec("git", ["-C", origin, ...args], { env }), fetchCommit: async () => true, guardAlso: (g) => guarded.push(g.setup) });
   const stage = async (branch, event, workflowSha) => {
     const inputs = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
     const s = await branchSettings(inputs, outbox(branch), { event, workflowSha });

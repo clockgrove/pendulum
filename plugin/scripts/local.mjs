@@ -57,7 +57,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -6726,7 +6726,7 @@ async function deliverOn(issue, flags, card) {
   let handover;
   let ahead = 0;
   try {
-    const outbox = await openOutbox({ branch, defaultBranch, ahead: aheadRefs(comments, issue), checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
+    const outbox = await openOutbox({ branch, defaultBranch, checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
     // A merge Pendulum makes itself here (the default branch's workflow change, an unsynced checkout) carries the
     // identity of the token that pushes it, as on every other route.
     outbox.author = commitAuthor(await gitIdentity(null, opts.token));
@@ -6734,10 +6734,6 @@ async function deliverOn(issue, flags, card) {
     // it pushes) goes on this run's progress comment, made only then, and is counted, as on every route (#1127, updates.mjs).
     outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress: { moved: (m) => report().moved(m), settled: () => report().settled() }, prOf: () => asking?.number ?? null, notify: inputs.notify, log }, opts);
     if (!(await outbox.push())) throw new Error(`nothing was delivered: ${outbox.error}`);
-    // #1729: a branch built on a commit the default branch lacks (its blocker's, outbox.mjs box.carried) gets no ready
-    // mark and no review here; a work stage of Pendulum's moves its own commits onto the default branch first.
-    const builtOn = await outbox.carried();
-    if (builtOn) throw new Error(`the branch is pushed, nothing else was delivered: it is built on ${builtOn.slice(0, 7)}, a commit of its blocker's pull request that ${defaultBranch} does not have; Pendulum moves its own commits onto ${defaultBranch} once every Blocked-by issue has closed`);
     const protectedList = protectedPaths(inputs.protectedAdditions);
     const read = () => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum });
     const checker = handoverChecker(read, outbox, () => null, async () => {

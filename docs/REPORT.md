@@ -64,7 +64,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `schema`, `repository`, `generatedAt`, `pendulum` | `pendulum-report/2`, `OWNER/NAME`, when it was made (ISO), the Pendulum release that made it |
 | `scope` | `since`, `until`, `defaultPeriod`, `issues`, `label`, `parent`, `compare` (the two arms' labels, or null), `by` |
 | `words` | The label for each cost kind, to use exactly |
-| `totals` | `objectives`, `stages`, `passes`, `decisionRecords`, `cost`, `tokens`; `asked`, `churn` (the Objectives' rows summed), `ahead`; `perMerged` ([Per merged Objective](#per-merged-objective)) |
+| `totals` | `objectives`, `stages`, `passes`, `decisionRecords`, `cost`, `tokens`; `asked` and `churn` (the Objectives' rows summed); `perMerged` ([Per merged Objective](#per-merged-objective)) |
 | `unknown` | `runs`, `decisionCalls`, `unsplitRuns`; `stages` (stages with unknown cost); `reasons` (`{code, stages, runs, text}`; `runs` null when a stage gives the code beside another); `items` (`{issue, stage, runs, decisionCalls, unsplitRuns, why}` per stage; `stage` null for an Objective's unread comments) |
 | `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` for `stages`, `spendLineStages` (stages with no ledger, booked by their spend line's `usdByPass`), a `worker-key` row (no passes): the worker's own commands' spend on the relayed worker key, out of its pass's row, and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null); `day` (each stage's UTC start date, oldest first); `account` only with `--by account` |
 | `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage`, `list` ([Review findings](#review-findings)) |
@@ -85,7 +85,7 @@ Each `objectives` row holds:
 - `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its times.
 - `usdPerModelMinute`: per billing kind, `{usd, pricedMinutes, pricedPasses, usdPerModelMinute}` over timed passes with all dollars reported; `unpricedPasses` counts the rest.
 - `findings`: its review findings; null with no findings record.
-- `asked`, `churn`, `ahead`: [Where the dollars went](#where-the-dollars-went).
+- `asked`, `churn`: [Where the dollars went](#where-the-dollars-went).
 - `started` (first activation), `merged` (its last merge), `wallMinutes` between them, and `clockWhy` when any is null: `not-merged`, `outcome-unread`, `no-card`, or `no-label`.
 - `route`: one route, `mixed`, or null when not recorded.
 - `blockedNotices`: Pendulum's Blocked notices in the period (a repeated Block updates its one notice).
@@ -117,10 +117,9 @@ Each `objectives` row holds:
 
 Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), from each stage's spend and rebase lines. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
 
-- `asked`: `{what, usd, unknownRuns}`, `what` one of `work`, `review`, `answer`, `fix`, `decision` (calls inside a stage) or `sandbox` (the cloud sandbox vendor).
-- `churn` (overhead Pendulum caused): `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `restack-conflict`, `restack-clean` (a built-ahead Objective's rebase), `catch-up`, `judge`, `block`.
-- `ahead` (the summary's too): `{on, ms}`, stage time while blocker `on` was open, or null; in `totals`, `{objectives, ms}`.
-- Rows add up to the Objective's stage dollars; decision calls outside a stage and runs the budget stopped are in neither. Reasons for unknown runs are per stage, in `unknown.items`.
+- `asked`: `{what, usd, unknownRuns}`, `what` one of `work`, `review`, `answer`, `fix`, `decision` (decision calls inside a stage) or `sandbox` (the cloud sandbox vendor).
+- `churn`: the overhead Pendulum caused, `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `catch-up`, `judge`, `block`.
+- The rows add up to the Objective's stage dollars; decision calls outside a stage and runs the budget stopped are in neither. Reasons for unknown runs are per stage, in `unknown.items`.
 
 ## Per merged Objective
 

@@ -85,7 +85,7 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
 /**
  * A stage's reading of the default branch for its local validation reds (validationLoop `baseRuns`): `branch`, the
  * default branch's name, and `of({commands, env, timeoutMs, onRun})`, baseRunsOf on the default branch's head as Pendulum's
- * mirror has it now (`head()`: outbox.mjs box.trunk), with the stage's install (`install`, `tools`: checkout.mjs
+ * mirror has it now (`head()`: outbox.mjs box.base), with the stage's install (`install`, `tools`: checkout.mjs
  * installCommand, installTools), its Git LFS copy (`media`: checkout.mjs openScratchMedia) and the machine's record
  * (`file`, null where no stage shares a disk: each stage runs the base itself). Null from `of` when the mirror names no
  * commit. Before a run, `store(sha, {timeoutMs})` (outbox.mjs box.lfsStore) brings the Git LFS objects that head's

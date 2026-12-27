@@ -17,7 +17,7 @@ import { writeNew } from "./fsafe.mjs";
 export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume.";
 
 /** What a continued stage needs unchanged since its pause, by the key its record and the decision use. */
-export const CONTINUE_GUARDS = { branch: "the branch on GitHub", restart: "the newest restart record", running: "the Objective's run of stages", text: "the Objective's text", stack: "the commit its checkout is built ahead on" };
+export const CONTINUE_GUARDS = { branch: "the branch on GitHub", restart: "the newest restart record", running: "the Objective's run of stages", text: "the Objective's text" };
 
 /**
  * The login a harness runs on here, as a short hash of its state folder's real path (Claude Code's config folder, the
@@ -43,9 +43,9 @@ export function loginOf(harness, env = process.env, home = homedir()) {
  * that ended the run before), `text` the Objective's text (objective-trust.mjs objectiveSha). `further` (furtherOf)
  * is what the stage's earlier passes left when the limit met a further pass (#1078); absent with none.
  */
-export function pauseRecord({ branch, restart, running, text, stack = null, harness, further = null, env = process.env }) {
+export function pauseRecord({ branch, restart, running, text, harness, further = null, env = process.env }) {
   const kept = furtherOf(further);
-  return { stage: "work", branch: branch || "", restart: restart ?? null, running: running ?? null, text: text ?? null, ...(stack ? { stack } : {}), harness, login: loginOf(harness, env), ...(kept ? { further: kept } : {}) };
+  return { stage: "work", branch: branch || "", restart: restart ?? null, running: running ?? null, text: text ?? null, harness, login: loginOf(harness, env), ...(kept ? { further: kept } : {}) };
 }
 
 /**

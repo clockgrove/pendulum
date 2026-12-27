@@ -23,7 +23,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -36,8 +36,6 @@ import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { draftStatus, showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
-import { BLOCKER_EVENT, builtOnName, writeAhead } from "./lib/ahead.mjs";
-import { aheadStart, blockerUnfinished, builtOnCandidate } from "./lib/ahead-start.mjs";
 import { waitingLabels } from "./lib/issue-meta.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -643,9 +641,7 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
   for (const issue of wanted) {
     const r = recon[issue.number];
     if (!r || r.decision.stops || !tends(issue)) continue;
-    // Built ahead, its draft PR waiting for its blocker (#1729): its after-labels say which, as a Waiting one's do.
-    const builtAhead = r.decision.action === "wait" && r.decision.event === BLOCKER_EVENT;
-    const state = started.includes(issue.number) ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
+    const state = started.includes(issue.number) ? "Running" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
     const blockedBy = Array.isArray(issue.blockedBy) ? issue.blockedBy : noBlockersCounted(issue) ? [] : undefined;
     const w = waitingWrites({ number: issue.number, here: repo.full, state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     if (!w.add.length && !w.remove.length && !w.note) continue;
@@ -2495,19 +2491,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Each Objective's own open PR (`pendulum/<n>` in this repository, prFinder), from the facts read above. One whose part
   // merged this tick has facts from before the merge; its next part is new work.
   const openPrs = Object.fromEntries(wanted.filter((i) => recon[i.number]?.facts.pr?.state === "open" && !nextParts.includes(i.number)).map((i) => [i.number, recon[i.number].facts.pr.number]));
-  // Built ahead (#1729, ahead-start.mjs): a Queued Objective of this route whose one open blocker has finished code
-  // (its PR ready, its work delivered, as this tick reconciled it) may start on that code. Each one picked has that PR
-  // read once more before it starts (its files and its head's checks, aheadStart below): only a pick costs the reads.
-  const aheadOn = {};
-  for (const issue of dryRun ? [] : wanted) {
-    const n = issue.number;
-    if (statuses[n] !== "Queued" || !backend().trigger.routes(issue)) continue;
-    const on = builtOnCandidate(issue, recon[n]?.facts, repo.full);
-    if (on && (on.record || !blockerUnfinished(recon[on.number], { dropped: on.dropped }))) aheadOn[n] = on;
-  }
   const pick = () =>
     selectReady({
-      ahead: Object.fromEntries(Object.entries(aheadOn).map(([n, on]) => [n, `#${on.number}`])),
       deferred,
       waits,
       openPrs,
@@ -2532,15 +2517,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       startChecked.add(n);
       const why = await startRefused(n);
       if (why) [held[n], refused] = [why, true];
-      const on = why ? null : aheadOn[n];
-      if (!on || on.record) continue;
-      const start = await aheadStart(repo, { on: on.number, r: recon[on.number], dropped: on.dropped, ciChecks: inputs.ciChecks, protectedList: protectedPaths(inputs.protectedAdditions) }, opts).catch((e) => ({ why: `#${on.number}'s PR could not be read (${String(e?.message || e).slice(0, 120)})` }));
-      if (start.record) [on.record, on.fresh] = [start.record, true];
-      else {
-        log(`  #${n}: not started ahead of its blocker: ${start.why}`);
-        delete aheadOn[n];
-        refused = true;
-      }
     }
     if (refused) picked = pick();
   }
@@ -2682,25 +2658,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           return;
         }
       }
-      // Built ahead: what it is built on is on the issue before its stage starts, which reads its base from there.
-      // One whose blocker's PR was not read again this tick is not started.
-      if (aheadOn[n] && !aheadOn[n].record) {
-        unlabelled.add(n);
-        return;
-      }
-      let wroteAhead = null;
-      if (aheadOn[n]?.fresh) {
-        const { record } = aheadOn[n];
-        try {
-          wroteAhead = await writeAhead(repo, n, record, opts);
-          log(`  #${n}: starts ahead of ${builtOnName(record)}, on its PR #${record.pr} at ${record.head.slice(0, 7)}`);
-        } catch (e) {
-          log(`#${n}: what it is built on could not be recorded (${String(e?.message || e).slice(0, 120)}); not started this tick`);
-          retry(`#${n}'s start ahead`);
-          unlabelled.add(n);
-          return;
-        }
-      }
       // Named before the write: a write whose answer is lost may still have landed.
       localMarked?.(n);
       // The pick takes the Objective's lease for its start (reconcile.mjs takeLease): the stage this run starts (its
@@ -2709,8 +2666,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const took = await takeLease(repo, n, { ...me, action: "start work" }, opts).catch((e) => ({ ok: false, error: e }));
       if (!took.ok) {
         log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
-        // The record this pass wrote names a head no stage of its own is built on: another pass's start writes its own.
-        if (wroteAhead?.id) await rest(`repos/${repo.full}/issues/comments/${wroteAhead.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`#${n}: the record of a start that did not happen could not be removed (${String(e?.message || e).slice(0, 120)})`));
         unlabelled.add(n);
         return;
       }
@@ -2743,7 +2698,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // Said as it turns Waiting (#1449): a Blocked one a person resumed would otherwise leave Blocked with no line.
     if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) {
       const open = openBlockersOf(issue, repo.full);
-      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed, or on the last open one's finished pull request`);
+      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed`);
     }
     await redraw(issue, r, state);
   }
@@ -3181,8 +3136,7 @@ const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "st
  * more for each, whatever woke it. `listed`: the open Objectives as listed, drafts out; `routes`: this route's;
  * `maxConcurrent`: the repository's cap. GitHub keeps one pending run of the dispatcher (its concurrency group), so an
  * event's run replaces a full tick still pending (a job's last step after its slot freed, an issue closing). A Queued
- * Objective the event does not name, with a slot free, is the start that tick owed: full then. So is one waiting on a
- * single blocker when a check ended on a branch of an Objective that blocks others (#1729). Both read from the
+ * Objective the event does not name, with a slot free, is the start that tick owed: full then. Both read from the
  * listing (its state labels, GitHub's open blocker count), and only to choose what to read: every decision is still on
  * the facts read.
  */
@@ -3192,12 +3146,7 @@ export function tickScope(eventName, payload, { listed = [], routes = () => true
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
   // A Waiting label lags its last blocker's close by a tick: GitHub's open count says it is ready (#1356).
   const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l) && l !== PROJECTION.Waiting.label) && !(i.issue_dependencies_summary?.blocked_by > 0));
-  // #1729: a check's end on a blocker's branch may be what its waiting dependent starts on (ahead-start.mjs): one with
-  // that single open blocker and no stage yet is a start this tick may owe too, read from the listing's counts.
-  const quiet = (i) => !labelNames(i).some((l) => STATE_LABELS.includes(l) && l !== PROJECTION.Waiting.label);
-  const blocks = (eventName === "check_suite" || eventName === "workflow_run") && listed.some((i) => named.includes(i.number) && i.issue_dependencies_summary?.blocking > 0);
-  const ahead = blocks && listed.some((i) => !named.includes(i.number) && routes(i) && quiet(i) && i.issue_dependencies_summary?.blocked_by === 1);
-  return (owed || ahead) && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
+  return owed && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
 }
 
 /** How long after its close a closed Objective's finish counts as possibly due on any Actions tick (closedHere, #1038). */
