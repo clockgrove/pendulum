@@ -1112,7 +1112,8 @@ export function openBlockersOf(issue, here = null) {
   const read = issue.blockedBy ?? [];
   const names = read.filter((r) => r.state === "open").map((r) => blockerName(r, here));
   const unseen = Number.isInteger(total) ? Math.max(0, total - read.length) : 0;
-  const children = openChildrenOf(issue).open;
+  // A parent whose next stage compares its list with its goal (project.mjs projectHolds) starts before its sub-issues.
+  const children = issue.compares ? 0 : openChildrenOf(issue).open;
   return { count: names.length + unseen + children, names, unseen, children };
 }
 
@@ -2897,8 +2898,18 @@ export function entryLabel(text) {
   return { label: m ? m[1] || m[2] : null, words: m ? t.slice(m[0].length).trim() : t };
 }
 
-export function acceptanceEntries(body) {
+export const acceptanceEntries = (body) => acceptanceRead(body).entries;
+
+/**
+ * An issue's text with its Acceptance section left out (acceptanceEntries reads that section): its goal, context and
+ * decisions, as a reader gets them who makes a list of its own of what the goal asks (project.mjs).
+ */
+export const outsideAcceptance = (body) => acceptanceRead(body).outside;
+
+/** One read of an issue's text: its acceptance `entries` (acceptanceEntries) and every line `outside` that section. */
+function acceptanceRead(body) {
   const entries = [];
+  const outside = [];
   // The section's heading level while inside it, else 0.
   let level = 0;
   let current = null;
@@ -2906,17 +2917,25 @@ export function acceptanceEntries(body) {
   for (const raw of String(body || "").replace(/\r\n?/g, "\n").split("\n")) {
     if (/^\s*(```|~~~)/.test(raw)) {
       fence = !fence;
+      if (!level) outside.push(raw);
       continue;
     }
-    if (fence) continue;
+    if (fence) {
+      if (!level) outside.push(raw);
+      continue;
+    }
     const heading = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (heading) {
       current = null;
       if (level && heading[1].length > level) continue;
       level = heading[2].toLowerCase() === "acceptance" ? heading[1].length : 0;
+      if (!level) outside.push(raw);
       continue;
     }
-    if (!level) continue;
+    if (!level) {
+      outside.push(raw);
+      continue;
+    }
     const item = /^\s{0,1}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(raw);
     if (item) {
       current = { id: entryLabel(item[1]).label, text: item[1].trim() };
@@ -2935,12 +2954,15 @@ export function acceptanceEntries(body) {
     seen.add(entryKey(e.id));
     return e.id;
   });
-  return entries.map((e, i) => {
-    let id = labels[i];
-    for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
-    seen.add(entryKey(id));
-    return { id, text: e.text };
-  });
+  return {
+    entries: entries.map((e, i) => {
+      let id = labels[i];
+      for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
+      seen.add(entryKey(id));
+      return { id, text: e.text };
+    }),
+    outside: outside.join("\n"),
+  };
 }
 
 // ------------------------------------------------------- no-queue fallback

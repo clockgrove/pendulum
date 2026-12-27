@@ -535,11 +535,12 @@ const EXITS = (issue) => marker(issue, "exits");
  * reset, none when the provider gave none), `base` (the default branch's failing jobs to pass), `third-party` (a
  * reviewer's review, `until` its bound), `account-labels` (two account labels on the issue), `outage` (this machine's
  * network), `checks` (the required checks on the head `on`, `until` the review stage's own deadline: checksWaitResume),
- * `resume` (a person's stop of an Objective in review, resumed: over at once, act.mjs backToReview).
+ * `resume` (a person's stop of an Objective in review, resumed: over at once, act.mjs backToReview), `sub-issues` (a
+ * project's parent that compared its list with its goal: over at once, and its open sub-issues hold its next start).
  * A wait with a ready PR is over when its review label is back on (the pass that read the event puts it
  * there, or a person does), a work stage's when its time has come; a person's go ends any of them.
  */
-export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks", "resume"]);
+export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks", "resume", "sub-issues"]);
 
 /**
  * A review stage that ended only waiting for the required checks on its head (#908): `{sha, at, until}` from the

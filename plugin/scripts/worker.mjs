@@ -21,12 +21,12 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -49,6 +49,8 @@ import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined 
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
+import { randomBytes } from "node:crypto";
+import { COMPARE_STEP, compare, compareMark, compareNote, compareQuestion } from "./lib/project.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
@@ -1155,6 +1157,45 @@ async function main() {
   // send-back's conflict pass and its reruns, its rebase stage's fix passes, the catch-up conflict pass, the regeneration
   // fix passes after a conflict) at rebase_effort, else at the worker's.
   const efforts = stageEfforts(inputs, { rebaseMode, rebaseConflict });
+  // A project's parent with a sub-issue still open (lib/project.mjs): this stage compares the parent's list with its
+  // goal and builds nothing. Each read is a session of its own, so the reader's list is answered before it is shown the
+  // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
+  // Question, and with none the parent waits for its sub-issues, which go on either way.
+  const kids = rebaseMode ? { open: 0 } : openChildrenOf(issueData);
+  if (kids.open > 0) {
+    await progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const call = async (prompt, schema, label) => {
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      records.push(pass);
+      passes += 1;
+      return pass.structured ?? null;
+    };
+    let end;
+    try {
+      const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
+      const children = (listed || []).map((c) => ({ number: c.number, title: c.title ?? "", state: c.state, entries: acceptanceEntries(c.body) }));
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions, call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total }), token);
+    } catch (e) {
+      if (e instanceof UsageLimitReached) throw e;
+      end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };
+    }
+    if (end.failed) {
+      const reason = `this project's list could not be compared with its goal: ${end.failed} gave no answer`;
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "work" }, token);
+      await finish("blocked", reason);
+      return;
+    }
+    const question = compareQuestion(end.outcome);
+    if (question) {
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "question", reason: question, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
+      await finish("question", question);
+      return;
+    }
+    await finish("waiting", `compared with its goal: every line has a home; it proves the whole once its ${kids.open} open sub-issue${kids.open === 1 ? " has" : "s have"} closed`, null, null, { event: "sub-issues", on: `${kids.open} open`, until: new Date().toISOString() });
+    return;
+  }
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
