@@ -123,10 +123,11 @@ test("#1744 local: the process that lays a seed goes on meanwhile", { skip: proc
     put(a.npm, "abc", "tarball");
     await keepSeed(seed, a, "lock");
     // A cp that says it started, and copies only once this process, laying the seed, has heard it and answered.
+    // It holds the answer's pipe open from before: a pipe nobody has open loses what was written to it.
     const [started, go] = [join(root, "started"), join(root, "go")];
     execFileSync("mkfifo", [started, go]);
     mkdirSync(join(root, "bin"));
-    writeFileSync(join(root, "bin", "cp"), `#!/bin/bash\necho > ${started}\nread -t 10 <> ${go} && /bin/cp "$@" && echo > "\${!#}/heard"\n`, { mode: 0o755 });
+    writeFileSync(join(root, "bin", "cp"), `#!/bin/bash\nexec 3<> ${go}\necho > ${started}\nread -t 10 -u 3 && /bin/cp "$@" && echo > "\${!#}/heard"\n`, { mode: 0o755 });
     const answer = readFile(started).then(() => writeFile(go, "\n", { flag: "r+" }));
     const path = process.env.PATH;
     process.env.PATH = `${join(root, "bin")}:${path}`;
