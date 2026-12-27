@@ -107,6 +107,11 @@ export function prStatus(f, d, done = null) {
   const state = done?.state ?? d.state;
   if (state === "Blocked") return "pendulum:blocked";
   if (state === "Question") return "pendulum:question";
+  // Its stage is paused and goes on by itself, unless a stop or a blocker holds the Objective by then.
+  if (stagePaused(f.lease) && !d.stops && !holdingBlockers(f).length) {
+    if (f.lease.action === "work") return open ? "pendulum:fix-queued" : "pendulum:queued";
+    if (open) return "pendulum:review-queued";
+  }
   if (!open) {
     if (d.stops || f.issue.blocked?.length) return "";
     // A lease another pass holds, or one unread, is a start or a stage about to say its own.
@@ -243,8 +248,10 @@ export const leaseMarker = (issue) => marker(issue, "lease");
 
 /** The actions a stage holds a lease for from its start to its exit record: an expired one with no exit record since is a lost stage. */
 const STAGE_ACTIONS = new Set(["work", "review"]);
-/** Whether `lease` is a stage's that runs now: live, and neither a pick whose stage has not begun nor a pass's brief act. */
-export const stageRuns = (lease) => !!lease?.live && STAGE_ACTIONS.has(lease.action);
+/** Whether `lease` is a stage's that runs now: live, not paused, and neither a pick whose stage has not begun nor a pass's brief act. */
+export const stageRuns = (lease) => !!lease?.live && !lease.paused && STAGE_ACTIONS.has(lease.action);
+/** Whether `lease` is the live one a local loop keeps for a stage it paused: it holds the Objective as a running stage's does. */
+const stagePaused = (lease) => !!lease?.live && lease.paused && STAGE_ACTIONS.has(lease.action);
 /** The state a live lease shows: its stage's, or none for a pass's brief act (the records decide then). */
 const leaseState = (action) => (action === "work" || action === "start work" ? "Running" : action === "review" || action === "start review" ? "In review" : null);
 
@@ -252,10 +259,12 @@ const leaseState = (action) => (action === "work" || action === "start work" ? "
  * The lease comment's text: who holds it (`holder`: its route and run id, or a local loop's id), for which `action`,
  * since when, and `renewed`: when it was last written (ISO, GitHub's clock as this process reads it, github.mjs
  * githubNow). The stamp is what a renewal changes, so a renewal is never an edit to the same text, and the lease's
- * expiry is read from it, not from what GitHub does with a comment's `updated_at`.
+ * expiry is read from it, not from what GitHub does with a comment's `updated_at`. `paused`: the stage it is for is
+ * paused, and its loop keeps the lease (local.mjs beatPaused); in the record only then, so every take and every renewal
+ * of a running stage's lease writes it without. Only what is shown reads it (stageRuns, prStatus).
  */
-export function leaseBody(issue, { holder, route, action, since, renewed }) {
-  const record = { holder, route, action, since, renewed: new Date(renewed).toISOString() };
+export function leaseBody(issue, { holder, route, action, since, renewed, paused = false }) {
+  const record = { holder, route, action, since, renewed: new Date(renewed).toISOString(), ...(paused ? { paused } : {}) };
   return `${leaseMarker(issue)}\n<!-- pendulum:lease ${JSON.stringify(record)} -->\nPendulum holds this Objective for \`${action}\` (${route}: ${holder}). Renewed while it runs; released when it ends.`;
 }
 
@@ -263,7 +272,7 @@ export function leaseBody(issue, { holder, route, action, since, renewed }) {
  * The lease among issue `issue`'s `comments` at `now` (ms, GitHub's clock): the oldest one still unexpired (`live`),
  * else the newest expired one (a holder that went away without releasing it), else null. `{unread: true}` when a marked
  * comment's author cannot be checked: who holds the Objective is then unknown, and nothing rests on it.
- * Returns `{holder, route, action, since, renewed, expires, live, commentId}`.
+ * Returns `{holder, route, action, since, renewed, paused, expires, live, commentId}`.
  */
 export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(comments, leaseMarker(issue), { writersKnown });
@@ -273,7 +282,7 @@ export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
       const v = jsonLine(c.body, "lease");
       const renewed = Date.parse(v?.renewed);
       if (!v || typeof v.holder !== "string" || !Number.isFinite(renewed)) return null;
-      return { holder: v.holder, route: v.route ?? null, action: v.action ?? null, since: v.since ?? c.created_at, renewed, expires: renewed + LEASE_MS, live: now - renewed < LEASE_MS, commentId: c.id, created: Date.parse(c.created_at) || Date.parse(v.since) || renewed };
+      return { holder: v.holder, route: v.route ?? null, action: v.action ?? null, since: v.since ?? c.created_at, renewed, paused: v.paused === true, expires: renewed + LEASE_MS, live: now - renewed < LEASE_MS, commentId: c.id, created: Date.parse(c.created_at) || Date.parse(v.since) || renewed };
     })
     .filter(Boolean)
     .sort((a, b) => a.created - b.created || a.commentId - b.commentId);
@@ -339,7 +348,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   const { held, own, body } = take;
   if (own) {
     await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "PATCH", body: { body }, holdWait: false });
-    return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, expires: stamp + LEASE_MS, live: true } };
+    return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, paused: false, expires: stamp + LEASE_MS, live: true } };
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
@@ -369,12 +378,13 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
  * (released by a pass that took this one for expired) is `{lost: null}`. `comments`: the issue's comments as a read made
  * after this holder's last write gave them (serve's kept reads), so none is made; `{ok, comment}` carries the edit. It
  * never waits a secondary limit out past a call's bound (`holdWait`): its caller tries again with a fresh stamp.
+ * `who.paused`: the lease is kept for a paused stage (leaseBody).
  */
 export async function renewLease(repo, issue, who, opts, { now = githubNow, comments = null } = {}) {
   const lease = leaseOf(comments ?? (await listComments(repo, issue, { ...opts, holdWait: false })), issue, now());
   if (lease?.unread) return { ok: false, unread: true };
   if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.live ? lease.holder : null };
-  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) }, holdWait: false });
+  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now(), paused: who.paused }) }, holdWait: false });
   return { ok: true, comment };
 }
 

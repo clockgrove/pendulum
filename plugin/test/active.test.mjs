@@ -112,6 +112,12 @@ test("#1712: a tick whose facts are older than the stage that runs now writes th
   assert.deepEqual(tick({ labels: [], pr, want: "pendulum:review-queued" }, { holders: [{ unread: true }] }).wrote, []);
 });
 
+test("#1766: a tick puts the waiting status on a paused stage's Objective, and not once the stage goes on", () => {
+  const shows = { labels: ["pendulum:reviewing"], want: "pendulum:review-queued" };
+  const paused = lease({ action: "review", paused: true });
+  assert.deepEqual([paused, review].map((held) => tick(shows, { holders: [held] }).wrote), [[["on", 7, "pendulum:review-queued"], ["off", 7, "pendulum:reviewing"]], []]);
+});
+
 test("#1712: a stage that begins between the tick's read and its write keeps its status, alone", () => {
   const { wrote } = tick({ pr: { number: 70, status: ["pendulum:checks"] }, want: "pendulum:merging" }, { holders: [null, review], answers: [["pendulum:checks", "pendulum:reviewing", "pendulum:merging"], ["pendulum:merging", "pendulum:reviewing"]] });
   assert.deepEqual(wrote, [["on", 70, "pendulum:merging"], ["off", 70, "pendulum:checks"], ["off", 70, "pendulum:reviewing"], ["on", 70, "pendulum:reviewing"], ["off", 70, "pendulum:merging"]]);
