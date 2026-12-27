@@ -255,7 +255,7 @@ test("#1738: the second comparison lists what is removed without the project's l
   assert.deepEqual(seen, [{ label: "relist", ids: null }, { label: "relist-compare", ids: ["1", "2", "3", null] }]);
   assert.deepEqual(found.homeless.map((h) => h.text), ["authors list choices", "a save can be exported"]);
   // A sub-issue that asks for the line itself is its home, though the project's list lacks it.
-  const asked = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, children: [{ number: 12, title: "Export", state: "open", entries: [] }], call: async (p, sc, label) => (label === "relist" ? { lines: [{ text: "a save can be exported", source: "", paths: [] }] } : { mine: [{ line: 1, entry: null, issue: 12, decision: null }], entries: [] }), tag: "t" });
+  const asked = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, children: [{ number: 12, title: "Export", state: "open", entries: [] }], call: async (p, sc, label) => (label === "relist" ? { lines: [{ text: "a save can be exported", source: "", paths: [] }] } : { mine: [{ line: 1, entry: "2", issue: 12, decision: null }], entries: [] }), tag: "t" });
   assert.deepEqual(asked.homeless, []);
   assert.deepEqual([relistFinding(7, found.homeless, "old/export.mjs").path, relistFinding(7, [], "old/export.mjs")], ["old/export.mjs", null]);
   // Once for a project: due again only when its list changes (or the old code, above).
