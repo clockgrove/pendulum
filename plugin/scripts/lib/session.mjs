@@ -2560,6 +2560,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   };
   // The failing commands of the red in hand that triage read as outside the change (#1223, triage.mjs commandBase
   // `outside`): a fix pass on a red that is all such may change only the Objective's own files, and the red may be shared.
+  // Read per red, after its run on the default branch and with what that run found (readOutside, #1727): never taken
+  // from an earlier red of the same command, whose failure may be another.
   const outsideNow = new Set();
   const allOutside = (v) => !!v.ofCommands && !!v.failures?.length && v.failures.every((f) => outsideNow.has(f.command));
   // A red of the commands read against the default branch's head (#1103, reds.mjs commandsDetail): each failing
@@ -2597,11 +2599,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       const ask = triage.commandBase ? async () => {
         const a = await triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched, window: commandWindow(f), lines: commandNames(f) });
         if (a?.flaky) flaky.push(f.command);
-        if (a?.outside) outsideNow.add(f.command);
         return a;
       } : null;
-      // A command of a red the stage saw before is not asked again: what triage read of it then stands (redShape `outside`).
-      if ([handed, ...seen].some((r) => r?.outside?.includes(f.command))) outsideNow.add(f.command);
       const mine = await probeDeferral({ run: { name: f.command }, seen: [handed, ...seen], ask });
       if (mine) return none(mine);
     }
@@ -2616,8 +2615,25 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (!base) return none("Pendulum's mirror names no commit of it");
     if (base.skipped) return none(base.skipped);
     const read = await commandsDetail({ failures: v.failures, base, branch: baseRuns.branch, same });
-    for (const j of read.jobs) if (j.there) log(`${label} pass ${passes}: ${j.name} ${j.there}`);
-    return { ...read, flaky };
+    for (const j of read.jobs) {
+      if (!j.there) continue;
+      log(`${label} pass ${passes}: ${j.name} ${j.there}`);
+      // What the run found, in the stage's log beside the line that said it was started (onRun).
+      if (onPhase) await onPhase(`${label} pass ${passes}: ${j.name} ${j.there}`, { step: byChecks ? "ci" : "commands", aside: true });
+    }
+    return { ...read, flaky, touched };
+  };
+  // Which failing commands of a red the default branch's commit does not fail the same way are outside the change
+  // (#1223): triage's reading, asked with what that run found (`there`, reds.mjs commandsDetail). A command not
+  // compared there, or one read otherwise, is not, and ends the asking: only a red that is all outside is fenced or shared.
+  const readOutside = async (v, based) => {
+    if (!based?.commands || !triage?.commandBase) return;
+    for (const f of v.failures) {
+      const there = based.jobs.find((j) => j.name === f.command)?.there;
+      const a = there ? await Promise.resolve().then(() => triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched: based.touched, window: commandWindow(f), lines: commandNames(f), base: { there } })).catch(() => null) : null;
+      if (!a?.outside) return;
+    }
+    for (const f of v.failures) outsideNow.add(f.command);
   };
   // A red of the commands outside the change and not the default branch's (#1223, shared-reds.mjs): shared when a
   // sibling Objective's stage met it the same way; this Objective's alone that an earlier stage's fix pass, fenced to its
@@ -2941,6 +2957,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // A red outside the change that a sibling Objective's stage met the same way, or that an earlier fix pass of this
     // Objective's left as it was (#1223): no fix pass; the stage ends waiting for the default branch's head to move, as a
     // base failure of the commands does.
+    await readOutside(v, based);
     const shared = await sharedRed(v, based);
     if (shared) {
       log(`${label} pass ${passes} red: ${shared.reason}`);
