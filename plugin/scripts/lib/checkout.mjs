@@ -1761,6 +1761,15 @@ export function autoInstalls(checkout) {
   return chooseInstalls(INSTALLS.filter((i) => existsSync(join(checkout, i.lockfile))), managerNamed(text));
 }
 
+/** A digest of the lockfiles INSTALLS knows that are in the root of `checkout`: their names and contents. */
+export function lockfilesDigest(checkout) {
+  const digest = createHash("sha256");
+  for (const name of new Set(INSTALLS.map((i) => i.lockfile))) {
+    if (existsSync(join(checkout, name))) digest.update(`${name}\0`).update(createHash("sha256").update(readFileSync(join(checkout, name))).digest());
+  }
+  return digest.digest("hex");
+}
+
 /**
  * What the `install` setting resolves to in `checkout`, one `source` each: `off` for `install: none` (installation
  * turned off by choice), `given` for a command the setting names, `auto` for the lockfiles autoInstalls finds, and
