@@ -136,7 +136,7 @@ State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pen
 | Status | Labels |
 |---|---|
 | Working (green) | `pendulum:building`, `pendulum:fixing`, `pendulum:reviewing` |
-| Waiting (yellow) | `pendulum:queued`, `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging` |
+| Waiting (yellow) | `pendulum:queued`, `pendulum:review-queued`, `pendulum:fix-queued`, `pendulum:conflict` (another PR first), `pendulum:checks`, `pendulum:merging`, `pendulum:built-ahead` |
 | Needs a person (orange) | `pendulum:needs-person` (merge it or settle its hold), `pendulum:paused`, `pendulum:question`, `pendulum:blocked` |
 
 ## An Objective's lifecycle

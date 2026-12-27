@@ -1709,7 +1709,7 @@ async function main() {
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223,
       // lib/shared-reds.mjs): kept on the PR, so only with one.
       sharedReds: pr ? openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify }) : null,

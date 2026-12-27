@@ -103,7 +103,7 @@ const minute = (at) => `${new Date(at).toISOString().slice(0, 16)}Z`;
 /** One move in words: when, what Pendulum did, and what the PR waited on that the move answered. */
 const updateWords = (u, branch) => {
   const did = { update: "GitHub's update-branch", rebase: "Pendulum's rebase", merge: `Pendulum's merge of \`${branch}\``, resolved: `Pendulum's merge of \`${branch}\`, its conflicts resolved by a conflict pass`, pass: "a rebase or merge by its agent, which Pendulum pushed" }[u.how];
-  const on = { behind: `\`${branch}\`, which it had fallen behind`, conflict: `a conflict with \`${branch}\``, base: `\`${branch}\`'s own red, which had cleared` }[u.on] ?? "not recorded";
+  const on = { behind: `\`${branch}\`, which it had fallen behind`, conflict: `a conflict with \`${branch}\``, base: `\`${branch}\`'s own red, which had cleared`, blocker: "the issue that blocked it, on whose pull request it was built" }[u.on] ?? "not recorded";
   const after = u.after ? `, and before that for ${quietRef(u.after.issue)}${u.after.pr ? ` (PR #${u.after.pr})` : ""}, ahead of it in the merge order` : "";
   return `${minute(u.at)}: ${did}; it waited on ${on}${after}`;
 };

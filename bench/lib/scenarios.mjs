@@ -865,32 +865,97 @@ export const SCENARIOS = [
     name: "blocked-order",
     issues: "#895",
     minutes: 70,
-    proves: "an Objective blocked by another (a GitHub issue dependency) is not started while its blocker is open, and starts once it closes: the dispatcher decides from the listing's open blocker count",
+    proves: "an Objective blocked by another (a GitHub issue dependency) is not started while its blocker has no finished code (no open, ready PR), and merges only after its blocker closed: the dispatcher decides from the listing's open blocker count",
     cost: "two small Objectives, one after the other",
     changes: "none",
     covers: ["plugin/scripts/dispatch.mjs"],
     bases: ["digitMeanOf", "digitModeOf"],
-    steps: ["file A; file B blocked by A", "while A is open, assert B is never picked", "wait for A to end, then B", "assert both merged and closed, B picked only after A closed"],
+    steps: ["file A; file B blocked by A", "while A is open with no ready PR, assert B is never picked", "wait for A to end, then B", "assert both merged and closed, B merged only after A closed"],
     objectives: ([a, b]) => [mathObjective(a, "the mean of the decimal digits of an integer's absolute value", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 7, \`${a}(123)\` returns 2 and \`${a}(-48)\` returns 6 (the sign is ignored)`), mathObjective(b, "the most frequent decimal digit of an integer's absolute value, the smallest on a tie", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 7, \`${b}(1223)\` returns 2 and \`${b}(-9911)\` returns 1 (the sign is ignored)`)],
     async run(c) {
       const [oa, ob] = this.objectives(c.names);
       const a = await c.file(oa);
       const b = await c.file({ ...ob, blockedBy: a.number });
-      // B is watched until A ends: a pick of B while A is still open fails the scenario.
+      // B is watched until A ends: a pick of B while A is open with no ready PR fails the scenario (with one, B may be
+      // built ahead on it: the ahead-start scenario).
       let early = null;
       const endA = await c.waitFor(`#${a.number} to end, #${b.number} held behind it`, async () => {
         const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
-        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
+        const pa = va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) ? await c.prOf(a.number) : null;
+        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) && !(pa?.state === "open" && !pa.draft)) early = vb.labels.find((l) => PICKED.includes(l));
         if (early) return "early";
         return objectiveEnd(va);
       }, { every: 20_000 });
-      if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open`);
+      if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open with no ready PR`);
       if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
       const endB = await c.ended(b.number);
       const [pa, pb] = [await c.prOf(a.number), await c.prOf(b.number)];
       const merged = async (p) => !!p && !!(await c.pull(p.number))?.merged;
       if (endB !== "closed" || !(await merged(pa)) || !(await merged(pb))) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${await merged(pa)}, B ${await merged(pb)}`);
+      const [ma, mb] = [(await c.pull(pa.number)).merged_at, (await c.pull(pb.number)).merged_at];
+      if (Date.parse(mb) < Date.parse(ma)) return c.fail(`#${b.number}'s PR merged at ${mb}, before its blocker's at ${ma}`);
       return c.pass(`#${b.number} waited for #${a.number}, then merged`);
+    },
+  },
+  {
+    name: "ahead-start",
+    issues: "#1729",
+    minutes: 90,
+    proves: "an Objective whose one blocker has a ready PR with passing checks starts on that PR's head before the blocker merges: its record names that head, its own PR is a draft labelled pendulum:built-ahead that is never reviewed or merged while the blocker is open, and once the blocker has merged its own commits alone go onto the default branch, it is reviewed and it merges",
+    cost: "two small Objectives, the second started during the first one's review",
+    changes: "none",
+    covers: ["plugin/scripts/lib/ahead.mjs", "plugin/scripts/lib/ahead-start.mjs"],
+    bases: ["digitMedianOf", "distinctDigitCount"],
+    steps: ["file A; file B blocked by A", "wait for B to be picked while A is open; assert Pendulum's record on B names A, A's PR and a head that PR had", "while A is open, assert B's PR is a draft without the review label, and shows pendulum:built-ahead once B's stage has ended", "wait for A to end, then B", "assert both merged, B after A, B's record says its commits landed, and B's merged PR changes none of the files A's does"],
+    objectives: ([a, b]) => [mathObjective(a, "the median of the decimal digits of an integer's absolute value, the lower of the two middle digits when their count is even", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 7, \`${a}(915)\` returns 5 and \`${a}(-4821)\` returns 2 (the sign is ignored)`), mathObjective(b, "the count of distinct decimal digits of an integer's absolute value", `\`${b}(0)\` returns 1, \`${b}(7)\` returns 1, \`${b}(1223)\` returns 3 and \`${b}(-9090)\` returns 2 (the sign is ignored)`)],
+    async run(c) {
+      const { aheadIn, aheadMarker, BUILT_AHEAD_LABEL } = await import("../../plugin/scripts/lib/ahead.mjs");
+      const [oa, ob] = this.objectives(c.names);
+      const a = await c.file(oa);
+      const b = await c.file({ ...ob, blockedBy: a.number });
+      const app = (x) => String(x.performed_via_github_app?.id) === String(APP_ID);
+      const recordOf = async () => (await c.issueComments(b.number)).filter((x) => app(x) && x.body.startsWith(aheadMarker(b.number))).map((x) => aheadIn(x.body)).findLast(Boolean) ?? null;
+      // Every head A's PR had, as the watch saw them: the record names one of them.
+      const heads = new Set();
+      // B's PR while A is open: never ready, never labelled for review; its built-ahead label, once seen.
+      let wrong = null;
+      let labelled = false;
+      const picked = await c.waitFor(`#${b.number} to be picked while #${a.number} is open`, async () => {
+        const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
+        const pa = await c.prOf(a.number);
+        if (pa) heads.add(pa.head.sha);
+        if (objectiveEnd(va)) return "late";
+        return vb.labels.some((l) => PICKED.includes(l)) ? "picked" : null;
+      }, { every: 20_000 });
+      if (picked !== "picked") return c.fail(`#${a.number} ended before #${b.number} was started ahead of it`);
+      const record = await recordOf();
+      const pa = await c.prOf(a.number);
+      c.evidence.record = record;
+      if (!record || record.on !== a.number || record.pr !== pa?.number || !heads.has(record.head)) return c.fail(`#${b.number} was picked with ${record ? `a record naming #${record.on}, PR #${record.pr} at ${String(record.head).slice(0, 8)}` : "no record of what it is built on"}; #${a.number}'s PR is #${pa?.number}`);
+      const endA = await c.waitFor(`#${a.number} to end, #${b.number}'s PR a draft behind it`, async () => {
+        const va = await c.issue(a.number);
+        const pb = va.state !== "CLOSED" ? await c.prOf(b.number) : null;
+        // Read again after the PR: a blocker that closed between the two reads proves nothing about it.
+        const still = pb && (await c.issue(a.number)).state !== "CLOSED";
+        if (still && (!pb.draft || pb.labels.some((l) => l.name === REVIEW) || pb.merged_at)) wrong = `PR #${pb.number} was ${pb.merged_at ? "merged" : pb.draft ? "labelled for review" : "ready"} while #${a.number} was open`;
+        if (still && pb.labels.some((l) => l.name === BUILT_AHEAD_LABEL)) labelled = true;
+        return wrong ? "wrong" : objectiveEnd(va);
+      }, { every: 20_000 });
+      if (wrong) return c.fail(wrong);
+      if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
+      const endB = await c.ended(b.number);
+      const pb = await c.prOf(b.number);
+      const [fa, fb] = [await c.pull(pa.number), pb && (await c.pull(pb.number))];
+      if (endB !== "closed" || !fa.merged || !fb?.merged) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${!!fa.merged}, B ${!!fb?.merged}`);
+      if (Date.parse(fb.merged_at) < Date.parse(fa.merged_at)) return c.fail(`#${b.number}'s PR merged at ${fb.merged_at}, before its blocker's at ${fa.merged_at}`);
+      const landed = await recordOf();
+      c.evidence.landed = landed;
+      if (landed?.phase !== "landed") return c.fail(`#${b.number}'s record says ${landed?.phase ?? "nothing"} after its PR merged, not that its commits landed`);
+      const files = async (n) => (await ghApi(`repos/${c.repo}/pulls/${n}/files?per_page=100`, { paginate: true })).map((f) => f.filename);
+      const theirs = new Set(await files(pa.number));
+      const shared = (await files(pb.number)).filter((f) => theirs.has(f));
+      if (shared.length) return c.fail(`#${b.number}'s merged PR changes ${shared.join(", ")}, which its blocker's PR changes: the blocker's commits went with it`);
+      return c.pass(`#${b.number} started on PR #${pa.number} at ${record.head.slice(0, 8)} before #${a.number} merged${labelled ? ", waited as a draft labelled built-ahead" : ""}, landed by ${landed.how} and merged after it`);
     },
   },
   {

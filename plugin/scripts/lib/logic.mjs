@@ -1257,6 +1257,8 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  *  waits:      {number: the number whose PR it waits for in the merge order} (startPriorities)
  *  openPrs:    {number: its own open PR's number}, for each that has one: among equal priorities it starts before one
  *               without, the older PR first, since every wait of a written PR brings it more conflicts (#1696)
+ *  ahead:      {number: the name of the one open blocker it may be built ahead on} (#1729, ahead-start.mjs): that
+ *               blocker holds it no more; among equal priorities it starts after the ones no blocker holds
  *  deferred:   {number: reason} for issues that wait before their next start (a vendor quota's backoff)
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
@@ -1264,7 +1266,7 @@ export function startPriorities({ issues, repo = null, statuses = {}, waits = {}
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
  * those whose readiness this tick could not decide.
  */
-export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, ahead = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -1287,7 +1289,8 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
       continue;
     }
     const open = openBlockersOf(issue, repo);
-    if (open.count) {
+    // Not the one open blocker it is built ahead on (#1729, `ahead`): that one's finished code is what its stage starts on.
+    if (open.count && !(Object.hasOwn(ahead, issue.number) && open.count === 1 && open.names[0] === ahead[issue.number])) {
       const unseen = open.unseen ? [`${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read`] : [];
       skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}`, ...(open.names.length ? {} : { code: UNDECIDED }) });
       continue;
@@ -1300,7 +1303,9 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
   }
   const priority = startPriorities({ issues, repo, statuses, waits });
   const prRank = (i) => openPrs[i.number] ?? Number.MAX_SAFE_INTEGER;
-  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || prRank(a) - prRank(b) || a.number - b.number);
+  // At one priority, an Objective no blocker holds starts before one built ahead: the slot goes first to work nothing can undo.
+  const early = (i) => (Object.hasOwn(ahead, i.number) ? 1 : 0);
+  candidates.sort((a, b) => priority.get(a.number) - priority.get(b.number) || early(a) - early(b) || prRank(a) - prRank(b) || a.number - b.number);
   if (Number.isFinite(repoRunning)) running = repoRunning;
 
   if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {
@@ -3474,7 +3479,7 @@ export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l)
  * for an update-branch, which GitHub makes); `after` the sibling the merge order held it for until then, or null.
  */
 export const MOVE_HOW = Object.freeze(["update", "rebase", "merge", "resolved", "pass"]);
-export const MOVE_ON = Object.freeze(["behind", "conflict", "base"]);
+export const MOVE_ON = Object.freeze(["behind", "conflict", "base", "blocker"]);
 /** How many moves one comment's record keeps, the newest: GitHub's comment size bounds it. */
 const MOVED_MAX = 60;
 /** The `moved` record line for `list` (its newest MOVED_MAX). */

@@ -2491,7 +2491,7 @@ async function main() {
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
   // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
   // its validation loops: a command is run there once a stage.
-  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
+  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223, lib/shared-reds.mjs).
   const sharedReds = openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks

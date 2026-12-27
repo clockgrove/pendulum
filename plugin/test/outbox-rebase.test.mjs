@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -152,6 +152,14 @@ test("#1729: a stage built ahead counts from the head it is built on, whatever t
   assert.equal(await box.refresh(), on);
   assert.deepEqual([box.base, await box.behind(), await box.holds(on)], [on, 0, true]);
   assert.equal(await box.git(["rev-parse", "refs/remotes/origin/main"]).then((x) => x.stdout.trim()), on);
+});
+
+test("#1729: a stage built ahead still reads what must be the default branch's own (the tree setup runs on as the runner) from the default branch, never from its blocker's code", async () => {
+  const { r, on } = builtAhead();
+  const main = r.run(r.other, "rev-parse", "origin/main");
+  const box = await open(r, { stack: on });
+  assert.deepEqual([box.base, box.trunk], [on, main]);
+  assert.equal(readFileSync(join(await box.defaultTree(), "app.txt"), "utf8"), "1\n2\n3\n");
 });
 
 test("#1729: once its blocker is squash-merged, changed since, only the Objective's own commits go onto the default branch, with no conflict from the blocker's", async () => {

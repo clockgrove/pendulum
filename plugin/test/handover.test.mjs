@@ -803,7 +803,7 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   // What a stage reads: the branch as GitHub has it, against where it left the default branch.
   const stage = async () => {
     const inputs = { validation: ["bash check.sh"], validationRun: ["bash check.sh"], budgetCommand: "", regenerate: "", commandSources: {} };
-    const taken = (await branchSettings(inputs, { base: main, expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }) })).taken;
+    const taken = (await branchSettings(inputs, { base: main, trunk: main, expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }) })).taken;
     return [taken, inputs.validationRun];
   };
   assert.deepEqual(await stage(), [[], ["bash check.sh"]], "Pendulum's own commits choose no validation");
@@ -835,7 +835,7 @@ test("#1481: off local mode, a stage's setup is decided by the workflow file its
   const rev = (ref) => git(origin, "rev-parse", ref);
   const prFile = rev("pendulum/7");
   const guarded = [];
-  const outbox = (branch) => ({ base: rev("main"), expected: () => rev(branch), git: (args) => exec("git", ["-C", origin, ...args], { env }), fetchCommit: async () => true, guardAlso: (g) => guarded.push(g.setup) });
+  const outbox = (branch) => ({ base: rev("main"), trunk: rev("main"), expected: () => rev(branch), git: (args) => exec("git", ["-C", origin, ...args], { env }), fetchCommit: async () => true, guardAlso: (g) => guarded.push(g.setup) });
   const stage = async (branch, event, workflowSha) => {
     const inputs = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
     const s = await branchSettings(inputs, outbox(branch), { event, workflowSha });

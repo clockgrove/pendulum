@@ -488,10 +488,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   // branch for the whole stage. The mirror's default-branch ref is put on it, so what the stage counts from it (the
   // commits and files that are the branch's own, the checkout's start, the agent's own `origin/<default>`) counts from
   // the blocker's code, and neither box.refresh nor catchUp moves it. GitHub's default branch is not read again.
+  // That head is code no one merged: whatever must come from the default branch itself (the tree `setup` runs on as
+  // the runner, what it runs, the settings of Pendulum's workflow file) is read at `trunk`, the default branch's head as
+  // fetched here, never at `stack`.
+  const trunk = stack ? await must(["rev-parse", `refs/remotes/origin/${defaultBranch}`]) : null;
   if (stack) {
     const there = async () => (await git(["cat-file", "-e", "--end-of-options", `${stack}^{commit}`])).code === 0;
     if (!(await there()) && ((await net("fetch", ["fetch", "-q", "--no-tags", "--end-of-options", "origin", stack])).code !== 0 || !(await there()))) {
       const e = new Error(`the commit ${branch} is built on (${String(stack).slice(0, 7)}) is not on GitHub any more`);
+      e.code = "stack-gone";
+      throw e;
+    }
+    // GitHub refuses, from Pendulum's token, a branch whose workflow files are not the default branch's: one that
+    // would start at such a head, the default branch having changed them since, is not built ahead.
+    const stale = (await must(["diff", "--name-only", "--no-renames", "-z", trunk, stack, "--", WORKFLOWS_DIR])).split("\0").filter(Boolean);
+    if (stale.length && !(await serverHead(branch))) {
+      const e = new Error(`the commit ${branch} would be built on (${String(stack).slice(0, 7)}) carries ${stale.join(", ")}, not as ${defaultBranch} has ${stale.length > 1 ? "them" : "it"} now`);
       e.code = "stack-gone";
       throw e;
     }
@@ -511,6 +523,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     mirror,
     defaultBranch,
     start,
+    // The default branch's own head, as fetched: `base` but for a stage built ahead, whose base is its blocker's code.
+    get trunk() {
+      return trunk ?? base;
+    },
     base,
     resumed: !!expected,
     expected: () => expected,
@@ -2100,7 +2116,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
   box.setupFiles = async () => {
     if (!setup) return null;
-    guardAtBase ??= setupGuard(setup, await treeIo(base));
+    guardAtBase ??= setupGuard(setup, await treeIo(box.trunk));
     return guardAtBase;
   };
 
@@ -2481,7 +2497,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       const mb = await git(["merge-base", base, head]);
       const fork = mb.code === 0 ? mb.stdout.trim() : null;
       const at = new Map();
-      for (const rev of new Set([fork, base, start].filter(Boolean))) at.set(rev, await setupGuard(setup, await treeIo(rev)));
+      for (const rev of new Set([fork, base, start, box.trunk].filter(Boolean))) at.set(rev, await setupGuard(setup, await treeIo(rev)));
       const guards = [...at.values()];
       // What cannot be named where the branch left counts only while it still cannot at the stage's start: a script the
       // default branch has fixed since (taken in by a catch-up merge) no longer refuses the push.
@@ -2744,7 +2760,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   /** A clean tree of the default branch as GitHub has it, in Pendulum's own temp directory: where `setup` runs on Actions. */
   box.defaultTree = async () => {
     const dir = join(scratch, "default-tree");
-    if (!existsSync(dir)) await must(["worktree", "add", "-q", "--detach", dir, base]);
+    if (!existsSync(dir)) await must(["worktree", "add", "-q", "--detach", dir, box.trunk]);
     return dir;
   };
 
