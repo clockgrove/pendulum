@@ -3176,7 +3176,8 @@ export const SCENARIOS = [
       };
       const listed = async (label) => (await ghApi(`repos/${c.repo}/issues?state=all&labels=${encodeURIComponent(label)}&per_page=100`)).filter((i) => !i.pull_request);
       const red = await nightly();
-      const [alert] = await listed(RED_FIX_DRILL_LABEL);
+      // GitHub's issue list shows a new issue some seconds after it was opened.
+      const alert = await c.waitFor(`${NIGHTLY}'s alert`, async () => (await listed(RED_FIX_DRILL_LABEL))[0], { until: Date.now() + 5 * 60_000, soft: true });
       if (red.conclusion !== "failure" || !alert) return c.fail(`${NIGHTLY} ended ${red.conclusion}${alert ? "" : " and opened no alert"}: nothing was proven`);
       c.opened.issues.add(alert.number);
       Object.assign(c.evidence, { alert: alert.number, run: red.html_url });
