@@ -298,6 +298,21 @@ export function compareReader({ args = {}, env = process.env, choice = {} } = {}
 }
 
 /**
+ * The reader a compare's stage runs (#1738), on plain values: `chosen` (compareReader's, or null), `work` the stage's
+ * own `{harness, model, effort}` with the work harness's reviewer model as its model, and `cred`, the credential read
+ * for the reviewer's harness where it is another than the work's (`{env}`, or `{failed}` when it could not be read).
+ * `{harness, model, effort, stoodIn, cred}`: the reviewer's harness, unless it is not prepared here or its credential
+ * could not be read (`stoodIn` says which; the work harness reads then). A harness signed in by its own login file has
+ * an empty credential env, and reads all the same.
+ */
+export function readerPick({ chosen = null, work, cred = null }) {
+  if (!chosen) return { ...work, stoodIn: "the reviewer's harness is not set up in this stage", cred: null };
+  if (chosen.harness === work.harness) return { ...chosen, stoodIn: "", cred: null };
+  if (!cred || cred.failed) return { ...work, stoodIn: `the reviewer's harness has no credential in this stage (${cred?.failed || "none read"})`, cred: null };
+  return { ...chosen, stoodIn: "", cred: cred.env ?? {} };
+}
+
+/**
  * The reviewer's model, effort and fallback on `harness`: a `pendulum:reviewer-model:` label's model (`label`), else the
  * repository's reviewer_model where it is for that harness (`own`, inputs.mjs reviewerSet), else that harness's own
  * defaults (MODEL_DEFAULTS), and on the work harness its worker's model (`worker`) before a default worker model; the

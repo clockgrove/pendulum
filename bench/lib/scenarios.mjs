@@ -631,7 +631,14 @@ async function fileProject(c, plan) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-plan-"));
   const file = join(dir, "plan.json");
   writeFileSync(file, JSON.stringify(plan));
-  const cli = (...more) => c.write(`pendulum file-plan ${more.join(" ")}`, () => run(process.execPath, [new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname, "file-plan", file, "--repo", c.repo, ...more], { timeout: 600_000 }).then((r) => r.stdout));
+  // A run that fails says why: the command's own stderr (execFile's message is only "Command failed" and its arguments).
+  const cli = (...more) =>
+    c.write(`pendulum file-plan ${more.join(" ")}`, () =>
+      run(process.execPath, [new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname, "file-plan", file, "--repo", c.repo, ...more], { timeout: 600_000 }).then(
+        (r) => r.stdout,
+        (e) => Promise.reject(new Error(`pendulum file-plan ${more.join(" ")} failed (exit ${e?.code ?? "none"}): ${String(e?.stderr || e?.message || e).trim().slice(-2000)}`, { cause: e })),
+      ),
+    );
   try {
     const filed = Object.fromEntries(JSON.parse(await cli("--json")).objectives.map((o) => [o.key, o.number]));
     for (const n of Object.values(filed)) if (n) c.opened.issues.add(n);

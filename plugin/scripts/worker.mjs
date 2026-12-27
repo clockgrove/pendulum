@@ -42,7 +42,7 @@ import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { compareReader, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
+import { compareReader, readerPick, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -1291,15 +1291,12 @@ async function main() {
     // harness than the work's it needs that harness's own credential, read here as the review stage reads it and
     // masked with the stage's own. Where this stage's route did not prepare that harness (the Action installs the
     // work harness alone for a work stage), or no credential is read, the work harness reads, and the comment says so.
-    const reader = { harness: readerChoice?.harness ?? inputs.harness, model: readerChoice ? readerChoice.model : inputs.model || "", effort: readerChoice ? readerChoice.effort : efforts.work, env: readEnv, stoodIn: readerChoice ? "" : "the reviewer's harness is not set up in this stage" };
-    if (reader.harness !== inputs.harness) {
-      const own = await credentialEnv({ harness: reader.harness, credential: inputs.credential, inputs, env: reviewerStageEnv(process.env) }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) }));
-      if (own.failed || !Object.keys(own.env ?? {}).length) Object.assign(reader, { harness: inputs.harness, model: inputs.model || "", effort: efforts.work, stoodIn: `the reviewer's harness has no credential in this stage (${own.failed || "none read"})` });
-      else {
-        readerCred = own.env;
-        for (const v of Object.values(own.env)) mask(v);
-        reader.env = { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...own.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
-      }
+    const otherCred = readerChoice && readerChoice.harness !== inputs.harness ? await credentialEnv({ harness: readerChoice.harness, credential: inputs.credential, inputs, env: reviewerStageEnv(process.env) }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) })) : null;
+    const reader = { env: readEnv, ...readerPick({ chosen: readerChoice, work: { harness: inputs.harness, model: inputs.workReviewerModel || inputs.model || "", effort: efforts.work }, cred: otherCred }) };
+    if (reader.cred) {
+      readerCred = reader.cred;
+      for (const v of Object.values(reader.cred)) mask(v);
+      reader.env = { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reader.cred, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
     }
     if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
     // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no

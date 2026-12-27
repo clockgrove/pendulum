@@ -7,12 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
+import { findingInput } from "../scripts/lib/finding-check.mjs";
+import { readerPick } from "../scripts/lib/choice.mjs";
 import { draftOf, groupJudges, groupIn, groupMark, groupNote, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
 import { toldOf } from "../scripts/lib/status.mjs";
 import { Local } from "../scripts/local.mjs";
-import { acceptanceEntries, bodyFindings, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
+import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionAskedNote, deletionIn, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, heldId, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, compareAsks, compareSchema, deletedOfFinding, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -43,17 +45,19 @@ const [E1, E2, E3, E4] = entries.map((e) => lineKey(e.text));
 const linesInOf = (comments, own) => linesIn(comments, 11, own);
 const compareShaOf = ({ entries: e, children: c }) => compareSha(e, c.map((number) => ({ number })));
 
-test("#1738: a line of the list has a home only where the comparison names a sub-issue, the repository or a decision", () => {
+test("#1738: a line of the list has a home only where the comparison names a sub-issue or the repository; no decision drops one", () => {
   const lines = listOf({ lines: [{ text: "restart", source: "goal", paths: ["src/old.mjs", "../no"] }, { text: "hints never spoil", source: "docs/design.md", paths: [] }] });
   const answer = {
     mine: [{ line: 1, entry: "1", decision: null }, { line: 2, entry: null, decision: null }],
-    entries: [{ entry: "1", issue: 11, holds: false, decision: null }, { entry: "2", issue: 99, holds: false, decision: null }, { entry: "4", issue: null, holds: false, decision: "comment:9" }],
+    entries: [{ entry: "1", issue: 11, holds: false }, { entry: "2", issue: 99, holds: false }, { entry: "4", issue: null, holds: false, decision: "comment:9" }],
   };
+  // The answer has no place to say a decision leaves a line of the list out: a line is dropped by taking it out of the list.
+  assert.equal("decision" in compareSchema({ entries, children, decisions, lines }).properties.entries.items.properties, false);
   const o = compareOutcome({ entries, lines, children, decisions, answer });
   // Each line is recorded under its text's key, never its place in the list.
-  assert.deepEqual([o.homes, o.left, o.holds], [{ [E1]: 11 }, { [E4]: "comment:9" }, []]);
-  // A sub-issue the parent does not have, and an entry the answer left unjudged, are no home.
-  assert.deepEqual(o.uncovered.map((u) => u.entry), ["2", "3"]);
+  assert.deepEqual([o.homes, "left" in o, o.holds], [{ [E1]: 11 }, false, []]);
+  // A sub-issue the parent does not have, an entry the answer left unjudged and one a decision speaks of are no home.
+  assert.deepEqual(o.uncovered.map((u) => u.entry), ["2", "3", "4"]);
   assert.deepEqual(o.missing.map((m) => m.text), ["hints never spoil"]);
   assert.deepEqual(o.paths, { [E1]: ["src/old.mjs"] });
   assert.ok(compareQuestion(o));
@@ -117,7 +121,7 @@ test("#1738: only a project's parent is told to prove the whole", () => {
 const parentBody = "## Goal\nOne engine.\n\n## Acceptance\n- [ ] a player can start again\n- [ ] an author can list choices\n- [ ] saved wins replay\n";
 const entries3 = acceptanceEntries(parentBody);
 const [K1, K2, K3] = entries3.map((e) => lineKey(e.text));
-const compared = { sha: "x", at: "2026-12-26T00:00:00Z", commit: "c0", homes: { [K1]: 11 }, holds: [K3], left: {}, paths: { [K1]: ["old/restart.mjs"], [K2]: ["old/choices.mjs"] }, uncovered: [K2], missing: 0 };
+const compared = { sha: "x", at: "2026-12-26T00:00:00Z", commit: "c0", homes: { [K1]: 11 }, holds: [K3], paths: { [K1]: ["old/restart.mjs"], [K2]: ["old/choices.mjs"] }, uncovered: [K2], missing: 0 };
 const HERE = "o/r";
 const asParent = (more = {}) => ({ number: 7, title: "One engine", body: parentBody, repository_url: `https://api.github.com/repos/${HERE}`, labels: [{ name: "pendulum:objective" }], ...more });
 const projectOf = (read, issue = 11) => childProject({ issue, read: { trusted: async () => true, ...read }, own: ownAll, here: HERE, objectiveLabel: "pendulum:objective" });
@@ -148,61 +152,87 @@ test("#1738: a line's state is computed from its sub-issue's record", () => {
   // Closed without the line judged delivered: the line has no home again.
   assert.deepEqual(state([{ number: 11, open: false, lines: { met: [], unmet: [K1] } }]), ["none", "none", "true"]);
   assert.deepEqual(state([{ number: 11, open: false, lines: null }]), ["none", "none", "true"]);
-  assert.deepEqual(state([], { ...compared, left: { [K2]: "comment:9" } })[1], "left");
+  // A record that says a decision left a line out drops nothing: while the line is in the list, it is open.
+  assert.deepEqual(state([], { ...compared, left: { [K2]: "comment:9" } })[1], "none");
   assert.deepEqual(state([], null), ["none", "none", "none"]);
 });
 
 test("#1738: only the deletion of a file an open line names is held, under its name now", () => {
   const states = [{ id: "1", key: K1, text: "a", state: "proved" }, { id: "2", key: K2, text: "b", state: "asked" }];
-  const projects = [{ number: 7, record: compared, states }];
+  const project = { number: 7, record: compared, states };
   // Line 2 is open and names old/choices.mjs; line 1 is proved, so its file may go.
-  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs", "old/restart.mjs", "other.mjs"], projects }), [{ path: "old/choices.mjs", project: 7, line: "2", key: K2, text: "b", carrier: null }]);
+  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs", "old/restart.mjs", "other.mjs"], project }), [{ path: "old/choices.mjs", project: 7, line: "2", key: K2, text: "b", carrier: null }]);
   // The line counts on the very Objective whose pull request deletes the file: that is its delivery, and holds nothing.
-  const own2 = [{ number: 7, record: compared, states: [{ ...states[1], issue: 12 }] }];
-  assert.deepEqual([heldDeletions({ deleted: ["old/choices.mjs"], projects: own2, by: 12 }), heldDeletions({ deleted: ["old/choices.mjs"], projects: own2, by: 13 }).length], [[], 1]);
+  const own2 = { number: 7, record: compared, states: [{ ...states[1], issue: 12 }] };
+  assert.deepEqual([heldDeletions({ deleted: ["old/choices.mjs"], project: own2, by: 12 }), heldDeletions({ deleted: ["old/choices.mjs"], project: own2, by: 13 }).length, heldDeletions({ deleted: ["old/choices.mjs"] })], [[], 1, []]);
   // Moved since the list was compared: the deletion of its new name is held.
-  assert.deepEqual(heldDeletions({ deleted: ["kept/choices.mjs"], projects, renamed: { "old/choices.mjs": "kept/choices.mjs" } }).map((h) => h.path), ["kept/choices.mjs"]);
-  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], projects: [{ number: 7, record: compared, states: [{ id: "2", key: K2, text: "b", state: "left" }] }] }), []);
+  assert.deepEqual(heldDeletions({ deleted: ["kept/choices.mjs"], project, renamed: { "old/choices.mjs": "kept/choices.mjs" } }).map((h) => h.path), ["kept/choices.mjs"]);
 });
 
-test("#1738: a held deletion waits for the sub-issue that carries its line, and asks only where nothing can deliver it", async () => {
+test("#1738: a held deletion waits for the open sibling that carries its line, and is an ordinary finding otherwise", async () => {
   // #12's pull request deletes the file line 1 names; line 1 counts on #11.
   const states = (state) => [{ id: "1", key: K1, text: "a", state, issue: 11 }];
-  const held = (state) => heldDeletions({ deleted: ["old/restart.mjs"], projects: [{ number: 7, record: compared, states: states(state) }], by: 12 });
+  const held = (state) => heldDeletions({ deleted: ["old/restart.mjs"], project: { number: 7, record: compared, states: states(state) }, by: 12 });
   const way = (state, more = {}) => deletionWay({ held: held(state), issue: 12, ...more });
-  const shape = (w) => [w.wait, w.cycle.length, w.open.length];
-  // Its carrier is open: #12 is made to wait for #11, and nobody is asked.
-  assert.deepEqual(shape(way("asked")), [[11], 0, 0]);
+  const shape = (w) => [w.wait, w.found.length];
+  // Its sibling is open: #12 is made to wait for #11, and there is no finding.
+  assert.deepEqual(shape(way("asked")), [[11], 0]);
   assert.deepEqual([way("asked", { waits: { 12: [11] } }).already, way("asked").already], [[11], []]);
-  // #11 itself waits for #12, directly or through #13: that relation would close a cycle, so it is a Question.
-  assert.deepEqual([shape(way("asked", { waits: { 11: [12] } })), shape(way("asked", { waits: { 11: [13], 13: [12] } }))], [[[], 1, 0], [[], 1, 0]]);
-  // The read of who waits for whom follows the carrier's blockers, open ones of this repository only.
-  const relations = { 12: [], 11: [{ number: 13, state: "open" }, { number: 14, state: "closed" }, { number: 15, state: "open", repo: "o/other" }], 13: [{ number: 12, state: "open", repo: HERE }] };
-  assert.deepEqual(await waitsOf({ issue: 12, carriers: [11], blockers: async (n) => relations[n], here: HERE }), { 12: [], 11: [13], 13: [12] });
-  // Nobody open carries it (its carrier closed without delivering it): a finding, then a Question, until a maintainer answers for it.
-  const gone = held("none");
-  assert.deepEqual([shape(way("none")), shape(way("none", { answered: gone.map(heldId) }))], [[[], 0, 1], [[], 0, 0]]);
-  const asked = deletionIn([{ body: `${deletionMark(12)}\n${deletionAskedNote(gone, "2026-12-27T00:00:00Z")}` }], 12, ownAll);
-  assert.deepEqual([asked.at, asked.asked], ["2026-12-27T00:00:00Z", gone.map(heldId)]);
+  // #11 itself waits for #12, directly or through #13: no relation is written, and it is a finding.
+  assert.deepEqual([shape(way("asked", { waits: { 11: [12] } })), shape(way("asked", { waits: { 11: [13], 13: [12] } }))], [[[], 1], [[], 1]]);
+  // The read of who waits for whom follows a sibling's open blockers and its open sub-issues, of this repository only:
+  // #11 is itself a parent, and its sub-issue #13 is blocked by #12.
+  const sub = (number, state = "open", repo = HERE) => ({ number, state, repository_url: `https://api.github.com/repos/${repo}` });
+  const relations = { 12: [], 11: [{ number: 14, state: "closed" }, { number: 15, state: "open", repo: "o/other" }], 13: [{ number: 12, state: "open", repo: HERE }] };
+  const kids = { 11: [sub(13), sub(16, "closed"), sub(17, "open", "o/other")], 13: [] };
+  const waits = await waitsOf({ issue: 12, carriers: [11], blockers: async (n) => relations[n], children: async (n) => kids[n], here: HERE });
+  assert.deepEqual([waits, shape(way("asked", { waits }))], [{ 12: [], 11: [13], 13: [12] }, [[], 1]]);
+  // Nobody open carries it (its sibling closed without delivering it): a finding, with its record for the finding check.
+  const [f] = way("none").found.map((h) => heldFinding(h));
+  assert.deepEqual([shape(way("none")), f.path, deletedOfFinding(`${findingLine(f.record)}\n${f.body}`)], [[[], 1], "old/restart.mjs", { project: 7, key: K1, path: "old/restart.mjs" }]);
   // Delivered: nothing is held, and the pull request goes on by itself.
-  assert.deepEqual(shape(way("proved")), [[], 0, 0]);
+  assert.deepEqual(shape(way("proved")), [[], 0]);
 });
 
-test("#1738: a pull request that deletes nothing reads no project, and a held deletion is Pendulum's own finding", async () => {
-  const none = { deleted: async () => [], parents: async () => assert.fail("read the projects for a PR that deletes nothing") };
-  assert.deepEqual(await deletionsHeld({ read: none, own: ownAll }), []);
-  const read = {
-    deleted: async () => ["kept/choices.mjs"],
-    parents: async () => [{ number: 7, body: parentBody, sub_issues_summary: { total: 1, completed: 0 } }, { number: 8, body: parentBody }],
-    comments: async (n) => (n === 7 ? parentComments : []),
-    children: async () => [{ number: 11, state: "open" }],
-    renamed: async (commit) => (commit === "c0" ? { "old/choices.mjs": "kept/choices.mjs" } : {}),
-  };
-  const held = await deletionsHeld({ read, own: ownAll });
-  assert.deepEqual(held.map((h) => [h.path, h.project, h.line]), [["kept/choices.mjs", 7, "2"]]);
-  const diff = "diff --git a/kept/choices.mjs b/kept/choices.mjs\ndeleted file mode 100644\n--- a/kept/choices.mjs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
-  const post = reviewPost({ issue: 12, review: { parsed: true, acceptance: [], comments: [] }, diff, held: held.map((h) => ({ path: h.path, body: "held" })) });
-  assert.deepEqual(post.comments.map((c) => [c.path, c.body]), [["kept/choices.mjs", "held"]]);
+test("#1738: the deletion hold reads the deleting Objective's own parent, and no other project", async () => {
+  // #7 is the top parent, whose list names old/choices.mjs; #20 is an area under it, with its own list; #21 is #20's sub-issue.
+  const area = asParent({ number: 20, body: "## Goal\n\ng\n\n## Acceptance\n\n- [ ] the area's own line\n" });
+  const areaRecord = [{ body: `${compareMark(20)}\n<!-- pendulum:compare ${JSON.stringify({ ...compared, homes: {}, paths: {} })} -->` }];
+  const reads = (parents, more = {}) => ({
+    deleted: async () => ["old/choices.mjs"],
+    parent: async (n) => parents[n] ?? null,
+    trusted: async () => true,
+    comments: async (n) => (n === 7 ? parentComments : n === 20 ? areaRecord : []),
+    children: async () => [{ number: 11, state: "open", repository_url: `https://api.github.com/repos/${HERE}` }, { number: 31, state: "open", repository_url: "https://api.github.com/repos/o/other" }],
+    renamed: async () => ({}),
+    ...more,
+  });
+  const held = (issue, read) => deletionsHeld({ read, own: ownAll, issue, here: HERE, objectiveLabel: "pendulum:objective" }).then((h) => h.map((x) => [x.path, x.project, x.line, x.carrier]));
+  const nested = { 21: area, 20: asParent(), 12: asParent() };
+  // A sub-issue of the top parent: the top's line holds its deletion.
+  assert.deepEqual(await held(12, reads(nested)), [["old/choices.mjs", 7, "2", null]]);
+  // A sub-issue of the area: only the area's list is read, and it names no such file. The top's list holds nothing of it.
+  assert.deepEqual(await held(21, reads(nested)), []);
+  // The parent's own pull request: it has no parent, so its own list holds nothing of it, and nothing more is read.
+  assert.deepEqual(await held(7, reads(nested, { comments: async () => assert.fail("read a list for an Objective with no parent") })), []);
+  // A pull request that deletes nothing reads no parent at all.
+  assert.deepEqual(await held(12, reads(nested, { deleted: async () => [], parent: async () => assert.fail("read the parent for a PR that deletes nothing") })), []);
+  // A held deletion goes up as Pendulum's own finding, its record kept.
+  const diff = "diff --git a/old/choices.mjs b/old/choices.mjs\ndeleted file mode 100644\n--- a/old/choices.mjs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+  const [h] = await deletionsHeld({ read: reads(nested), own: ownAll, issue: 12, here: HERE, objectiveLabel: "pendulum:objective" });
+  const post = reviewPost({ issue: 12, review: { parsed: true, acceptance: [], comments: [] }, diff, held: [heldFinding(h)] });
+  assert.deepEqual(post.comments.map((c) => [c.path, deletedOfFinding(c.body)?.path ?? c.record?.deleted?.path]), [["old/choices.mjs", "old/choices.mjs"]]);
+});
+
+test("#1738: the finding check is told what alone resolves Pendulum's project findings, and no verdict lifts a hold that stands", () => {
+  const deletion = `${findingLine({ deleted: { project: 7, key: K1, path: "old/restart.mjs" } })}\nPendulum: this deletes a file`;
+  const line = `${findingLine({ project: K1 })}\nPendulum: project #7 counts on this Objective`;
+  const rule = (body, facts) => projectRule(body, facts);
+  // Each kind has its rule, what Pendulum read changes what the check is told, and any other finding has none.
+  assert.equal(new Set([rule(deletion), rule(deletion, { stands: true }), rule(deletion, { stands: false }), rule(line), rule(line, { listed: true }), rule(line, { listed: false }), rule("an ordinary finding")]).size, 7);
+  assert.equal(rule("an ordinary finding"), "");
+  const input = (finding) => findingInput({ repo: HERE, prNumber: 5, finding, reply: "kept", diff: "" }, "t");
+  assert.deepEqual([input({ id: 1, body: deletion, stands: true }).includes(rule(deletion, { stands: true })), input({ id: 1, body: line, listed: false }).includes(rule(line, { listed: false }))], [true, true]);
 });
 
 test("#1738: git says which files a branch deletes and which it only moved", async () => {
@@ -249,7 +279,7 @@ test("#1738: a project asks once about a line nothing builds, by the compare's o
   // The same compare again asks nothing; a line added since is asked about.
   assert.deepEqual([compareAsks(outcome, null), compareAsks(outcome, record), compareAsks(comparedNow([...entries, { id: "5", text: "a new line" }]).outcome, record)], [true, false, true]);
   // What the list lacks is known by what it is, not by how many: one thing in place of another is asked about.
-  const lacks = (text) => ({ homes: {}, holds: [], left: {}, paths: {}, uncovered: [], missing: [{ text }] });
+  const lacks = (text) => ({ homes: {}, holds: [], paths: {}, uncovered: [], missing: [{ text }] });
   const before = compareIn([{ body: `${compareMark(7)}\n${compareNote(lacks("hints never spoil"), { sha: "s", at: "2026-12-27T00:00:00Z", total: 0 })}` }], 7, ownAll);
   assert.deepEqual([compareAsks(lacks("hints never spoil"), before), compareAsks(lacks("a save can be exported"), before)], [false, true]);
   // The Question carries the lines themselves.
@@ -270,6 +300,9 @@ test("#1738: a parent holds its sub-issues while its compare can start or runs, 
   const held = (more) => Object.keys(projectHolds({ parents: [{ ...parent, ...more }] }).held);
   // Queued and free to start, or its compare running: held until the compare's record is there.
   assert.deepEqual([held({ state: "Queued" }), held({ state: "Running" }), held({ state: "Running", compared: true })], [["11"], ["11"], []]);
+  // A compare paused on a usage limit holds nobody meanwhile; one whose stage holds its lease is running.
+  const tick = (decision) => held({ state: "Running", paused: stagePaused(decision) });
+  assert.deepEqual([tick({ state: "Running", action: "wait", event: "usage-limit" }), tick({ state: "Running", action: "wait", event: "lease" }), tick({ state: "Running", action: "nothing" })], [[], ["11"], ["11"]]);
   // One that cannot start (Blocked, asking, waiting on a blocker of its own, refused a start) holds nobody.
   assert.deepEqual([held({ state: "Blocked" }), held({ state: "Question" }), held({ state: "Queued", blocked: 1 }), held({ state: "Queued", refused: true })], [[], [], [], []]);
   // The held sub-issue names its parent as what it waits on: a label and a comment, as any wait.
@@ -339,7 +372,9 @@ test("#1738: a record is the line's, not its place's: an edited list leaves no l
   assert.deepEqual(cut.map((l) => [l.id, l.state]), [["1", "none"], ["2", "true"]]);
   // A reworded line has no record.
   assert.equal(lineStates({ entries: [{ id: "1", text: "a player can start again, and keeps the save" }], record: compared, children: children11 })[0].state, "none");
-  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], projects: [{ number: 7, record: compared, states: cut }] }).map((h) => [h.path, h.line]), [["old/choices.mjs", "1"]]);
+  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], project: { number: 7, record: compared, states: cut } }).map((h) => [h.path, h.line]), [["old/choices.mjs", "1"]]);
+  // Taken out of the list, a line holds no file any more.
+  assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], project: { number: 7, record: compared, states: lineStates({ entries: entries3.slice(0, 1), record: compared, children: children11 }) } }), []);
 });
 
 test("#1738: linked Objectives with no parent are read once, as a notice", () => {
@@ -419,4 +454,16 @@ test("#1738: the local loop prepares the reviewer for a parent's compare, as it 
     return [runs.ok, runs.harness, runs.reviewer?.harness ?? null];
   };
   assert.deepEqual([await prepared({ sub_issues_summary: { total: 2, completed: 1 } }), await prepared({ sub_issues_summary: { total: 2, completed: 2 } }), await prepared({})], [[true, "claude", "codex"], [true, "claude", null], [true, "claude", null]]);
+});
+
+test("#1738: the compare reads on the reviewer's harness also where that harness signs in by its own login file", () => {
+  const work = { harness: "codex", model: "the work harness's reviewer model", effort: "medium" };
+  const chosen = { harness: "claude", model: "the reviewer's model", effort: "high" };
+  const pick = (o) => (({ harness, model, cred }) => [harness, model, cred])(readerPick({ work, ...o }));
+  // A login file: the credential read is an empty env, and the reviewer's harness reads all the same.
+  assert.deepEqual([pick({ chosen, cred: { env: {} } }), pick({ chosen, cred: { env: { KEY: "k" } } })], [["claude", chosen.model, {}], ["claude", chosen.model, { KEY: "k" }]]);
+  // Only a credential that could not be read, or a harness this stage was not prepared for, falls back: to the work harness's reviewer model.
+  assert.deepEqual([pick({ chosen, cred: { failed: "no login" } }), pick({ chosen: null })], [["codex", work.model, null], ["codex", work.model, null]]);
+  // The same harness: the reviewer's model, and no credential of its own.
+  assert.deepEqual(pick({ chosen: { ...chosen, harness: "codex" } }), ["codex", chosen.model, null]);
 });

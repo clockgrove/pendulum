@@ -21,7 +21,7 @@ import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { compareDue, compareIn, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -642,7 +642,7 @@ async function applyWaitingWrites(repo, n, w, opts) {
  * not read is left as it is: unknown, never "not compared". Its sub-issues are one read a tick, for a parent that
  * waits; those of another repository are left out (their numbers mean nothing here), and count as open while they are.
  * A parent holds its sub-issues only while its compare can start now or runs (`refused(issue)`: a hold of this tick's
- * own on its start). A Blocked-by relation between a parent and its own sub-issue could never clear: it is removed on
+ * own on its start), and not while its stage is paused (project.mjs stagePaused: a usage limit's wait). A Blocked-by relation between a parent and its own sub-issue could never clear: it is removed on
  * GitHub, once, with a comment on the issue; where that fails, the issue is held with that reason, said the same way.
  */
 async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ...opts }) {
@@ -664,7 +664,8 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
         return Array.isArray(have) && have.some((c) => ownComment(c) && c.body === body) ? null : upsertComment(repo, d.issue, ownBlockerMark(d.issue), ownBlockerNote({ blocker: d.blocker, parent: issue.number, failed }), opts).catch(() => null);
       };
       try {
-        await rest(`repos/${repo.full}/issues/${d.issue}/dependencies/blocked_by/${by.get(d.blocker)?.id ?? (await rest(`repos/${repo.full}/issues/${d.blocker}`, opts)).id}`, { ...opts, method: "DELETE" });
+        // A 404: it is gone already (removed by hand, or by a tick whose answer was lost).
+        await rest(`repos/${repo.full}/issues/${d.issue}/dependencies/blocked_by/${by.get(d.blocker)?.id ?? (await rest(`repos/${repo.full}/issues/${d.blocker}`, opts)).id}`, { ...opts, method: "DELETE" }).catch((e) => (e?.status === 404 ? null : Promise.reject(e)));
         dropBlocker(by.get(d.issue), d.blocker);
         await said("");
         log(`  #${d.issue}: its Blocked-by #${d.blocker} was removed: a project's parent and its own sub-issue wait on each other as it is`);
@@ -676,7 +677,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
       }
     }
     const compared = !compareDue(compareIn(comments, issue.number, ownComment), { entries: acceptanceEntries(issue.body), children, saidAt: saidAtOf(comments, personAnswer) });
-    parents.push({ number: issue.number, open: kids.open, compared, children, state: statuses[issue.number], blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
+    parents.push({ number: issue.number, open: kids.open, compared, children, state: statuses[issue.number], paused: stagePaused(recon[issue.number]?.decision), blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
   }
   const holds = projectHolds({ parents, fresh: (n) => !(recon[n]?.facts.exits?.length > 0) });
   for (const issue of wanted) if (holds.compares.includes(issue.number)) issue.compares = true;

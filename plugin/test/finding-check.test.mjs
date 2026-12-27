@@ -296,6 +296,16 @@ test("#815: code scanning's alert is settled only by a fix: the re-check's answe
     assert.deepEqual([fixed.result.resolved, fixed.result.outcomes], [[300], [{ id: 300, outcome: "fixed-verdict" }]]);
   }));
 
+test("#1738: a held deletion's finding that Pendulum reads as still standing stays open whatever the re-check says", () =>
+  asPendulum(async () => {
+    const held = root(100, "old/choices.mjs", 1, "Pendulum: this deletes a file a project's line still needs. FINDING-HELD");
+    const toAnswer = await list(pr({ lineComments: [held] }));
+    const replies = JSON.stringify([{ id: 100, body: "The line is covered elsewhere." }]);
+    const w = pr({ lineComments: [held, ...ourReplies(replies, [100])] });
+    const end = async (stands, verdict) => (await checked(w, { findings: toAnswer.map((f) => ({ ...f, stands })), repliesText: replies, check: sure(verdict).check, diffOf, since: RAISED })).result;
+    assert.deepEqual([(await end(true, "answered")).open, (await end(true, "fixed")).open, (await end(false, "fixed")).resolved, (await end(undefined, "answered")).resolved], [[100], [100], [100], [100]]);
+  }));
+
 test("#718: the own file's hunk that answers a finding comes first, by its line on the commit it was raised on, even past 12,000 chars of hunks above it", async () => {
   const path = "docs/review.md";
   // 110 lines inserted above the finding (over 12,000 chars), then the fix at the finding's line 74 on the commit it was raised on.

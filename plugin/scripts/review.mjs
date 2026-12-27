@@ -154,8 +154,8 @@ import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } 
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
-import { deletionAskedNote, deletionCycleQuestion, deletionIn, deletionMark, deletionWaitNote, deletionWay, heldDeletionBody, heldQuestion as deletionQuestion, uncheckedNote, ownNote, lineFindings, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
-import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
+import { deletedOfFinding, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
+import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, projectParent, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -2796,42 +2796,57 @@ async function main() {
   };
   const project = alreadyReviewed ? null : await childProject({ issue, read: projectReads, own: ownNote, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
   if (project?.lines.length) log(`project #${project.parent} counts on this Objective for line(s) ${project.lines.map((l) => l.id).join(", ")} of its list: the reviewer judges each`);
-  // The deletion hold on `head` (project.mjs deletionWay): the files it deletes that an open line of a project names,
-  // and what becomes of each. A maintainer's answer counts for a line Pendulum asked its Question about before.
+  // The deletion hold on `head` (project.mjs deletionWay): the files it deletes that a line of this Objective's own
+  // project names, and what becomes of each.
   const deletionGate = async (head) => {
-    const held = await deletionsHeld({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, head) }, own: ownNote, issue });
+    const held = await deletionsHeld({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, head) }, own: ownNote, issue, here: repo.full, objectiveLabel: inputs.objectiveLabel });
     if (!held.length) return { held, way: deletionWay({ held, issue }) };
-    const record = deletionIn(await listComments(repo, issue, token), issue, ownNote);
-    const answered = record?.at && decisions.some((d) => Date.parse(d.seen ?? d.at) > Date.parse(record.at)) ? (record.asked ?? []) : [];
-    const carriers = [...new Set(held.map((h) => h.carrier).filter((n) => n !== null && n !== issue))];
-    const waits = await waitsOf({ issue, carriers, blockers: (n) => blockedByRelations(repo, n, token), here: repo.full });
-    return { held, way: deletionWay({ held, issue, waits, answered }) };
+    const carriers = [...new Set(held.map((h) => h.carrier).filter((n) => n !== null))];
+    const waits = await waitsOf({ issue, carriers, blockers: (n) => blockedByRelations(repo, n, token), children: projectReads.children, here: repo.full });
+    return { held, way: deletionWay({ held, issue, waits }) };
   };
-  // An open sub-issue carries the line: this Objective is made Blocked-by it, one comment says why, and the stage stops
+  // An open sibling carries the line: this Objective is made Blocked-by it, one comment says why, and the stage stops
   // as it does on any blocker added after its start (stop.mjs): the dispatcher holds it, and it goes on from its PR
-  // once the blocker has closed, where the hold is read again. Returns why that could not be done; else it never returns.
+  // once the blocker has closed, where the hold is read again. Throws when the relation or the comment could not be
+  // written; else it does not return.
   const deletionWait = async ({ held, way }) => {
-    try {
-      for (const n of way.wait.filter((k) => !way.already.includes(k))) await restCall(`repos/${repo.full}/issues/${issue}/dependencies/blocked_by`, { ...token, method: "POST", body: { issue_id: (await getIssue(repo, n, token)).id } });
-      await upsertComment(repo, issue, deletionMark(issue), deletionWaitNote(held.filter((h) => way.wait.includes(h.carrier)), way.wait), token);
-    } catch (e) {
-      if (outageMet(e)) throw e;
-      return String(e?.message || e).slice(0, 160);
-    }
+    for (const n of way.wait.filter((k) => !way.already.includes(k))) await restCall(`repos/${repo.full}/issues/${issue}/dependencies/blocked_by`, { ...token, method: "POST", body: { issue_id: (await getIssue(repo, n, token)).id } });
+    await upsertComment(repo, issue, deletionMark(issue), deletionWaitNote(held.filter((h) => way.wait.includes(h.carrier)), way.wait), token);
     log(`PR #${pr.number} deletes ${held.map((h) => h.path).join(", ")}, which ${way.wait.map((n) => `#${n}`).join(", ")} still delivers: #${issue} now waits for ${way.wait.length === 1 ? "it" : "them"}`);
-    reopenExit();
+    // A stop that came while an exit was committed to ended nothing: the stage stops on it now.
+    const stoppedMeanwhile = reopenExit();
+    if (stoppedMeanwhile) {
+      void stopNow(stoppedMeanwhile);
+      await holdIfStopped();
+    }
     // The issue read once more sees the blocker and stops the stage; a read that lags stops it all the same.
     await beforeExit?.(false);
     await stopNow("blocked");
     await holdIfStopped();
-    return "the stage did not stop";
+    throw new Error("the stage did not stop");
   };
-  // Decided before any reviewer runs, so no review is spent on work that waits. What nobody open carries goes up as
-  // Pendulum's finding with the first review; a cycle, or a wait that could not be made, is asked before the merge.
-  const gateNow = await deletionGate(read.head).catch(projectUnread("the projects' lists"));
-  if (gateNow?.way.wait.length) log(`the deletion hold: #${issue} could not be made to wait (${await deletionWait(gateNow)}); asked before the merge`);
-  const heldDeleted = alreadyReviewed ? [] : (gateNow?.way.open ?? []);
-  if (heldDeleted.length) log(`held: ${heldDeleted.map((h) => `${h.path} (line ${h.line} of #${h.project})`).join(", ")}`);
+  // Decided before any reviewer runs, so no review is spent on work that waits. Anything that cannot simply wait
+  // (nobody open carries the line, its sibling waits for this Objective, or the relation could not be written) goes up
+  // with the review as one ordinary finding of Pendulum's each (project.mjs heldFinding), which the answer pass, the
+  // finding check and the Question for unresolved findings then take as any other. A head no reviewer reads again
+  // (covered: this stage's own answer and fix commits) gets them all the same, in a review of Pendulum's own, so a
+  // deletion that first appears in such a commit is not missed.
+  const gateNow = await deletionGate(read.head).catch(projectUnread("its project's list"));
+  const unwritten = gateNow?.way.wait.length
+    ? await deletionWait(gateNow).catch((e) => {
+        if (outageMet(e)) throw e;
+        return String(e?.message || e).slice(0, 160);
+      })
+    : "";
+  if (unwritten) log(`the deletion hold: #${issue} could not be made to wait (${unwritten}); raised as a finding`);
+  const heldDeleted =
+    !gateNow
+      ? []
+      : [
+          ...gateNow.way.found.map((h) => heldFinding(h, h.carrier === null ? "" : `#${h.carrier} delivers it, and itself waits, directly or through others, for this Objective`)),
+          ...(unwritten ? gateNow.held.filter((h) => gateNow.way.wait.includes(h.carrier)).map((h) => heldFinding(h, `#${h.carrier} delivers it, and Pendulum could not make this Objective wait for it (${unwritten})`)) : []),
+        ];
+  if (heldDeleted.length) log(`held: ${heldDeleted.map((h) => h.path).join(", ")}`);
   // The second comparison (project-review.mjs secondCompare): the first PR of a project that deletes files brings a
   // listing of what they belong to, made on the reviewer's harness without the project's list, then compared with it.
   // It runs before the reviewer's call and goes up with the review, once for a project unless its list or the old code
@@ -3194,10 +3209,22 @@ async function main() {
   if (proofs) log(proofs.line);
   // The parent's lines this review judged: one not delivered is Pendulum's own finding, with the line's key in its record.
   const lineJudged = project?.compared && project.lines.length && !alreadyReviewed ? linesJudged(answer.structured, project.lines) : null;
+  // A held deletion whose finding from an earlier pass is still open gets no second one.
+  const raised =
+    heldDeleted.length && (alreadyReviewed || !scope.first)
+      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds() }).then(
+          (open) => open.map((c) => deletedOfFinding(c.body)).filter(Boolean),
+          (e) => {
+            if (outageMet(e)) throw e;
+            return [];
+          },
+        )
+      : [];
+  const newDeleted = heldDeleted.filter((f) => !raised.some((d) => ["project", "key", "path"].every((k) => d[k] === f.record.deleted[k])));
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: [...heldDeleted.map((h) => ({ path: h.path, body: heldDeletionBody(h) })), ...[removalFinding(answer.structured?.removal)].filter(Boolean), ...(second?.findings ?? []), ...(lineJudged ? lineFindings(project.parent, project.lines, lineJudged) : [])] })
-    : found
-      ? reviewPost({ issue, review: null, diff, entries, foundation: found.review })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: [...newDeleted, ...[removalFinding(answer.structured?.removal)].filter(Boolean), ...(second?.findings ?? []), ...(lineJudged ? lineFindings(project.parent, project.lines, lineJudged) : [])] })
+    : found || newDeleted.length
+      ? reviewPost({ issue, review: null, diff, entries, foundation: found?.review ?? null, held: newDeleted })
       : null;
   // The parent's lines this review judged (project.mjs linesNote): the record its project's state is computed from,
   // once this Objective closes. A line not delivered is Pendulum's finding on the PR (lineFindings), and the record
@@ -3343,6 +3370,25 @@ async function main() {
   let validatedHead = null;
   // The finding check's options on the head as it stands now ({head, handover, args}). `headGreen()`, while the
   // validation of that head still waits beside the judging (#1525, judgeBesideValidation): whether that wait read it green.
+  // Pendulum's own project findings, read in code for the check (project.mjs projectRule): whether a held deletion
+  // (heldFinding) still stands on this head, which no verdict overrides, and whether a line (lineFindings) is still in
+  // the parent's list. Unread, the check judges each by its rule alone.
+  const projectFacts = async (given, head) => {
+    let findings = given;
+    if (findings.some((f) => deletedOfFinding(f.body))) {
+      const now = await deletionGate(head).catch(projectUnread("its project's list"));
+      findings = findings.map((f) => {
+        const d = deletedOfFinding(f.body);
+        return d && now ? { ...f, stands: now.held.some((h) => h.project === d.project && h.key === d.key && h.path === d.path) } : f;
+      });
+    }
+    if (findings.some((f) => lineOfFinding(f.body))) {
+      const parent = await projectParent({ issue, read: projectReads, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
+      const keys = parent ? acceptanceEntries(parent.body).map((e) => lineKey(e.text)) : null;
+      findings = findings.map((f) => (lineOfFinding(f.body) && keys ? { ...f, listed: keys.includes(lineOfFinding(f.body)) } : f));
+    }
+    return findings;
+  };
   const answerCheck = async (findings, repliesText, headGreen = null) => {
     await installed();
     const head = outbox.expected() || pr.head.sha;
@@ -3353,12 +3399,12 @@ async function main() {
     const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, pr.number, issue, sha, token)));
     const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
     const handoverText = await handoverNow();
-    return { head, handover: handoverText, args: { repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
+    return { head, handover: handoverText, args: { repo, issue, prNumber: pr.number, findings: await projectFacts(findings, head), repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
   };
-  // A project line's finding (project.mjs lineFindings) the check settled as fixed or answered: the line is delivered,
-  // and this Objective's lines record says so, as the review that judged it would have. Deferred or unresolved, it is not.
+  // A project line's finding (project.mjs lineFindings) the check settled as fixed or answered, which it does only when
+  // the code at the head delivers the whole line or the line is out of the project's list (project.mjs projectRule):
+  // this Objective's lines record says so, as the review that judged it would have. Deferred or unresolved, it is not.
   const lineFixes = async (findings, r) => {
-    // Fixed, or answered: a decline the check accepted, which shows the code does what the line asks.
     const fixed = (r.verdicts || []).filter((v) => (v.verdict === "fixed" || v.verdict === "answered") && (r.resolved || []).some((id) => String(id) === String(v.id)));
     const keys = fixed.map((v) => lineOfFinding(findings.find((f) => String(f.id) === String(v.id))?.body)).filter(Boolean);
     if (!keys.length) return;
@@ -4005,23 +4051,12 @@ async function main() {
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
     if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });
-    // The deletion hold again, in code, on the files the head deletes now (deletionGate), whatever its finding was
-    // settled as: an open sub-issue that carries the line makes this Objective wait for it; a cycle, a wait that could
-    // not be made, or a line nobody open carries and no maintainer answered for, is a Question. Lists that cannot be
-    // read Block.
+    // The deletion hold again, in code, on the files the head deletes now (deletionGate), its first rule only: a
+    // sibling that carries the line and is still open makes this Objective wait for it. Anything else was the review's
+    // to raise, as a finding. A list that cannot be read, or a wait that cannot be made, Blocks.
     if (decision.exit === "delivered" && !decision.rerun) {
-      const gate = await exitStep(decision, "the projects' lists could not be read before the merge", () => deletionGate(outbox.expected() || pr.head.sha));
-      if (gate && decision.exit === "delivered") {
-        const failed = gate.way.wait.length ? await deletionWait(gate) : "";
-        const stuck = gate.way.cycle.length ? gate.way.cycle : failed ? gate.held.filter((h) => gate.way.wait.includes(h.carrier)) : [];
-        const question = stuck.length ? deletionCycleQuestion(pr.number, issue, stuck, gate.way.cycle.length ? "" : failed) : gate.way.open.length ? deletionQuestion(pr.number, gate.way.open) : "";
-        if (question) {
-          if (!stuck.length) await upsertComment(repo, issue, deletionMark(issue), deletionAskedNote(gate.way.open, new Date().toISOString()), token).catch((e) => log(`deletion hold: ${String(e?.message || e).slice(0, 120)}`));
-          Object.assign(decision, { exit: "question", reason: question, question });
-          delete decision.cause;
-          log(question);
-        }
-      }
+      const gate = await exitStep(decision, "its project's list could not be read before the merge", () => deletionGate(outbox.expected() || pr.head.sha));
+      if (gate?.way.wait.length && decision.exit === "delivered") await exitStep(decision, `#${issue} could not be made to wait for ${gate.way.wait.map((n) => `#${n}`).join(", ")}, which a line needs a file this pull request deletes for`, () => deletionWait(gate));
     }
     // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review
     // runs again (the label re-applied), and its answer pass applies the comment. Unreadable comments Block.

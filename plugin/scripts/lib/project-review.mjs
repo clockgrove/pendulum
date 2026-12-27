@@ -7,66 +7,78 @@ import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "
 import { LIST_SCHEMA, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
+ * Objective `issue`'s project parent as GitHub gives it, or null. `read.parent(n)`: its parent issue or null. Only a
+ * parent in this repository (`here`, `owner/name`) that carries `objectiveLabel` is a project: a plain tracking issue,
+ * or a parent elsewhere, is none, and nothing more is read or said for it. `read.trusted(n)`: whether Pendulum may act
+ * on that issue's text (objective-trust.mjs); a parent it may not act on is no project either.
+ */
+export async function projectParent({ issue, read, here, objectiveLabel }) {
+  const parent = await read.parent(issue);
+  if (!parent?.number || !inRepo(parent, here) || !(parent.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).includes(objectiveLabel)) return null;
+  return (await read.trusted(parent.number)) ? parent : null;
+}
+
+/** Whether issue `i`, as GitHub lists it, is one of repository `here`. */
+const inRepo = (i, here) => String(i?.repository_url ?? "").toLowerCase().split("/repos/").at(-1) === String(here ?? "").toLowerCase();
+
+/**
  * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
- * number and text, whether the parent's list was ever compared with its goal (its compare `record`), and the parent's
- * lines it is the home of (project.mjs linesFor). `read.parent(n)`: its parent issue as GitHub gives it or null;
- * `read.comments(n)`: an issue's comments; `own(c)`: whether a comment is Pendulum's. Only a parent in this
- * repository (`here`, `owner/name`) that carries `objectiveLabel` is a project: a plain tracking issue, or a parent
- * elsewhere, is none, and nothing more is read or said for it. `read.trusted(n)`: whether Pendulum may act on that
- * issue's text (objective-trust.mjs); a parent it may not act on is no project either.
+ * number and text (projectParent), whether the parent's list was ever compared with its goal (its compare `record`),
+ * and the parent's lines it is the home of (project.mjs linesFor). `read.comments(n)`: an issue's comments; `own(c)`:
+ * whether a comment is Pendulum's.
  */
 export async function childProject({ issue, read, own, here, objectiveLabel }) {
-  const parent = await read.parent(issue);
-  const inRepo = String(parent?.repository_url ?? "").toLowerCase().split("/repos/").at(-1) === String(here ?? "").toLowerCase();
-  if (!parent?.number || !inRepo || !(parent.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).includes(objectiveLabel)) return null;
-  if (!(await read.trusted(parent.number))) return null;
+  const parent = await projectParent({ issue, read, here, objectiveLabel });
+  if (!parent) return null;
   const record = compareIn(await read.comments(parent.number), parent.number, own);
   return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
 
 /**
- * The deletions of a pull request that an open line of an open project still needs (project.mjs heldDeletions).
- * `read.deleted()`: the files it deletes, as git reports them (deletedBetween); nothing more is read when it deletes
- * none. `read.parents()`: the open Objectives (as
- * listed: `number`, `body`, `sub_issues_summary`); `read.comments(n)`; `read.children(n)`: a parent's sub-issues
- * (`{number, state}`); `read.renamed(commit)`: {old: new} for the files git reports renamed since `commit`. A
- * project's sub-issues and their line records are read only when one of its files is among the deleted. `issue`: the
- * Objective whose pull request this is; a line that counts on it holds nothing (heldDeletions `by`).
+ * The deletions of Objective `issue`'s pull request that a line of its own project still needs (project.mjs
+ * heldDeletions). One project only: its direct parent (projectParent). With no parent nothing is held (every review
+ * already asks whether a removal was asked for), and a parent's own pull request is never held by its own list.
+ * `read.deleted()`: the files the head deletes, as git reports them (deletedBetween); nothing more is read when it
+ * deletes none. `read.comments(n)`; `read.children(n)`: the parent's sub-issues as GitHub lists them, of which those
+ * of another repository are left out; `read.renamed(commit)`: {old: new} for the files git reports renamed since
+ * `commit`. The sub-issues' line records are read only when a deleted file is one the parent's record names.
  */
-export async function deletionsHeld({ read, own, issue = null }) {
+export async function deletionsHeld({ read, own, issue, here, objectiveLabel }) {
   const deleted = await read.deleted();
   if (!deleted.length) return [];
-  const projects = [];
-  for (const p of (await read.parents()).filter((i) => openChildrenOf(i).total > 0)) {
-    const record = compareIn(await read.comments(p.number), p.number, own);
-    if (!record || !Object.keys(record.paths ?? {}).length) continue;
-    const renamed = record.commit ? await read.renamed(record.commit) : {};
-    const entries = acceptanceEntries(p.body);
-    // Every line open: whether a deleted file is one this project names at all, before anything more is read.
-    const open = entries.map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text, state: "none" }));
-    if (!heldDeletions({ deleted, projects: [{ number: p.number, record, states: open }], renamed }).length) continue;
-    const children = [];
-    for (const c of await read.children(p.number)) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
-    projects.push({ number: p.number, record, renamed, states: lineStates({ entries, record, children }) });
-  }
-  return projects.flatMap((p) => heldDeletions({ deleted, projects: [p], renamed: p.renamed, by: issue }));
+  const parent = await projectParent({ issue, read, here, objectiveLabel });
+  if (!parent) return [];
+  const record = compareIn(await read.comments(parent.number), parent.number, own);
+  if (!record || !Object.keys(record.paths ?? {}).length) return [];
+  const renamed = record.commit ? await read.renamed(record.commit) : {};
+  const entries = acceptanceEntries(parent.body);
+  // Every line open: whether a deleted file is one this project names at all, before anything more is read.
+  const open = entries.map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text, state: "none" }));
+  if (!heldDeletions({ deleted, project: { number: parent.number, record, states: open }, renamed }).length) return [];
+  const children = [];
+  for (const c of (await read.children(parent.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
+  return heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries, record, children }) }, renamed, by: issue });
 }
 
 /** A sub-issue as GitHub lists it (`c`) with its lines record, as lineStates reads it: closed as not planned, it proved nothing. */
 export const childState = (c, lines) => ({ number: c.number, open: c.state === "open", completed: c.state_reason !== "not_planned", lines });
 
 /**
- * Who waits for whom, as far as a deletion hold needs it: `{number: [its open blockers of this repository]}` for
- * `issue` and for each of `carriers` and whatever those wait for. `blockers(n)`: an issue's Blocked-by relations as
- * GitHub gives them (`{number, state, repo}`); `here`: the repository.
+ * Who waits for whom, as far as a deletion hold needs it: `{number: [the open issues of this repository it waits
+ * for]}` for `issue` and for each of `carriers` and whatever those wait for. An issue waits for its open blockers and,
+ * a parent, for its open sub-issues. `blockers(n)`: an issue's Blocked-by relations as GitHub gives them (`{number,
+ * state, repo}`); `children(n)`: its sub-issues as GitHub lists them; `here`: the repository.
  */
-export async function waitsOf({ issue, carriers, blockers, here }) {
+export async function waitsOf({ issue, carriers, blockers, children, here }) {
   const waits = {};
   const todo = [issue, ...carriers];
   while (todo.length) {
     const n = todo.pop();
     if (Object.hasOwn(waits, n)) continue;
-    waits[n] = (await blockers(n)).filter((b) => b.state === "open" && (!b.repo || String(b.repo).toLowerCase() === String(here).toLowerCase())).map((b) => b.number);
+    const blocking = (await blockers(n)).filter((b) => b.state === "open" && (!b.repo || String(b.repo).toLowerCase() === String(here).toLowerCase())).map((b) => b.number);
+    // What `issue` itself waits for through its own sub-issues is no cycle of a sibling's, and is not followed.
+    const kids = n === issue ? [] : (await children(n)).filter((c) => c.state === "open" && inRepo(c, here)).map((c) => c.number);
+    waits[n] = [...new Set([...blocking, ...kids])];
     if (n !== issue) todo.push(...waits[n]);
   }
   return waits;
@@ -100,14 +112,12 @@ export async function renamedSince(mgit, from, to) {
 
 // ---------------------------------------------------------------- the second comparison
 
-/** The record's name, and its comment's marker kind on the parent, of the second comparison: what is being removed, listed again. */
-export const RELIST = "relist";
 /** The first line of parent `issue`'s second-comparison comment. */
-export const relistMark = (issue) => marker(issue, RELIST);
+export const relistMark = (issue) => marker(issue, "relist");
 /** That record among the parent's `comments`, by one `own(c)` accepts as Pendulum's; or null. */
 export function relistIn(comments, issue, own) {
   const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(relistMark(issue)));
-  return c ? lastRecord(c.body, RELIST) : null;
+  return c ? lastRecord(c.body, "relist") : null;
 }
 
 /** The files `paths` as commit `base` holds them, `{path: blob id}`, read in Pendulum's mirror: what "the old code" is, for relistDue. */
@@ -148,7 +158,7 @@ export function relistPrompt({ parent, title, base, deleted, tag }) {
  * holds it, compared with the project's list. `parent` ({number, title, body}), `states` (project.mjs lineStates of
  * the parent's entries, or null when its list was never compared), `children` (its sub-issues, `{number, title, state,
  * entries}`), `call(prompt, schema, label)` (the reviewer's harness). Returns `{failed}` or `{homeless: [{text, source}], lines}`: the reader's lines the list does not have, and
- * those it has in a line with no home (nothing asks for it, and nothing left it out; a line only read as already true
+ * those it has in a line with no home (nothing asks for it; a line only read as already true
  * has none here, since what made it true is being removed), unless a sub-issue's own entries ask for the line.
  */
 export async function secondCompare({ parent, base, deleted, states = null, children = [], call, tag }) {
@@ -170,7 +180,7 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
 
 /** The second comparison's comment on the parent, below its marker line, with its record `{list, files, lines, homeless}`. */
 export const relistNote = ({ pr, list, files, lines, homeless }) =>
-  [`Pendulum listed again what pull request #${pr} removes, without this project's list, and compared the two: ${lines} line(s), ${homeless.length} with no home.`, ...(homeless.length ? ["", ...homeless.map((h) => `- ${h.text}${h.source ? ` (${h.source})` : ""}`)] : []), recordLine(RELIST, { list, files, lines, homeless: homeless.length })].join("\n");
+  [`Pendulum listed again what pull request #${pr} removes, without this project's list, and compared the two: ${lines} line(s), ${homeless.length} with no home.`, ...(homeless.length ? ["", ...homeless.map((h) => `- ${h.text}${h.source ? ` (${h.source})` : ""}`)] : []), recordLine("relist", { list, files, lines, homeless: homeless.length })].join("\n");
 
 /**
  * Its findings on the pull request, one for each homeless line, so each is answered and judged by itself (the answer
@@ -180,7 +190,7 @@ export const relistNote = ({ pr, list, files, lines, homeless }) =>
 export const relistFindings = (parent, homeless, deleted) =>
   homeless.map((h) => ({
     path: (h.paths ?? []).find((p) => deleted.includes(p)) ?? deleted[0],
-    body: `Pendulum: what this pull request removes does this today, and nothing in project #${parent} asks for it or leaves it out: "${h.text}"${h.source ? ` (${h.source})` : ""}. Restore it; or, when code this pull request keeps already does it, say so and name the test or command that shows it on this head, with its output; or leave it open for a maintainer, who gives it a line in #${parent}'s list with a sub-issue that delivers it, or says that it goes.`,
+    body: `Pendulum: what this pull request removes does this today, and nothing in project #${parent} asks for it: "${h.text}"${h.source ? ` (${h.source})` : ""}. Restore it; or, when code this pull request keeps already does it, say so and name the test or command that shows it on this head, with its output; or leave it open for a maintainer, who gives it a line in #${parent}'s list with a sub-issue that delivers it, or says that it goes.`,
   }));
 
 /** What the second comparison is made on: the project's entries alone. */

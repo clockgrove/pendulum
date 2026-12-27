@@ -11,14 +11,13 @@
 // whoever closes or joins.
 import { lastRecord, marker, recordLine } from "./logic.mjs";
 
-export const GROUP = "group";
 /** The first line of Objective `issue`'s group comment. */
-export const groupMark = (issue) => marker(issue, GROUP);
+export const groupMark = (issue) => marker(issue, "group");
 
 /** The group record among an Objective's `comments`, by one `own(c)` accepts as Pendulum's; or null. */
 export function groupIn(comments, issue, own) {
   const c = (comments || []).findLast((x) => own(x) && String(x.body || "").startsWith(groupMark(issue)));
-  return c ? lastRecord(c.body, GROUP) : null;
+  return c ? lastRecord(c.body, "group") : null;
 }
 
 /**
@@ -85,7 +84,7 @@ export function groupNote({ members, verdict = null, judge = null, on = null, dr
             ? `Pendulum: the linked Objectives ${refs} look like one project with no parent${why ? `: ${why}` : "."} Nothing waits for this. If it is one, it needs a parent that says what the whole must do: ask your agent to file the draft below as the parent of these Objectives, or file it yourself as an Objective with them as its sub-issues. Pendulum then compares its list with them.`
             : `Pendulum: the linked Objectives ${refs} look like one project with no parent; its draft is on #${judge}.`;
   const drafted = told ? ["", `**${draft.title}**`, "", "```markdown", parentBody(draft).trimEnd(), "```"] : [];
-  return [head, ...drafted, "", recordLine(GROUP, { members, verdict, ...(judge ? { judge } : {}) })].join("\n");
+  return [head, ...drafted, "", recordLine("group", { members, verdict, ...(judge ? { judge } : {}) })].join("\n");
 }
 
 /** The model's answer on a set (`judgePrompt`): whether one goal, why in a sentence, and the parent's draft when so. */

@@ -64,16 +64,16 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 
 ### Projects
 
-Several Objectives that deliver one goal are a project. Its parent is an Objective of the same repository (a plain tracking issue is none): the others are its GitHub sub-issues, and its acceptance entries list what the finished whole must do.
+Several Objectives that deliver one goal are a project. Its parent is an Objective of the same repository (a plain tracking issue is none): the others are its sub-issues, and its acceptance entries list what the whole must do.
 
-- **Compare:** the parent's first stage compares its list with its goal: a reader that sees the goal and not the list makes its own, on the reviewer's model (and harness, locally). What the goal asks and nothing builds is one Question listing it; an answer brings the compare again. Unstarted sub-issues wait for it while the parent can run. A Blocked-by between a parent and its own sub-issue is removed.
+- **Compare:** the parent's first stage compares its list with its goal: a reader that sees the goal and not the list makes its own, on the reviewer's model (and harness, locally). What the goal asks and nothing builds is one Question; an answer brings the compare again. Unstarted sub-issues wait for it while the parent can run. A Blocked-by between a parent and its own sub-issue is removed.
 - **Wait:** the parent shows Waiting while a sub-issue is open.
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines planned nowhere.
-- **Deletions:** an Objective whose PR deletes a file an open line needs is blocked by the sub-issue delivering the line until it closes. With none open: a finding, then a Question; an answer leaving the line out lifts it. Edits and moves are never held. In a compared project, the first PR deleting files brings a second listing of what they belong to: anything unasked is a finding.
-- **Removals:** every review says whether the change takes behaviour away; an unasked loss is a finding, project or not.
-- **Prove:** once none is open, the parent proves every line on the finished whole and builds a small missing piece.
+- **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none: a review finding (keep the file, take the line out, or file an Objective for it). Edits and moves are never held. In a compared project, the first PR deleting files is listed a second time: anything unasked is a finding.
+- **Removals:** every review says whether the change removes behaviour; an unasked loss is a finding, project or not.
+- **Prove:** once none is open, the parent proves every line on the whole and builds a small missing piece; only taking a line out of the list drops it.
 
-Objectives that dependencies link, with no parent, are read together once, by the first that starts; nothing waits or asks. If they serve one goal, its comment drafts the parent: have your agent file it, or file it with them as sub-issues. `pendulum status` shows it until then.
+Objectives that dependencies link, with no parent, are read together once, by the first that starts; nothing waits or asks. If they serve one goal, its comment drafts the parent: have your agent file it, or file it with them as sub-issues. `pendulum status` shows it.
 
 ## Choose the harness and models
 

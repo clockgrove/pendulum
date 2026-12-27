@@ -193,7 +193,8 @@ export function noReviewReason(recs, reviewOf) {
  */
 export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null, held = [] }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
-  if (!review && !foundation) throw new Error("no review to post: no pass answered");
+  // With no pass's answer, only Pendulum's own findings (`held`) make a review.
+  if (!review && !foundation && !(held || []).length) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
   if (foundation?.parsed === false) throw new Error("no review to post: the foundation pass's answer held no findings JSON");
   const judged = review?.acceptance || [];
