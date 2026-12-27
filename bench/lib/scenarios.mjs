@@ -663,6 +663,25 @@ async function projectRecord(c, n, kind, name = kind) {
 /** A digit function's entry in a project plan: one small Objective. */
 const planFn = (fn, goal, cases, more = {}) => ({ title: `Add ${fn}(n) in its own module`, goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/${fn}.mjs\`.`, acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${fn}.test.mjs\` under \`node:test\`.`, "The repository's test command (`npm test`) passes."], priority: "P1", ...more });
 
+/**
+ * Watches Objective `b` until its blocker `a` ends: `{end}`, how `a` ended, or `{early}`, the label that shows `b` was
+ * picked while `a` was open with no ready PR (with one, `b` may be built ahead on it: the ahead-start scenario).
+ */
+async function blockerEnd(c, a, b) {
+  let early = null;
+  const end = await c.waitFor(`#${a} to end, #${b} held behind it`, async () => {
+    const [va, vb] = [await c.issue(a), await c.issue(b)];
+    const picked = va.state !== "CLOSED" ? vb.labels.find((l) => PICKED.includes(l)) : null;
+    const pr = picked ? await c.prOf(a) : null;
+    if (picked && !(pr?.state === "open" && !pr.draft)) {
+      early = picked;
+      return "early";
+    }
+    return objectiveEnd(va);
+  }, { every: 20_000 });
+  return { early, end };
+}
+
 export const SCENARIOS = [
   {
     name: "happy-path",
@@ -1051,16 +1070,7 @@ export const SCENARIOS = [
       const [oa, ob] = this.objectives(c.names);
       const a = await c.file(oa);
       const b = await c.file({ ...ob, blockedBy: a.number });
-      // B is watched until A ends: a pick of B while A is open with no ready PR fails the scenario (with one, B may be
-      // built ahead on it: the ahead-start scenario).
-      let early = null;
-      const endA = await c.waitFor(`#${a.number} to end, #${b.number} held behind it`, async () => {
-        const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
-        const pa = va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) ? await c.prOf(a.number) : null;
-        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) && !(pa?.state === "open" && !pa.draft)) early = vb.labels.find((l) => PICKED.includes(l));
-        if (early) return "early";
-        return objectiveEnd(va);
-      }, { every: 20_000 });
+      const { early, end: endA } = await blockerEnd(c, a.number, b.number);
       if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open with no ready PR`);
       if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
       const endB = await c.ended(b.number);
@@ -1409,7 +1419,7 @@ export const SCENARIOS = [
     changes: "none",
     covers: ["plugin/scripts/lib/file-plan.mjs", "plugin/scripts/lib/issue-meta.mjs"],
     bases: ["digitRangeOf", "digitParityOf"],
-    steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "assert B is never picked while A is open; both merge"],
+    steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "while A is open with no ready PR, assert B is never picked; both merge"],
     async run(c) {
       const [a, b] = c.names;
       // Every entry carries one priority and the owner's issue type where it has types (#918); a user account has none.
@@ -1443,14 +1453,8 @@ export const SCENARIOS = [
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-      let early = null;
-      const endA = await c.waitFor(`#${filed.a} to end, #${filed.b} held behind it`, async () => {
-        const [va, vb] = [await c.issue(filed.a), await c.issue(filed.b)];
-        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
-        if (early) return "early";
-        return objectiveEnd(va);
-      }, { every: 20_000 });
-      if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open`);
+      const { early, end: endA } = await blockerEnd(c, filed.a, filed.b);
+      if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open with no ready PR`);
       if (endA !== "closed") return c.fail(`blocker #${filed.a} ended ${endA}`);
       const endB = await c.ended(filed.b);
       if (endB !== "closed") return c.fail(`#${filed.b} ended ${endB}`);
