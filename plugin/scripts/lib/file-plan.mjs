@@ -525,6 +525,9 @@ export const planUnstated = (file) => ({
   command: file(""),
 });
 
+/** What file-plan prints for a record with no problems: its summary (planSummary), then what the plan leaves unsaid about its Objectives being one project, with the command (planUnstated). */
+export const planLines = (record) => [planSummary(record), ...(record.project.stated ? [] : [`${record.project.why}: ${record.project.command}`])];
+
 /**
  * The commands that come next for a record (filePlanRecord), each `{why, command}`; `commands.file(extra)` is the file-plan
  * command with the plan and the flags it was given, `commands.status` the status command with them. Problems with the plan (`invalid`): fix them and check again; entries

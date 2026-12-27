@@ -53,8 +53,8 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, parentGiven, parentCommand, parentNote, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
+import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planLines, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, parentGiven, parentNote, unlinkedNote, fileIssueSteps, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -7011,10 +7011,8 @@ async function filePlanCommand(planFile, flags) {
     if (flags.json) process.stdout.write(`${JSON.stringify(record)}\n`);
     return code;
   };
-  // The summary, and what the plan leaves unsaid about its Objectives being one project (file-plan.mjs planStated).
   const said = (record) => {
-    log(planSummary(record));
-    if (!record.project.stated) log(`${record.project.why}: ${record.project.command}`);
+    for (const line of planLines(record)) log(line);
   };
   const types = await ownerIssueTypes(repo, opts);
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
@@ -7130,6 +7128,8 @@ function filedWhole(i, types, cmd) {
  * with neither is told so, with the command that links it (parentNote). Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
  */
 async function fileIssueCommand(flags) {
+  // stdout is the issue's URL alone: the log (a wait on GitHub's rate limit, say) goes to stderr.
+  logTo(process.stderr);
   let body;
   try {
     body = readFileSync(resolve(flags.body), "utf8");
@@ -7147,36 +7147,38 @@ async function fileIssueCommand(flags) {
   }
   // The parent it is filed under is read first: one that is no issue here refuses the filing before any write.
   const { parent = null, unsaid = false } = parentGiven(flags.parent);
-  if (parent !== null) {
-    const p = await rest(`repos/${repo.full}/issues/${parent}`, opts).catch((e) => (e?.status === 404 || e?.status === 410 ? null : Promise.reject(e)));
-    if (!p || p.pull_request) {
-      process.stderr.write(`pendulum file-issue: not filed; nothing was written. --parent ${parent} is no issue of ${repo.full}\n`);
-      return 1;
-    }
-  }
-  const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
-  const filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
-  const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
-  try {
+  let filed = labels;
+  const perform = async (s) => {
+    if (s.read === "issue") return rest(`repos/${repo.full}/issues/${s.number}`, opts).catch((e) => (e?.status === 404 || e?.status === 410 ? null : Promise.reject(e)));
+    if (s.write === "sub-issue") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } });
+    const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
+    filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
+    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
     filedWhole(i, types, "file-issue");
+    return i;
+  };
+  let r;
+  try {
+    r = await drive(fileIssueSteps({ parent }), perform);
   } catch (e) {
+    if (!e?.filedIssue) throw e;
     process.stderr.write(`${e.message}\n`);
     return 1;
   }
-  process.stdout.write(`${i.html_url}\n`);
-  if (parent !== null) {
-    try {
-      await rest(`repos/${repo.full}/issues/${parent}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: i.id } });
-    } catch (e) {
-      process.stderr.write(`pendulum file-issue: #${i.number} was filed, but GitHub did not link it under #${parent} (${String(e?.message || e).slice(0, 120)}): ${parentCommand({ repo: repo.full, parent, id: i.id })}\n`);
-      return 1;
-    }
+  if (r.refused) {
+    process.stderr.write(`pendulum file-issue: not filed; nothing was written. --parent ${parent} is no issue of ${repo.full}\n`);
+    return 1;
   }
+  const i = r.issue;
+  process.stdout.write(`${i.html_url}\n`);
+  const say = (line) => process.stderr.write(`pendulum file-issue: ${line}\n`);
+  if (r.unlinked) say(unlinkedNote({ repo: repo.full, number: i.number, parent, id: i.id, why: String(r.unlinked?.message || r.unlinked).slice(0, 120) }));
+  if (r.warning) say(r.warning);
   const draft = draftNote(filed, { start: haltCommand("start", i.number, repo.full), accepted: acceptanceEntries(body).length > 0 });
-  if (draft) process.stderr.write(`pendulum file-issue: #${i.number} is ${draft}${filed !== labels ? " (--untracked files a plain issue)" : ""}\n`);
-  if (isObjective(filed)) process.stderr.write(`pendulum file-issue: ${SIZE_CHECK}\n`);
-  if (isObjective(filed) && unsaid) process.stderr.write(`pendulum file-issue: ${parentNote({ repo: repo.full, id: i.id })}\n`);
-  return 0;
+  if (draft) say(`#${i.number} is ${draft}${filed !== labels ? " (--untracked files a plain issue)" : ""}`);
+  if (isObjective(filed)) say(SIZE_CHECK);
+  if (isObjective(filed) && unsaid) say(parentNote({ repo: repo.full, id: i.id }));
+  return r.unlinked ? 1 : 0;
 }
 
 async function handoverForPerson(issue, flags) {

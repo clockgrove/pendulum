@@ -13,8 +13,9 @@ import { costOf, loadPrices } from "../scripts/lib/cost-join.mjs";
 import { BILLING_WORDS, parseClaude } from "../scripts/lib/usage.mjs";
 import { COST_KINDS, PARTIAL_CODES, REPORT_SCHEMA, artifactVerdict, cutOf, olderPullsWanted, outcomeOf, permissionRefused, pullsStopEarly, pushedBy, recordFields, renderReport, threadsToRead, usageRecordOf } from "../scripts/lib/report.mjs";
 import { appIdReads, readLocalAppId } from "../scripts/lib/app-id.mjs";
-import { renderStatus, statusReads } from "../scripts/lib/status.mjs";
-import { closedMark, closedNote } from "../scripts/lib/project.mjs";
+import { closedText, renderStatus, statusReads } from "../scripts/lib/status.mjs";
+import { closedMark, closedNote, lineKey } from "../scripts/lib/project.mjs";
+import { acceptanceEntries } from "../scripts/lib/logic.mjs";
 import { passLedger } from "../scripts/lib/usage.mjs";
 import { artifactsToRead, pendulumOwn } from "../scripts/lib/finish-card.mjs";
 import { splitForeign } from "../../bench/lib/collect.mjs";
@@ -1338,10 +1339,16 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   assert.deepEqual([kinds[0], kinds[1] === "waiting-on"], ["waiting-on", false]);
   // #1750: a parent closed with open lines, as its Done pass reported them, is listed; a closed Objective that is no
   // parent is not read.
-  w.closed = [{ number: 30, state: "closed", title: "Whole", html_url: "u30", sub_issues_summary: { total: 2, completed: 1 } }, { number: 31, state: "closed", title: "Alone", html_url: "u31", sub_issues_summary: { total: 0, completed: 0 } }];
-  w.comments.push(comment(30, `${closedMark(30)}\n${closedNote([{ id: "2", key: "k2", text: "two works", state: "none" }])}`, { user: ME }));
+  const wholeBody = "## Goal\ng\n\n## Acceptance\n- [ ] one works\n- [ ] two works\n";
+  const [, key2] = acceptanceEntries(wholeBody).map((e) => lineKey(e.text));
+  w.closed = [{ number: 30, state: "closed", closed_at: "2026-12-09T08:00:00Z", body: wholeBody, title: "Whole", html_url: "u30", sub_issues_summary: { total: 2, completed: 1 } }, { number: 31, state: "closed", title: "Alone", html_url: "u31", sub_issues_summary: { total: 0, completed: 0 } }];
+  w.comments.push(comment(30, `${closedMark(30)}\n${closedNote([{ id: "2", key: key2, text: "two works", state: "none" }], { closed: "2026-12-09T08:00:00Z" })}`, { user: ME }));
   const { value: v, steps } = await status();
-  assert.deepEqual(v.closedParents.map((p) => [p.number, p.lines.map((l) => l.key)]), [[30, ["k2"]]]);
+  assert.deepEqual(v.closedParents.map((p) => [p.number, p.lines.map((l) => [l.key, l.text])]), [[30, [[key2, "two works"]]]]);
+  // A report of an earlier close says nothing of a parent closed again since.
+  w.closed[0].closed_at = "2026-12-09T09:00:00Z";
+  assert.deepEqual((await status()).value.closedParents, []);
+  w.closed[0].closed_at = "2026-12-09T08:00:00Z";
   assert.equal(steps.some((s) => s.read === "comments" && s.issue === 31), false);
   // 1: the unassigned issue needs an owner, with its evidence and nothing more; the assigned one shows its owner and PR.
   assert.deepEqual(v.needsOwner.map((r) => [r.number, r.evidence, r.linkedPrs]), [[10, ["no assignee", "no pendulum:objective label"], []], [11, ["no assignee", "no pendulum:objective label"], []]]);
@@ -1359,6 +1366,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   // The rendered view keeps a title on one line, last, as a code span: nothing in it reads as the evidence.
   const text = renderStatus(v);
   assert.ok(text.split("\n").includes("- #11 (https://github.com/acme/app/issues/11): needs an owner (no assignee; no pendulum:objective label; no linked PR); title `` Crash on save ## Ready: dana; linked PR #99 https://x.test/pull/99 `go` ``"), text);
+  assert.ok(text.includes(closedText(v.closedParents[0])));
   // #918: an issue without the owner's type or one priority is named with what it lacks; a disabled type is no type.
   assert.deepEqual(v.incomplete.map((r) => [r.number, r.lacks.length]), [[10, 2], [11, 2], [13, 2], [14, 2]]);
   assert.ok(text.includes("- #13 (https://github.com/acme/app/issues/13): needs exactly one priority label (P0, P1, P2), not none; an issue type: one of Task, Bug; title `Add export`"), text);

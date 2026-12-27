@@ -11,7 +11,7 @@ import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
 import { DONE_WINDOW_HOURS, REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
-import { closedIn, compareIn, lineStates, linesIn } from "./project.mjs";
+import { closedIn, compareIn, lineKey, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
@@ -136,7 +136,7 @@ export function projectText(p) {
 }
 
 /** A parent closed with lines of its list not proved (its row `p`, `lines` as its Done pass reported them), in one line (#1750). */
-export const closedText = (p) => `closed with ${p.lines.length} line(s) of its list not proved: ${p.lines.map((l) => `${l.id} (${l.text})`).join("; ")}`;
+export const closedText = (p) => `closed with ${p.lines.length} line(s) of its list not proved: ${p.lines.map((l) => (l.text === null ? `${l.id}` : `${l.id} (${l.text})`)).join("; ")}`;
 
 /**
  * A parent's sub-issues as read (`kids`) into its row `p`: each child with its kind and Pendulum state, the Blocked ones
@@ -562,16 +562,19 @@ function* owedReads(repo, view, { budget, own, commentsOf }) {
 /**
  * The parents closed with open lines (#1750): the Objectives with sub-issues closed inside the Done pass's own window
  * (logic.mjs DONE_WINDOW_HOURS, as the dispatcher lists them), each read for the comment its Done pass left
- * (project.mjs closedNote). Fills `view.closedParents`, `{number, title, url, lines}`; a closed Objective that is no
- * parent is not read.
+ * of this close (project.mjs closedIn: one reopened and closed again since says nothing). Fills `view.closedParents`,
+ * `{number, title, url, lines}`, each line `{id, key, state, issue, text}` (`text` null for a line reworded since); a
+ * closed Objective that is no parent is not read.
  */
 function* closedParentReads(repo, view, { budget, own, commentsOf, objectiveLabel, now }) {
   const since = new Date(now - DONE_WINDOW_HOURS * 3600_000).toISOString();
   const listed = yield* pagedReads(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(objectiveLabel)}&since=${encodeURIComponent(since)}`, budget, "closed Objectives", { read: { read: "closed", label: objectiveLabel } });
   for (const p of listed.filter((i) => !i.pull_request && i.state === "closed" && i.sub_issues_summary?.total > 0)) {
     const cs = yield* commentsOf(repo.full, p.number);
-    const lines = Array.isArray(cs) ? closedIn(cs, p.number, own) : null;
-    if (lines?.length) view.closedParents.push({ number: p.number, title: plain(p.title), url: p.html_url, lines: lines.map((l) => ({ ...l, text: plain(l.text) })) });
+    const lines = Array.isArray(cs) ? closedIn(cs, p.number, own, p.closed_at) : null;
+    // The record names a line by its key: its text is the list's own, as the closed issue has it now.
+    const text = new Map(acceptanceEntries(p.body).map((e) => [lineKey(e.text), e.text]));
+    if (lines?.length) view.closedParents.push({ number: p.number, title: plain(p.title), url: p.html_url, lines: lines.map((l) => ({ ...l, text: text.has(l.key) ? plain(text.get(l.key)) : null })) });
   }
 }
 
@@ -932,7 +935,9 @@ export function renderStatus(v) {
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);
   else if (!v.handovers.length) out.push("None.");
   out.push("", "## Parents", "");
-  section(v.parents, (p) => {
+  // The parents closed with open lines follow the open ones in the one list.
+  section([...v.parents, ...(v.closedParents ?? []).map((p) => ({ ...p, closed: true }))], (p) => {
+    if (p.closed) return `- ${link(p)}: ${closedText(p)}${titled(p)}`;
     const lines = [`- ${link(p)}: ${p.completed ?? "unknown"} of ${p.total} sub-issues done; ${p.blocked.length} blocked${titled(p)}`];
     for (const c of p.children) {
       const ref = c.repo === v.repo ? `#${c.number}` : `${c.repo}#${c.number}`;
@@ -943,7 +948,6 @@ export function renderStatus(v) {
     if (p.owner === "pendulum") lines.push(`  - ${projectText(p)}`);
     return lines.join("\n");
   });
-  for (const p of v.closedParents ?? []) out.push(`- ${link(p)}: ${closedText(p)}${titled(p)}`);
   if (v.unknown.length) out.push("", "## Unknown", "", ...v.unknown.map((u) => `- ${u}`));
   if (v.stoppedAt) out.push("", `Partial: ${v.stoppedAt}; a higher --max-calls reads the rest.`);
   out.push("", `${v.calls} GitHub calls, no writes.`, "");

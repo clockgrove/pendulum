@@ -5,8 +5,9 @@ import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planStated, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
-import { draftNote, filedLabels, labelsGiven, parentCommand, parentGiven, parentNote, unexplained, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "../scripts/lib/issue-meta.mjs";
+import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planLines, planProblems, planShapeLines, planStated, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
+import { draftNote, filedLabels, labelsGiven, fileIssueSteps, parentCommand, parentGiven, parentNote, parentWarning, unlinkedNote, unexplained, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "../scripts/lib/issue-meta.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -273,6 +274,36 @@ test("#1750: a plan of several Objectives says whether they are one project, by 
   const record = filePlanRecord(bare, "plan.json", { checked: true });
   assert.deepEqual([record.project.stated, record.project.command, record.problems], [false, "pendulum file-plan plan.json", []]);
   assert.deepEqual(filePlanRecord(plan([o("a")]), "plan.json", { checked: true }).project, { stated: true, why: null, command: null });
+  // What it prints: the summary, and for a plan that does not say it one more line that ends in the command.
+  assert.deepEqual([planLines(record).length, planLines(record)[1].endsWith(`: ${record.project.command}`)], [2, true]);
+  assert.equal(planLines(filePlanRecord(plan([o("a"), o("b")], { separate: "unrelated" }), "plan.json", { checked: true })).length, 1);
+});
+
+test("#1750: file-issue with --parent reads the parent before any write and links the filed issue under it; a refused link leaves it filed", async () => {
+  const filed = { number: 9, id: 99 };
+  const run = async (parent, answers = {}) => {
+    const steps = [];
+    const result = await drive(fileIssueSteps({ parent }), (s) => {
+      steps.push(s);
+      const a = s.read ? answers.parent : s.write === "issue" ? filed : answers.link;
+      if (a instanceof Error) throw a;
+      return a;
+    });
+    return { steps, result };
+  };
+  const objective = { number: 7, state: "open", labels: [{ name: "pendulum:objective" }] };
+  const linked = await run(7, { parent: objective });
+  assert.deepEqual(linked.steps, [{ read: "issue", number: 7 }, { write: "issue" }, { write: "sub-issue", number: 7, child: 99 }]);
+  assert.deepEqual((await run(null)).steps, [{ write: "issue" }]);
+  // No such issue, or a pull request: nothing is written.
+  for (const parent of [null, { number: 7, pull_request: {} }]) assert.deepEqual(await run(7, { parent }), { steps: [{ read: "issue", number: 7 }], result: { refused: true } });
+  const unlinked = (await run(7, { parent: objective, link: new Error("no") })).result;
+  assert.deepEqual([unlinked.issue, unlinked.unlinked.message], [filed, "no"]);
+  assert.ok(unlinkedNote({ repo: "acme/app", number: 9, parent: 7, id: 99, why: "no" }).includes(parentCommand({ repo: "acme/app", parent: 7, id: 99 })));
+  // A parent that is closed, or no Objective, is filed under all the same, and said.
+  assert.equal(parentWarning(objective), null);
+  for (const p of [{ ...objective, state: "closed" }, { ...objective, labels: [] }]) assert.ok(parentWarning(p));
+  assert.ok((await run(7, { parent: { ...objective, labels: ["bug"] } })).result.warning);
 });
 
 test("#1750: file-issue takes --parent as a number or none, and an Objective filed without it is told the command that links it", () => {
