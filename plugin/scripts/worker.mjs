@@ -802,7 +802,7 @@ async function main() {
   const continued = entry?.continue ? entry : null;
   if (entry?.reason) log(`the paused work pass in ${entry.from} is not continued: ${entry.reason}; starting fresh from the branch`);
   if (continued) log(`continuing the work pass paused in ${continued.from} on its kept checkout${continued.carry ? `, in a fresh session (${continued.carry})` : ""}`);
-  log(`branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
+  log(stacked ? `branch ${branch} built ahead on ${builtOnName(ahead)}'s PR #${ahead.pr} at ${base.slice(0, 7)}, in place of ${defaultBranch}${resumed ? " (existing branch resumed)" : ""}` : `branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
   // Git LFS before any harness: filters set up in the checkout, the branch's objects handed over (outbox.mjs lfsSetup).
   const lfs = await outbox.lfsSetup(resumed ? outbox.expected() : base, { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
   preparing.end();

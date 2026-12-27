@@ -177,6 +177,8 @@ test("#1729: once its blocker is squash-merged, changed since, only the Objectiv
   assert.equal(up.how, "rebase");
   const show = (path) => r.run(box.mirror, "show", `${up.sha}:${path}`);
   assert.deepEqual([show("app.txt"), show("own.txt"), r.run(box.mirror, "rev-list", "--parents", "-n", "1", up.sha)], ["ONE\n2\nthree", "own", `${up.sha} ${main}`]);
+  // And it goes out: the blocker's commits it no longer holds are not read as the stage's own change.
+  assert.equal(await box.push({ sha: up.sha }), true, box.error);
 });
 
 test("#1729: own commits that conflict with the default branch are merged from the head they were built on, so only their own lines conflict", async () => {
