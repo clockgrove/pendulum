@@ -3357,8 +3357,12 @@ export function cloneOf(checkout, repoFull) {
     return null;
   }
 }
-/** The permissions local mode's token needs, as the set-up and every message that asks for them name them. */
-export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read";
+/**
+ * The permissions local mode's token needs, as the set-up and every message that asks for them name them. A public
+ * repository's commit statuses need none. A private one's are asked for whatever its required checks are: a ruleset names
+ * a check without saying whether a workflow or a commit status makes it, and one may be added later.
+ */
+export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read; on a private repository also Commit statuses read";
 /**
  * Whether a local token is fine-grained, the only kind local mode takes (serve's checkToken, doctor's local token row): a
  * classic token or a gh login reaches every repository its person can. GitHub marks a fine-grained token by its prefix.

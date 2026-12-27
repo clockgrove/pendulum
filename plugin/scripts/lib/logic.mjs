@@ -3354,6 +3354,8 @@ export function queueRetry(removals, { since, holdSince = since, self = null }) 
 
 /** GitHub Actions' app id: a required check's integration when the ruleset names none. */
 export const ACTIONS_APP_ID = 15368;
+/** Its slug: a check run from any other app is that service's, not Actions'. */
+export const ACTIONS_APP = "github-actions";
 
 /**
  * Whether CI began on a queue commit, from what GitHub holds on it. `gate` is the required checks (`{name, app}`, `app`

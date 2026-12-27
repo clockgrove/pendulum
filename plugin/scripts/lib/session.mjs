@@ -20,11 +20,13 @@ import {
   addLabels,
   awaitChecks,
   checkRuns,
+  checkSuites,
   jobLog,
   checksOn,
   collaboratorPermission,
   getCommit,
   checksStarted,
+  tokenLacks,
   queueCommitChecks,
   stepDurations,
   dequeuePr,
@@ -2317,9 +2319,16 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           : s.read === "specs"
             ? requiredCheckSpecs(checks.repo, { token: checks.token, cache: rulesRead })
             : s.read === "suites"
-              ? rest(`repos/${checks.repo.full}/commits/${sha}/check-suites?per_page=100`, { token: checks.token, paginate: true, cache: etags })
+              ? checkSuites(checks.repo, sha, { token: checks.token, actionsToken: checks.actionsToken || checks.token, cache: etags })
               : classify({ runs: s.runs }),
       );
+    // Whether a required check with no run is one the token may not see (triage.mjs unseenChecks): no wait shows it.
+    const unseen = async (runs) => {
+      const lacks = tokenLacks(checks.repo, checks.token);
+      if (!lacks.checks && !lacks.statuses) return false;
+      const c = await classify({ runs });
+      return c.kind === "unseen" && (c.unsure ? null : true);
+    };
     // Whether a required check is running, and those that made no progress (progressSteps). Actions are not read on the
     // local route (its App has no Actions permission): there every check is judged by the time bound.
     const progress = (runs) =>
@@ -2335,7 +2344,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const boundLeft = () => (checks.boundMs !== undefined ? Math.max(0, boundFrom.get(sha) + checks.boundMs - Date.now()) : Infinity);
     // Nothing required running for CHECKS_WAIT_MS ends a wait (queued, waiting, not reported): GitHub's not-started bound.
     // The reads back off from the first hour on.
-    const waitOnce = (ignoreIds = null, capMs = Infinity, more = {}) => awaitChecks(checks.repo, sha, checks.names, { token: checks.token, actionsToken: checks.actionsToken || checks.token, cache: cancelReads, conflicted, ended: (runs) => ended(runs, ignoreIds), progress, idleMs: checks.stuckWaitMs ?? CHECKS_WAIT_MS, maxPollMs: checks.maxPollMs ?? 5 * 60_000, backoffAfterMs: checks.backoffAfterMs ?? CHECKS_WAIT_MS, ignoreIds, onRead, signal, ...(checks.select ? { select: (rs) => checks.select(sha, rs) } : {}), ...(checks.appearMs !== undefined ? { appearMs: checks.appearMs } : {}), ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}), ...more, timeoutMs: Math.min(remainingMs(deadlineAt), checks.timeoutMs ?? Infinity, capMs, boundLeft()), onPoll: (state, min, runs) => { if (min && min % 10 === 0) log(checksWaitLine(sha, state, runs, min)); } });
+    const waitOnce = (ignoreIds = null, capMs = Infinity, more = {}) => awaitChecks(checks.repo, sha, checks.names, { token: checks.token, actionsToken: checks.actionsToken || checks.token, cache: cancelReads, conflicted, unseen: checks.select ? null : unseen, ended: (runs) => ended(runs, ignoreIds), progress, idleMs: checks.stuckWaitMs ?? CHECKS_WAIT_MS, maxPollMs: checks.maxPollMs ?? 5 * 60_000, backoffAfterMs: checks.backoffAfterMs ?? CHECKS_WAIT_MS, ignoreIds, onRead, signal, ...(checks.select ? { select: (rs) => checks.select(sha, rs) } : {}), ...(checks.appearMs !== undefined ? { appearMs: checks.appearMs } : {}), ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}), ...more, timeoutMs: Math.min(remainingMs(deadlineAt), checks.timeoutMs ?? Infinity, capMs, boundLeft()), onPoll: (state, min, runs) => { if (min && min % 10 === 0) log(checksWaitLine(sha, state, runs, min)); } });
     // Each wait, its last reading kept (lastRead), and marked `atBound` when it ended unfinished at the checks' own bound
     // (checks.boundMs, cross-os.mjs), not at the stage's wall clock.
     const wait = async (ignoreIds = null, capMs = Infinity, more = {}) => {
@@ -2364,7 +2373,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const classify = async (x) => {
       const files = async () => ((await rest(`repos/${checks.repo.full}/pulls/${checks.prNumber}/files?per_page=100`, { token: checks.token, paginate: true })) || []).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
       const read = await checkSources({ repo: checks.repo, sha, names: checks.names, checkRuns: x.runs || [], token: checks.token, actionsToken: checks.actionsToken || checks.token, history, files, cache: workflowFiles, dir: checkout });
-      return { chained: read.chained, ...checksNotStarted({ sha, names: checks.names, checkRuns: x.runs || [], ...read, waitedMin: Math.round((Date.now() - waitedFrom) / 60000) }) };
+      return { chained: read.chained, unsure: read.unsure, ...checksNotStarted({ sha, names: checks.names, checkRuns: x.runs || [], ...read, waitedMin: Math.round((Date.now() - waitedFrom) / 60000) }) };
     };
     // The first wait, once what it may ask (ended, classify) is defined.
     let r = await wait();

@@ -26,22 +26,23 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
    - Where the `bwrap-userns-restrict` profile is loaded (Ubuntu 26.04), unload it: `sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`, kept off with `sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/`.
 2. Create a fine-grained token on GitHub (Settings, Developer settings, Fine-grained tokens):
    - **Repository access:** this one repository only.
-   - **Permissions:** Contents, Issues and Pull requests read and write; Actions read; Variables read.
-     Give Actions read and write for red-check triage, which reruns failed CI jobs (with read only, every red goes to the fix pass), or dispatched workflows (INSTALL.md, Cross-OS CI).
+   - **Permissions:** Contents, Issues and Pull requests read and write; Actions read; Variables read; on a private repository, Commit statuses read.
+     Give Actions read and write for red-check triage, which reruns failed CI jobs (read only: every red goes to the fix pass), or dispatched workflows (INSTALL.md, Cross-OS CI).
+     There GitHub shows fine-grained tokens no other app's check runs: a required one Blocks.
      Without Variables read, `serve` and doctor warn once and the workflow's values stand (INSTALL.md, Settings in layers).
    - **Optional, for the Project board:** on an organization's repository, make the organization the resource owner and add Organization permissions, Projects: Read and write.
      Without it, labels carry the state.
 
    Save it with `pendulum token set` in the clone.
-   It asks for the token without echo (or reads stdin) and writes it owner-only to `~/.config/pendulum/tokens/OWNER/NAME`.
+   It asks without echo (or reads stdin) and writes owner-only to `~/.config/pendulum/tokens/OWNER/NAME`.
    Or export `PENDULUM_LOCAL_TOKEN`.
 
-   Local mode refuses a classic token, a `gh` login, and a token that can write to any other repository or lists any other private one.
+   Local mode refuses a classic token, a `gh` login, and a token that can write to another repository or lists another private one.
    It probes each other public repository the token lists that you can push to or this repository's owner owns.
-   It refuses a token whose listing or probe gives no clear answer, or that lists more such repositories than `PENDULUM_LOCAL_TOKEN_PROBE_MAX` (100).
+   It refuses one whose listing or probe gives no clear answer, or lists more such repositories than `PENDULUM_LOCAL_TOKEN_PROBE_MAX` (100).
 
-   A token GitHub refuses (expired, revoked) stops new work, and `serve` says where the token comes from.
-   A new token saved in the file is taken at the next tick; a new `PENDULUM_LOCAL_TOKEN` needs a restart.
+   A token GitHub refuses (expired, revoked) stops new work, and `serve` says where it comes from.
+   The next tick takes a new token from the file; a new `PENDULUM_LOCAL_TOKEN` needs a restart.
 
    `serve`, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
 
@@ -52,7 +53,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
    It answers Pendulum's decision calls, such as red-check triage and the lapse check (ADAPTERS.md, Decision model).
    - Without it, the stage's own harness answers them on the stage's account, and the lapse check is not asked.
    - Only Pendulum's own process reads it, never from the environment.
-     It must be a regular file with one link and no group or world bits.
+     It must be a regular file, one link, no group or world bits.
    - Its `~/.config/pendulum` must be no symlink and inside no harness home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or another login folder); otherwise `serve` refuses to start.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
      Pendulum's merges need git 2.40 or later.
@@ -94,8 +95,8 @@ pendulum token set                                # save the token
 
 ### Routing
 
-An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
-The Action's review job still starts when the local loop labels the PR `pendulum:review-trigger`; it ends at once, writing nothing on the issue.
+An Objective labelled `pendulum:local` runs in the local loop, not the Action.
+The Action's review job still starts when the local loop labels the PR `pendulum:review-trigger`; it ends at once, writing nothing.
 Where no Action runs, `serve` and `run` take unlabelled Objectives, adding `pendulum:local`.
 Pendulum marks each label it adds with a comment, so the scorer tells it from yours.
 
