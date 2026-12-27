@@ -894,6 +894,9 @@ test("#516: a named test that fails on the head keeps the finding open with no r
     const asked = (await exitOn(record, { open, found: r.result.found })).result;
     assert.equal(asked.exit, "question");
     assert.ok(asked.reason.startsWith(`question: 1 reviewer finding(s) still unsettled on PR #12 after its answer pass and 2 more answer round(s): src/store.mjs:9 (${note}).`), asked.reason);
+    // #1731: the Question carries the finding's own text, and its place after it.
+    const said = asked.question.indexOf(String(open[0].body).trim());
+    assert.ok(open[0].body.trim() && said > 0 && said < asked.question.indexOf("src/store.mjs:9"), asked.question);
   });
 });
 

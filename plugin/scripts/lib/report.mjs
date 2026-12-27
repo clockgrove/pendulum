@@ -28,7 +28,7 @@ import { costOf, coversLine, decisionSpendRecords, loadPrices, stageHarnessOf, s
 import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, graphql, ownRunArtifact, rest } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
-import { codeSpan } from "./card-kit.mjs";
+import { codeSpan, durationText, many } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
 import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
@@ -1543,6 +1543,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
   // The finish card's breakdown over every Objective (#570 V1): the work asked for and the churn, by row.
   const askedTotals = new Map();
   const churnTotals = new Map();
+  let aheadTotal = { objectives: 0, ms: 0 };
   // The stages whose spend line says they ended Blocked, per Objective, and the Objectives with a stage that says not (#570 V8).
   const blockedItems = [];
   const exitUnrecorded = new Set();
@@ -2059,6 +2060,10 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     // PR's, whichever is later; and the wall clock between them. Null with why (`clockWhy`) where no record gives one.
     const card = lastCard(n, ownAll);
     row.time = card?.time ?? null;
+    // What its early start saved (#1729, finish-card.mjs aheadTime): how long its stages ran while the blocker it was
+    // built on was still open, beside its `restack` churn rows; null for one not built ahead, or with no card.
+    row.ahead = card?.ahead ?? null;
+    if (row.ahead) aheadTotal = { objectives: aheadTotal.objectives + 1, ms: aheadTotal.ms + row.ahead.ms };
     const started = card ? card.labelled : (read.started?.get(n) ?? null);
     const mergedAt = row.outcome === "merged" ? lastOf(card?.merged, lastMerge(n, pulls)) : null;
     row.started = started;
@@ -2113,6 +2118,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       // Where the dollars went over every Objective (#570 V1), its rows' sums: the work asked for, then the churn.
       asked: byKey(askedTotals, [...Object.keys(ASKED), "sandbox"]).map(([what, r]) => ({ what, ...r })),
       churn: byKey(churnTotals, Object.keys(CHURN)).map(([row, r]) => ({ row, ...r })),
+      // What starting before a blocker merged saved, over the Objectives built ahead: their stages' time while it was open.
+      ahead: aheadTotal,
       perMerged: perMergedOf(read, objectives, { prices, by, rates, tables, now }),
     },
     unknown: {
@@ -2785,6 +2792,7 @@ export function renderReport(r) {
     out.push("", "## Where the dollars went", "", "By the finish card's rules, over every Objective's stages (decision calls outside a stage are in neither table).", "", table(["What the issue asked for", ...COST_HEAD], r.totals.asked.map((x) => [x.what, ...rowCells(x)])));
     if (r.totals.churn.length) out.push("", table(["Churn Pendulum caused", "Stages", ...COST_HEAD], r.totals.churn.map((x) => [x.row, x.stages, ...rowCells(x)])));
   }
+  if (r.totals.ahead?.objectives) out.push("", `Built ahead: ${many(r.totals.ahead.objectives, "Objective")} ran ${durationText(r.totals.ahead.ms)} of stages while a blocker was still open; the \`restack\` rows are what moving them onto the default branch cost.`);
   // Per merged Objective: each measure's median (p25..p75, n, left out).
   const p = r.totals.perMerged;
   if (p.n) {

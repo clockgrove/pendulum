@@ -8,8 +8,9 @@
 // for again while its files are there. Only the logs of jobs on the branch's commits or the default branch's head are
 // read (jobGate), the evidence a stage's findings and acceptance rest on.
 import { CLOSED_FILE } from "./stage-requests.mjs";
-import { JOB_LOG_CAP, actionsReadError, actionsRefused, checkRuns, jobLogRead, rest } from "./github.mjs";
+import { JOB_LOG_CAP, actionsReadError, actionsRefused, checkRuns, jobLogRead, rest, verifyAuthors } from "./github.mjs";
 import { heldSecrets, log, maskCredentials, redactSecrets } from "./inputs.mjs";
+import { trustedAuthor } from "./logic.mjs";
 
 /** The most of a job's log Pendulum keeps, in MiB (github.mjs JOB_LOG_CAP), as the helper says it. */
 const JOB_LOG_CAP_MIB = JOB_LOG_CAP / 1048576;
@@ -29,7 +30,7 @@ export const CI_HELPER = `#!/bin/sh
 # Pendulum: CI results on GitHub, read by Pendulum with its own token. No credential is needed here.
 #   sh "$PENDULUM_CI/pendulum-ci" checks [<commit>]   the check runs on a commit (default: this branch's head on GitHub)
 #   sh "$PENDULUM_CI/pendulum-ci" log <job id>        an Actions job's whole log, saved in a file (a check run's id is its job's)
-#   sh "$PENDULUM_CI/pendulum-ci" issue <number>      an issue or pull request of this repository: its state, author, labels and text
+#   sh "$PENDULUM_CI/pendulum-ci" issue <number>      an issue or pull request of this repository: its state, author, whether a maintainer wrote it, labels and text
 usage() { echo "usage: pendulum-ci checks [<commit>] | pendulum-ci log <job id> | pendulum-ci issue <number>" >&2; exit 2; }
 ask=$1
 case "$ask" in
@@ -105,8 +106,10 @@ export const checksText = (sha, runs) =>
 
 /**
  * An issue or pull request of the repository as the agent reads it, from GitHub's issue (GET issues/<n>): whether it is
- * open, who wrote it and as what (`author_association`: only a maintainer's issue is one a plan or a review may leave
- * work to), its labels, and its title and text, masked as a log is. `pull_request` true for a pull request.
+ * open, who wrote it, whether that author is a maintainer (`maintainer`: logic.mjs trustedAuthor, one who can push, on
+ * the permission read ciRead made first, never GitHub's author association: only a maintainer's issue is one a plan or
+ * a review may leave work to), its labels, and its title and text, masked as a log is. `pull_request` true for a pull
+ * request.
  */
 export const issueText = (issue, secrets = []) =>
   `${JSON.stringify(
@@ -117,7 +120,7 @@ export const issueText = (issue, secrets = []) =>
       state_reason: issue.state_reason ?? null,
       closed_at: issue.closed_at ?? null,
       author: issue.user?.login ?? null,
-      author_association: issue.author_association ?? null,
+      maintainer: trustedAuthor(issue),
       labels: (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean),
       title: logText(issue.title, secrets),
       body: logText(issue.body, secrets),
@@ -168,6 +171,9 @@ export const jobFacts = (job) =>
     null,
     2,
   )}\n`;
+
+/** ciRead's answer to an issue request: the issue as issueText gives it, or the refusal for one GitHub does not show (`issue` null). */
+export const issueAnswer = ({ id, issue, secrets = [] }) => (issue ? { files: { [`issue-${id}.json`]: issueText(issue, secrets) }, file: `issue-${id}.json` } : { refused: `no issue or pull request #${id} on this repository, or none Pendulum's token may see`, why: "no issue" });
 
 /**
  * Whether job `id`'s log may be read for this stage, from GitHub's job (`job`, GET actions/jobs/<id>) or its error
@@ -222,9 +228,9 @@ export async function ourCommits(repo, { base, branch, token }) {
 export async function ciRead(req, { repo, branch, base, token, actionsToken = token, secrets = () => [] }) {
   if (req.ask === "issue") {
     const issue = await rest(`repos/${repo.full}/issues/${req.issue}`, { token }).catch((e) => (e?.status === 404 || e?.status === 410 ? null : Promise.reject(e)));
-    if (!issue) return { refused: `no issue or pull request #${req.issue} on this repository, or none Pendulum's token may see`, why: "no issue" };
-    const file = `issue-${req.issue}.json`;
-    return { files: { [file]: issueText(issue, secrets()) }, file };
+    // Its author's push access, read as a comment's is, before issueText says whether a maintainer wrote it.
+    if (issue) await verifyAuthors(repo, [issue], { token });
+    return issueAnswer({ id: req.issue, issue, secrets: secrets() });
   }
   if (req.ask === "log") {
     const [meta, ours] = await Promise.all([rest(`repos/${repo.full}/actions/jobs/${req.job}`, { token: actionsToken }).then((job) => ({ job }), (jobError) => ({ jobError: actionsReadError(jobError, `Pendulum's read of job ${req.job}`) })), ourCommits(repo, { base, branch, token })]);

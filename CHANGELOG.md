@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.4
 
+### [1.4.24](https://github.com/clockgrove/pendulum/releases/tag/v1.4.24) · 2026-12-27
+
+- Local mode works in private repositories: GitHub shows their check runs to no fine-grained token, so Pendulum reads the same checks from the workflow runs' jobs. A check that it can't see is named at once with the permission that would show it, and `pendulum doctor` tests this before a first Objective runs (#1732).
+- A failing command counts as outside the change only when the default branch was seen failing the same way (#1727).
+
 ### [1.4.23](https://github.com/clockgrove/pendulum/releases/tag/v1.4.23) · 2026-12-26
 
 - A review sees a hand-over, or any other push, that arrives while it runs: it starts no fix pass on the old head and doesn't stop as Blocked over it; the new head gets its own review (#1724).

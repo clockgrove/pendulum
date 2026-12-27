@@ -13,6 +13,7 @@ import { REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextO
 import { pendulumOwn } from "./finish-card.mjs";
 import { compareIn, lineStates, linesIn } from "./project.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
+import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems, unexplained } from "./issue-meta.mjs";
@@ -257,7 +258,8 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   kind and rebase: progressNowOf's, a rebase's `sendBack` the PR's newest send-back count, sendBackOf: `f.sendBack`);
  * - `waiting-on`: {issue, issues, why, since, url, wait, on}: a sibling's PR ahead in the merge order that Pendulum's
  *   overlap note records (`wait` its kind: rebasewait, queuewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
- *   PR), or an open dependency (blocked by); each issue named as blockers are;
+ *   PR), an open dependency (blocked by), or the blocker an Objective is built ahead on (`builtAhead`, ahead.mjs); each
+ *   issue named as blockers are;
  * - `base-waiting`: {jobs, branch, sha, commands, pr, url, stuck, passes, command}: its review waits on a red read as the
  *   default branch's (`f.baseWait`: {wait, read}, the PR's base-wait record, base-wait.mjs baseWaitRecord, and for a
  *   wait for jobs what the default branch's checks say of it, baseWaitRead). `stuck`: why the wait has no way out by
@@ -304,6 +306,8 @@ const ORDER_WHY = {
 };
 
 function reviewNow(f) {
+  if (f.builtAhead && unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
+  if (f.builtAhead && f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "it is built ahead on that issue's pull request; its own draft PR waits for it to close", since: null, url: f.pr?.url ?? null };
   if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
   const w = f.wait;
   if (orderWait(w)) return { kind: "waiting-on", issue: `#${w.on}`, issues: [`#${w.on}`], why: ORDER_WHY[w.kind](w), since: iso(w.since), url: w.url ?? null, wait: w.kind, on: w.pr ?? null };
@@ -697,7 +701,10 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         }
       }
     }
-    if (queued) {
+    // Built ahead (#1729): its status label says its draft PR waits for a blocker, named by the same relations.
+    const builtAhead = o.state === "In review" && names(byNumber.get(n)).includes(BUILT_AHEAD_LABEL);
+    if (builtAhead) f.builtAhead = true;
+    if (queued || builtAhead) {
       const i = byNumber.get(n) ?? {};
       // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
       if (noBlockersCounted(i)) f.blockers = [];
@@ -714,7 +721,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         const open = unread(rel) ? null : openBlockersOf({ issue_dependencies_summary: i.issue_dependencies_summary, blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full);
         f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
-      if (!f.blockers?.length && !unread(f.blockers)) {
+      if (queued && !f.blockers?.length && !unread(f.blockers)) {
         // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
         const cs = yield* commentsOf(repo.full, n);
         f.held = Array.isArray(cs) ? heldOf(cs, n, own) : cs;

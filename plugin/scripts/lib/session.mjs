@@ -1199,10 +1199,10 @@ export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ?
  * after it outlasts the stop; then the earlier rebases are read (`read`, the issue's comments; null reads none) for the
  * exit line's words (logic.mjs rebaseLine), `passes` the harness passes that ran.
  */
-export async function rebaseExitLine(progress, issue, { cost, conflict, passes = 0 }, read = null) {
-  progress.rebase({ ...cost, conflict });
+export async function rebaseExitLine(progress, issue, { cost, conflict, restack = false, passes = 0 }, read = null) {
+  progress.rebase({ ...cost, conflict, restack });
   const comments = read ? await read().catch(() => null) : null;
-  return rebaseLine({ ...cost, conflict, passes }, comments ? rebaseTally(comments, issue) : null);
+  return rebaseLine({ ...cost, conflict, restack, passes }, comments ? rebaseTally(comments, issue) : null);
 }
 
 /**
@@ -1210,11 +1210,11 @@ export async function rebaseExitLine(progress, issue, { cost, conflict, passes =
  * its passes' known dollars as the stop read them (stop.mjs stoppedRecords) and their runs of unknown cost (a pass cut
  * short, one still running: usage.mjs UNKNOWN_WHY), through logic.mjs rebaseCost.
  */
-export function stoppedRebase(progress, conflict, recs = []) {
+export function stoppedRebase(progress, conflict, recs = [], restack = false) {
   if (progress.rebased()) return;
   const priced = recs.some((r) => r && !r.noRun && typeof r.usd === "number" && Number.isFinite(r.usd));
   const usage = { usd: priced ? Math.round(sumSpend(recs).usd * 1e4) / 1e4 : null, ...unknownOf(recs) };
-  progress.rebase({ ...rebaseCost(usage, { records: recs }), conflict });
+  progress.rebase({ ...rebaseCost(usage, { records: recs }), conflict, restack });
 }
 
 /**
@@ -5639,7 +5639,10 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
  * when the PR was not finished at that head, overlap.mjs finishedAt: it counts toward no limit, #1657), which
  * `pendulum status` and the count of Pendulum's updates of the PR read (updates.mjs sendBacksOf).
  */
-export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null, overtaken = false) {
+export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null, overtaken = false, restack = false) {
+  // Built ahead (#1729): every issue that blocked it has closed, and its own commits go onto the default branch. No
+  // rebase of the rebase limit's: nothing fell behind.
+  if (restack) return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: every issue that blocked this one has closed; sending the branch, built ahead on its blocker's pull request, to the worker to put its own commits onto \`${pr.base?.ref || "main"}\` and validate them there. Then its review starts (this counts toward no rebase limit).\n${recordLine("sendback", { n: recent, limit, on: "blocker", from: pr.head.sha, overtaken: true })}`;
   const count = overtaken ? "other PRs merged while this one was not ready to, so it does not count toward the rebase limit" : `rebase ${recent + 1} of at most ${limit} in 24 h`;
   const dirty = pr.mergeable_state === "dirty";
   return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${dirty ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (${count}; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + (overtaken ? 0 : 1), limit, on: dirty ? "conflict" : "behind", from: pr.head.sha, ...(after ? { after } : {}), ...(overtaken ? { overtaken } : {}) })}`;
@@ -6447,7 +6450,10 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     const after = `its answer pass${round.rounds ? ` and ${round.rounds} more answer round(s)` : ""}`;
     Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${after}: ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
     delete decision.cause;
-    delete decision.question;
+    // The Question whole (questionComments): each open finding's own text, which quotes what is not delivered (#1731),
+    // and its place after it. The maintainer decides from this comment alone, on a phone.
+    const place = (c) => `${placeOf({ path: c.path, line: c.line ?? c.original_line ?? null })}${notes.has(String(c.id)) ? ` (${notes.get(String(c.id))})` : ""}`;
+    decision.question = `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${after}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason.\n\n${judged.map((c, i) => `${i + 1}. ${String(c.body ?? "").trim() || "(its text is on the PR)"}\n\nOn ${place(c)}.`).join("\n\n")}`;
     return decision;
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${round.bound})` });

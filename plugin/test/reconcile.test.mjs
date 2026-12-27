@@ -4,8 +4,10 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
+import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
+import { exitPart } from "../scripts/lib/objective-time.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../scripts/lib/act.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
@@ -93,6 +95,51 @@ test("In review: a delivered PR's review is owed while its review label is on; r
   assert.equal(d.closes, true);
   is({ exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: open(), autoMerge: false }, "In review", "nothing");
   is({ exits: [exit("delivered", -10, { pr: 40 })], pr: open({ draft: true }) }, "In review", "wait");
+});
+
+test("#1729: an Objective built ahead on its blocker's PR is not held by that blocker: its draft PR waits for it, and its own commits go onto the default branch once every blocker has closed", () => {
+  const record = { phase: "built", on: 3, pr: 30, head: "b".repeat(40) };
+  const comments = [{ id: 1, user: bot, created_at: at(-20), body: aheadBody(7, record) }];
+  const ahead = aheadOf(comments, 7);
+  assert.deepEqual(ahead, { ...record, how: null, commentId: 1 });
+  // What its branch may be built on: every record's head and pull request; a record whose author cannot be checked is no answer.
+  const second = { id: 2, user: bot, created_at: at(-19), body: aheadBody(7, { ...record, phase: "dropped", head: "c".repeat(40) }) };
+  assert.deepEqual(aheadRefs([...comments, second], 7), { heads: [record.head, "c".repeat(40)], prs: [30], unread: false });
+  assert.deepEqual(aheadRefs([{ ...comments[0], user: { login: "dev", type: "User" } }], 7, { writersKnown: false }), { heads: [], prs: [], unread: true });
+  const blocked = (names, more) => ({ ...more, ahead, issue: { ...facts().issue, blocked: names } });
+  const lost = { relaunch: true };
+  // Its work stage, lost while the blocker is open, is relaunched; under any other open blocker it is held.
+  const running = { exits: [], lease: lease({ live: false }), lost };
+  assert.equal(is(blocked(["#3"], running), "Running", "start work").state, "Running");
+  is(blocked(["#3", "#4"], running), "Queued", "hold");
+  is({ ...running, issue: { ...facts().issue, blocked: ["#3"] } }, "Queued", "hold");
+  // The stage's end: a wait that holds no slot and shows its own label, while any blocker is open.
+  const built = { exits: [exit("waiting", -9, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) };
+  const waits = is(blocked(["#3"], built), "In review", "wait");
+  assert.equal(waits.event, "blocker");
+  assert.equal(prStatus(facts(blocked(["#3"], built)), waits), "pendulum:built-ahead");
+  // That PR marked ready with the blocker open could merge the blocker's change with its own: held, as any other.
+  is(blocked(["#3"], { ...built, pr: open() }), "Queued", "hold");
+  // Every blocker closed: its commits go onto the default branch, as a send-back that counts toward no limit.
+  const restack = is(blocked([], built), "In review", "send back");
+  assert.deepEqual([restack.stage, restack.restack], ["work", true]);
+  // Blockers counted and not read are unknown, never none.
+  is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: true } }, "In review", "wait");
+  // A second blocker added while it waits holds nothing more: its draft waits for both, and its work is not built again.
+  assert.equal(is(blocked(["#3", "#4"], built), "In review", "wait").event, "blocker");
+  // The hold of a ready mark leaves a `stopped` record: the wait goes on from it, to the same restack, with no new pass.
+  const held = { exits: [...built.exits, exit("stopped", -8, { pr: 40 })], pr: open({ draft: true }) };
+  assert.equal(is(blocked(["#3"], held), "In review", "wait").event, "blocker");
+  assert.equal(is(blocked([], held), "In review", "send back").restack, true);
+  // A person's go after that stop is theirs: its work starts.
+  is(blocked([], { ...held, go: at(-1) }), "Queued", "start work");
+  // The stage itself stops on any blocker but the one it is built on.
+  const live = { number: 7, state: "open", labels: [{ name: "pendulum:objective" }], blockedBy: [{ number: 3, state: "open", repo: null }] };
+  assert.equal(stopCause(live, "pendulum:objective"), "blocked");
+  assert.equal(stopCause(live, "pendulum:objective", { ahead: builtOnName(ahead) }), null);
+  assert.equal(stopCause({ ...live, blockedBy: [...live.blockedBy, { number: 4, state: "open", repo: null }] }, "pendulum:objective", { ahead: "#3" }), "blocked");
+  // The wait is time blocked, not time on hold.
+  assert.equal(exitPart(built.exits[0]), "blockedBy");
 });
 
 test("#1467: a blocker added to an Objective in review holds it: nothing merges or starts, and it goes on from its PR once the blocker closes", () => {

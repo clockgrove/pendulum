@@ -643,7 +643,7 @@ On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no 
 ### The GitHub token
 
 The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
-CI results (jobs on the branch's commits or the default branch's head) and issues come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read.
+CI results (the branch's commits, the default branch's head) come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read, issues with its Issues read.
 Pendulum's own calls use this repository's fine-grained token, never your `gh` login.
 Each stage reads the token once from a pipe, never its environment or a file, and no sandbox can read `/proc`.
 

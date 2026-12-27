@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FILE_CAP, MAX_PARTS, PARTS_FILE, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
-import { planProofsIn } from "../scripts/lib/ledger.mjs";
+import { partBrief, planProofsIn } from "../scripts/lib/ledger.mjs";
+import { mergedPartsOf } from "../scripts/lib/reconcile.mjs";
 import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
 import { asAgent, setAgent } from "../scripts/lib/proc.mjs";
 import { liveActivity } from "../scripts/lib/session.mjs";
@@ -122,6 +123,10 @@ test("#1731: a later part's worker and reviewer read each merged part's body, an
   const part = (number, last) => ({ number, last, claimed: [{ id: "i2", text: "x", acceptance: ["1"] }], deferred: [], left: last ? [] : ["i3"], open: last ? [] : [{ id: "i3", text: "y", acceptance: ["2"] }] });
   const named = (p) => splitPartBrief(p).includes(`$PENDULUM_IN/${PARTS_FILE}`);
   assert.deepEqual([named(part(1, false)), named(part(2, false)), named(part(3, true))], [false, true, true]);
+  // After a restart no exit record follows a merged part: the ledger's booked PRs still count, so the last part is no part 1.
+  const ledger = { items: [{ id: "i1", text: "x", acceptance: ["1"], pr: 40 }, { id: "i2", text: "y", acceptance: ["2"], pr: 41 }, { id: "i3", text: "z", acceptance: ["2"] }] };
+  assert.deepEqual([mergedPartsOf([{ followed: 41 }], ledger), mergedPartsOf([{ followed: 41 }])], [[40, 41], [41]]);
+  assert.equal(partBrief(ledger, ["i3"], { parts: mergedPartsOf([], ledger).length }).number, 3);
 });
 
 test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every trusted decision under its key, those its prompt cuts for length included", async () => {

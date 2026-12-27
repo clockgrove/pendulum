@@ -5,11 +5,12 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CI_HELPER, CI_HELPER_NAME, ciCardNote, ciServe, issueText, jobGate, logAnswer, logText, parseCiRequest } from "../scripts/lib/ci-request.mjs";
+import { CI_HELPER, CI_HELPER_NAME, ciCardNote, ciServe, issueAnswer, issueText, jobGate, logAnswer, logText, parseCiRequest } from "../scripts/lib/ci-request.mjs";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { GitHubError, actionsReadError } from "../scripts/lib/github.mjs";
 import { handoffDirs } from "../scripts/lib/handoff.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
+import { setVerified } from "../scripts/lib/logic.mjs";
 import { buildPrompt } from "../scripts/lib/session.mjs";
 import { openStageRequests } from "../scripts/lib/stage-requests.mjs";
 import { reviewerPrompt } from "../scripts/review.mjs";
@@ -26,15 +27,22 @@ test("#1384 a CI request asks for the check runs on a commit (the branch's head 
   assert.deepEqual([bad.id, typeof bad.refused, bad.ask], [ID, "string", undefined]);
 });
 
-test("#1731 a request for an issue of the repository gives whether it is open, who wrote it as what, and its text with the stage's secrets masked", () => {
+/** GitHub's issue (GET issues/<n>) as a plain value, by a member no permission read has verified. */
+const ISSUE = { number: 412, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", user: { login: "ada" }, author_association: "MEMBER", labels: [{ name: "P1" }], title: "Export cancelled orders", body: "Lists them with key stage-only-key-1731.", html_url: "https://github.com/o/r/issues/412" };
+
+test("#1731 a request for an issue of the repository gives whether it is open, who wrote it, whether that is a maintainer, and its text with the stage's secrets masked", () => {
   assert.deepEqual(parseCiRequest(`1 ${ID} issue 412\n`), { id: ID, ask: "issue", issue: "412" });
   const bad = parseCiRequest(`1 ${ID} issue 4x\n`);
   assert.deepEqual([bad.id, typeof bad.refused, bad.ask], [ID, "string", undefined]);
-  // GitHub's issue (GET issues/<n>) as a plain value.
-  const issue = { number: 412, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", user: { login: "ada" }, author_association: "MEMBER", labels: [{ name: "P1" }], title: "Export cancelled orders", body: "Lists them with key stage-only-key-1731.", html_url: "https://github.com/o/r/issues/412" };
+  const issue = ISSUE;
   const read = JSON.parse(issueText(issue, ["stage-only-key-1731"]));
-  assert.deepEqual(read, { number: 412, pull_request: false, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", author: "ada", author_association: "MEMBER", labels: ["P1"], title: "Export cancelled orders", body: "Lists them with key ***.", url: "https://github.com/o/r/issues/412" });
+  // A member's association alone makes no maintainer: only a permission read that found push access does.
+  assert.deepEqual(read, { number: 412, pull_request: false, state: "closed", state_reason: "completed", closed_at: "2026-12-20T09:00:00Z", author: "ada", maintainer: false, labels: ["P1"], title: "Export cancelled orders", body: "Lists them with key ***.", url: "https://github.com/o/r/issues/412" });
+  setVerified("o/r", "ada", true);
+  assert.equal(JSON.parse(issueText(issue)).maintainer, true);
+  setVerified("o/r", "ada", false);
   assert.equal(JSON.parse(issueText({ ...issue, pull_request: { url: "x" } })).pull_request, true);
+  assert.equal(issueAnswer({ id: "9", issue: null }).why, "no issue");
 });
 
 /** GitHub's job (GET actions/jobs/<id>) as a plain value, `status` as given, run on commit `sha`. */
@@ -97,20 +105,25 @@ test("#1384 a completed job's log asked for again is answered from its files whi
 test("#1384 the agent's helper asks through the hand-off directory, blocks on its answer pipe, and says where the log is and that its head was cut", async () => {
   const env = { PATH: process.env.PATH, HOME: process.env.HOME };
   const dirs = await handoffDirs(env, mkdtempSync(join(tmpdir(), "pendulum-ci-handoff-")));
-  const read = async (req) => logAnswer({ id: req.job, log: { text: "2026-12-17T10:00:00.0000000Z journey.test.ts 9.18s\n", cut: 4096 }, job: job("completed") });
+  const read = async (req) => (req.ask === "issue" ? issueAnswer({ id: req.issue, issue: ISSUE }) : logAnswer({ id: req.job, log: { text: "2026-12-17T10:00:00.0000000Z journey.test.ts 9.18s\n", cut: 4096 }, job: job("completed") }));
   const route = { dir: dirs.ci, helper: { name: CI_HELPER_NAME, text: CI_HELPER }, serve: ciServe(read), what: "CI requests" };
   const listener = await openStageRequests({ env, routes: [route] });
   try {
     assert.equal(listener.has(route), true);
-    const got = await new Promise((res) => {
-      const child = spawn("sh", [join(dirs.ci, CI_HELPER_NAME), "log", "7"], { env: { ...env, ...dirs.env }, stdio: ["ignore", "pipe", "pipe"] });
+    const ask = (...args) => new Promise((res) => {
+      const child = spawn("sh", [join(dirs.ci, CI_HELPER_NAME), ...args], { env: { ...env, ...dirs.env }, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       let err = "";
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (err += d));
       child.on("close", (code) => res({ code, out, err }));
     });
+    const got = await ask("log", "7");
     assert.equal(got.code, 0, got.err);
+    // #1731: an issue asked for through the same helper is printed whole, as the saved file holds it.
+    const issue = await ask("issue", "412");
+    assert.equal(issue.code, 0, issue.err);
+    assert.deepEqual([JSON.parse(issue.out).number, issue.out], [412, readFileSync(join(dirs.ci, "issue-412.json"), "utf8")]);
     assert.equal(readFileSync(join(dirs.ci, "job-7.log"), "utf8"), "2026-12-17T10:00:00.0000000Z journey.test.ts 9.18s\n");
     assert.equal(JSON.parse(readFileSync(join(dirs.ci, "job-7.json"), "utf8")).workflow, "CI");
     assert.ok(got.out.includes(join(dirs.ci, "job-7.log")) && got.out.includes("4096") && got.out.includes(join(dirs.ci, "job-7.json")), got.out);
@@ -123,6 +136,7 @@ test("#1384 the task card and the reviewer's prompt name the CI helper when the 
   const card = (ciOpen) => buildPrompt({ templatePath: join(PLUGIN_ROOT, "templates", "task-card.md"), issue: 7, maxUsd: 1, timeoutMinutes: 60, protectedList: [], harness: "claude", ciOpen });
   const review = (ciOpen) => reviewerPrompt({ issue: 7, issueTitle: "t", issueBody: "## Goal\nDo it.", prBody: "", diff: "", harness: "claude", ciOpen });
   const note = ciCardNote(true).trim();
+  assert.ok(note.includes(`${CI_HELPER_NAME}" issue `));
   assert.ok(card(true).includes(note));
   assert.ok(!card(false).includes(CI_HELPER_NAME));
   assert.ok(review(true).includes(note));
