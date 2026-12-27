@@ -832,10 +832,16 @@ export function aheadOf(comments, issue, { writersKnown = true } = {}) {
 }
 
 /**
- * Every head a trusted record since Objective `issue`'s last restart says it was built ahead on, whatever its phase:
- * the commits a branch of it may still carry (outbox.mjs box.carried reads whether it does).
+ * What Objective `issue` may be built ahead on, from every trusted record since its last restart, whatever its phase:
+ * `heads` (each head a record names) and `prs` (each pull request). Hints for outbox.mjs builtOnOf, which reads the
+ * branch's history against them. `unread` when a record is there whose author cannot be checked for now: no answer,
+ * never "built on nothing".
  */
-export const aheadHeads = (comments, issue) => [...new Set(recordsOf(sinceRestartOf(comments), aheadMarker(issue)).ours.map((c) => aheadIn(c.body)?.head).filter(Boolean))];
+export function aheadRefs(comments, issue, { writersKnown = true } = {}) {
+  const { ours, unread } = recordsOf(sinceRestartOf(comments), aheadMarker(issue), { writersKnown });
+  const recs = ours.map((c) => aheadIn(c.body)).filter(Boolean);
+  return { heads: [...new Set(recs.map((r) => r.head))], prs: [...new Set(recs.map((r) => r.pr))], unread: !!unread };
+}
 
 /**
  * The open blockers that hold Objective `f` (its `issue.blocked`), less the one it was built ahead on while its

@@ -64,7 +64,7 @@ import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
-import { EXIT_KINDS, aheadHeads, aheadOf, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -1698,6 +1698,7 @@ async function main() {
   let agentError = null;
   let pr = null;
   let issue = null;
+  let writersKnown = false;
   let access;
   try {
     access = await openAccess({ inputs, repo, args, given: pendulumTree });
@@ -1707,7 +1708,7 @@ async function main() {
     token = { token: keeper.getter, notice: access.notice, cache: reads };
     // No agent uid on this runner (no sudo, no systemd): the run Blocks before anything else.
     agentError = access.agentError || null;
-    await primeWriters(repo, token, { maintainers: inputs.maintainers });
+    writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
     pr = await getPr(repo, inputs.pr, token);
     const m = /^pendulum\/(\d+)$/.exec(pr.head?.ref || "");
     if (!m) {
@@ -2237,19 +2238,29 @@ async function main() {
   const srt = srtConfined(inputs.harness, process.env);
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const preparing = await checkoutStep(progress);
-  const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
+  const aheadNotes = await listComments(repo, issue, token);
+  const built = aheadRefs(aheadNotes, issue, { writersKnown });
+  const outbox = await openOutbox({ branch, defaultBranch, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
-  // #1729, the one rule before any review: the branch holds no head the Objective was built ahead on that the default
-  // branch lacks (outbox.mjs box.carried, read from the commits, whatever a record or the issue's relations say). One
-  // that does is made a draft again and waits for its blockers; with none open its own commits go onto the default
-  // branch first (reconcile.mjs: the send-back that follows), so a blocker's commits are never reviewed or merged here.
-  const aheadNotes = await listComments(repo, issue, token);
-  const stillOn = await outbox.carried(aheadHeads(aheadNotes, issue));
+  // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
+  // box.carried, read from its history, whatever a record or the issue's relations say). One that is is made a draft
+  // again and waits for its blockers; with none open its own commits go onto the default branch first (reconcile.mjs:
+  // the send-back that follows), so a blocker's commits are never reviewed or merged here. Records whose author
+  // cannot be checked are no answer: no review on a guess, and the next start reads them again.
+  if (built.unread) {
+    preparing.end();
+    const reason = `what PR #${pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
+    log(`${reason}; no review`);
+    await finish("skipped", reason);
+    return;
+  }
+  const stillOn = await outbox.carried();
   if (stillOn) {
     preparing.end();
     await dropLabel();
-    const on = aheadOf(aheadNotes, issue);
+    const on = aheadOf(aheadNotes, issue, { writersKnown });
     const reason = `PR #${pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
     log(reason);
     await setDraft(repo, pr.number, true, token);

@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -102,6 +102,10 @@ test("#1729: an Objective built ahead on its blocker's PR is not held by that bl
   const comments = [{ id: 1, user: bot, created_at: at(-20), body: aheadBody(7, record) }];
   const ahead = aheadOf(comments, 7);
   assert.deepEqual(ahead, { ...record, how: null, commentId: 1 });
+  // What its branch may be built on: every record's head and pull request; a record whose author cannot be checked is no answer.
+  const second = { id: 2, user: bot, created_at: at(-19), body: aheadBody(7, { ...record, phase: "dropped", head: "c".repeat(40) }) };
+  assert.deepEqual(aheadRefs([...comments, second], 7), { heads: [record.head, "c".repeat(40)], prs: [30], unread: false });
+  assert.deepEqual(aheadRefs([{ ...comments[0], user: { login: "dev", type: "User" } }], 7, { writersKnown: false }), { heads: [], prs: [], unread: true });
   const blocked = (names, more) => ({ ...more, ahead, issue: { ...facts().issue, blocked: names } });
   const lost = { relaunch: true };
   // Its work stage, lost while the blocker is open, is relaunched; under any other open blocker it is held.

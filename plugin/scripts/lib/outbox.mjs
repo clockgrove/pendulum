@@ -377,7 +377,7 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, install = null }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null, ahead = null, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, install = null }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -511,6 +511,15 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   }
   let expected = await serverHead(branch);
   if (expected) await netMust("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+  // #1729: what the branch may be built ahead on (`ahead`, reconcile.mjs aheadRefs: every head a record names, and the
+  // pull requests they name). Each pull request's head as GitHub has it now is fetched beside them (it outlives its
+  // branch), so a head of it no record names is known too. One that cannot be fetched adds nothing: the branch's own
+  // history holds every commit it is built on, and the recorded heads are read there.
+  const aheadTips = [...new Set(ahead?.heads ?? [])];
+  for (const n of new Set(ahead?.prs ?? [])) {
+    const ref = `refs/pendulum/ahead/${n}`;
+    if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/pull/${n}/head:${ref}`])).code === 0) aheadTips.push(ref);
+  }
   // The default branch's head as Pendulum last fetched it: the stage's start, moved on by box.refresh (a re-fetch) and by
   // catchUp (the tip it merged into the branch). Either way it is a head GitHub's default branch had. Built ahead, it
   // is `stack` from the stage's start to its end.
@@ -863,28 +872,40 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    */
   box.holdsMerge = async ({ since = null } = {}) => !!expected && Number(await must(["rev-list", "--merges", "--count", expected, `^refs/remotes/origin/${defaultBranch}`, ...(since ? [`^${since}`] : [])])) > 0;
 
-  /** Whether the Objective's branch, as GitHub has it, holds commit `sha` (the head it was built ahead on, ahead.mjs). */
-  box.holds = async (sha) => !!expected && (await git(["merge-base", "--is-ancestor", "--end-of-options", sha, expected])).code === 0;
+  /**
+   * #1729, the one place that says what a branch is built ahead on, from history alone: the deepest commit `tip`
+   * shares with anything it may have been built on (`aheadTips`: each recorded head, each named pull request's head
+   * now) that the default branch's own head does not hold, or null. Deepest: the one with the fewest commits of `tip`
+   * after it, so with two heads of one pull request under the branch it is the newer, and only the branch's own
+   * commits come after it. No record's phase, relation or caller's argument enters.
+   */
+  const builtOnOf = async (tip) => {
+    if (!tip) return null;
+    let best = null;
+    for (const x of aheadTips) {
+      const mb = await git(["merge-base", "--end-of-options", tip, x]);
+      const c = mb.code === 0 ? mb.stdout.trim() : "";
+      if (!c || (await git(["merge-base", "--is-ancestor", "--end-of-options", c, box.trunk])).code === 0) continue;
+      const after = Number(await must(["rev-list", "--count", `${c}..${tip}`]));
+      if (!best || after < best.after) best = { sha: c, after };
+    }
+    return best?.sha ?? null;
+  };
 
   /**
-   * #1729, the one rule on what a branch built ahead carries, read from the commits alone: the first of `heads` (each a
-   * head some record says the Objective was built on) that the branch as GitHub has it holds and the default branch's own head does not, or null. Such a branch still has its
-   * blocker's commits under its own: it is never ready for review, and its own commits go onto the default branch
-   * first (box.update's `since`). Whatever a record's phase or the issue's relations say, this decides.
+   * The commit the Objective's branch, as GitHub has it, is built ahead on (builtOnOf), or null. Such a branch still has
+   * its blocker's commits under its own: it is never ready for review, and its own commits go onto the default branch
+   * first (box.update).
    */
-  box.carried = async (heads) => {
-    if (!expected) return null;
-    for (const h of new Set(heads || [])) {
-      if ((await git(["merge-base", "--is-ancestor", "--end-of-options", h, expected])).code !== 0) continue;
-      if ((await git(["merge-base", "--is-ancestor", "--end-of-options", h, box.trunk])).code !== 0) return h;
-    }
-    return null;
-  };
+  box.carried = () => builtOnOf(expected);
+
+  /** Whether Pendulum's update is owed: the default branch has moved past the branch, or the branch is built ahead and its stage is not (its blocker closed, merged or not, whether or not the default branch moved). */
+  box.updateOwed = async () => (await box.behind()) > 0 || (!stack && !!(await box.carried()));
 
   /**
    * Bring the Objective's branch up to date with the default branch by a rebase onto it in a worktree of the mirror, with
    * Pendulum's identity and no hooks. Returns the new commit, or null when the rebase conflicts (it is aborted, and the
-   * update is a merge: box.update). `since`: the commit the branch was built ahead on (#1729): only the commits after it,
+   * update is a merge: box.update). `since`: the commit the branch is built ahead on (#1729, box.update's): only the commits after it,
    * the branch's own, are replayed, so its blocker's commits, which the default branch holds as one squashed commit,
    * are never replayed against that commit.
    */
@@ -903,10 +924,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * #1206: bring the Objective's branch (as GitHub has it) up to date with the default branch as fetched, Pendulum's
    * every git step: a clean rebase (box.rebase) unless the branch holds a merge commit (holdsMerge), else its merge
    * (box.draft). {sha, how: "rebase" | "merge", draft} when no conflict is left for a pass (`draft` the merge's, null for a
-   * rebase); {sha: null, draft} when the merge leaves conflicts, a hand-over or a person's. `since`: the commit the branch
-   * was built ahead on (#1729): the rebase replays, and the merge merges, only what the branch changed after it.
+   * rebase); {sha: null, draft} when the merge leaves conflicts, a hand-over or a person's. A branch built ahead
+   * (#1729) is counted from the commit it is built on, worked out here (builtOnOf) and by no caller: the rebase
+   * replays, and the merge merges, only what the branch changed after it. A stage that runs on that commit moves nothing off it.
    */
-  box.update = async (who, { since = null } = {}) => {
+  box.update = async (who) => {
+    const since = stack ? null : await builtOnOf(expected);
     if (!(await box.holdsMerge({ since }))) {
       const sha = await box.rebase(who, { since });
       if (sha) return { sha, how: "rebase", draft: null };
@@ -939,7 +962,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * `since` (#1729): the merge's base, in place of the two heads' own: the commit `from` was built ahead on, so the
    * merge takes only what `from` changed after it (git merge-tree --merge-base, MERGE_BASE_GIT).
    */
-  box.draft = async ({ from, onto, since = null }) => {
+  box.draft = async ({ from, onto, since = undefined }) => {
+    // No caller names it: what `from` is built ahead on is read from its history (builtOnOf).
+    if (since === undefined) since = stack ? null : await builtOnOf(from);
     const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", ...(since ? [`--merge-base=${since}`] : []), from, onto]);
     const [tree, ...entries] = String(r.stdout ?? "").split("\0");
     if ((r.code !== 0 && r.code !== 1) || !tree) throw new Error(`git merge-tree exited ${r.code}`);
@@ -2474,8 +2499,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     // checkout that does not contain the branch as Pendulum last pushed it (a rebase, amend, reset or squash of its own,
     // finished or not) is refused, and the branch on GitHub stays as it is.
     // A branch built ahead whose own commits Pendulum put onto the default branch in a conflict pass (`landing`, the
-    // merge it built with the default branch as its one parent) is Pendulum's rewrite too.
-    const landed = !!landing && (await git(["merge-base", "--is-ancestor", landing, head])).code === 0;
+    // merge it built with the default branch as its one parent) is Pendulum's rewrite too, until it is pushed: a
+    // branch that holds it is rewritten by no one again.
+    const anc = async (a, b) => (await git(["merge-base", "--is-ancestor", a, b])).code === 0;
+    const landed = !!landing && !(expected && (await anc(landing, expected))) && (await anc(landing, head));
     if (!sha && !landed && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(await rewrittenRefusal(head, agentHead));
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.

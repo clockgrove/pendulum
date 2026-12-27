@@ -23,7 +23,7 @@ const finished = (more = {}) => ({
 
 test("#1729: only an Objective with nothing built, and one open blocker in its own repository, may be built ahead on it", () => {
   const fresh = { exits: [], pr: null, ahead: null };
-  assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"], [2, "closed"]]), fresh, "acme/app"), { number: 3, record: null });
+  assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"], [2, "closed"]]), fresh, "acme/app"), { number: 3, record: null, dropped: null });
   assert.equal(builtOnCandidate(listed(7, [[3, "open"], [4, "open"]]), fresh, "acme/app"), null);
   assert.equal(builtOnCandidate(listed(7, [[3, "open", "acme/other"]]), fresh, "acme/app"), null);
   assert.equal(builtOnCandidate(listed(7, [[3, "open"]]), { ...fresh, exits: [{ kind: "blocked", stage: "work" }] }, "acme/app"), null);
@@ -31,6 +31,15 @@ test("#1729: only an Objective with nothing built, and one open blocker in its o
   const record = { phase: "built", on: 3, pr: 30, head: HEAD };
   assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), { exits: [{ kind: "stopped", stage: "work" }], pr: null, ahead: record }, "acme/app"), { number: 3, record });
   assert.equal(builtOnCandidate(listed(7, [[4, "open"]]), { exits: [{ kind: "stopped", stage: "work" }], pr: null, ahead: record }, "acme/app"), null);
+});
+
+test("#1729: a head a stage found it could not be built on is not offered again until the blocker's pull request moves", () => {
+  const c = builtOnCandidate(listed(7, [[3, "open"]]), { exits: [], pr: null, ahead: { phase: "dropped", on: 3, pr: 30, head: HEAD } }, "acme/app");
+  assert.deepEqual(c, { number: 3, record: null, dropped: HEAD });
+  assert.equal(typeof blockerUnfinished(finished(), { dropped: c.dropped }), "string");
+  const moved = finished();
+  moved.facts.pr.head = "c".repeat(40);
+  assert.equal(blockerUnfinished(moved, { dropped: c.dropped }), null);
 });
 
 test("#1729: a blocker has finished code once its work stage delivered its ready PR, that PR is its whole plan and it waits on no blocker of its own", () => {
@@ -137,6 +146,6 @@ test("#1729: an Objective starts ahead only on a PR that changes no protected pa
 
 test("#1729: a built record nothing was built on is not started from again: its blocker's PR is read anew", () => {
   const facts = (more) => ({ exits: [], pr: null, ahead: { phase: "built", on: 3, pr: 30, head: HEAD, commentId: 1 }, ...more });
-  assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), facts(), "acme/app"), { number: 3, record: null });
+  assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), facts(), "acme/app"), { number: 3, record: null, dropped: null });
   assert.equal(builtOnCandidate(listed(7, [[3, "open"]]), facts({ pr: { number: 40 } }), "acme/app").record.head, HEAD);
 });

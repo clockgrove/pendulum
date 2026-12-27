@@ -21,20 +21,24 @@ export function builtOnCandidate(issue, facts, here) {
   const begun = facts.exits.length > 0 || !!facts.pr;
   // A record with nothing built on it names a head that may be gone (its blocker restarted): it starts as a new one.
   if (facts.ahead?.phase === "built" && begun) return facts.ahead.on === on[0].number ? { number: on[0].number, record: facts.ahead } : null;
-  return begun ? null : { number: on[0].number, record: null };
+  // `dropped`: the head its newest record says nothing could be built on (blockerUnfinished: never offered again).
+  return begun ? null : { number: on[0].number, record: null, dropped: facts.ahead?.phase === "dropped" && facts.ahead.on === on[0].number ? facts.ahead.head : null };
 }
 
 /**
  * Why blocker `r` (its facts and decision, as this tick reconciled it; null when this tick read nothing of it) has no
  * finished code to build on, in words for the log, or null: its PR is open and ready, its newest record a delivery of
- * that PR, the PR its whole plan, and it waits on no blocker of its own (so it is not itself built ahead).
+ * that PR, the PR its whole plan, and it waits on no blocker of its own (so it is not itself built ahead). `dropped`:
+ * the head a stage of the waiting Objective found it could not be built on (builtOnCandidate): while the PR's head is
+ * that one, nothing starts on it again, so a head no stage can use costs one start, not one each tick.
  */
-export function blockerUnfinished(r) {
+export function blockerUnfinished(r, { dropped = null } = {}) {
   if (!r) return "not read this tick";
   const { facts: f, decision: d } = r;
   const pr = f.pr;
   if (d.state !== "In review" || d.stops) return `it is ${d.state}`;
   if (pr?.state !== "open" || pr.draft || !pr.head) return "its PR is not open and ready";
+  if (dropped && pr.head === dropped) return `nothing could be built on its PR's head ${String(dropped).slice(0, 7)}`;
   if (pr.base === "conflicting") return "its PR conflicts with the default branch";
   const last = f.exits.at(-1);
   if (last?.kind !== "delivered" || last.pr !== pr.number) return "its newest record is no delivery of its PR";
@@ -63,8 +67,8 @@ export function aheadVerdict({ on, pr, files, protectedList, names, runs, now })
 }
 
 /** aheadVerdict for blocker `on` (`r`: its facts and decision, blockerUnfinished), its PR read on GitHub once more. */
-export async function aheadStart(repo, { on, r, ciChecks, protectedList }, opts) {
-  const unfinished = blockerUnfinished(r);
+export async function aheadStart(repo, { on, r, ciChecks, protectedList, dropped = null }, opts) {
+  const unfinished = blockerUnfinished(r, { dropped });
   if (unfinished) return { why: `#${on}: ${unfinished}` };
   const pr = r.facts.pr;
   const files = ((await rest(`repos/${repo.full}/pulls/${pr.number}/files?per_page=100`, { ...opts, paginate: true })) || []).map((x) => x?.filename);

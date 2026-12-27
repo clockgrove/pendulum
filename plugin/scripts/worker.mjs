@@ -50,7 +50,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
-import { EXIT_KINDS, aheadHeads, aheadOf, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
@@ -238,7 +238,7 @@ async function main() {
   checkout = access.checkout;
   // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
   const token = { token: keeper.getter, notice: access.notice, cache: reads };
-  await primeWriters(repo, token, { maintainers: inputs.maintainers });
+  const writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
   const app = keeper.app;
   progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
   progress.commits(checkout);
@@ -436,14 +436,16 @@ async function main() {
   // head stands in for the default branch (outbox.mjs `stack`). Once it has closed, the branch's own commits go onto
   // the default branch before anything else (`landing`, below). A record that cannot be read is none: the blocker stops
   // the stage, as it stops any other.
-  // The record is a hint: what the branch carries is read from its commits (`builtHeads`, outbox.mjs box.carried),
+  // The record is a hint: what the branch is built on is read from its history (`built`, outbox.mjs builtOnOf),
   // whatever a record's phase or the issue's relations say, so a record or relation that is wrong costs a stage's
-  // time, never a review or a merge of the blocker's commits.
+  // time, never a review or a merge of the blocker's commits. Records whose author cannot be checked are no answer:
+  // the stage does nothing (`aheadHeld`).
   const aheadNotes = await listComments(repo, issue, token);
-  const builtOn = aheadOf(aheadNotes, issue);
-  const builtHeads = aheadHeads(aheadNotes, issue);
+  const builtOn = aheadOf(aheadNotes, issue, { writersKnown });
+  const built = aheadRefs(aheadNotes, issue, { writersKnown });
   const relationsUnread = blockersUnread(issueData);
-  const { stack, held: aheadHeld } = stackOf(builtOn, { blockers: blockersOn(issueData), unread: relationsUnread });
+  const { stack, held } = stackOf(builtOn, { blockers: blockersOn(issueData), unread: relationsUnread });
+  const aheadHeld = held || built.unread;
   const stacked = !!stack;
   stageBuiltOn(stacked ? builtOnName(builtOn) : null);
   let aheadNow = builtOn?.phase ?? null;
@@ -478,14 +480,16 @@ async function main() {
     }
     return;
   }
-  // Built ahead, its blockers not read: whether the one it is built on is still open is unknown, so the stage does
-  // nothing, on that blocker's code or off it, and leaves no fact; the next pick reads them again.
+  leased = begun.who;
+  // Built ahead, its blockers or its records not read: whether the one it is built on is still open, or what it is
+  // built on, is unknown, so the stage does nothing, on that blocker's code or off it, and leaves no fact; the next
+  // pick reads them again. Under its lease, which the end gives back.
   if (aheadHeld) {
-    log(`#${issue}: built ahead on ${builtOnName(builtOn)}, and its Blocked-by dependencies could not be read; nothing to do here`);
-    await finish("skipped", "its Blocked-by dependencies could not be read");
+    const what = built.unread ? "what it is built ahead on could not be read (a record's author could not be checked)" : "its Blocked-by dependencies could not be read";
+    log(`#${issue}: ${what}; nothing to do here`);
+    await finish("skipped", what);
     return;
   }
-  leased = begun.who;
   // The run of stages this one belongs to (reconcile.mjs epochOf: since the last restart or the exit that ended the run
   // before), and the newest restart: read from the issue's comments, the guards a pause's continuation checks.
   const runGuards = async () => {
@@ -728,7 +732,7 @@ async function main() {
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   let outbox;
   try {
-    outbox = await openOutbox({ branch, defaultBranch, stack, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+    outbox = await openOutbox({ branch, defaultBranch, stack, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
@@ -892,11 +896,11 @@ async function main() {
   let rebaseDraft = null;
   // The draft a resumed work pass's update left conflicted (#1321): its conflict pass runs before the work pass.
   let firstDraft = null;
-  // Built ahead, its blocker closed (#1729): `since`, the head the branch still starts at, is what Pendulum's update
-  // counts the branch's own commits from (outbox.mjs update), whether or not the default branch moved. A branch that
-  // no longer holds that head is on the default branch already, and no branch means nothing was built on it.
-  // Read from the commits, never from the record's phase: the head the branch holds and the default branch does not.
-  const since = stacked ? null : await outbox.carried(builtHeads);
+  // Built ahead, its blocker closed (#1729): `since`, the commit the branch is still built on, read from its history
+  // (outbox.mjs builtOnOf), never from the record's phase. Pendulum's update counts the branch's own commits from it
+  // by itself (box.update); here it says only that this update is the move onto the default branch, for the records.
+  // A branch built on nothing is on the default branch already, and no branch means nothing was built.
+  const since = stacked ? null : await outbox.carried();
   // Its blockers could not be read: open or closed is unknown, so nothing is moved off a blocker's code on a guess.
   if (since && relationsUnread) {
     preparing.end();
@@ -910,11 +914,11 @@ async function main() {
   };
   if (openPr && sentBack && planned.state !== "replan" && !continued) {
     const behind = await outbox.behind();
-    if (behind > 0 || since) {
+    if (await outbox.updateOwed()) {
       rebaseMode = true;
       rebasing = true;
       if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
-      const up = await outbox.update(botWho, { since });
+      const up = await outbox.update(botWho);
       rebasedTo = up.sha;
       rebaseConflict = !rebasedTo;
       rebaseStage = { conflict: rebaseConflict };
@@ -943,8 +947,8 @@ async function main() {
   // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
   // one no edit of a text file resolves, is a person's (protectedConflict). Not on a continued pass's kept checkout or a
   // restored source.
-  if (!rebaseMode && resumed && !continued && !entry?.source && (since || (await outbox.behind()) > 0)) {
-    const up = await outbox.update(botWho, { since });
+  if (!rebaseMode && resumed && !continued && !entry?.source && (await outbox.updateOwed())) {
+    const up = await outbox.update(botWho);
     if (up.sha) {
       await takeRebase(up.sha);
       await landedBy(up);
@@ -1945,7 +1949,7 @@ async function main() {
   // draft it is, and the stage ends waiting for its blockers (reconcile.mjs: the send-back that follows their close).
   // The one rule before a PR of this stage is marked ready or labelled for review: its branch, as pushed, holds no
   // head it was built ahead on that the default branch lacks (box.carried, from the commits).
-  const stillOn = pr && builtOn ? await outbox.carried(builtHeads) : null;
+  const stillOn = pr ? await outbox.carried() : null;
   if (pr && aheadNow === "built" && !stillOn && !stacked && outbox.expected()) await aheadPhase("landed", since && (rebaseDraft || firstDraft) ? "conflict" : "rebase").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
   if (stillOn) await aheadPhase("built").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
   if (endsBuiltAhead({ exit: decision.exit, pr, carried: stillOn })) {

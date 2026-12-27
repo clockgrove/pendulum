@@ -2503,7 +2503,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const n = issue.number;
     if (statuses[n] !== "Queued" || !backend().trigger.routes(issue)) continue;
     const on = builtOnCandidate(issue, recon[n]?.facts, repo.full);
-    if (on && (on.record || !blockerUnfinished(recon[on.number]))) aheadOn[n] = on;
+    if (on && (on.record || !blockerUnfinished(recon[on.number], { dropped: on.dropped }))) aheadOn[n] = on;
   }
   const pick = () =>
     selectReady({
@@ -2534,7 +2534,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       if (why) [held[n], refused] = [why, true];
       const on = why ? null : aheadOn[n];
       if (!on || on.record) continue;
-      const start = await aheadStart(repo, { on: on.number, r: recon[on.number], ciChecks: inputs.ciChecks, protectedList: protectedPaths(inputs.protectedAdditions) }, opts).catch((e) => ({ why: `#${on.number}'s PR could not be read (${String(e?.message || e).slice(0, 120)})` }));
+      const start = await aheadStart(repo, { on: on.number, r: recon[on.number], dropped: on.dropped, ciChecks: inputs.ciChecks, protectedList: protectedPaths(inputs.protectedAdditions) }, opts).catch((e) => ({ why: `#${on.number}'s PR could not be read (${String(e?.message || e).slice(0, 120)})` }));
       if (start.record) [on.record, on.fresh] = [start.record, true];
       else {
         log(`  #${n}: not started ahead of its blocker: ${start.why}`);

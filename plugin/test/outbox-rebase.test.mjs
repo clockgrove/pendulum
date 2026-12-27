@@ -150,7 +150,7 @@ test("#1729: a stage built ahead counts from the head it is built on, whatever t
   r.run(r.other, "commit", "-q", "-m", "main moves");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   assert.equal(await box.refresh(), on);
-  assert.deepEqual([box.base, await box.behind(), await box.holds(on)], [on, 0, true]);
+  assert.deepEqual([box.base, await box.behind(), await box.updateOwed()], [on, 0, false]);
   assert.equal(await box.git(["rev-parse", "refs/remotes/origin/main"]).then((x) => x.stdout.trim()), on);
 });
 
@@ -172,18 +172,17 @@ test("#1729: once its blocker is squash-merged, changed since, only the Objectiv
   r.run(r.other, "commit", "-q", "-m", "blocker (#2)");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const main = r.run(r.other, "rev-parse", "HEAD");
-  const box = await open(r);
-  // Read from the commits, with no record and no relation to say so: the branch holds the head, the default branch does not.
-  const since = await box.carried(["0".repeat(40), on]);
-  assert.equal(since, on);
-  const up = await box.update({ name: "pendulum", email: "f@f" }, { since });
+  const box = await open(r, { ahead: { heads: ["0".repeat(40), on] } });
+  // Read from its history, with no phase and no relation to say so: the branch holds the head, the default branch does not.
+  assert.equal(await box.carried(), on);
+  const up = await box.update({ name: "pendulum", email: "f@f" });
   assert.equal(up.how, "rebase");
   const show = (path) => r.run(box.mirror, "show", `${up.sha}:${path}`);
   assert.deepEqual([show("app.txt"), show("own.txt"), r.run(box.mirror, "rev-list", "--parents", "-n", "1", up.sha)], ["ONE\n2\nthree", "own", `${up.sha} ${main}`]);
   // And it goes out: the blocker's commits it no longer holds are not read as the stage's own change.
   assert.equal(await box.push({ sha: up.sha }), true, box.error);
   // Pushed, it holds that head no more: no later stage moves it again, whatever its record says.
-  assert.equal(await box.carried([on]), null);
+  assert.equal(await box.carried(), null);
 });
 
 test("#1729: own commits that conflict with the default branch are merged from the head they were built on, so only their own lines conflict", async () => {
@@ -194,8 +193,8 @@ test("#1729: own commits that conflict with the default branch are merged from t
   r.put(r.other, "app.txt", "ONE\n2\nIII\n");
   r.run(r.other, "commit", "-q", "-m", "blocker (#2), and line three");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
-  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  const box = await open(r, { ahead: { heads: [on] } });
+  const up = await box.update({ name: "pendulum", email: "f@f" });
   assert.deepEqual([up.sha, up.draft.conflicts, up.draft.since], [null, ["app.txt"], on]);
   const lines = r.run(box.mirror, "show", `${up.draft.sha}:app.txt`).split("\n");
   assert.deepEqual([lines.slice(0, 2), lines.filter((l) => l === "=======").length], [["ONE", "2"], 1]);
@@ -207,9 +206,11 @@ test("#1729: own commits that conflict with the default branch are merged from t
 test("#1729: a branch built on a blocker that closed unmerged, or whose relation is gone, is read from its commits: it carries that head until its own commits are moved off it", async () => {
   const { r, on } = builtAhead();
   // Nothing of the blocker reaches the default branch, and nothing but the commits says what the branch is built on.
-  const box = await open(r);
-  assert.deepEqual([await box.carried([on]), await box.carried([]), await box.behind()], [on, null, 0]);
-  const up = await box.update({ name: "pendulum", email: "f@f" }, { since: on });
+  assert.equal(await (await open(r)).carried(), null);
+  const box = await open(r, { ahead: { heads: [on] } });
+  // The default branch has not moved, and the update is owed all the same.
+  assert.deepEqual([await box.carried(), await box.behind(), await box.updateOwed()], [on, 0, true]);
+  const up = await box.update({ name: "pendulum", email: "f@f" });
   // Its own change to line three was made on the blocker's line one: without it, only its own lines are left to merge.
   assert.deepEqual(up.sha ? r.run(box.mirror, "diff", "--name-only", "refs/remotes/origin/main", up.sha).split("\n") : up.draft.conflicts, ["app.txt", "own.txt"]);
   assert.equal(r.run(box.mirror, "show", `${up.sha}:app.txt`), "1\n2\nthree");
@@ -222,13 +223,56 @@ test("#1729: a conflict pass's result for a branch built ahead has the default b
   r.put(r.other, "app.txt", "ONE\n2\nIII\n");
   r.run(r.other, "commit", "-q", "-m", "blocker (#2), and line three");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r, { sandboxed: true });
-  const { draft } = await box.update({ name: "pendulum", email: "f@f" }, { since: await box.carried([on]) });
+  const box = await open(r, { sandboxed: true, ahead: { heads: [on] } });
+  const { draft } = await box.update({ name: "pendulum", email: "f@f" });
   assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
   // The pass resolves the one file both changed.
   r.put(r.work, "app.txt", "ONE\n2\nthree and III\n");
   const built = await box.result(draft);
   assert.deepEqual([built.marked, r.run(box.mirror, "rev-list", "--parents", "-n", "1", built.sha)], [[], `${built.sha} ${draft.onto}`]);
   assert.equal(await box.push(), true, box.error);
-  assert.deepEqual([r.run(r.origin, "rev-parse", "pendulum/1"), await box.carried([on]), r.run(r.origin, "diff", "--name-only", "main", "pendulum/1").split("\n")], [built.sha, null, ["app.txt", "own.txt"]]);
+  assert.deepEqual([r.run(r.origin, "rev-parse", "pendulum/1"), await box.carried(), r.run(r.origin, "diff", "--name-only", "main", "pendulum/1").split("\n")], [built.sha, null, ["app.txt", "own.txt"]]);
+  // Pushed, that result is the branch: a person's commit on it, and then an agent's head that went back to the result
+  // and left that commit out, is refused as any rewrite of the agent's is (#1206).
+  r.run(r.other, "fetch", "-q", "origin");
+  r.run(r.other, "checkout", "-q", "-B", "p1", "origin/pendulum/1");
+  r.put(r.other, "person.txt", "a person's fix\n");
+  r.run(r.other, "commit", "-q", "-m", "a person's commit");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.work, "fix1.txt", "fix one\n");
+  r.run(r.work, "commit", "-q", "-m", "fix one");
+  assert.equal(await box.push(), true, box.error);
+  r.run(r.work, "reset", "-q", "--hard", built.sha);
+  r.put(r.work, "fix2.txt", "fix two\n");
+  r.run(r.work, "commit", "-q", "-m", "fix two");
+  assert.equal(await box.push(), false);
+  assert.deepEqual(r.run(r.origin, "log", "--format=%s", `${built.sha}..pendulum/1`).split("\n").sort(), ["a person's commit", "fix one"]);
+});
+
+test("#1729: with two heads of its blocker's pull request recorded, the branch is counted from the newer one it holds, so the blocker's commits between them are never replayed as its own", async () => {
+  const { r, on: h1 } = builtAhead();
+  // The blocker moved on (a fix pass) before the Objective's stage began: a second record names the head it is built on.
+  r.put(r.other, "a2.txt", "the blocker's fix pass\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker, its fix pass");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/2");
+  const h2 = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.work, "fetch", "-q", "origin", "pendulum/2");
+  r.run(r.work, "rebase", "-q", h2);
+  r.run(r.work, "push", "-q", "-f", "origin", "HEAD:pendulum/1");
+  // The blocker closes unmerged: nothing of it is on the default branch.
+  const box = await open(r, { ahead: { heads: [h1, h2] } });
+  assert.equal(await box.carried(), h2);
+  const up = await box.update({ name: "pendulum", email: "f@f" });
+  assert.equal(await box.push({ sha: up.sha }), true, box.error);
+  assert.deepEqual([await box.carried(), r.run(r.origin, "diff", "--name-only", "main...pendulum/1").split("\n")], [null, ["app.txt", "own.txt"]]);
+});
+
+test("#1729: a head of its blocker's pull request that no record names is found from that pull request's head as GitHub has it", async () => {
+  const { r, on } = builtAhead();
+  // The pull request has moved on since; no record names `on`.
+  r.put(r.other, "a2.txt", "later\n");
+  r.run(r.other, "commit", "-q", "-m", "blocker, later");
+  r.run(r.other, "push", "-q", "origin", "HEAD:refs/pull/30/head");
+  const box = await open(r, { ahead: { heads: [], prs: [30] } });
+  assert.equal(await box.carried(), on);
 });
