@@ -67,7 +67,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, priorityOf, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -1974,7 +1974,7 @@ export class Local {
    * then the one its last stage here ran on while that stage's prompt cache is warm (warmOn), its quota ranked for the
    * models `stage` runs (stageModels);
    * with none of its harness's accounts ready, it Blocks naming them.
-   * A review stage whose reviewer runs on another harness (#1050, choice.mjs reviewerHarnessOf) gets `reviewer`
+   * A review stage, or a project parent's compare (a work stage of an Objective with a sub-issue open, #1738), whose reviewer runs on another harness (#1050, choice.mjs reviewerHarnessOf) gets `reviewer`
    * ({harness, account}, reviewerAccount): Pendulum's default reviewer harness only where one of its accounts can run here
    * now, else the reviewer stays on the work harness; one a label or setting names that cannot run here Blocks.
    * {ok, harness, hosts, account, pinned, pin, auto, reviewer} or {ok: false, reason, fix} or {ok: false, wait}.
@@ -1983,7 +1983,10 @@ export class Local {
     const env = this.baseEnv();
     const args = { repo: this.repoFull };
     // `trustRead` (a test's): the issue, labeler and permission reads as plain answers (objective-trust.mjs `gh`), and the writers' priming.
-    const read = this.trustRead ?? {};
+    // The issue is read once for this start: by the check below and by `reviews`.
+    const given = this.trustRead ?? {};
+    let issueRead = null;
+    const read = { ...given, issue: (...a) => (issueRead ??= (given.issue ?? getIssue)(...a)) };
     await (read.prime ?? primeWriters)(this.repo, this.opts, { maintainers: resolveInputs({ args, env }).maintainers });
     // The reviewer's account, read once for whichever reviewer harness the choice asks about (reviewerAccount).
     const seen = new Map();
@@ -1991,11 +1994,14 @@ export class Local {
     // harness's readiness check, before it, weighs that harness's default reviewer model.
     const reviewerOn = (h, model = null) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h, model)).get(h));
     // Pendulum's default reviewer harness only on an account that is ready, not held and a subscription login (#1050).
-    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
+    // A work stage of a project's parent with a sub-issue open is its compare (lib/project.mjs), whose reader is the
+    // reviewer: the stage is prepared for the reviewer as a review stage is.
+    const reviews = stage === "review" || openChildrenOf(await read.issue(this.repo, issue, this.opts)).open > 0;
+    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(reviews ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
     if (!chosen.ok) return chosen;
     const harness = chosen.inputs.harness;
     let reviewer = null;
-    if (stage === "review" && chosen.inputs.reviewerHarness !== harness) {
+    if (reviews && chosen.inputs.reviewerHarness !== harness) {
       const h = chosen.inputs.reviewerHarness;
       const r = reviewerOn(h, chosen.inputs.reviewerModel || null);
       if (!r.account) {

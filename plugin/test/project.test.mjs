@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
-import { draftOf, groupJudges, groupIn, groupMark, groupNote, groupSha, linkedSets, parentBody as groupParentBody, parentLabels } from "../scripts/lib/project-group.mjs";
-import { acceptanceEntries, bodyFindings, openBlockersOf, removalFinding, reviewBody } from "../scripts/lib/logic.mjs";
+import { draftOf, groupJudges, groupIn, groupMark, groupNote, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
+import { toldOf } from "../scripts/lib/status.mjs";
+import { Local } from "../scripts/local.mjs";
+import { acceptanceEntries, bodyFindings, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionAskedNote, deletionIn, deletionMark, deletionWay, dropOwnBlockers, heldDeletions, heldId, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, compareAsks, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionAskedNote, deletionIn, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, heldId, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -82,14 +84,14 @@ test("#1738: the reader lists what the goal asks before it is shown the project'
 });
 
 test("#1738: a parent with no compare record compares before its sub-issues start, and one already started is never held", () => {
-  const parents = [{ number: 7, open: 2, compared: false, startable: true, children: [11, 12] }, { number: 8, open: 1, compared: true, startable: true, children: null }];
+  const parents = [{ number: 7, open: 2, compared: false, state: "Queued", children: [11, 12] }, { number: 8, open: 1, compared: true, state: "Queued", children: null }];
   const holds = projectHolds({ parents, fresh: (n) => n !== 12 });
   assert.deepEqual([holds.compares, Object.keys(holds.held)], [[7], ["11"]]);
   // Its own start does not wait for the sub-issues it is about to compare.
   const pick = (more) => selectReady({ issues: [objective(7, { sub_issues_summary: { total: 2, completed: 0 }, ...more })], maxConcurrent: 10, dailyUsd: 100 }).ready;
   assert.deepEqual([pick({ compares: true }), pick({})], [[7], []]);
   // A parent under a parent that has not compared waits like any sub-issue.
-  const nested = projectHolds({ parents: [{ number: 1, open: 1, compared: false, startable: true, children: [2] }, { number: 2, open: 1, compared: false, startable: true, children: [3] }] });
+  const nested = projectHolds({ parents: [{ number: 1, open: 1, compared: false, state: "Queued", children: [2] }, { number: 2, open: 1, compared: false, state: "Queued", children: [3] }] });
   assert.deepEqual(nested.compares, [1]);
 });
 
@@ -246,7 +248,10 @@ test("#1738: a project asks once about a line nothing builds, by the compare's o
   const { outcome, record } = comparedNow();
   // The same compare again asks nothing; a line added since is asked about.
   assert.deepEqual([compareAsks(outcome, null), compareAsks(outcome, record), compareAsks(comparedNow([...entries, { id: "5", text: "a new line" }]).outcome, record)], [true, false, true]);
-  assert.deepEqual([compareAsks({ uncovered: [], missing: ["x"] }, { uncovered: [], missing: 0 })], [true]);
+  // What the list lacks is known by what it is, not by how many: one thing in place of another is asked about.
+  const lacks = (text) => ({ homes: {}, holds: [], left: {}, paths: {}, uncovered: [], missing: [{ text }] });
+  const before = compareIn([{ body: `${compareMark(7)}\n${compareNote(lacks("hints never spoil"), { sha: "s", at: "2026-12-27T00:00:00Z", total: 0 })}` }], 7, ownAll);
+  assert.deepEqual([compareAsks(lacks("hints never spoil"), before), compareAsks(lacks("a save can be exported"), before)], [false, true]);
   // The Question carries the lines themselves.
   assert.equal(compareQuestion(outcome).split("\n").filter((l) => /^\d+\. /.test(l)).length, outcome.uncovered.length);
 });
@@ -260,23 +265,51 @@ test("#1738: a maintainer's answer to the compare's Question makes a compare due
   assert.equal(compareDue({ ...record, asked: false }, { ...made, saidAt: "2026-12-27T00:05:00Z" }), false);
 });
 
-test("#1738: only a parent that can start its compare now holds its sub-issues, and the hold shows on the sub-issue", () => {
+test("#1738: a parent holds its sub-issues while its compare can start or runs, and the hold shows on the sub-issue", () => {
   const parent = { number: 7, open: 1, compared: false, children: [11] };
-  assert.deepEqual([projectHolds({ parents: [{ ...parent, startable: false }] }), Object.keys(projectHolds({ parents: [{ ...parent, startable: true }] }).held)], [{ compares: [], held: {} }, ["11"]]);
+  const held = (more) => Object.keys(projectHolds({ parents: [{ ...parent, ...more }] }).held);
+  // Queued and free to start, or its compare running: held until the compare's record is there.
+  assert.deepEqual([held({ state: "Queued" }), held({ state: "Running" }), held({ state: "Running", compared: true })], [["11"], ["11"], []]);
+  // One that cannot start (Blocked, asking, waiting on a blocker of its own, refused a start) holds nobody.
+  assert.deepEqual([held({ state: "Blocked" }), held({ state: "Question" }), held({ state: "Queued", blocked: 1 }), held({ state: "Queued", refused: true })], [[], [], [], []]);
   // The held sub-issue names its parent as what it waits on: a label and a comment, as any wait.
   const w = waitingWrites({ number: 11, here: HERE, state: "Waiting", labels: [], blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }], comments: [], own: ownAll });
   assert.deepEqual([w.add, w.note?.id], [["pendulum:after:7"], null]);
   assert.ok(w.note.body.length > 0);
 });
 
-test("#1738: a blocker between a parent and its own sub-issue is refused at filing and ignored at dispatch", () => {
-  const plan = (kid, whole) => ({ plan: "p", objectives: [{ key: "whole", title: "W", goal: "g", acceptance: ["a"], priority: "P1", ...whole }, { key: "kid", title: "K", goal: "g", acceptance: ["a"], priority: "P1", parent: "whole", ...kid }] });
-  const kinds = (p) => planProblems(p).map((x) => [x.key, x.kind]);
-  assert.deepEqual([kinds(plan({}, {})), kinds(plan({ blockedBy: ["whole"] }, {})), kinds(plan({}, { blockedBy: ["kid"] }))], [[], [["kid", "blocker"]], [["whole", "blocker"]]]);
-  // Filed by hand all the same: neither waits on the other for it.
-  const by = new Map([[7, { number: 7, blockedBy: [{ number: 11, state: "open" }], issue_dependencies_summary: { total_blocked_by: 1 }, compares: true }], [11, { number: 11, blockedBy: [{ number: 7, state: "open" }, { number: 3, state: "open" }], issue_dependencies_summary: { total_blocked_by: 2 } }]]);
-  assert.deepEqual(dropOwnBlockers({ number: 7, children: [11] }, by, HERE), [{ issue: 7, blocker: 11 }, { issue: 11, blocker: 7 }]);
-  assert.deepEqual([openBlockersOf(by.get(7), HERE).count, openBlockersOf(by.get(11), HERE).names.length, openBlockersOf(by.get(11), HERE).unseen], [0, 1, 0]);
+test("#1738: a blocker between a parent and its own sub-issue is refused at filing, and starts no stage while it is on GitHub", () => {
+  const plan = (kid, whole, more = []) => ({ plan: "p", objectives: [{ key: "whole", title: "W", goal: "g", acceptance: ["a"], priority: "P1", ...whole }, { key: "kid", title: "K", goal: "g", acceptance: ["a"], priority: "P1", parent: "whole", ...kid }, ...more] });
+  const kinds = (p) => planProblems(p).map((x) => x.kind);
+  // Directly, either way round, or through another Objective: each is a cycle, since a parent waits for its sub-issues.
+  const other = { key: "other", title: "O", goal: "g", acceptance: ["a"], priority: "P1", blockedBy: ["whole"] };
+  assert.deepEqual([kinds(plan({}, {})), kinds(plan({ blockedBy: ["whole"] }, {})), kinds(plan({}, { blockedBy: ["kid"] })), kinds(plan({ blockedBy: ["other"] }, {}, [other])), kinds(plan({}, {}, [other]))], [[], ["blocker"], ["blocker"], ["blocker"], []]);
+  // Filed by hand all the same. As the loop lists them: the parent compares first, its sub-issue is Queued, each blocked by the other.
+  const listed = () => [objective(7, { sub_issues_summary: { total: 1, completed: 0 }, compares: true, blockedBy: [{ number: 11, state: "open" }], issue_dependencies_summary: { total_blocked_by: 1 } }), objective(11, { blockedBy: [{ number: 7, state: "open" }, { number: 3, state: "closed" }], issue_dependencies_summary: { total_blocked_by: 2 } })];
+  const by = (issues) => new Map(issues.map((i) => [i.number, i]));
+  const pick = (issues, held = {}) => selectReady({ issues, held, maxConcurrent: 10, dailyUsd: 100 }).ready;
+  const still = listed();
+  assert.deepEqual(ownBlockers({ number: 7, children: [11] }, by(still), HERE), [{ issue: 7, blocker: 11 }, { issue: 11, blocker: 7 }]);
+  // While the relation is still on GitHub, nothing starts: a stage would stop on it at once.
+  assert.deepEqual(pick(still), []);
+  // Removed there, then from the loop's copy: the parent's compare starts, and the sub-issue waits only for that.
+  const freed = listed();
+  for (const d of ownBlockers({ number: 7, children: [11] }, by(freed), HERE)) dropBlocker(by(freed).get(d.issue), d.blocker);
+  assert.deepEqual([pick(freed, { 11: "its project #7 is compared with its goal first" }), pick(freed), ownBlockers({ number: 7, children: [11] }, by(freed), HERE)], [[7], [7, 11], []]);
+});
+
+test("#1738: a maintainer's answer brings the compare again, also where Pendulum writes as that maintainer", () => {
+  const { record } = comparedNow();
+  const made = { entries, children: [11] };
+  // The local route: Pendulum's own login is the maintainer's. A comment with Pendulum's marker is Pendulum's, one without is the person's.
+  setSelf("kirk");
+  try {
+    const by = (body, at = "2026-12-27T00:05:00Z") => ({ user: { login: "kirk" }, author_association: "OWNER", created_at: at, body });
+    const due = (comments) => compareDue(record, { ...made, saidAt: saidAtOf(comments, personAnswer) });
+    assert.deepEqual([due([by("<!-- pendulum:7:question -->\nQuestion (work): 3 things")]), due([by("Leave the limits out.")]), due([by("Leave the limits out.", "2026-12-26T23:00:00Z")])], [false, true, false]);
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("#1738: only a parent of this repository that is an Objective is a project", async () => {
@@ -309,31 +342,28 @@ test("#1738: a record is the line's, not its place's: an edited list leaves no l
   assert.deepEqual(heldDeletions({ deleted: ["old/choices.mjs"], projects: [{ number: 7, record: compared, states: cut }] }).map((h) => [h.path, h.line]), [["old/choices.mjs", "1"]]);
 });
 
-test("#1738: linked Objectives with no parent are judged once, and hold nobody", () => {
+test("#1738: linked Objectives with no parent are read once, as a notice", () => {
   // #1 blocks #2 blocks #3; #4 stands alone; #5 and #6 are linked and #6 is a parent itself.
   const sets = linkedSets([{ number: 1, blockedBy: [] }, { number: 2, blockedBy: [1] }, { number: 3, blockedBy: [2] }, { number: 4, blockedBy: [] }, { number: 5, blockedBy: [6] }, { number: 6, blockedBy: [] }]);
   assert.deepEqual(sets, [[1, 2, 3], [5, 6]]);
   const facts = { 1: { fresh: false }, 2: { fresh: true, ready: true }, 3: { fresh: true, ready: false }, 5: { fresh: true, ready: true }, 6: { fresh: true, ready: true, project: true } };
-  const sha = groupSha([1, 2, 3]);
   const judges = (more = {}) => groupJudges({ sets, of: (n) => ({ ...facts[n], ...more[n] }) });
   // #2 is the first that can start: it judges. A set with a parent among it is left alone.
-  assert.deepEqual(judges(), [{ number: 2, members: [1, 2, 3], sha }]);
-  // Named, judged or answered by a record that covers the set, a member that closed since included: no second judge.
-  for (const record of [{ sha, members: [1, 2, 3], verdict: null }, { sha: "wider", members: [1, 2, 3, 9], verdict: "none" }, { sha, members: [1, 2, 3], verdict: "project" }, { sha: "an older set", members: [1, 2], verdict: "project", settled: true }]) assert.deepEqual(judges({ 2: { record } }), []);
-  // A member joined since that verdict: the set is judged again, by one not yet started.
-  assert.deepEqual(judges({ 2: { record: { sha, members: [1, 2], verdict: "none" } } }).map((j) => j.number), [2]);
-  assert.deepEqual(judges({ 2: { fresh: false, record: { sha, members: [1, 2], verdict: "none" } } }), []);
-  // The parent filed on a yes runs where and on what the Objective that asked does.
-  assert.deepEqual(parentLabels(["pendulum:objective", "P2", "pendulum:local", "pendulum:harness:codex", "pendulum:reviewer-model:x", "pendulum:account:two", "bug", "pendulum:waiting"], ["P0", "P1", "P2"]), ["P2", "pendulum:local", "pendulum:harness:codex", "pendulum:reviewer-model:x", "pendulum:account:two"]);
+  assert.deepEqual(judges(), [{ number: 2, members: [1, 2, 3] }]);
+  // A record on any member, whatever it says and whoever closed or joined since: the set is never read again.
+  for (const record of [{ members: [1, 2, 3], verdict: null }, { members: [1, 2], verdict: "none" }, { members: [1, 2, 3, 9], verdict: "project", judge: 9 }]) assert.deepEqual([judges({ 2: { record } }), judges({ 1: { record } })], [[], []]);
 });
 
-test("#1738: a set's record is Pendulum's own, and a draft with no list is no project", () => {
+test("#1738: a set read as one goal is told on its judge, with the parent's draft, and on every member by record", () => {
   const draft = { title: "One engine", goal: "Players keep what they have.", lines: ["a player can start again"] };
-  const body = `${groupMark(2)}\n${groupNote({ sha: "s", members: [1, 2], verdict: "project", draft })}`;
-  assert.deepEqual([groupIn([{ body }], 2, () => true)?.draft, groupIn([{ body }], 2, () => false)], [draft, null]);
+  const note = (on) => `${groupMark(on)}\n${groupNote({ members: [1, 2], verdict: "project", judge: 2, on, draft })}`;
+  assert.deepEqual([groupIn([{ body: note(2) }], 2, () => true), groupIn([{ body: note(1) }], 1, () => true), groupIn([{ body: note(2) }], 2, () => false)], [{ members: [1, 2], verdict: "project", judge: 2 }, { members: [1, 2], verdict: "project", judge: 2 }, null]);
+  // The draft is the judge's comment alone, as the parent's text: an Objective whose acceptance is the list.
+  const text = groupParentBody(draft).trimEnd();
+  assert.deepEqual([note(2).includes(text), note(1).includes(text), acceptanceEntries(text).map((e) => e.text)], [true, false, draft.lines]);
   assert.deepEqual([draftOf({ oneGoal: true, ...draft }), draftOf({ oneGoal: true, ...draft, lines: [] }), draftOf({ oneGoal: false, ...draft })], [draft, null, null]);
-  // The parent filed from it is an Objective whose acceptance is the list.
-  assert.deepEqual(acceptanceEntries(groupParentBody(draft)).map((e) => e.text), draft.lines);
+  // `pendulum status` names it from any member's record; a set read as none says nothing.
+  assert.deepEqual([toldOf([{ body: note(1) }], 1, () => true), toldOf([{ body: `${groupMark(1)}\n${groupNote({ members: [1, 2], verdict: "none" })}` }], 1, () => true), toldOf({ unknown: "x" }, 1, () => true)], [{ members: [1, 2], judge: 2 }, null, null]);
 });
 
 test("#1738: a removal of behaviour nothing asks for is a finding, whatever the issue calls the change", () => {
@@ -377,4 +407,16 @@ test("#1738: what the list lacks and a sub-issue asks for is counted, not asked 
   const answer = { mine: [{ line: 1, entry: null, issue: 11, decision: null }, { line: 2, entry: null, issue: 99, decision: null }], entries: [] };
   const out = compareOutcome({ entries, lines, children, decisions, answer });
   assert.deepEqual([out.unlisted.map((u) => [u.text, u.issue]), out.missing.map((m) => m.text)], [[["exports a save", 11]], ["imports a save"]]);
+});
+
+test("#1738: the local loop prepares the reviewer for a parent's compare, as it does for a review", async () => {
+  // A work stage of #8 on Claude Code, the reviewer on Codex (the default, ready here), over the issue as GitHub lists it.
+  const prepared = async (issue) => {
+    const loop = Object.assign(Object.create(Local.prototype), { repo: { full: HERE }, repoFull: HERE, opts: {}, auto: false, harness: "claude" });
+    Object.assign(loop, { baseEnv: () => ({ PENDULUM_HARNESS: "claude" }), harnessReady: () => [], accountFor: (h) => ({ name: `${h}-main` }), pinFor: async () => ({}), pinClear: () => {}, reviewerAccount: (h) => ({ account: { name: `${h}-main` }, held: null, subscription: true }) });
+    loop.trustRead = { prime: async () => {}, issue: async () => ({ labels: [{ name: "pendulum:objective" }], ...issue }) };
+    const runs = await loop.harnessFor(8, { stage: "work" });
+    return [runs.ok, runs.harness, runs.reviewer?.harness ?? null];
+  };
+  assert.deepEqual([await prepared({ sub_issues_summary: { total: 2, completed: 1 } }), await prepared({ sub_issues_summary: { total: 2, completed: 2 } }), await prepared({})], [[true, "claude", "codex"], [true, "claude", null], [true, "claude", null]]);
 });

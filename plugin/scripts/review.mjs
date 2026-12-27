@@ -3355,10 +3355,11 @@ async function main() {
     const handoverText = await handoverNow();
     return { head, handover: handoverText, args: { repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
   };
-  // A project line's finding (project.mjs lineFindings) the check settled as fixed: the line is delivered, and this
-  // Objective's lines record says so, as the review that judged it would have. Any other verdict leaves it not delivered.
+  // A project line's finding (project.mjs lineFindings) the check settled as fixed or answered: the line is delivered,
+  // and this Objective's lines record says so, as the review that judged it would have. Deferred or unresolved, it is not.
   const lineFixes = async (findings, r) => {
-    const fixed = (r.verdicts || []).filter((v) => v.verdict === "fixed" && (r.resolved || []).some((id) => String(id) === String(v.id)));
+    // Fixed, or answered: a decline the check accepted, which shows the code does what the line asks.
+    const fixed = (r.verdicts || []).filter((v) => (v.verdict === "fixed" || v.verdict === "answered") && (r.resolved || []).some((id) => String(id) === String(v.id)));
     const keys = fixed.map((v) => lineOfFinding(findings.find((f) => String(f.id) === String(v.id))?.body)).filter(Boolean);
     if (!keys.length) return;
     const record = linesIn(await listComments(repo, issue, token), issue, ownNote);

@@ -21,12 +21,12 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, fileIssue, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -50,8 +50,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
-import { ANSWER_SCHEMA, JUDGE_SCHEMA, answerPrompt, draftOf, groupIn, groupMark, groupNote, groupQuestion, judgePrompt, parentBody, parentLabels } from "./lib/project-group.mjs";
-import { PRIORITIES } from "./lib/issue-meta.mjs";
+import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
@@ -1259,73 +1258,30 @@ async function main() {
     return pass.structured ?? null;
   };
   // A linked set this Objective was named to judge (lib/project-group.mjs): whether it and the Objectives its
-  // dependencies join are one project with no parent. No, or no verdict: recorded, and it goes on to its own work.
-  // Yes: one Question on this Objective with the drafted parent, while the others go on; on the answer, the parent is
-  // filed with the set as its sub-issues, or the set goes on as it is.
+  // dependencies join are one project with no parent. A notice only: whatever the call says, or fails to say, is
+  // recorded on every member at once, a set read as one goal gets its drafted parent in this Objective's comment, and
+  // this stage goes on to its own work.
   if (!rebaseMode && !kids.total) {
-    let asks = null;
-    let group = null;
-    const labelNames = (i) => (i?.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean);
-    const note = (fields) => upsertComment(repo, issue, groupMark(issue), groupNote({ sha: group.sha, members: group.members, ...fields }), token);
     try {
-      group = groupIn(await listComments(repo, issue, token), issue, ownNote);
-      const tag = randomBytes(8).toString("hex");
+      const group = groupIn(await listComments(repo, issue, token), issue, ownNote);
       if (group && !group.verdict) {
-        await progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
-        const members = (await Promise.all(group.members.map((n) => (n === issue ? { number: n, title: issueData.title, body: issueData.body } : vouched(n))))).filter(Boolean);
-        const answer = members.length > 1 ? await judgeCall(judgePrompt({ members, tag }), JUDGE_SCHEMA, "group") : null;
-        const draft = draftOf(answer);
-        if (draft) {
-          await note({ verdict: "project", draft, why: String(answer.why ?? "").slice(0, 300) });
-          asks = groupQuestion(group.members);
-        } else {
-          // No project, or no verdict: what Pendulum only guessed stops nothing, and the set is not judged again.
-          await note({ verdict: "none", why: String(answer?.why ?? "").slice(0, 300) });
+        let found = { verdict: "none" };
+        try {
+          await progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+          const members = (await Promise.all(group.members.map((n) => (n === issue ? { number: n, title: issueData.title, body: issueData.body } : vouched(n))))).filter(Boolean);
+          const answer = members.length > 1 ? await judgeCall(judgePrompt({ members, tag: randomBytes(8).toString("hex") }), JUDGE_SCHEMA, "group") : null;
+          const draft = draftOf(answer);
+          found = { verdict: draft ? "project" : "none", draft, why: String(answer?.why ?? "").slice(0, 300) };
+        } catch (e) {
+          if (e instanceof UsageLimitReached) throw e;
+          log(`linked set: not judged (${String(e?.message || e).slice(0, 160)}); recorded as read, and this Objective goes on`);
         }
-      } else if (group?.verdict === "project" && !group.settled && group.draft) {
-        // The parent's number is recorded as soon as it exists (`filed`), so a stage that ends here files no second one.
-        let filed = group.filed ?? null;
-        if (!filed) {
-          const answer = await judgeCall(answerPrompt({ draft: group.draft, decisions, tag }), ANSWER_SCHEMA, "group-answer");
-          const lines = (Array.isArray(answer?.lines) ? answer.lines : []).map((l) => String(l).trim()).filter(Boolean);
-          if (answer?.answer === "yes" && lines.length) {
-            // Filed as a draft: where Pendulum's App files it, the author check refuses an App's issue, so a person
-            // starts it by taking the draft label off; filed by a person's token, Pendulum takes it off here.
-            const made = await fileIssue(repo, { title: group.draft.title, body: parentBody({ ...group.draft, lines }), labels: [inputs.objectiveLabel, DRAFT_LABEL, ...parentLabels(labelNames(issueData), PRIORITIES)], type: issueData.type?.name ?? null }, token);
-            filed = made.number;
-            await note({ verdict: "project", draft: group.draft, filed });
-            if (made.user?.type !== "Bot") await removeLabel(repo, filed, DRAFT_LABEL, token);
-          } else if (answer?.answer === "no") {
-            // On every member, so the answer outlives this Objective: the set is never asked about again.
-            for (const n of group.members) await upsertComment(repo, n, groupMark(n), groupNote({ sha: group.sha, members: group.members, verdict: "project", settled: true }), token).catch((e) => log(`linked set: #${n}: ${String(e?.message || e).slice(0, 120)}`));
-          } else asks = groupQuestion(group.members);
-        }
-        if (filed) {
-          for (const n of group.members) {
-            // One member that cannot be linked (it has a parent already, or its read failed) stops no other.
-            try {
-              const d = await getIssue(repo, n, token);
-              const has = await restCall(`repos/${repo.full}/issues/${n}/parent`, token).then((p) => p?.number ?? null, (e) => (e?.status === 404 ? null : Promise.reject(e)));
-              if (!has) await restCall(`repos/${repo.full}/issues/${filed}/sub_issues`, { ...token, method: "POST", body: { sub_issue_id: d.id } });
-            } catch (e) {
-              log(`linked set: #${n} is not a sub-issue of #${filed} (${String(e?.message || e).slice(0, 120)})`);
-            }
-          }
-          const started = !labelNames(await getIssue(repo, filed, token)).includes(DRAFT_LABEL);
-          await note({ verdict: "project", settled: true, parent: filed, filed, started });
-          log(`filed #${filed} as the parent of ${group.members.map((n) => `#${n}`).join(", ")}`);
-        }
+        // This Objective's own comment first: it carries the draft.
+        for (const n of [issue, ...group.members.filter((m) => m !== issue)]) await upsertComment(repo, n, groupMark(n), groupNote({ members: group.members, judge: issue, on: n, ...found }), token).catch((e) => log(`linked set: #${n}: ${String(e?.message || e).slice(0, 120)}`));
       }
     } catch (e) {
       if (e instanceof UsageLimitReached) throw e;
-      log(`linked set: not judged (${String(e?.message || e).slice(0, 160)}); this Objective goes on with its own work`);
-      // No verdict is recorded as none, where a record can be written at all: nothing waits on it.
-      if (group && !group.verdict) await note({ verdict: "none" }).catch(() => null);
-    }
-    if (asks) {
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "question", reason: asks, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
-      await finish("question", asks);
-      return;
+      log(`linked set: ${String(e?.message || e).slice(0, 160)}; this Objective goes on with its own work`);
     }
   }
   if (kids.open > 0) {
@@ -1361,15 +1317,20 @@ async function main() {
     let end;
     let prior = null;
     try {
+      // Its record's time is when the decisions it read were read: a comment made while it runs is after it, and due.
+      const readAt = new Date().toISOString();
+      const said = await decisionsNow();
       prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
       const children = [];
-      for (const c of listed || []) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions, call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      // One of another repository is left out: its number means nothing here.
+      for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
-      if (e instanceof UsageLimitReached) throw e;
+      // A usage limit or an outage ends the stage as it ends any other; neither is a compare that failed.
+      if (e instanceof UsageLimitReached || outageMet(e)) throw e;
       end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };
     }
     if (end.failed) {

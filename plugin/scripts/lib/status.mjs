@@ -12,6 +12,7 @@ import { drive } from "./steps.mjs";
 import { REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { compareIn, lineStates, linesIn } from "./project.mjs";
+import { groupIn } from "./project-group.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { BUILT_AHEAD_LABEL } from "./ahead.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
@@ -109,6 +110,18 @@ export function linkedPrsOf(d, n) {
   const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
   return Array.isArray(nodes) ? nodes.filter((x) => x?.state === "OPEN").map((x) => ({ number: x.number, url: x.url, draft: !!x.isDraft })) : null;
 }
+
+/**
+ * The linked set Objective `n` was told about (project-group.mjs): `{members, judge}` when Pendulum's own record on it
+ * reads them as one project with no parent, else null. `comments`: its comments as read, or anything else for unread.
+ */
+export function toldOf(comments, n, own) {
+  const g = Array.isArray(comments) ? groupIn(comments, n, own) : null;
+  return g?.verdict === "project" ? { members: g.members ?? [], judge: g.judge ?? n } : null;
+}
+
+/** That notice in one line, for an Objective that still has no parent. */
+export const toldText = (t) => `with ${t.members.map((m) => `#${m}`).join(", ")} it looks like one project with no parent: the draft of one is in Pendulum's comment on #${t.judge}`;
 
 /**
  * What is still missing from a project's whole, in one line (#1738): its parent row `p`'s `lines` (project.mjs
@@ -627,8 +640,11 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
   for (const o of objectives) {
     const n = o.number;
     const f = { state: o.state, number: n, running };
+    // Its comments, where a read below has them: a linked set it was told about is read from them (toldOf).
+    let mine = null;
     if (o.state === "Running" || o.state === "Question" || o.state === "In review") {
       const cs = yield* commentsOf(repo.full, n);
+      mine = cs;
       const ok = Array.isArray(cs);
       if (o.state === "Running") f.progress = ok ? progressNowOf(cs, n, own) : cs;
       // The current Question's notices only: those since its label (the timeline), as the answer check reads them.
@@ -724,12 +740,14 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       if (queued && !f.blockers?.length && !unread(f.blockers)) {
         // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
         const cs = yield* commentsOf(repo.full, n);
+        mine = cs;
         f.held = Array.isArray(cs) ? heldOf(cs, n, own) : cs;
         max ??= yield* maxConcurrentRead(repo, budget);
         f.max = max;
       }
     }
     o.now = nowOf(f);
+    o.told = toldOf(mine, n, own);
     // A Running or In-review one may have stalled: its facts from these reads, reconciled (attentionRead).
     if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts, settings });
     const started = { local: o.route === "local", state: o.state };
@@ -888,7 +906,7 @@ export function renderStatus(v) {
   out.push("", "## Drafts with no reason", "");
   section(v.unexplained, (r) => `- ${link(r)}: a draft with no waiting label${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && c.repo === v.repo)) ? `\n  - ${toldText(o.told)}` : ""}`);
   out.push("", "## Owed hand-overs", "");
   for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);

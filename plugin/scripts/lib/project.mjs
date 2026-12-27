@@ -160,7 +160,7 @@ export function compareNote(outcome, { sha, at, total, commit = null, reader = "
   if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...outcome.uncovered.map((u) => `- ${u.entry}: ${clip(u.text)}`));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...outcome.missing.map((m) => `- ${clip(m.text)}${m.source ? ` (${clip(m.source, 120)})` : ""}`));
-  lines.push(recordLine(COMPARE, { sha, at, commit, homes: outcome.homes, holds: outcome.holds, left: outcome.left, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.length, asked }));
+  lines.push(recordLine(COMPARE, { sha, at, commit, homes: outcome.homes, holds: outcome.holds, left: outcome.left, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked }));
   return lines.join("\n");
 }
 
@@ -214,15 +214,18 @@ export function compareQuestion(outcome) {
  */
 export function compareAsks(outcome, prior = null) {
   const asked = new Set(prior?.uncovered ?? []);
-  return outcome.uncovered.some((e) => !asked.has(e.key)) || outcome.missing.length > (prior?.missing ?? 0);
+  const lacked = new Set(prior?.missing ?? []);
+  return outcome.uncovered.some((e) => !asked.has(e.key)) || outcome.missing.some((m) => !lacked.has(lineKey(m.text)));
 }
 
 /**
  * Which projects compare first, and which sub-issues wait for that (#1738): `parents`, each open parent Objective
  * `{number, open, compared, children}` (`open`: its open sub-issues' count; `compared`: whether its compare record
  * still stands, compareDue; `children`: its sub-issues' numbers, null when unread); `fresh(n)`: whether
- * no stage of Objective `n` has run; only a parent that can start its compare now (`startable`: Queued, no open
- * blocker of its own) holds any: one Blocked, asking, drafted or itself waiting would hold them with no end in sight. Returns `{compares, held}`: the parents whose next stage is their compare, so
+ * no stage of Objective `n` has run. Each parent also carries `state` (its Pendulum state this tick), `blocked` (its
+ * open blockers' count) and `refused` (a hold of this tick's own on its start): only one whose compare can start now
+ * (Queued, no open blocker, not refused) or runs already (Running) holds any; one Blocked, asking, drafted or itself
+ * waiting would hold them with no end in sight. Returns `{compares, held}`: the parents whose next stage is their compare, so
  * their open sub-issues do not hold it; and `{number: reason}` for each sub-issue of one that has not started.
  * Work already started is never held. A parent whose sub-issues could not be read compares, and holds none: unknown.
  */
@@ -230,7 +233,9 @@ export function projectHolds({ parents = [], fresh = () => true }) {
   const compares = [];
   const held = {};
   for (const p of parents) {
-    if (p.compared || !p.startable || !(p.open > 0)) continue;
+    // Its compare can start now, or runs already: until its record is there, what it may find holds its sub-issues.
+    const comparing = p.state === "Running" || (p.state === "Queued" && !p.blocked && !p.refused);
+    if (p.compared || !comparing || !(p.open > 0)) continue;
     compares.push(p.number);
     for (const n of p.children ?? []) if (fresh(n)) held[n] = `its project #${p.number} is compared with its goal first`;
   }
@@ -239,28 +244,34 @@ export function projectHolds({ parents = [], fresh = () => true }) {
 }
 
 /**
- * A Blocked-by relation between a project's parent and its own sub-issue, either way round, can never clear: the
- * parent starts once its sub-issues have closed, and they close before it does. This takes each such open relation
- * out of the issues as listed (`by`: number to issue, its `blockedBy` as read and its counted total), in place, and
- * returns those dropped, `[{issue, blocker}]`. `parent`: `{number, children: [numbers]}`; `here`: the repository.
+ * The Blocked-by relations between a project's parent and its own sub-issues, either way round, among the issues as
+ * listed (`by`: number to issue, its `blockedBy` as read): `[{issue, blocker}]`. None can ever clear: the parent starts
+ * once its sub-issues have closed, and they close before it does. `parent`: `{number, children: [numbers]}`; `here`:
+ * the repository. The dispatcher removes each on GitHub, once, and then from its own copy (dropBlocker).
  */
-export function dropOwnBlockers(parent, by, here) {
-  const dropped = [];
+export function ownBlockers(parent, by, here) {
   const same = (b) => !b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase();
-  const drop = (issue, n) => {
-    const read = issue?.blockedBy;
-    if (!Array.isArray(read) || !read.some((b) => b.number === n && same(b))) return;
-    issue.blockedBy = read.filter((b) => !(b.number === n && same(b)));
-    const total = issue.issue_dependencies_summary?.total_blocked_by;
-    if (Number.isInteger(total)) issue.issue_dependencies_summary = { ...issue.issue_dependencies_summary, total_blocked_by: Math.max(0, total - 1) };
-    dropped.push({ issue: issue.number, blocker: n });
-  };
-  for (const c of parent.children ?? []) {
-    drop(by.get(parent.number), c);
-    drop(by.get(c), parent.number);
-  }
-  return dropped;
+  const has = (issue, n) => Array.isArray(issue?.blockedBy) && issue.blockedBy.some((b) => b.number === n && b.state === "open" && same(b));
+  return (parent.children ?? []).flatMap((c) => [...(has(by.get(parent.number), c) ? [{ issue: parent.number, blocker: c }] : []), ...(has(by.get(c), parent.number) ? [{ issue: c, blocker: parent.number }] : [])]);
 }
+
+/** Blocker `n` taken out of `issue` as listed (its relations as read and its counted total), in place: it was removed on GitHub. */
+export function dropBlocker(issue, n) {
+  issue.blockedBy = issue.blockedBy.filter((b) => b.number !== n);
+  const total = issue.issue_dependencies_summary?.total_blocked_by;
+  if (Number.isInteger(total)) issue.issue_dependencies_summary = { ...issue.issue_dependencies_summary, total_blocked_by: Math.max(0, total - 1) };
+}
+
+/** The first line of the comment that says such a relation was removed, or could not be. */
+export const ownBlockerMark = (issue) => marker(issue, "own-blocker");
+/** That comment's text: `removed`, or `failed`, why GitHub refused, and then the issue waits with this as the reason. */
+export const ownBlockerNote = ({ blocker, parent, failed = "" }) =>
+  failed
+    ? `Pendulum: this issue is blocked by #${blocker}, which is ${blocker === parent ? "its own parent" : "its own sub-issue"}. Neither can ever start so, and Pendulum could not remove the relation (${failed}). Remove it by hand; until then this issue waits.`
+    : `Pendulum removed this issue's Blocked-by #${blocker}: #${blocker} is ${blocker === parent ? "its own parent, which starts only once this issue has closed" : "its own sub-issue, which a parent waits for anyway"}, so neither could ever have started.`;
+
+/** When a person last spoke on an issue: the newest `created_at` among its `comments` that `person(c)` accepts (logic.mjs personAnswer), or null. */
+export const saidAtOf = (comments, person) => (comments || []).filter(person).map((c) => c.created_at).sort().at(-1) ?? null;
 
 /**
  * One compare of parent `issue` (#1738), its two reads through `call(prompt, schema, label)`, which answers the

@@ -96,10 +96,9 @@ export function planProblems(input, { types } = {}) {
     if (o.parent !== undefined) {
       const p = byKey.get(o.parent);
       if (!p) bad(o.key, "parent", `${o.key}: parent ${o.parent} is no key of this plan`);
-      // A parent starts once its sub-issues have closed, and they close before it: a blocker between the two never clears.
-      const mine = (x) => (Array.isArray(x?.blockedBy) ? x.blockedBy : []);
-      if (p && mine(o).includes(p.key)) bad(o.key, "blocker", `${o.key}: blocked by its own parent ${p.key}, which starts only once ${o.key} has closed`, { fix: `drop ${p.key} from its "blockedBy"` });
-      if (p && mine(p).includes(o.key)) bad(p.key, "blocker", `${p.key}: blocked by its own sub-issue ${o.key}; a parent waits for its sub-issues as it is`, { fix: `drop ${o.key} from its "blockedBy"` });
+      // A parent waits for its sub-issues as it is; blocked by one, its compare could not run before they start. (The other
+      // way round is a cycle: blockerCycle.)
+      if (p && Array.isArray(p.blockedBy) && p.blockedBy.includes(o.key)) bad(p.key, "blocker", `${p.key}: blocked by its own sub-issue ${o.key}; a parent waits for its sub-issues as it is`, { fix: `drop ${o.key} from its "blockedBy"` });
     }
   }
   const children = new Map();
@@ -119,7 +118,7 @@ export function planProblems(input, { types } = {}) {
     if (depth > SUB_ISSUE_LEVELS) bad(o.key, "sub-issues", `${o.key}: ${depth} levels of sub-issues; GitHub takes ${SUB_ISSUE_LEVELS}`);
   }
   const cycle = blockerCycle(byKey);
-  if (cycle) bad(null, "blocker", `blockers form a cycle: ${cycle.join(" → ")}`);
+  if (cycle) bad(null, "blocker", `blockers form a cycle: ${cycle.join(" → ")} (an Objective that is a parent waits for each of its sub-issues as for a blocker)`);
   return out;
 }
 
@@ -133,7 +132,9 @@ function blockerCycle(byKey) {
     state.set(k, "open");
     path.push(k);
     const blockers = byKey.get(k)?.blockedBy;
-    for (const b of Array.isArray(blockers) ? blockers : []) {
+    // A parent Objective waits for its sub-issues as for blockers: a blocker that leads back through one never clears.
+    const kids = byKey.get(k)?.objective === false ? [] : [...byKey.values()].filter((o) => o.parent === k).map((o) => o.key);
+    for (const b of [...(Array.isArray(blockers) ? blockers : []), ...kids]) {
       if (!byKey.has(b)) continue;
       const c = visit(b);
       if (c) return c;
