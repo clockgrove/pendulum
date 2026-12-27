@@ -8,6 +8,7 @@ import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START
 import { factsOf } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
+import { startRanks } from "../scripts/lib/logic.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
@@ -498,7 +499,7 @@ const listed = (byNumber) => new Map(Object.entries(byNumber).map(([n, labels]) 
  * Without `picks` it stops before its dispatch; with them, its localTake is asked for them once `during(machine, loop)` ran. `limited`: those whose account's usage limit is spent.
  * What it starts, in order, and what localTake answered.
  */
-async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], picks = null, limited = [], during = () => {} }) {
+async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], ranks = null, picks = null, limited = [], during = () => {} }) {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const started = [];
   let got = null;
@@ -509,6 +510,7 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
     machine: { home },
     children: new Set(),
     noRoom,
+    ranks,
     stopOnSignals() {},
     async refreshSettings() {},
     applyLocalLimits() {},
@@ -547,6 +549,18 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
 }
 
 const P = (issue, p, since = null) => ({ issue, labels: [`P${p}`], since });
+
+test("serve: a slot goes to a P2's review before new P1 work, listed or picked, and to a P0's start before either", async (t) => {
+  t.after(stopWaiting);
+  const start = async (p) => (await oneTick({ room: 1, pending: [P(1, 2)], issues: { 7: [`P${p}`] }, picks: [{ issue: 7, priority: p }] })).started;
+  assert.deepEqual([await start(1), await start(0)], [["review 1"], ["work 7"]]);
+  // A Queued P1 the last dispatch found with an open PR keeps its slot from it.
+  const begun = { priority: 1, underWay: true };
+  assert.deepEqual((await oneTick({ room: 1, pending: [P(1, 2)], issues: { 7: ["P1"] }, ranks: new Map([[7, begun]]), picks: [{ issue: 7, ...begun }] })).started, ["work 7"]);
+  // A slot that frees while the dispatch runs is weighed the same way.
+  const { got, started } = await oneTick({ room: 0, pending: [P(1, 2)], picks: [{ issue: 7, priority: 1 }], during: (machine) => (machine.room = 1) });
+  assert.deepEqual([got, started], [0, ["review 1"]]);
+});
 
 test("#1717 serve: a slot goes by priority, then the kind of stage, then since when a review is due", async (t) => {
   t.after(stopWaiting);
@@ -714,14 +728,14 @@ test("serve: a stage that ends while a tick runs starts the next tick right afte
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
 
 test("#1628 dispatch: a rebase others wait for starts first", () => {
-  const ready = startOrder({ sentBack: [4, 9], heldOn: { 7: 9 }, ready: [2, 4], issues: ranked({ 2: 1, 4: 1, 9: 1 }) });
-  assert.deepEqual(ready, [9, 4, 2]);
+  const ranks = startRanks({ issues: ranked({ 2: 1, 4: 1, 7: 1, 9: 1 }), waits: { 7: 9 } });
+  assert.deepEqual(startOrder({ sentBack: [4, 9], ready: [2, 4], ranks }).map((s) => s.issue), [9, 4, 2]);
 });
 
-test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before other work of its own priority", () => {
+test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase before new work of any other priority", () => {
   const issues = ranked({ 1: 0, 2: 1, 3: 2, 4: 1, 5: 2, 6: 0 });
-  const order = (heldOn) => startOrder({ sentBack: [5, 4], heldOn, ready: [1, 2, 3], issues });
-  assert.deepEqual(order({}), [1, 4, 2, 5, 3]);
+  const order = (waits) => startOrder({ sentBack: [5, 4], ready: [1, 2, 3], ranks: startRanks({ issues, waits }) }).map((s) => s.issue);
+  assert.deepEqual(order({}), [1, 4, 5, 2, 3]);
   assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
 });
 

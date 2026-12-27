@@ -343,7 +343,7 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 // order gives it, logic.mjs priorityOf: P0, P1, P2, then none, #1713), and within one priority the one that became ready
 // first. Ready is when the PR was first handed to review (placeAt): GitHub keeps that event, so a rebase, a fix pass or a
 // review again never moves the PR's place within its priority, and a PR whose first review ended on a conflict, with
-// nothing posted, has its place too (#1642). The priority the start order lends to what others wait for (startPriorities) is
+// nothing posted, has its place too (#1642). The priority the start order lends to what others wait for (startRanks) is
 // not counted: a merge-order wait would then change the order it came from. A PR
 // waits for a sibling only on positive, current evidence, and only when their heads conflict by a trial merge; where the
 // default branch's rules require up-to-date branches and it has no merge queue, every PR waits its turn (`turns`),

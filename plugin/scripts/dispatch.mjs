@@ -6,7 +6,7 @@
 // (GitHub's issue dependencies only; relations it cannot read keep the issue
 // unpicked); drop Running, Blocked, Question and In review
 // (Project card Status, falling back to the pendulum:* labels the worker also sets);
-// order P0, P1, P2 (its own or a waiting one's), then number; cap at max_concurrent minus running; start
+// order them (logic.mjs stageOrder: P0, work under way, new work); cap at max_concurrent minus running; start
 // nothing when today's spend (usage artifacts uploaded today) has reached
 // daily_usd. In-review PRs merge, update and go back for their rebase in the
 // merge order (lib/overlap.mjs).
@@ -25,7 +25,7 @@ import { compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlo
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -414,16 +414,10 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
 export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
 
 /**
- * The Objectives a tick starts, in order: by priority (logic.mjs startPriorities, over `issues`, `repo`, `statuses` and
- * `waits`), and within one the PRs sent back to rebase first, being nearest to merged (`sentBack`, those a sibling waits
- * for before the rest), then the other `ready` ones in the order they came. `heldOn` is what this tick itself held in the
- * merge order, {number: the number it waits for}: newer than the notes `waits` was read from.
+ * The stages a tick starts, in order (logic.mjs stageOrder), each `{issue, kind, ...its rank}`: the PRs sent back to
+ * rebase (`sentBack`) and the other `ready` Objectives, by `ranks` (logic.mjs startRanks).
  */
-export function startOrder({ sentBack, heldOn, ready, issues, repo = null, statuses = {}, waits = {} }) {
-  const waitedOn = new Set(Object.values(heldOn));
-  const priority = startPriorities({ issues, repo, statuses, waits: { ...waits, ...heldOn } });
-  return [...sentBack.filter((n) => waitedOn.has(n)), ...sentBack.filter((n) => !waitedOn.has(n)), ...ready.filter((n) => !sentBack.includes(n))].sort((a, b) => priority.get(a) - priority.get(b));
-}
+export const startOrder = ({ sentBack, ready, ranks }) => stageOrder([...sentBack.map((n) => [n, "rebase"]), ...ready.filter((n) => !sentBack.includes(n)).map((n) => [n, "work"])].map(([issue, kind]) => ({ issue, kind, ...ranks.get(issue) })));
 
 /**
  * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded
@@ -2583,11 +2577,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     reviewResumed.push(n);
     log(`  #${n}: resumed after a stop in review; PR #${prNumber} is ready again and its review goes on`);
   }
-  // What each Objective's own note says it waits for in the merge order, for the priority that lends (startPriorities).
-  const waits = Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue]));
+  // What each Objective waits for in the merge order, for the priority that lends (startRanks): as its own note says, and
+  // as this tick itself held it, which is newer.
+  const waits = { ...Object.fromEntries(wanted.map((i) => [i.number, orderWaitOn(recon[i.number]?.facts.read?.comments ?? null, i.number)?.issue])), ...heldOn };
   // Each Objective's own open PR (`pendulum/<n>` in this repository, prFinder), from the facts read above. One whose part
   // merged this tick has facts from before the merge; its next part is new work.
-  const openPrs = Object.fromEntries(wanted.filter((i) => recon[i.number]?.facts.pr?.state === "open" && !nextParts.includes(i.number)).map((i) => [i.number, recon[i.number].facts.pr.number]));
+  const begun = wanted.map((i) => i.number).filter((n) => recon[n] && !nextParts.includes(n));
+  const openPrs = Object.fromEntries(begun.filter((n) => recon[n].facts.pr?.state === "open").map((n) => [n, recon[n].facts.pr.number]));
+  // `paused`: those whose newest record is a stage's pause or wait, PR or none.
+  const rankBy = { issues: wanted, repo: repo.full, statuses, waits, openPrs, paused: begun.filter((n) => ["paused", "waiting"].includes(recon[n].facts.exits?.at(-1)?.kind)) };
   // Built ahead (#1729, ahead-start.mjs): a Queued Objective of this route whose one open blocker has finished code
   // (its PR ready, its work delivered, as this tick reconciled it) may start on that code. Each one picked has that PR
   // read once more before it starts (its files and its head's checks, aheadStart below): only a pick costs the reads.
@@ -2602,13 +2600,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     selectReady({
       ahead: Object.fromEntries(Object.entries(aheadOn).map(([n, on]) => [n, `#${on.number}`])),
       deferred,
-      waits,
-      openPrs,
-      issues: wanted,
-      repo: repo.full,
+      ...rankBy,
       running,
       held,
-      statuses,
       maxConcurrent: inputs.issue ? running + 1 : inputs.maxConcurrent,
       dailyUsd: inputs.dailyUsd,
       spentToday,
@@ -2670,8 +2664,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
   const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
-  // A PR sent back to rebase takes a slot before other work of its priority.
-  if (!inputs.issue) picked.ready = startOrder({ sentBack, heldOn, ready: picked.ready, issues: wanted, repo: repo.full, statuses, waits });
+  const ranks = startRanks(rankBy);
+  // The PRs sent back to rebase take their place among the picks before the room is counted.
+  if (!inputs.issue) picked.ready = startOrder({ sentBack, ready: picked.ready, ranks }).map((s) => s.issue);
   if (sentBack.length && !inputs.issue) roomHold(picked, Math.max(0, inputs.maxConcurrent - running), "max_concurrent reached");
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
@@ -2698,15 +2693,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const quotaWhy = quotaHold(picked, spent);
   if (quotaWhy) log(quotaWhy);
   // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
-  // Running idle. localTake(stages, priorities): the loop reads that room, takes slots of its machine's budget now, before
-  // any pick is labelled, for the picks and its own waiting reviews in one order (local.mjs slotOrder), and answers how
+  // Running idle. localTake(stages): the loop reads that room, takes slots of its machine's budget now, before
+  // any pick is labelled, for the picks and its own waiting reviews in one order (logic.mjs stageOrder), and answers how
   // many of the picks got one (`got`) and what holds the rest (`why`: the machine's budget or load, the loop's own cap, or
   // a switch to a new pinned release). `noRoom`: the picks it had none for, which its next tick weighs against its reviews.
-  const priorities = localTake ? startPriorities({ issues: wanted, repo: repo.full, statuses, waits: { ...waits, ...heldOn } }) : null;
   let noRoom = [];
   if (localTake && picked.ready.length) {
-    const stages = picked.ready.map((n) => ({ issue: n, kind: sentBack.includes(n) ? "rebase" : "work", priority: priorities.get(n) }));
-    const { got, why } = localTake(stages, priorities);
+    const stages = startOrder({ sentBack: picked.ready.filter((n) => sentBack.includes(n)), ready: picked.ready, ranks });
+    const { got, why } = localTake(stages);
     noRoom = stages.slice(got);
     roomHold(picked, got, why);
   }
@@ -3079,7 +3073,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, priorities, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, ranks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

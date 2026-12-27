@@ -9,7 +9,7 @@ How to write an Objective, follow it, and act on its Blocks and Questions. [INST
 - **Harness:** the coding agent that runs the model: Claude Code, Codex or GitHub Copilot CLI.
 - **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; one that reported none is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
-- **Dispatcher:** starts ready Objectives in priority order up to `max_concurrent`, follows running ones and tends merges. On Actions it is the `dispatch` job; locally, `pendulum serve`.
+- **Dispatcher:** starts ready Objectives up to `max_concurrent`, follows running ones and tends merges. On Actions it is the `dispatch` job; locally, `pendulum serve`.
 - **Tick:** one dispatcher pass. Actions ticks on events, with a ten-minute backstop. `pendulum serve` ticks every 30 seconds, two minutes idle, sooner when a stage ends or work can start.
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
@@ -48,7 +48,7 @@ An Objective is a feature or epic, delivered in one or more PRs. A quick fix is 
 - No new dependencies.
 ```
 
-Ready Objectives start by priority (`P0` to `P2`, theirs or that of work waiting for them; early starts last), then rebases, open PRs (oldest first), issue number, up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
+Ready Objectives start `P0` first, then open PRs and paused stages, then new ones, each by priority (theirs or that of work waiting for them; early starts last), up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
 
 ### Split Objectives and the plan ledger
 

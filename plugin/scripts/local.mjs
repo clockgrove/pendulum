@@ -67,7 +67,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -949,15 +949,6 @@ export const reusableReads = (reads, { started = [], running = [] }) => {
 
 /** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every paused stage (`paused`) and review (`pending`) this loop owes, and each stage running here (`running`). */
 export const heldHere = ({ starts, paused = [], pending, running }) => ({ ...starts, ...Object.fromEntries(paused.map((n) => [n, "its paused stage resumes on this box"])), ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
-
-/** The kinds of stage a slot goes to, in their order within one priority: the nearer to merged, the sooner. */
-const SLOT_KINDS = ["resume", "rebase", "review", "work"];
-
-/**
- * Who takes serve's slots, in order (#1717), whatever starts it: `stages`, each `{issue, kind, priority, since?}`, by
- * priority (0 first), then by kind (SLOT_KINDS), then by `since`, when it became due. Those equal in all keep the order they came in.
- */
-export const slotOrder = (stages) => [...stages].sort((a, b) => a.priority - b.priority || SLOT_KINDS.indexOf(a.kind) - SLOT_KINDS.indexOf(b.kind) || String(a.since ?? "").localeCompare(String(b.since ?? "")));
 
 /**
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
@@ -5978,12 +5969,12 @@ export class Local {
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
       const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue)));
       const starts = this.startHolds();
-      // An issue's priority to start by: its own, or the one the last dispatch found lent to it (startPriorities).
-      const rank = (issue, n) => Math.min(priorityOf(issue), this.priorities?.get(n) ?? Infinity);
-      // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (slotOrder).
+      // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
+      const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
+      // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (stageOrder).
       const due = new Map([
-        ...paused.map((n) => [n, { issue: n, kind: "resume", priority: rank(this.listing?.issues.get(n) ?? {}, n) }]),
-        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", priority: rank(r, r.issue) }])),
+        ...paused.map((n) => [n, { issue: n, kind: "resume", ...rank(this.listing?.issues.get(n) ?? {}, n) }]),
+        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }])),
       ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
@@ -6005,7 +5996,7 @@ export class Local {
       const startDue = (others) => {
         const mine = able();
         if (!mine.length) return;
-        const turns = slotOrder([...mine, ...others]).slice(0, slots.left()).filter((x) => due.has(x.issue));
+        const turns = stageOrder([...mine, ...others]).slice(0, slots.left()).filter((x) => due.has(x.issue));
         for (const x of turns.slice(0, slots.take(turns.length))) begin(x);
       };
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
@@ -6013,7 +6004,7 @@ export class Local {
       // What the dispatch may start, as far as is known before it: the picks the last one had no room for, and the
       // listing's Queued Objectives. One whose turn comes first keeps its slot through the dispatch, which says whether it starts.
       const queued = [...(this.listing?.issues.values() ?? [])].filter((i) => !stopCause(i, this.objectiveLabel()) && !(i.labels || []).some((l) => STATE_LABELS[typeof l === "string" ? l : l.name]) && (adopt || BACKENDS.local.trigger.routes(i, this.baseEnv())) && !this.limitHold(i.labels, i.number, i.updated_at ?? null));
-      const expected = new Map([...queued.map((i) => ({ issue: i.number, kind: "work", priority: rank(i, i.number) })), ...(this.noRoom ?? [])].map((x) => [x.issue, x]));
+      const expected = new Map([...queued.map((i) => ({ issue: i.number, kind: "work", ...rank(i, i.number) })), ...(this.noRoom ?? [])].map((x) => [x.issue, x]));
       const owed = new Set([...busy, ...due.keys(), ...stopped.keys(), ...Object.keys(starts).map(Number)]);
       startDue(waitLine ? [] : [...expected.values()].filter((x) => !owed.has(x.issue)));
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every stage this loop owes
@@ -6038,7 +6029,7 @@ export class Local {
       let opens = null;
       const tick = (fresh = false) => this.dispatchTick(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (picks) => {
           // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
-          const order = slotOrder([...able(), ...(waitLine ? [] : picks)]);
+          const order = stageOrder([...able(), ...(waitLine ? [] : picks)]);
           const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
           if (got < picks.length) {
             waiting = true;
@@ -6093,7 +6084,7 @@ export class Local {
       });
       const result = await this.dispatching;
       this.noRoom = result.noRoom ?? [];
-      this.priorities = result.priorities ?? null;
+      this.ranks = result.ranks ?? null;
       if (result.halted) {
         slots.spare();
         break;

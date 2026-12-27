@@ -8,7 +8,7 @@ Pendulum keeps each Objective's state in one label and, for an organization repo
 
 | Label | State | What happens next | A resume queues a new work stage |
 | --- | --- | --- | --- |
-| none (`pendulum:queued` beside it) | Queued | The dispatcher starts it once a slot is free (`max_concurrent`), the day's spend is under `daily_usd` and no issue that blocks it holds it (the next row), `P0` first, then `P1`, `P2`; at the same priority one with an open PR first (the older PR before the newer), then by issue number. | no |
+| none (`pendulum:queued` beside it) | Queued | The dispatcher starts it once a slot is free (`max_concurrent`), the day's spend is under `daily_usd` and no issue that blocks it holds it (the next row), `P0` first, then those with an open PR or a paused stage, then new ones; each by priority, then the older PR, then issue number. | no |
 | `pendulum:waiting` | Waiting | Queued, but an issue that blocks it (a GitHub issue dependency) is open. One added after it started stopped it first (its PR a draft). It starts, or goes on from its PR, by itself once the last one closes; no one needs to act. One whose only open blocker has a ready PR with passing checks starts on that PR's head before then (its record on the issue names it). | no |
 | `pendulum:running` | Running | A stage works it and its progress comment says what it is doing. Adding Draft stops it. | no |
 | `pendulum:in-review` | In review | Its PR goes through the review, the worker's answer to it, the required checks and the merge on its own. A resume runs a work stage again, as after its PR was closed unmerged. | yes |
