@@ -2839,9 +2839,10 @@ export function ruleFileCandidates(paths = []) {
  * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
  * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
  * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
- * `foundation`.
+ * `foundation`. `lines`: the lines of a project's list the Objective is the home of ([{id}]); with some, the answer
+ * judges each in `lines`, and with none the schema has no such field.
  */
-export function reviewSchema({ entries = [], decisions = [], foundation = false } = {}) {
+export function reviewSchema({ entries = [], decisions = [], foundation = false, lines = [] } = {}) {
   const ids = (entries || []).map((e) => String(e.id));
   const keys = [...new Set((decisions || []).map((d) => d?.key).filter((k) => typeof k === "string"))];
   const one = (values, nullable) => (values.length ? { type: nullable ? ["string", "null"] : "string", enum: nullable ? [...values, null] : values } : { type: nullable ? ["string", "null"] : "string" });
@@ -2850,7 +2851,9 @@ export function reviewSchema({ entries = [], decisions = [], foundation = false 
   const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: foundation ? one(ids.length ? [...ids, "foundation"] : [], false) : one(ids, true), body: { type: "string" }, ...(foundation ? {} : { decision }) });
   if (foundation) return object({ comments: { type: "array", items: comment } });
   const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
-  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment } });
+  // The lines of its project's list this Objective is the home of (project.mjs linesFor): judged only where it has some.
+  const line = lines.length ? { lines: { type: "array", items: object({ line: one(lines.map((l) => String(l.id)), false), met: { type: "boolean" }, evidence: { type: "string" } }) } } : {};
+  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment }, ...line });
 }
 
 /**

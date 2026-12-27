@@ -21,10 +21,10 @@ import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { compareIn, projectHolds } from "./lib/project.mjs";
+import { compareDue, compareIn, projectHolds } from "./lib/project.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, openChildrenOf, waitsBeside, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, openChildrenOf, personAnswer, waitsBeside, WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -634,17 +634,21 @@ async function applyWaitingWrites(repo, n, w, opts) {
 /**
  * The sub-issues a project's compare holds this tick, `{number: reason}` (project.mjs projectHolds), with each parent
  * that compares first marked `compares`, which its start reads (logic.mjs openBlockersOf). A parent is one of `wanted`
- * with an open sub-issue; one whose comments this tick did not read is left as it is: unknown, never "not compared".
+ * with an open sub-issue; one whose comments or sub-issues this tick did not read is left as it is: unknown, never
+ * "not compared". Its sub-issues are one read a tick, for a parent that waits.
  */
-async function projectWaits(repo, wanted, recon, opts) {
+async function projectWaits(repo, wanted, recon, statuses, opts) {
   const parents = [];
   for (const issue of wanted) {
     const kids = openChildrenOf(issue);
     const comments = recon[issue.number]?.facts.read?.comments;
     if (!kids.open || !Array.isArray(comments)) continue;
-    const compared = !!compareIn(comments, issue.number, ownComment);
-    const children = compared ? null : await rest(`repos/${repo.full}/issues/${issue.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number), () => null);
-    parents.push({ number: issue.number, open: kids.open, compared, children });
+    const children = await rest(`repos/${repo.full}/issues/${issue.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number), () => null);
+    // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
+    if (!children) continue;
+    const saidAt = comments.filter(personAnswer).map((c) => c.updated_at ?? c.created_at).sort().at(-1) ?? null;
+    const compared = !compareDue(compareIn(comments, issue.number, ownComment), { entries: acceptanceEntries(issue.body), children, saidAt });
+    parents.push({ number: issue.number, open: kids.open, compared, children, stopped: statuses[issue.number] === "Blocked" || statuses[issue.number] === "Question" });
   }
   const holds = projectHolds({ parents, fresh: (n) => !(recon[n]?.facts.exits?.length > 0) });
   for (const issue of wanted) if (holds.compares.includes(issue.number)) issue.compares = true;
@@ -1170,9 +1174,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // reads nothing of (a local loop's, whose loop draws it).
   const runningNow = () => factsRead.filter((i) => statuses[i.number] === "Running").length + open.filter((i) => !factsRead.includes(i) && labelNames(i).includes(PROJECTION.Running.label)).length;
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
-  // A project's parent with open sub-issues and no compare record compares first (project.mjs): its start does not wait
-  // for them, and those of them no stage has worked wait for it. Its sub-issues are read only for that.
-  const projectHeld = await projectWaits(repo, wanted, recon, opts);
+  // A project's parent with open sub-issues whose list is to be compared (project.mjs compareDue) compares first: its
+  // start does not wait for them, and those of them no stage has worked wait for it.
+  const projectHeld = await projectWaits(repo, wanted, recon, statuses, opts);
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
   /** Do a writing action on an Objective under its lease (taken, then released): null when another pass holds it. */

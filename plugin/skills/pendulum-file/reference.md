@@ -54,6 +54,8 @@ Several Objectives that deliver one goal are a project when the goal says more t
 3. **Start the parent with the set.** Its first stage compares the list with the goal before any sub-issue starts: a reader that is shown the goal and not the list makes a list of its own. Pendulum's comment on the parent names each line no sub-issue asks for, and each thing the goal asks that the list lacks; with any, the parent asks one Question. Show the user those lines only, and ask once for all of them: an Objective more, a line more, or left out.
 4. **The parent then waits for its sub-issues**, and its comment says how many are open. Once none is, it proves every line on the finished whole, end to end, and builds what small piece is missing. Tests that take the whole are its entries, not a sub-issue's.
 
+While a line is open, the review of a sub-issue judges the lines that count on it, and a pull request that deletes a file such a line still needs gets a finding naming the line. `pendulum status` names the lines with no home.
+
 A change of mind is an edit of the parent's list, or a comment on the parent that leaves a line out. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
 
 ## Proof after the merge

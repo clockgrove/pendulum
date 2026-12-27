@@ -50,7 +50,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
-import { COMPARE_STEP, compare, compareMark, compareNote, compareQuestion } from "./lib/project.mjs";
+import { COMPARE_STEP, compare, compareAsks, compareIn, compareMark, compareNote, compareQuestion, ownNote } from "./lib/project.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
@@ -1173,11 +1173,13 @@ async function main() {
       return pass.structured ?? null;
     };
     let end;
+    let prior = null;
     try {
+      prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       const children = (listed || []).map((c) => ({ number: c.number, title: c.title ?? "", state: c.state, entries: acceptanceEntries(c.body) }));
       end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions, call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total }), token);
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: new Date().toISOString(), total: end.total, commit: base }), token);
     } catch (e) {
       if (e instanceof UsageLimitReached) throw e;
       end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };
@@ -1188,13 +1190,14 @@ async function main() {
       await finish("blocked", reason);
       return;
     }
-    const question = compareQuestion(end.outcome);
+    const question = compareAsks(end.outcome, prior) ? compareQuestion(end.outcome) : "";
     if (question) {
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "question", reason: question, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
       await finish("question", question);
       return;
     }
-    await finish("waiting", `compared with its goal: every line has a home; it proves the whole once its ${kids.open} open sub-issue${kids.open === 1 ? " has" : "s have"} closed`, null, null, { event: "sub-issues", on: `${kids.open} open`, until: new Date().toISOString() });
+    const homeless = end.outcome.uncovered.length + end.outcome.missing.length;
+    await finish("waiting", `compared with its goal: ${homeless ? `${homeless} with no home, asked before (its compare comment lists them)` : "every line has a home"}; it proves the whole once its ${kids.open} open sub-issue${kids.open === 1 ? " has" : "s have"} closed`, null, null, { event: "sub-issues", on: `${kids.open} open`, until: new Date().toISOString() });
     return;
   }
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the

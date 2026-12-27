@@ -9,8 +9,9 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
+import { compareIn, lineStates, linesIn } from "./project.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -84,7 +85,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   }
   for (const p of open.filter((i) => i.sub_issues_summary?.total > 0)) {
     const s = p.sub_issues_summary;
-    rows.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], unknown: s.total, unknownWhy: "not read (call budget)" });
+    rows.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], lines: null, unknown: s.total, unknownWhy: "not read (call budget)" });
   }
   return rows;
 }
@@ -106,6 +107,18 @@ export function metaRows(open, types) {
 export function linkedPrsOf(d, n) {
   const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
   return Array.isArray(nodes) ? nodes.filter((x) => x?.state === "OPEN").map((x) => ({ number: x.number, url: x.url, draft: !!x.isDraft })) : null;
+}
+
+/**
+ * What is still missing from a project's whole, in one line (#1738): its parent row `p`'s `lines` (project.mjs
+ * lineStates; null when its list was not compared with its goal, or not read), counted by state, and each line with no
+ * home named: nothing asks for it, or the sub-issue that did closed without delivering it.
+ */
+export function projectText(p) {
+  if (!p.lines) return "its list: not compared with its goal yet";
+  const n = (state) => p.lines.filter((l) => l.state === state).length;
+  const none = p.lines.filter((l) => l.state === "none");
+  return `its list: ${p.lines.length} line(s): ${n("proved")} delivered, ${n("asked")} with an open sub-issue, ${n("true")} already true (proved at the end), ${n("left")} left out, ${none.length} with no home${none.length ? `: ${none.map((l) => `${l.id} (${l.text})`).join("; ")}` : ""}`;
 }
 
 /**
@@ -452,6 +465,20 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
         r.blockedReason = reason ?? { unknown: Array.isArray(cs) ? "no Blocked notice of Pendulum's own" : cs.unknown };
         r.command = blockedCommand(reason, b.number, b.repo);
       }
+    }
+    // A project's parent (an Objective with sub-issues, project.mjs): each line of its list with its state, computed
+    // from its compare record and the lines its closed sub-issues' reviews judged. `lines` null: not compared yet.
+    for (const p of view.parents.filter((x) => x.owner === "pendulum")) {
+      const cs = yield* commentsOf(repo.full, p.number);
+      const record = Array.isArray(cs) ? compareIn(cs, p.number, own) : null;
+      if (!record) continue;
+      const homes = new Set(Object.values(record.homes ?? {}));
+      const children = [];
+      for (const c of p.children.filter((k) => k.repo === repo.full)) {
+        const judged = c.state === "closed" && homes.has(c.number) ? yield* commentsOf(repo.full, c.number) : null;
+        children.push({ number: c.number, open: c.state === "open", lines: Array.isArray(judged) ? linesIn(judged, c.number, own) : null });
+      }
+      p.lines = lineStates({ entries: acceptanceEntries(open.find((i) => i.number === p.number)?.body), record, children }).map((l) => ({ ...l, text: plain(l.text) }));
     }
     // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
     yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings, here });
@@ -868,6 +895,7 @@ export function renderStatus(v) {
       lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${blockedText(c)}` : ""}${titled(c)}`);
     }
     if (p.unknown) lines.push(`  - ${p.unknown} sub-issue(s) unknown: ${p.unknownWhy}`);
+    if (p.owner === "pendulum") lines.push(`  - ${projectText(p)}`);
     return lines.join("\n");
   });
   if (v.unknown.length) out.push("", "## Unknown", "", ...v.unknown.map((u) => `- ${u}`));
