@@ -2,7 +2,7 @@
 // code, and whether that code is finished. The rule is facts only: the blocker's own record says its work stage
 // delivered the PR, GitHub says the PR is open and ready and its checks are done with none failed, and the plan ledger
 // says the PR is the whole Objective. One blocker only: an Objective with two open ones has no one head to start on.
-import { checkRuns, requiredChecks, rest, statusChecks } from "./github.mjs";
+import { checkRuns, commitStatuses, requiredChecks, rest, statusChecks } from "./github.mjs";
 import { evaluateChecks, openBlockersOf, protectedTouched } from "./logic.mjs";
 import { closesWith } from "./reconcile.mjs";
 
@@ -54,6 +54,8 @@ export function blockerUnfinished(r, { dropped = null } = {}) {
  * not push). `names`: the checks a merge of it waits for (the `ci_checks` setting's, else the default branch's
  * required checks); `runs`: its head's check runs and statuses: every named one done, none failed. A repository that
  * names no check starts nothing ahead: nothing says the head's code works, and Pendulum merges no PR there either.
+ * A named check that is not among `runs` (none yet, or one the token may not read: github.mjs checkRuns,
+ * commitStatuses) is not done: it refuses the start, and never counts as green.
  * `now`: the PR read once more after the files, which say nothing of `pr.head` once the PR has moved on from it.
  */
 export function aheadVerdict({ on, pr, files, protectedList, names, runs, now }) {
@@ -73,6 +75,6 @@ export async function aheadStart(repo, { on, r, ciChecks, protectedList, dropped
   const pr = r.facts.pr;
   const files = ((await rest(`repos/${repo.full}/pulls/${pr.number}/files?per_page=100`, { ...opts, paginate: true })) || []).map((x) => x?.filename);
   const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
-  const runs = [...(await checkRuns(repo, pr.head, opts)), ...statusChecks(await rest(`repos/${repo.full}/commits/${pr.head}/status`, opts))];
+  const runs = [...(await checkRuns(repo, pr.head, opts)), ...statusChecks({ statuses: await commitStatuses(repo, pr.head, opts) })];
   return aheadVerdict({ on, pr, files, protectedList, names, runs, now: await rest(`repos/${repo.full}/pulls/${pr.number}`, opts) });
 }

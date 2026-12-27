@@ -142,6 +142,8 @@ test("#1729: an Objective starts ahead only on a PR that changes no protected pa
   assert.deepEqual(aheadVerdict(ok), { record: { phase: "built", on: 3, pr: 30, head: HEAD } });
   const why = (more) => typeof aheadVerdict({ ...ok, ...more }).why;
   assert.deepEqual([why({ files: ["src/a.mjs", ".github/workflows/ci.yml"] }), why({ runs: [run("test", null)] }), why({ runs: [run("test", "failure")] }), why({ runs: [] }), why({ names: [] }), why({ now: { ...ok.now, head: { sha: "c".repeat(40) } } }), why({ now: { ...ok.now, draft: true } })], Array(7).fill("string"));
+  // A named check that is not among the runs read (a commit status the token may not read, say) refuses the start.
+  assert.equal(why({ names: ["test", "deploy/preview"] }), "string");
 });
 
 test("#1729: a built record nothing was built on is not started from again: its blocker's PR is read anew", () => {
