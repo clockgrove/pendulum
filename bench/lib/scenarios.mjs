@@ -28,6 +28,7 @@ import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts
 import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
+import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
 import { PR_STATUS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
@@ -61,6 +62,43 @@ const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
  */
 const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const RED_DRILL_LABEL = "drill:red"; // red-hold: the label its PENDULUM_RED_LABELS names
+const RED_FIX_DRILL_LABEL = "drill:red-fix"; // red-fix: the label its PENDULUM_RED_FIX_LABELS names
+/**
+ * red-fix's starting files: a function with a bug, the test that shows it, which the pull requests' `npm test` does not
+ * run, and the workflow that runs it and, when it fails, opens the alert as GitHub's Actions login.
+ */
+const NIGHTLY = "nightly.yml";
+const NIGHTLY_FILES = {
+  "src/initials.mjs": `/** The first letter of each word of \`name\`, in capitals. Words are separated by one or more spaces. */
+export const initials = (name) => name.split(" ").map((word) => word[0].toUpperCase()).join("");
+`,
+  "test/nightly/initials.test.mjs": `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { initials } from "../../src/initials.mjs";
+
+test("initials takes one letter a word, however many spaces are between them", () => {
+  assert.equal(initials("ada lovelace"), "AL");
+  assert.equal(initials("ada  lovelace"), "AL");
+});
+`,
+  [`.github/workflows/${NIGHTLY}`]: `name: Nightly
+on: workflow_dispatch
+permissions:
+  contents: read
+  issues: write
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: node --test "test/nightly/*.test.mjs"
+      - if: failure()
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          gh issue create -R "$GITHUB_REPOSITORY" --title "The nightly tests fail on main" --label "${RED_FIX_DRILL_LABEL}" --body 'Failing on main: \`node --test "test/nightly/*.test.mjs"\`, the test "initials takes one letter a word, however many spaces are between them".'
+`,
+};
 const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that fails a rerun of main's own run
 // base-red: the longest the test stays red, a safety cap only: the red opens as the setup PR merges and the fix PR
 // ends it once the Objective has ended.
@@ -3108,6 +3146,60 @@ export const SCENARIOS = [
       if (later.length) return c.fail(`${later.length} worker job(s) ran after #${red.number} closed: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved during the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)})`);
       return c.pass(`#${x.number}, citing #${red.number}, merged while it was open; PR #${pr.number} held out of the queue and said so, then merged after it closed with no worker run`);
+    },
+  },
+  {
+    name: "red-fix",
+    covers: ["plugin/scripts/lib/red-fix.mjs"],
+    issues: "#1751",
+    minutes: 90,
+    proves: "an open issue a failed workflow on main opened, carrying a label PENDULUM_RED_FIX_LABELS names, gets one Objective, filed and started by Pendulum at P0, naming the issue and the failed run; its PR merges with the cause fixed, so the same tests pass on main; no tick files a second one, while it runs or after it merged with the issue still open",
+    cost: "one small Objective (a work and a review stage)",
+    changes: `starts with PENDULUM_RED_FIX_LABELS ${RED_FIX_DRILL_LABEL} in pendulum.yml's env block and a workflow, ${NIGHTLY}, whose tests fail on main (its \`fresh\`); makes the ${RED_FIX_DRILL_LABEL} label; runs ${NIGHTLY} twice`,
+    fresh: { env: { PENDULUM_RED_FIX_LABELS: RED_FIX_DRILL_LABEL }, files: () => NIGHTLY_FILES },
+    bases: [],
+    steps: [`make the ${RED_FIX_DRILL_LABEL} label and run ${NIGHTLY} on main; wait for it to fail and open the alert`, "tick the dispatcher; wait for the Objective Pendulum files", "assert its labels, that its record names the alert and its text the failed run, and that it starts; tick again while it runs", "wait for it to end; assert its PR merged", `run ${NIGHTLY} again on main; assert it passes`, "tick with the alert still open; assert there is still one Objective", "sweep"],
+    objectives: () => [],
+    async run(c) {
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: RED_FIX_DRILL_LABEL, color: "b60205" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const nightly = async () => {
+        const { workflow_run_id: id } = await c.api(`repos/${c.repo}/actions/workflows/${NIGHTLY}/dispatches`, { method: "POST", body: { ref: "main", return_run_details: true } });
+        return c.waitFor(`${NIGHTLY}'s run ${id} to end`, async () => {
+          const run = await ghApi(`repos/${c.repo}/actions/runs/${id}`);
+          return run.status === "completed" ? run : null;
+        });
+      };
+      const ticked = async () => {
+        const id = await c.dispatchTick();
+        if (!id) throw new Error("no dispatcher tick could be started");
+        return c.waitFor(`the dispatcher's tick (run ${id}) to end`, async () => (await c.jobs((j) => j.run_id === id && j.name === "dispatch" && j.status === "completed"))[0]);
+      };
+      const listed = async (label) => (await ghApi(`repos/${c.repo}/issues?state=all&labels=${encodeURIComponent(label)}&per_page=100`)).filter((i) => !i.pull_request);
+      const red = await nightly();
+      // GitHub's issue list shows a new issue some seconds after it was opened.
+      const alert = await c.waitFor(`${NIGHTLY}'s alert`, async () => (await listed(RED_FIX_DRILL_LABEL))[0], { until: Date.now() + 5 * 60_000, soft: true });
+      if (red.conclusion !== "failure" || !alert) return c.fail(`${NIGHTLY} ended ${red.conclusion}${alert ? "" : " and opened no alert"}: nothing was proven`);
+      c.opened.issues.add(alert.number);
+      Object.assign(c.evidence, { alert: alert.number, run: red.html_url });
+      await ticked();
+      const fix = await c.waitFor(`the Objective that fixes #${alert.number}`, async () => (await listed("pendulum:objective"))[0], { until: Date.now() + 5 * 60_000, soft: true });
+      if (!fix) return c.fail(`a tick filed no Objective for #${alert.number}`);
+      c.opened.issues.add(fix.number);
+      c.evidence.issue = fix.number;
+      const wrong = [fix.user.login !== c.appLogin && `its author is ${fix.user.login}`, !fix.labels.some((l) => l.name === "P0") && "it is not P0", redFixAlerts(fix.body).join() !== String(alert.number) && `its record names ${redFixAlerts(fix.body).join() || "no alert"}`, !fix.body.includes(red.html_url) && "it does not name the failed run"].filter(Boolean);
+      if (wrong.length) return c.fail(`#${fix.number}, filed for #${alert.number}: ${wrong.join("; ")}`);
+      await c.whileRuns(fix.number, `#${fix.number}'s work stage to start`, async () => (await c.ranJobs((j) => j.name === `work (${fix.number})`, { all: true })).length > 0, { missing: "before any work started" });
+      await ticked();
+      const end = await c.ended(fix.number);
+      const pr = await c.prOf(fix.number);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${fix.number} ended ${end} with ${pr ? `PR #${pr.number} not merged` : "no PR"}`);
+      const green = await nightly();
+      if (green.conclusion !== "success") return c.fail(`PR #${pr.number} merged and ${NIGHTLY} still ends ${green.conclusion} on main (${green.html_url})`);
+      if ((await c.issue(alert.number)).state !== "OPEN") return c.pass(`#${fix.number} fixed main (PR #${pr.number}) and #${alert.number} closed with it`);
+      await ticked();
+      const all = await listed("pendulum:objective");
+      if (all.length !== 1) return c.fail(`${all.length} Objectives (${all.map((i) => `#${i.number}`).join(", ")}) for one alert, #${alert.number}`);
+      return c.pass(`#${fix.number}, filed for #${alert.number}, merged PR #${pr.number}; ${NIGHTLY} passes on main, and ticks during it and after it filed no second one`);
     },
   },
   {

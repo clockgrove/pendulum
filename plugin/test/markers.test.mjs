@@ -24,6 +24,7 @@ const OWNERS = {
   compare: ["lib/project.mjs"],
   group: ["lib/project-group.mjs"],
   lines: ["lib/project.mjs"],
+  "red-fix": ["lib/red-fix.mjs"],
   relist: ["lib/project-review.mjs"],
   unproved: ["lib/project.mjs"],
   image: ["lib/image.mjs"],

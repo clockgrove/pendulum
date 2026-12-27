@@ -71,6 +71,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { logTo } from "../plugin/scripts/lib/inputs.mjs";
 import { RELEASE_TAG } from "../plugin/scripts/lib/logic.mjs";
 import { collectObjective, listObjectives, recordingApi, snapshotApi, usageDirFor, usageFromDir } from "./lib/collect.mjs";
 import { loadPrices } from "./lib/cost.mjs";
@@ -104,6 +105,8 @@ export function appendScorecard(standing, rows) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Its stdout is the scorecard: what a read says of a wait on GitHub goes to stderr.
+  logTo(process.stderr);
   const { values } = parseArgs({
     options: {
       repo: { type: "string", multiple: true },

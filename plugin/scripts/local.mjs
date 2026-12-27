@@ -51,10 +51,10 @@ import { HALT_SCHEMA, discardsText, haltCommand, haltObjective, haltText } from 
 import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, olderKeptRef } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planLines, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
-import { PRIORITIES, issueTypesOf, metaOf, metaProblems, SIZE_CHECK, parentGiven, parentNote, unlinkedNote, fileIssueSteps, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem } from "./lib/issue-meta.mjs";
+import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
+import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -7212,21 +7212,6 @@ async function filePlanCommand(planFile, flags) {
   const record = filePlanRecord(plan, planFile, { filed: r.filed, created: r.created, bodies, relations: { planned: relationsOf(plan, new Map()).planned, added: r.relations, missing: 0 } }, commands);
   said(record);
   return done(record, 0);
-}
-
-/**
- * The issue types `repo`'s owner has (issue-meta.mjs issueTypesOf): an organization's enabled ones; none for a user
- * account, whose GET orgs/{owner}/issue-types answers 404.
- */
-async function ownerIssueTypes(repo, opts) {
-  try {
-    return issueTypesOf(await rest(`orgs/${repo.owner}/issue-types`, opts));
-  } catch (e) {
-    if (e?.status === 404) return [];
-    // A token without the organization's read: a type is still required, and GitHub's answer to the filing decides it.
-    if (e?.status === 403) return null;
-    throw e;
-  }
 }
 
 /** An issue just filed (GitHub's answer `i`) checked for its type and one priority (#918): throws, naming it, when GitHub does not hold both. */
