@@ -20,6 +20,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
+import { STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
@@ -147,7 +148,7 @@ import {
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -1849,7 +1850,7 @@ async function main() {
       // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
       await settleDecisionCosts();
       await flushDecisionSpend(repo, token, { role: "review" });
-      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
+      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, memory: wait?.event === MEMORY_PAUSE ? stagePause() : null, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -2053,7 +2054,7 @@ async function main() {
     const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
@@ -2065,6 +2066,7 @@ async function main() {
     }
     if (took) process.exit(0);
   };
+  onPause(join(usageDir, STAGE_RECORD), (cause) => void stopNow(cause));
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
   // Read once a minute for the stage's life, the issue and its blockers in one query (github.mjs readWatched).

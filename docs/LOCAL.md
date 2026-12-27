@@ -262,7 +262,7 @@ A stage that resumes a killed stage's session counts only what the session added
 
 ### This machine's network
 
-A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage, never crashing it.
+A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage.
 A GitHub 5xx, past the client's own retries, ends the stage `paused`.
 A busy provider is waited out in place on the same doubling; the pass reruns from its session.
 A lost network is waited out in place; a pass cut off from its provider reruns from its session, at most twice.
@@ -274,7 +274,7 @@ Before resuming a GitHub 5xx pause, it reads githubstatus.com (`GITHUB_STATUS_UR
 During an incident it keeps waiting; with all operational, the request gets one more try, and a second 5xx Blocks with cause `pendulum`.
 
 An Objective paused on one outage for `PENDULUM_LOCAL_OUTAGE_HOURS` (12) is Blocked with External cause `outage`.
-That count lives in one `serve`'s memory; another `serve` starts it afresh.
+Another `serve` starts the count afresh.
 
 `run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
 Past twelve hours they exit 75 instead of Blocking.
@@ -282,20 +282,19 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
-A spent quota pauses, never crashes: a stage waits up to 15 minutes in place, else ends `paused` until the reset.
+On a spent quota a stage waits up to 15 minutes, else ends `paused` until the reset.
 `serve` starts nothing until a quota its reads spent resets.
 When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.
 
 ### A harness's usage limit
 
-A pass ending on its subscription's usage limit is no crash; no other model runs it.
+No other model runs a pass its subscription's usage limit ended.
 - A known reset within `PENDULUM_LOCAL_WAIT_MINUTES` is waited out in place, at most `usage_limit_waits` times (2).
 - A later reset ends the stage `paused`, and the loop posts a pause notice naming free accounts ([Accounts](#accounts)).
 - No reported reset Blocks with External cause `provider-quota`, unless automatic choice picked the account.
 - One model's own limit (Fable's weekly one) moves reviewer and decision calls to the fallback reviewer (Claude: Opus 5.6).
 
 **The hold.** The limit holds the account until the reset: no `serve` on the machine starts a stage on it.
-With one account per harness, the harness stops.
 The paused Objective resumes after the reset, on the hold's release, or on a move to a free account.
 `serve` renews its lease hourly, so the pause never Blocks it.
 A provider refusing again past its stated reset holds it 2, 5, 10, then 15 more minutes per pause in a row.
@@ -310,7 +309,7 @@ A resumed long session's first call can cost far more: its prompt cache has expi
 
 **Re-checking a hold.** A provider can lift a limit early.
 `serve` probes a held account whose reset is over an hour away, at most once per 30 minutes per account, while work waits on it.
-The probe is one fixed one-line call through that account's harness, on the loop's model or the held window's model family.
+The probe is a one-line call on the loop's model or the held window's model family.
 A served answer releases the hold for every `serve`; anything else keeps it.
 The probe's cost is logged but counted in no stage, `daily_usd` or `pendulum report`.
 
@@ -336,7 +335,7 @@ Every loop on a machine shares one stage budget; each stage doing work holds one
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.
-- **Pace:** one stage starts per CPU reading (a minute or more) across every loop, as soon as one admits it; none while a stage started since it began holds a slot.
+- **Pace:** one stage starts per CPU reading (a minute or more) across every loop; none while a stage started since it began holds a slot.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
@@ -344,8 +343,10 @@ Every loop on a machine shares one stage budget; each stage doing work holds one
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
 - **No loop starves:** a loop holding none starts one stage regardless.
-- **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`, however many threads each runs.
-- The tick line and `pendulum doctor` say what holds starts; the first names each Queued Objective held and its own length.
+- **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
+- **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full` avg10) for 30 s, systemd-oomd's defaults, `serve` pauses its newest stage, never its only one, keeping its work.
+  It resumes once the stages beside it ended and a slot is free.
+- The tick line says what holds each start and pause; `pendulum doctor`, starts.
 
 ### Settings and repins while `serve` runs
 

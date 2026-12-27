@@ -4267,7 +4267,8 @@ export const reviewPassesRead = (v) => (Number.isInteger(v) && v > 1 ? v : null)
  * it (#1527), each a review round. `limitPaused`: the stage ended paused on its harness's
  * usage limit (local mode), or waiting to go on on another account (GitHub Actions and the cloud sandbox, #268), which
  * the scorecard counts per account (#266) and the finish card shows as time on hold (#614). `outagePaused`: the stage
- * ended paused on an outage (local mode, session.mjs outageExit), which the finish card shows the same way. `exit`: how the stage ended (its record's exit code), which the report's
+ * ended paused on an outage (local mode, session.mjs outageExit), and `memoryPaused` as its loop paused it for the
+ * machine's memory (stop.mjs stagePause), which the finish card shows the same way. `exit`: how the stage ended (its record's exit code), which the report's
  * Blocked stages read. `route`: the route it ran on (its record's: `actions`, `local`, `sandbox`), which the report's
  * route breakdown reads. `time`: the stage's wall time in parts (#686, stage-time.mjs stageTime), from its record's, which
  * the finish card's Run details and the report's `stageTimes` read. `ledger`: the per-pass ledger line written beside it (ledgerMarker), from the record's `ledger`;
@@ -4277,7 +4278,7 @@ export function stageSpendLine(usage) {
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
   const byPass = passRead(usage?.usdByPass);
   const rerun = rerunRead(usage?.rerun);
-  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(usage?.reviewPasses) ? { reviewPasses: usage.reviewPasses } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}), ...(timeRead(usage?.time) ? { time: timeRead(usage.time) } : {}) } };
+  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(usage?.reviewPasses) ? { reviewPasses: usage.reviewPasses } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(usage?.exit === "paused" && usage.memory ? { memoryPaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}), ...(timeRead(usage?.time) ? { time: timeRead(usage.time) } : {}) } };
 }
 /**
  * The harness a stage runs, written into its progress comment from the stage's start: structured, so the bench scorer
@@ -4316,7 +4317,7 @@ export function spendOf(body) {
  * never "running now": a stage killed after it (SIGKILL, a machine restart) leaves the line as it was. `noPass`: the stage ran no pass of
  * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `reviewPasses`:
  * a review stage's review passes when more than one ran in it (#1527), each a review round. `limitPaused`,
- * `outagePaused`: the stage ended paused on a usage limit, or on an outage (stageSpendLine). `exit`: how
+ * `outagePaused`, `memoryPaused`: the stage ended paused on a usage limit, on an outage, or for memory (stageSpendLine). `exit`: how
  * the stage ended (`blocked`, ...), a code, and `route`, the route it ran on (`actions`, `local`, `sandbox`; a vendor
  * comment's is `sandbox`), each absent on a line that records none. `time`: the stage's wall time in
  * parts (stage-time.mjs timeRead), absent on a line with none. Null when the body has no spend line.
@@ -4331,7 +4332,7 @@ export function spendParts(body) {
     const rerun = rerunRead(r?.rerun);
     const unknown = unknownRead(r);
     const open = unknown.usdUnknown && Number.isInteger(r?.usdRunning) && r.usdRunning > 0 ? Math.min(r.usdRunning, unknown.usdUnknown) : 0;
-    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(r?.reviewPasses) ? { reviewPasses: r.reviewPasses } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}), ...(timeRead(r?.time) ? { time: timeRead(r.time) } : {}) };
+    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(r?.reviewPasses) ? { reviewPasses: r.reviewPasses } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(r?.memoryPaused === true ? { memoryPaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}), ...(timeRead(r?.time) ? { time: timeRead(r.time) } : {}) };
   } catch {
     return null;
   }

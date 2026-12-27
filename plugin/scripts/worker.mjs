@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
+import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
@@ -32,7 +33,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
-import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageBuiltOn, stageCause, stopText, blockersOn, blockersUnread, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { DRAFT_LABEL, MEMORY_PAUSE, RESTART_LABEL, claimExit, onPause, stagePause, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageBuiltOn, stageCause, stopText, blockersOn, blockersUnread, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
@@ -275,6 +276,7 @@ async function main() {
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait, delivers);
   };
+  const pauseRead = async () => (local && pauseNow ? pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     keeper.stop();
     // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
@@ -287,6 +289,8 @@ async function main() {
       await stopLease();
       await endLease(repo, issue, leased, token, { exit: { kind: exit, stage: "work" } });
     }
+    // Its loop's pause for the machine's memory: the work pass's record goes with it, as with a usage limit's, for the next work stage.
+    const memory = wait?.event === MEMORY_PAUSE ? { ...stagePause(), continue: await pauseRead() } : null;
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
     requests?.stop();
@@ -326,7 +330,7 @@ async function main() {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
+      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, memory, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -402,7 +406,7 @@ async function main() {
     // The harness's usage limit, past what the stage waits for in place: paused locally until its reset, a
     // `provider-quota` Block elsewhere (session.mjs usageLimitExit).
     if (e?.code === USAGE_LIMIT) {
-      const pause = local && pauseNow ? await pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null;
+      const pause = await pauseRead();
       await usageLimitExit(e, { local, records, finish, pause, goOn: limits?.limit, block: (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "work" }, token) });
       return;
     }
@@ -540,7 +544,7 @@ async function main() {
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
     if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs, rebaseStage.restack);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: "stopped", reason: why, credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
@@ -552,6 +556,7 @@ async function main() {
     }
     if (took) process.exit(0);
   };
+  onPause(join(usageDir, STAGE_RECORD), (cause) => void stopNow(cause));
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
   // Read once a minute for the stage's life, the issue and its blockers in one query (github.mjs readWatched).
@@ -1348,8 +1353,8 @@ async function main() {
   }
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
-  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
-  const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt;
+  const workPrompt = continued ? keptPrompt(prompt, { note: installNote, memory: !!continued.memory }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
+  const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote, memory: !!continued.memory }) : conflictPrompt;
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
   let handoverNoticed = false;

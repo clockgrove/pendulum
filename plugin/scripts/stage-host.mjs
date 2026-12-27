@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
-import { processRecord, sameProcess } from "./lib/proc.mjs";
+import { PAUSE_SIGNAL, processRecord, sameProcess } from "./lib/proc.mjs";
 
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
@@ -26,10 +26,10 @@ export const STAGE_EXIT = "stage-exit.json";
 /** The file in a stage's usage directory that names its host's process while it runs (proc.mjs processRecord), with its card. */
 export const STAGE_RECORD = "stage-process.json";
 /**
- * The form of STAGE_RECORD and STAGE_EXIT this release writes and reads (`format` in the record). A loop takes up or
+ * The form of STAGE_RECORD and STAGE_EXIT this release writes and reads, and of the signals its host passes on (`format` in the record). A loop takes up or
  * collects only a stage whose record has its own form; another release's stage is left to end, then resumed as paused.
  */
-export const STAGE_FORMAT = 1;
+export const STAGE_FORMAT = 2;
 
 /** Write `file` whole or not at all: a reader meanwhile finds the old one, or none. */
 export function writeWhole(file, text) {
@@ -208,7 +208,7 @@ function host([usageDir, prefix, script, ...args]) {
   const notice = payload.notice ?? null;
   const child = spawn(process.execPath, [script, ...args], { env: process.env, stdio: ["ignore", "pipe", "pipe", "pipe", ...(notice ? ["ipc"] : [])] });
   // A stop for the stage: it stops its harness and writes its spend (proc.mjs stopGroups); its end ends this process.
-  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP", PAUSE_SIGNAL]) {
     process.on(s, () => {
       try {
         child.kill(s);

@@ -152,14 +152,14 @@ export const artifactStage = (name) => (typeof name !== "string" ? null : /(^|[-
 
 /**
  * What a stage records it ended paused on (#614), from its spend line (logic.mjs stageSpendLine: `limitPaused`,
- * `outagePaused`), else its usage record (its `usageLimit` or `outage` beside a `paused` or `waiting` exit): `usage-limit`
- * (its account's usage limit, held until a reset or until another account takes the Objective), `outage`, or null.
+ * `outagePaused`, `memoryPaused`), else its usage record (its `usageLimit`, `outage` or `memory` beside a `paused` or `waiting` exit): `usage-limit`
+ * (its account's usage limit, held until a reset or until another account takes the Objective), `outage`, `memory` (the machine's), or null.
  */
 function pauseOf(line, rec) {
-  if (line) return line.limitPaused ? "usage-limit" : line.outagePaused ? "outage" : null;
+  if (line) return line.limitPaused ? "usage-limit" : line.outagePaused ? "outage" : line.memoryPaused ? "memory" : null;
   const has = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   if ((rec?.exit === "paused" || rec?.exit === "waiting") && has(rec.usageLimit)) return "usage-limit";
-  return rec?.exit === "paused" && has(rec.outage) ? "outage" : null;
+  return rec?.exit !== "paused" ? null : has(rec.outage) ? "outage" : has(rec.memory) ? "memory" : null;
 }
 
 /**
@@ -385,9 +385,9 @@ export const ENDS = Object.freeze(["blocked", "question", "closed"]);
 const noticeAt = (c) => (c.updated_at && ms(c.updated_at) >= ms(c.created_at) ? c.updated_at : c.created_at);
 
 /** Why an Objective waited, as the card and its summary name it (#614): each from a record that says so, never worked out. */
-export const WAIT_WHY = Object.freeze(["blocked-by", "usage-limit", "outage", "you"]);
+export const WAIT_WHY = Object.freeze(["blocked-by", "usage-limit", "outage", "memory", "you"]);
 /** A wait's cause as the card words it after "waiting for" (a blocked-by wait names its issues instead). */
-const WAIT_CAUSE = Object.freeze({ "usage-limit": "a usage limit", outage: "an outage", you: "you" });
+const WAIT_CAUSE = Object.freeze({ "usage-limit": "a usage limit", outage: "an outage", memory: "the machine's memory", you: "you" });
 
 /**
  * What a notice's hold waited on (WAIT_WHY), from its structure alone: a Question waits for you; a Block by its cause line
@@ -404,7 +404,7 @@ function holdWhy(x) {
  * - a Blocked or Question notice of Pendulum's own (`own`, in the run; session.mjs applyExit: `<!-- pendulum:<n>:blocked:…
  *   -->`, logic.mjs questionMarker) marks the stage whose span holds it as ended that way (`stage.outcome`), and the hold
  *   runs from the notice to the next stage's start;
- * - a stage that records it ended paused on a usage limit or an outage (`stage.pause`, pauseOf) is marked `paused`, and
+ * - a stage that records it ended paused on a usage limit, an outage or the machine's memory (`stage.pause`, pauseOf) is marked `paused`, and
  *   the hold runs from its last write to the next stage's start.
  * One no later stage follows has no recorded end: no hold. One inside a hold already counted adds none. Returns
  * [{kind (blocked, question, paused), start, end, why (WAIT_WHY, when a record names it), cause (its words)}], oldest first.
@@ -791,7 +791,7 @@ export function subline(d) {
 /** What a wait was for, in the card's words: "blocked by #12", "waiting for a usage limit"; null when no record names it. */
 const waitWords = (h) => (h.why === "blocked-by" ? `blocked by ${h.cause}` : h.cause ? `waiting for ${h.cause}` : null);
 /** The same after a duration in the headline's third line: "blocked by #12", "on a usage limit", "for you"; "on hold" when no record names it. */
-const waitedWords = (h) => (h.why === "blocked-by" ? `blocked by ${h.cause}` : { "usage-limit": "on a usage limit", outage: "on an outage", you: "for you" }[h.why] ?? "on hold");
+const waitedWords = (h) => (h.why === "blocked-by" ? `blocked by ${h.cause}` : { "usage-limit": "on a usage limit", outage: "on an outage", memory: "for the machine's memory", you: "for you" }[h.why] ?? "on hold");
 const listed = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
 
 /**

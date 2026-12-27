@@ -214,6 +214,17 @@ export function progressNowOf(comments, number, own) {
 }
 
 /**
+ * The pause Objective `number` stands in: its newest exit record, `paused`, while its newest progress comment of
+ * Pendulum's own (`own`) ended so and no stage has posted since: nowOf's `paused`, its reason as recorded (for memory,
+ * the measure); null for none.
+ */
+export function pausedNowOf(comments, number, own) {
+  const p = progressNowOf(comments, number, own);
+  const last = p?.ended === "paused" ? exitsOf(comments, number, { writersKnown: false }).records?.at(-1) : null;
+  return last?.kind === "paused" && last.reason ? { kind: "paused", stage: last.stage, event: last.event ?? null, why: last.reason, since: last.at, url: p.url } : null;
+}
+
+/**
  * The newest send-back's count on a PR, from its notice of Pendulum's own (`own`) among the PR's `comments`
  * (session.mjs rebaseNotice's `sendback` record, updates.mjs sendBacksOf): `{n, limit}`, the n-th send-back of the `rebase_limit` window; null
  * when none records it, or it counts toward none.
@@ -286,6 +297,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
  *   workflow run going there;
+ * - `paused`: {stage, event (reconcile.mjs WAIT_EVENTS), why, since, url} (pausedNowOf);
  * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
  * - `blocked`, `question` ({stage, text, form, url}), `draft`;
  * - `queued`: {holds ("daily_usd", "max_concurrent" or null), running, max}, and with daily_usd `held` ({since, until,
@@ -294,6 +306,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  */
 export function nowOf(f) {
   if (f.state === "Draft") return { kind: "draft" };
+  if (f.paused) return f.paused;
   if (f.state === "Blocked") return { kind: "blocked" };
   if (f.state === "Question") {
     if (unread(f.question)) return unknownNow(`the Question notice: ${unread(f.question)}`);
@@ -674,6 +687,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       const events = ok && o.state === "Question" ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n }) : null;
       if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
       if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
+      if (ok && o.state !== "Question") f.paused = pausedNowOf(cs, n, own);
     }
     // Its open PR (from pendulum/<n>), in any state but Queued or Waiting: when it was opened, on the now line.
     let p = null;
@@ -880,6 +894,8 @@ function nowWords(o) {
     case "running":
       if (n.ended) return `its ${n.stage} stage ended (${n.ended}); no stage has posted since (progress comment as of ${at(n.asOf)}, ${n.url})`;
       return `${stageWords(n)}, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
+    case "paused":
+      return `its ${n.stage} stage is paused since ${at(n.since)}: ${n.why} (${n.url})`;
     case "waiting-on":
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "base-waiting": {

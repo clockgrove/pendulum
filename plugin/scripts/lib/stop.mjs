@@ -6,10 +6,12 @@
 // stopped (its PR a draft without the review label, its state label off, its card back in Queued).
 // An open issue that blocks a started Objective (a GitHub issue dependency) stops its stage the same way (stopCause
 // "blocked", #1467), with no label of a person's: it goes on by itself once every blocker has closed.
+import { readFileSync } from "node:fs";
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
 import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, transientError, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
+import { PAUSE_SIGNAL } from "./proc.mjs";
 import { drive } from "./steps.mjs";
 import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
@@ -295,9 +297,29 @@ export function objectiveReader({ read, list, blockers = (issue) => issue }) {
   return reader;
 }
 
+/** The cause of a stop that is the stage's own loop's pause, for the machine's memory (local.mjs pauseNewest); no stopCause reads it. */
+export const MEMORY_PAUSE = "memory";
+
+/**
+ * A stage's ear for its loop's pause (PAUSE_SIGNAL, passed on by its host): `onStop(MEMORY_PAUSE)`, the pause read from
+ * the stage's record `file`, where the loop wrote it first (`paused`: `{why, beside}`, the stages it ran beside).
+ */
+export function onPause(file, onStop) {
+  process.on(PAUSE_SIGNAL, () => {
+    try {
+      STOP.pause = JSON.parse(readFileSync(file, "utf8")).paused ?? null;
+    } catch {
+      // paused all the same, with no measure to say
+    }
+    onStop(MEMORY_PAUSE);
+  });
+}
+/** The pause this stage stops for (`{why, beside}`), or null: such a stage ends `paused`, its Objective left as it stands for its loop to resume. */
+export const stagePause = () => (STOP.cause === MEMORY_PAUSE ? (STOP.pause ?? { why: stopText(MEMORY_PAUSE), beside: [] }) : null);
+
 /** The stop's cause in words, for logs, the progress comment and the stage's exit reason (its exit is `stopped`). */
 export const stopText = (cause, label = "pendulum:objective", blockers = STOP.blockers) =>
-  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : cause === "blocked" ? heldText(blockers) : `\`${label}\` was removed`;
+  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : cause === "blocked" ? heldText(blockers) : cause === MEMORY_PAUSE ? STOP.pause?.why || "this machine's memory was full" : `\`${label}\` was removed`;
 
 /** A hold's reason, on the stopped stage's card and its exit record: the open blockers by name (`blockers`), and that it goes on by itself. */
 export const heldText = (blockers) => `blocked by ${blockers?.length ? blockers.join(", ") : "an open issue"}: it goes on from its branch and PR once every Blocked-by dependency has closed`;
@@ -319,7 +341,7 @@ export const stageHeldBy = (blockers) => void (STOP.blockers = blockers ?? []);
 // This process's stage: whether a stop was asked for (its cause), the abort its harness passes listen to, who ends it
 // (`exit`), and whether its own exit is under way (`committed`: an exit being applied, or a merge), which a later stop
 // never overrides.
-const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [], ahead: null };
+const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [], ahead: null, pause: null };
 
 /** The signal every harness pass of this stage is stopped by (harness.mjs runOnce). */
 export const stageStopSignal = () => STOP.ctl.signal;
@@ -403,6 +425,7 @@ export function resetStageStop() {
   STOP.committed = false;
   STOP.blockers = [];
   STOP.ahead = null;
+  STOP.pause = null;
 }
 
 /**
