@@ -67,6 +67,8 @@ Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a G
 
    <img src="assets/screenshots/objective-finish-card.png" width="720" alt="The finish card: time and cost per stage.">
 
+**A big goal** gets a parent Objective that lists what must be true at the end, with the others as its sub-issues. An independent reader checks that list against your goal before they start, and the parent closes only once it has proved each line on the finished whole ([Projects](docs/USAGE.md#projects)).
+
 ## Safety
 
 - **Your CI gates the merge:** only the reviewed head merges, once your required checks pass; a merge queue reruns them on the merged result.

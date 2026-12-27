@@ -21,9 +21,11 @@ import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
+import { compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startPriorities, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -633,6 +635,85 @@ async function applyWaitingWrites(repo, n, w, opts) {
 }
 
 /**
+ * The Objectives a project holds this tick, `{number: reason}`: the sub-issues its compare holds (project.mjs
+ * projectHolds), with each parent that compares first marked `compares`, which its start reads (logic.mjs
+ * openBlockersOf), and each held sub-issue marked `comparing` with that parent, which its waiting note shows
+ * (tendWaitingNotes). A parent is one of `wanted` with an open sub-issue; one whose comments or sub-issues this tick did
+ * not read is left as it is: unknown, never "not compared". Its sub-issues are one read a tick, for a parent that
+ * waits; those of another repository are left out (their numbers mean nothing here), and count as open while they are.
+ * A parent holds its sub-issues only while its compare can start now or runs (`refused(issue)`: a hold of this tick's
+ * own on its start), and not while its stage is paused (project.mjs stagePaused: a usage limit's wait). A Blocked-by relation between a parent and its own sub-issue could never clear: it is removed on
+ * GitHub, once, with a comment on the issue; where that fails, the issue is held with that reason, said the same way.
+ */
+async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ...opts }) {
+  const by = new Map(wanted.map((i) => [i.number, i]));
+  const parents = [];
+  const held = {};
+  for (const issue of wanted) {
+    const kids = openChildrenOf(issue);
+    const comments = recon[issue.number]?.facts.read?.comments;
+    if (!kids.open || !Array.isArray(comments)) continue;
+    const listed = await rest(`repos/${repo.full}/issues/${issue.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || [], () => null);
+    // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
+    if (!listed) continue;
+    const children = listed.filter((i) => String(issueRepo(i)).toLowerCase() === repo.full.toLowerCase()).map((i) => i.number);
+    for (const d of dryRun ? [] : ownBlockers({ number: issue.number, children }, by, repo.full)) {
+      const said = (failed) => {
+        const body = `${ownBlockerMark(d.issue)}\n${ownBlockerNote({ blocker: d.blocker, parent: issue.number, failed })}`;
+        const have = recon[d.issue]?.facts.read?.comments;
+        return Array.isArray(have) && have.some((c) => ownComment(c) && c.body === body) ? null : upsertComment(repo, d.issue, ownBlockerMark(d.issue), ownBlockerNote({ blocker: d.blocker, parent: issue.number, failed }), opts).catch(() => null);
+      };
+      try {
+        // A 404: it is gone already (removed by hand, or by a tick whose answer was lost).
+        await rest(`repos/${repo.full}/issues/${d.issue}/dependencies/blocked_by/${by.get(d.blocker)?.id ?? (await rest(`repos/${repo.full}/issues/${d.blocker}`, opts)).id}`, { ...opts, method: "DELETE" }).catch((e) => (e?.status === 404 ? null : Promise.reject(e)));
+        dropBlocker(by.get(d.issue), d.blocker);
+        await said("");
+        log(`  #${d.issue}: its Blocked-by #${d.blocker} was removed: a project's parent and its own sub-issue wait on each other as it is`);
+      } catch (e) {
+        // Still on GitHub: every stage would stop on it, so none starts, and the issue says why.
+        const failed = String(e?.message || e).slice(0, 120);
+        held[d.issue] = `blocked by #${d.blocker}, its own ${d.blocker === issue.number ? "parent" : "sub-issue"}, a relation Pendulum could not remove (${failed})`;
+        await said(failed);
+      }
+    }
+    const compared = !compareDue(compareIn(comments, issue.number, ownComment), { entries: acceptanceEntries(issue.body), children, saidAt: saidAtOf(comments, personAnswer) });
+    parents.push({ number: issue.number, open: kids.open, compared, children, state: statuses[issue.number], paused: stagePaused(recon[issue.number]?.decision), blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
+  }
+  const holds = projectHolds({ parents, fresh: (n) => !(recon[n]?.facts.exits?.length > 0) });
+  for (const issue of wanted) if (holds.compares.includes(issue.number)) issue.compares = true;
+  for (const p of parents) for (const n of p.children) if (holds.held[n] && holds.compares.includes(p.number) && by.has(n)) by.get(n).comparing = by.get(p.number);
+  return { ...holds.held, ...held };
+}
+
+/**
+ * The linked Objectives with no parent (lib/project-group.mjs, #1738): each set Blocked-by dependencies join is judged
+ * once, by its first member that can start, and nobody waits for that. The Objective named to judge gets its record
+ * here, which its stage reads; one that has a parent already is recorded so and judges nothing. Only an Objective whose
+ * relations and comments this tick read is counted: unknown joins no set. (The judge's stage leaves out a member
+ * whose author Pendulum does not trust.)
+ */
+async function groupJudging(repo, wanted, recon, statuses, { dryRun, ...opts }) {
+  if (dryRun) return;
+  const here = new Set(wanted.filter((i) => Array.isArray(i.blockedBy) && Array.isArray(recon[i.number]?.facts.read?.comments)).map((i) => i.number));
+  const by = new Map(wanted.map((i) => [i.number, i]));
+  const sets = linkedSets([...here].map((n) => ({ number: n, blockedBy: by.get(n).blockedBy.filter((b) => b.state === "open" && (!b.repo || b.repo === repo.full)).map((b) => b.number) })));
+  const of = (n) => {
+    const f = recon[n].facts;
+    return { fresh: !(f.exits?.length > 0) && !f.pr, ready: statuses[n] === "Queued" && !openBlockersOf(by.get(n), repo.full).count, project: openChildrenOf(by.get(n)).total > 0, record: groupIn(f.read.comments, n, ownComment) };
+  };
+  for (const j of groupJudges({ sets, of })) {
+    try {
+      const parent = await rest(`repos/${repo.full}/issues/${j.number}/parent`, opts).then((p) => p?.number ?? null, (e) => (e?.status === 404 ? null : Promise.reject(e)));
+      // Named on the judge alone; part of a project already, on every member, so the set is read no more.
+      for (const n of parent ? j.members : [j.number]) await upsertComment(repo, n, groupMark(n), groupNote({ members: j.members, verdict: parent ? "parent" : null }), opts);
+    } catch (e) {
+      // Not named: the next tick names it again.
+      log(`  #${j.number}: linked set: ${String(e?.message || e).slice(0, 120)}`);
+    }
+  }
+}
+
+/**
  * What each Objective of this tick waits on, where a phone shows it (#1550, waiting-note.mjs): its after-labels and its
  * comment, from the relations already read for the starts, written only where they differ. `statuses`: each one's
  * state this tick; `started`: the ones this tick picked, Running from now. Returns whether any label was taken off.
@@ -646,8 +727,11 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     // Built ahead, its draft PR waiting for its blocker (#1729): its after-labels say which, as a Waiting one's do.
     const builtAhead = r.decision.action === "wait" && r.decision.event === BLOCKER_EVENT;
     const state = started.includes(issue.number) ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
-    const blockedBy = Array.isArray(issue.blockedBy) ? issue.blockedBy : noBlockersCounted(issue) ? [] : undefined;
-    const w = waitingWrites({ number: issue.number, here: repo.full, state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
+    const read = Array.isArray(issue.blockedBy) ? issue.blockedBy : noBlockersCounted(issue) ? [] : undefined;
+    // A sub-issue its project's compare holds (projectWaits) shows that parent as what it waits on, label and comment.
+    const p = issue.comparing;
+    const blockedBy = p && read ? [...read, { number: p.number, repo: repo.full, state: "open", title: p.title ?? "", labels: p.labels, compares: true }] : read;
+    const w = waitingWrites({ number: issue.number, here: repo.full, state: p && read && state === "Queued" ? "Waiting" : state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children: openChildrenOf(issue), comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     if (!w.add.length && !w.remove.length && !w.note) continue;
     removed = (await applyWaitingWrites(repo, issue.number, w, opts)) || removed;
     issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add).map((name) => ({ name }));
@@ -1153,6 +1237,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // reads nothing of (a local loop's, whose loop draws it).
   const runningNow = () => factsRead.filter((i) => statuses[i.number] === "Running").length + open.filter((i) => !factsRead.includes(i) && labelNames(i).includes(PROJECTION.Running.label)).length;
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
+  // A project's parent with open sub-issues whose list is to be compared (project.mjs compareDue) compares first: its
+  // start does not wait for them, and those of them no stage has worked wait for it.
+  await groupJudging(repo, wanted, recon, statuses, { ...opts, dryRun });
+  const projectHeld = await projectWaits(repo, wanted, recon, statuses, { ...opts, dryRun, refused: (i) => !!localHeld?.[i.number] || !!localHold?.(i) || twoAccounts(i) });
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
   /** Do a writing action on an Objective under its lease (taken, then released): null when another pass holds it. */
@@ -2401,7 +2489,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (usageError) retry("today's spend");
   watch.mark("spend");
 
-  const held = { ...restarting };
+  const held = { ...restarting, ...projectHeld };
   // A local loop's own holds (local.mjs serve, #2667). localHeld: Objectives whose stage runs on its box, never picked
   // while a read still shows them Queued. localStopped: ones whose stage there ended with a Question or a Block, after
   // its exit labels were written. A listing can be older than that write, so a stop that reads Queued is held unless a
@@ -2743,7 +2831,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // Said as it turns Waiting (#1449): a Blocked one a person resumed would otherwise leave Blocked with no line.
     if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) {
       const open = openBlockersOf(issue, repo.full);
-      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed, or on the last open one's finished pull request`);
+      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), ...waitsBeside(open)].filter(Boolean).join(" and ")}; it starts by itself once each has closed, or on its last open Blocked-by dependency's finished pull request`);
     }
     await redraw(issue, r, state);
   }

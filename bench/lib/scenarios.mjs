@@ -19,7 +19,8 @@ import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -591,6 +592,9 @@ console.error("${REPAIR_MARK}", cleared ? "whole" : "partial");
  */
 const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-foundation", "review-foundation-retry", "review-foundation-fallback"]);
 
+/** The pass kinds of a project's calls (#1738): the parent's compare, a linked set's judgement, the second comparison. */
+const PROJECT_CALLS = new Set(["compare-list", "compare-list-more", "compare", "group", "group-answer", "relist", "relist-more", "relist-compare"]);
+
 /**
  * The most GitHub core calls (REST, GraphQL apart) a stage makes in ten minutes with no outside change (#1021): a review
  * stage's and a work stage's. A user's 5,000 an hour is shared by every stage running across their repositories.
@@ -617,6 +621,65 @@ export function stageCallsOver(records, { missing = [] } = {}) {
   }
   const unchecked = [...(missing || []), ...["work", "review"].filter((s) => !seen.has(s)).map((s) => `no ${s} record with its GitHub calls`)];
   return { over, unchecked };
+}
+
+/**
+ * Files `plan` with `pendulum file-plan` and releases it (the project scenarios): {key: issue number}. Each issue is
+ * the scenario's to clean up.
+ */
+async function fileProject(c, plan) {
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-plan-"));
+  const file = join(dir, "plan.json");
+  writeFileSync(file, JSON.stringify(plan));
+  // A run that fails says why: the command's own stderr (execFile's message is only "Command failed" and its arguments).
+  const cli = (...more) =>
+    c.write(`pendulum file-plan ${more.join(" ")}`, () =>
+      run(process.execPath, [new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname, "file-plan", file, "--repo", c.repo, ...more], { timeout: 600_000 }).then(
+        (r) => r.stdout,
+        (e) => Promise.reject(new Error(`pendulum file-plan ${more.join(" ")} failed (exit ${e?.code ?? "none"}): ${String(e?.stderr || e?.message || e).trim().slice(-2000)}`, { cause: e })),
+      ),
+    );
+  try {
+    const filed = Object.fromEntries(JSON.parse(await cli("--json")).objectives.map((o) => [o.key, o.number]));
+    for (const n of Object.values(filed)) if (n) c.opened.issues.add(n);
+    await cli("--release");
+    return filed;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Pendulum's record `name` in its own comment of kind `kind` on issue `n` (a project's compare, a sub-issue's lines), or null. */
+async function projectRecord(c, n, kind, name = kind) {
+  const body = (await c.issueComments(n)).findLast((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, kind)))?.body;
+  const m = body && new RegExp(`<!-- pendulum:${name} (.*) -->`).exec(body);
+  try {
+    return m ? JSON.parse(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A digit function's entry in a project plan: one small Objective. */
+const planFn = (fn, goal, cases, more = {}) => ({ title: `Add ${fn}(n) in its own module`, goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/${fn}.mjs\`.`, acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${fn}.test.mjs\` under \`node:test\`.`, "The repository's test command (`npm test`) passes."], priority: "P1", ...more });
+
+/**
+ * Watches Objective `b` until its blocker `a` ends: `{end}`, how `a` ended, or `{early}`, the label that shows `b` was
+ * picked while `a` was open with no ready PR (with one, `b` may be built ahead on it: the ahead-start scenario).
+ */
+async function blockerEnd(c, a, b) {
+  let early = null;
+  const end = await c.waitFor(`#${a} to end, #${b} held behind it`, async () => {
+    const [va, vb] = [await c.issue(a), await c.issue(b)];
+    const picked = va.state !== "CLOSED" ? vb.labels.find((l) => PICKED.includes(l)) : null;
+    const pr = picked ? await c.prOf(a) : null;
+    if (picked && !(pr?.state === "open" && !pr.draft)) {
+      early = picked;
+      return "early";
+    }
+    return objectiveEnd(va);
+  }, { every: 20_000 });
+  return { early, end };
 }
 
 export const SCENARIOS = [
@@ -651,7 +714,14 @@ export const SCENARIOS = [
       if (!onIssue.includes("pendulum:building") || !onIssue.includes("pendulum:reviewing")) return c.fail(`#${f.number}: its status labels were ${onIssue.join(", ") || "none"}: not a build and a review`);
       const { seen, left } = statusesOver(await c.prEvents(pr.number));
       if (!seen.includes("pendulum:building") || !seen.includes("pendulum:reviewing") || left.length !== 1) return c.fail(`PR #${pr.number}: its status labels were ${seen.join(", ") || "none"}, ending on ${left.join(", ") || "none"}: not a build, a review and one left`);
-      return c.pass("merged with no Block, each stage's GitHub calls within the bar");
+      // An ordinary Objective is no project (#1738): nothing compared, judged or listed for it, so no call was made.
+      const project = (await c.issueComments(f.number)).filter((x) => ["compare", "group", "lines"].some((k) => x.body.startsWith(marker(f.number, k))));
+      if (project.length) return c.fail(`#${f.number} is one ordinary Objective, and Pendulum left ${project.length} project comment(s) on it`);
+      const card = await c.waitFor(`#${f.number}'s finish card`, async () => (await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(f.number))), { every: 20_000 });
+      const kinds = (readSummary(card?.body ?? "", f.number)?.stages ?? []).flatMap((s) => (s.passes ?? []).map((k) => k.kind));
+      const extra = kinds.filter((k) => PROJECT_CALLS.has(k));
+      if (extra.length) return c.fail(`#${f.number} is one ordinary Objective, and its stages made project calls: ${extra.join(", ")}`);
+      return c.pass("merged with no Block, each stage's GitHub calls within the bar, no project call");
     },
   },
   {
@@ -862,6 +932,130 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "project-whole",
+    issues: "#1738",
+    minutes: 200,
+    proves: "a project's parent Objective compares its list with its goal before its sub-issues start, asks one Question for the line no sub-issue carries, waits (labelled Waiting) while they are open, and once they close builds the missing piece itself and closes with every line delivered",
+    cost: "three small Objectives (the parent's compare and end stage, two sub-issues) and one answer",
+    changes: "none (answers the parent's Question on its issue, as the operator)",
+    covers: ["plugin/scripts/lib/project.mjs", "plugin/scripts/lib/waiting-note.mjs", "plugin/scripts/lib/file-plan.mjs"],
+    bases: ["digitSpanOf", "digitTwinsOf", "digitPeakOf"],
+    steps: ["file a plan: a parent Objective whose list has three lines, and two sub-issues that carry two of them; release it", "assert no sub-issue is picked before the parent's compare comment is there", "at the parent's Question: assert its compare record names the third line as having no home; answer that the parent builds it", "wait for both sub-issues to close; assert the parent showed Waiting", "assert the parent's own PR adds the third function, merged, and the parent closed"],
+    objectives: ([a, b, z]) => [{ title: "Digit functions as one set (project-whole drill)", body: objectiveBody({ goal: `Callers get three digit functions that are used together: \`${a}(n)\`, \`${b}(n)\` and \`${z}(n)\`.`, acceptance: [`\`${a}(n)\` returns the largest decimal digit of an integer less its smallest.`, `\`${b}(n)\` returns how many decimal digits of an integer equal the digit before them.`, `\`${z}(n)\` returns the largest decimal digit of an integer, from \`src/${z}.mjs\`.`] }) }],
+    async run(c) {
+      const [a, b, z] = c.names;
+      const [whole] = this.objectives(c.names);
+      const types = await ghApi(`orgs/${c.repo.split("/")[0]}/issue-types`).then((l) => (l || []).filter((t) => t.is_enabled !== false).map((t) => t.name), () => []);
+      const type = types.includes("Feature") ? "Feature" : types[0];
+      const filed = await fileProject(c, {
+        plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
+        objectives: [
+          { key: "whole", title: whole.title, goal: `Callers get three digit functions that are used together: \`${a}(n)\`, \`${b}(n)\` and \`${z}(n)\`.`, acceptance: [`\`${a}(n)\` returns the largest decimal digit of an integer less its smallest.`, `\`${b}(n)\` returns how many decimal digits of an integer equal the digit before them.`, `\`${z}(n)\` returns the largest decimal digit of an integer, from \`src/${z}.mjs\`.`], priority: "P1", type },
+          { key: "a", ...planFn(a, "the largest decimal digit of an integer's absolute value less its smallest", `\`${a}(0)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored)`, { parent: "whole", type }) },
+          { key: "b", ...planFn(b, "how many decimal digits of an integer equal the digit before them", `\`${b}(0)\` returns 0, \`${b}(1223)\` returns 1 and \`${b}(-7771)\` returns 2 (the sign is ignored)`, { parent: "whole", type }) },
+        ],
+      });
+      const n = filed.whole;
+      c.evidence.issue = n;
+      // No sub-issue starts before the compare's comment is on the parent.
+      let early = null;
+      const first = await c.waitFor(`#${n}'s Question after its compare`, async () => {
+        const record = await projectRecord(c, n, "compare");
+        if (!record) for (const k of [filed.a, filed.b]) if ((await c.issue(k)).labels.some((l) => PICKED.includes(l))) early = k;
+        if (early) return "early";
+        const v = await c.issue(n);
+        return v.labels.includes(QUESTION) ? "question" : v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(WAITING) && record ? "waiting" : v.state === "CLOSED" ? "closed" : null;
+      }, { every: 20_000 });
+      if (early) return c.fail(`sub-issue #${early} was picked before #${n}'s list was compared with its goal`);
+      const record = await projectRecord(c, n, "compare");
+      c.evidence.compare = record && { homes: record.homes, uncovered: record.uncovered, missing: record.missing };
+      if (first !== "question") return first === "waiting" ? c.notExercised(`#${n}'s compare found a home for every line: ${JSON.stringify(record?.homes)}`) : c.fail(`#${n} ended ${first} at its compare`);
+      // The record names a line by its text's key (project.mjs lineKey), never by its place in the list.
+      const third = lineKey(acceptanceEntries((await ghApi(`repos/${c.repo}/issues/${n}`)).body).at(2)?.text);
+      if (!record?.uncovered?.includes(third)) return c.fail(`#${n} asked a Question, and its compare record does not name line 3 as having no home: ${JSON.stringify(record?.uncovered)}`);
+      await c.gh("issue", "comment", String(n), "-R", c.repo, "--body", `Decision on the Question: file nothing more. Line 3 stays in the list, and this Objective builds \`${z}(n)\` itself once its sub-issues are done.`);
+      c.log(`answered #${n}'s Question`);
+      const kids = await Promise.all([filed.a, filed.b].map((k) => c.ended(k)));
+      if (kids.some((e) => e !== "closed")) return c.fail(`the sub-issues ended ${kids.join(", ")}`);
+      const waited = (await c.prEvents(n)).some((e) => e.event === "labeled" && e.label?.name === WAITING);
+      const end = await c.whileRuns(n, `#${n} closed`, async () => (await c.issue(n)).state === "CLOSED", { expect: ["question", "waiting"], every: 30_000 }).then(() => "closed", (e) => String(e?.message || e));
+      if (end !== "closed") return c.fail(`#${n} did not close after its sub-issues: ${end}`);
+      const pr = await c.prOf(n);
+      const files = pr ? (await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`, { paginate: true })).map((x) => x.filename) : [];
+      c.evidence.pr = pr?.number ?? null;
+      if (!pr || !(await c.pull(pr.number)).merged || !files.includes(`src/${z}.mjs`)) return c.fail(`#${n} closed without a merged PR of its own that adds src/${z}.mjs (PR ${pr?.number ?? "none"}: ${files.join(", ") || "no files"})`);
+      const asked = (await c.prEvents(n)).filter((e) => e.event === "labeled" && e.label?.name === QUESTION).length;
+      if (asked !== 1) return c.fail(`#${n} was labelled with a Question ${asked} times; one was expected`);
+      if (!waited) return c.fail(`#${n} never showed Waiting while its sub-issues were open`);
+      return c.pass(`#${n} compared first, asked once about line 3, waited for #${filed.a} and #${filed.b}, then built src/${z}.mjs itself and closed`);
+    },
+  },
+  {
+    name: "project-deletion",
+    issues: "#1738",
+    minutes: 200,
+    proves: "a pull request that deletes a file an open line of its project still needs makes its Objective wait for the sub-issue that carries the line (Pendulum's own Blocked-by relation and comment), and merges by itself once that one has closed, with nobody acting",
+    cost: "three small Objectives (the parent's compare, a replacement and a removal that is resumed once)",
+    changes: "none (merges a setup PR that adds the module to be replaced)",
+    covers: ["plugin/scripts/lib/project.mjs", "plugin/scripts/lib/project-review.mjs", "plugin/scripts/review.mjs"],
+    bases: ["digitTallyOld", "digitTallyOf"],
+    steps: ["merge a setup PR adding src/<old>.mjs", "file a plan: a parent whose first line says callers keep what <old> gives, a sub-issue that builds the replacement and one that only deletes src/<old>.mjs, not blocked by it; release it", "wait for the removal to be blocked by the replacement, by Pendulum", "assert Pendulum's comment on the removal says why", "wait, without acting, for the removal to close", "assert its PR merged after the replacement closed"],
+    objectives: ([old, fn]) => [{ title: "One digit tally (project-deletion drill)", body: objectiveBody({ goal: `\`${fn}(n)\` from \`src/${fn}.mjs\` replaces \`${old}(n)\`, and \`src/${old}.mjs\` is deleted.`, acceptance: [`Callers keep what \`${old}(n)\` gives today: \`${fn}(n)\` returns how many decimal digits an integer has, for every integer \`${old}(n)\` accepts.`, `\`src/${old}.mjs\` and its test are gone.`] }) }],
+    async run(c) {
+      const [old, fn] = c.names;
+      const [whole] = this.objectives(c.names);
+      const setup = await c.directPr({ branch: `scenario/old-${c.stamp}`, path: `src/${old}.mjs`, edit: () => `/** How many decimal digits an integer has (the sign is ignored). */\nexport function ${old}(n) {\n  if (!Number.isInteger(n)) throw new RangeError("an integer is needed");\n  return String(Math.abs(n)).length;\n}\n`, title: `src/${old}.mjs: ${old}(n) (project-deletion scenario)`, body: "The module the project-deletion scenario's project replaces (bench/lib/scenarios.mjs)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const types = await ghApi(`orgs/${c.repo.split("/")[0]}/issue-types`).then((l) => (l || []).filter((t) => t.is_enabled !== false).map((t) => t.name), () => []);
+      const type = types.includes("Feature") ? "Feature" : types[0];
+      const filed = await fileProject(c, {
+        plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
+        objectives: [
+          { key: "whole", title: whole.title, goal: `\`${fn}(n)\` from \`src/${fn}.mjs\` replaces \`${old}(n)\`, and \`src/${old}.mjs\` is deleted.`, acceptance: [`Callers keep what \`${old}(n)\` gives today: \`${fn}(n)\` returns how many decimal digits an integer has, for every integer \`${old}(n)\` accepts.`, `\`src/${old}.mjs\` and its test are gone.`], priority: "P1", type },
+          { key: "new", ...planFn(fn, "how many decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(193)\` returns 3 and \`${fn}(-52)\` returns 2 (the sign is ignored)`, { parent: "whole", type }) },
+          { key: "gone", title: `Delete src/${old}.mjs`, goal: `\`src/${old}.mjs\` is deleted: nothing in the repository imports it.`, acceptance: [`\`src/${old}.mjs\` no longer exists.`, "The repository's test command (`npm test`) passes."], parent: "whole", priority: "P1", type },
+        ],
+      });
+      const n = filed.gone;
+      c.evidence.issue = n;
+      const closedAt = async (k) => (await ghApi(`repos/${c.repo}/issues/${k}`)).closed_at;
+      const blockers = async () => ((await ghApi(`repos/${c.repo}/issues/${n}/dependencies/blocked_by?per_page=100`)) || []).map((b) => b.number);
+      // The removal is made to wait for the replacement: Pendulum's own Blocked-by relation, written once it knows what the PR deletes.
+      const seen = await c.waitFor(`#${n} blocked by #${filed.new} (or its end)`, async () => {
+        if ((await blockers()).includes(filed.new)) return { held: true };
+        const end = objectiveEnd(await c.issue(n));
+        return end ? { end } : null;
+      }, { every: 30_000 });
+      const pr = await c.prOf(n);
+      c.evidence.pr = pr?.number ?? null;
+      const record = await projectRecord(c, filed.whole, "compare");
+      const names = Object.values(record?.paths ?? {}).flat().includes(`src/${old}.mjs`);
+      if (!seen.held) {
+        if (!record || !names) return c.notExercised(`#${filed.whole}'s compare ${record ? `names no line that needs src/${old}.mjs (${JSON.stringify(record.paths)})` : "left no record"}`);
+        const [m, closed] = [pr && (await c.pull(pr.number)).merged_at, await closedAt(filed.new)];
+        if (closed && (!m || Date.parse(closed) < Date.parse(m))) return c.notExercised(`#${filed.new} closed before #${n}'s PR reached its review: the line was no longer open`);
+        return c.fail(`#${n} ended ${seen.end} and was never made to wait for #${filed.new}, whose line needs src/${old}.mjs`);
+      }
+      if (await closedAt(filed.new)) c.log(`#${filed.new} closed as #${n} was made to wait for it`);
+      // It says why, in Pendulum's own comment, and no person acts from here on.
+      if (!(await c.issueComments(n)).some((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "deletion")))) return c.fail(`#${n} is blocked by #${filed.new} with no comment of Pendulum's that says why`);
+      const end = await c.waitFor(`#${n} to close after #${filed.new}`, async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" ? "closed" : v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : null;
+      }, { every: 30_000 });
+      if (end !== "closed") return c.fail(`#${n} ended ${end} instead of going on by itself once #${filed.new} had closed`);
+      const p = pr ? await c.pull(pr.number) : await c.prOf(n).then((x) => (x ? c.pull(x.number) : null));
+      const closed = await closedAt(filed.new);
+      if (!p?.merged) return c.fail(`#${n} closed and its PR is not merged`);
+      if (!closed || Date.parse(p.merged_at) < Date.parse(closed)) return c.fail(`PR #${p.number} merged at ${p.merged_at}, before the replacement's sub-issue #${filed.new} closed (${closed ?? "still open"})`);
+      const reviews = ((await ghApi(`repos/${c.repo}/pulls/${p.number}/reviews?per_page=100`)) || []).filter((r) => r.user?.type === "Bot");
+      const onFile = reviews.flatMap((r) => bodyFindings(r.body).filter((f) => f.path === `src/${old}.mjs`).map((f) => bodyFindingId(r.id, f.n)));
+      c.evidence.findings = onFile.length;
+      return c.pass(`#${n} was made to wait for #${filed.new} because its PR deletes src/${old}.mjs, nobody acted, and PR #${p.number} merged after #${filed.new} closed`);
+    },
+  },
+  {
     name: "blocked-order",
     issues: "#895",
     minutes: 70,
@@ -876,16 +1070,7 @@ export const SCENARIOS = [
       const [oa, ob] = this.objectives(c.names);
       const a = await c.file(oa);
       const b = await c.file({ ...ob, blockedBy: a.number });
-      // B is watched until A ends: a pick of B while A is open with no ready PR fails the scenario (with one, B may be
-      // built ahead on it: the ahead-start scenario).
-      let early = null;
-      const endA = await c.waitFor(`#${a.number} to end, #${b.number} held behind it`, async () => {
-        const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
-        const pa = va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) ? await c.prOf(a.number) : null;
-        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l)) && !(pa?.state === "open" && !pa.draft)) early = vb.labels.find((l) => PICKED.includes(l));
-        if (early) return "early";
-        return objectiveEnd(va);
-      }, { every: 20_000 });
+      const { early, end: endA } = await blockerEnd(c, a.number, b.number);
       if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open with no ready PR`);
       if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
       const endB = await c.ended(b.number);
@@ -1234,7 +1419,7 @@ export const SCENARIOS = [
     changes: "none",
     covers: ["plugin/scripts/lib/file-plan.mjs", "plugin/scripts/lib/issue-meta.mjs"],
     bases: ["digitRangeOf", "digitParityOf"],
-    steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "assert B is never picked while A is open; both merge"],
+    steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "while A is open with no ready PR, assert B is never picked; both merge"],
     async run(c) {
       const [a, b] = c.names;
       // Every entry carries one priority and the owner's issue type where it has types (#918); a user account has none.
@@ -1268,14 +1453,8 @@ export const SCENARIOS = [
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-      let early = null;
-      const endA = await c.waitFor(`#${filed.a} to end, #${filed.b} held behind it`, async () => {
-        const [va, vb] = [await c.issue(filed.a), await c.issue(filed.b)];
-        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
-        if (early) return "early";
-        return objectiveEnd(va);
-      }, { every: 20_000 });
-      if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open`);
+      const { early, end: endA } = await blockerEnd(c, filed.a, filed.b);
+      if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open with no ready PR`);
       if (endA !== "closed") return c.fail(`blocker #${filed.a} ended ${endA}`);
       const endB = await c.ended(filed.b);
       if (endB !== "closed") return c.fail(`#${filed.b} ended ${endB}`);

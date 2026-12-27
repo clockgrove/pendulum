@@ -2,6 +2,27 @@
 
 Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
 
+## 1.5
+
+### [1.5.0](https://github.com/clockgrove/pendulum/releases/tag/v1.5.0) · 2026-12-27
+
+A goal too big for one issue is checked as a whole, work that waits on another issue starts sooner, an issue closes only when everything it asks for is there, and a loop over many issues spends less of GitHub's hourly limit.
+
+####### Added
+- **Projects** ([#1738](https://github.com/clockgrove/pendulum/issues/1738)). A goal split over several Objectives gets a parent Objective, whose acceptance entries list what must be true at the end. Before its sub-issues start, an independent reader makes its own list from the goal and compares the two. You get one question, naming what nothing covers. Once the sub-issues have closed, the parent proves each line on the finished whole, builds a small missing piece itself, and closes. `pendulum status` shows what is still missing.
+- **Nothing in use disappears unnoticed.** Every review says whether a change removes behaviour, and a loss that nobody asked for is a finding. In a project, a pull request that deletes a file an open line of its parent still needs waits for the sub-issue that delivers the line. When none does, the review raises it.
+- **Linked Objectives without a parent** are read together once. When they serve one goal, Pendulum says so in a comment with a parent drafted and ready to file. It holds nothing.
+- **An Objective starts on its blocker's finished code** ([#1729](https://github.com/clockgrove/pendulum/issues/1729)). It no longer waits for the blocker's review and merge: it starts once the blocker's pull request is ready and green. Its own pull request stays a draft labelled `pendulum:built-ahead`, and is rebased and reviewed after the blocker closes. The finish card gives the time that saved.
+
+####### Changed
+- **An acceptance entry delivered in part is not met** ([#1731](https://github.com/clockgrove/pendulum/issues/1731)). A pull request that admits a gap no longer passes for admitting it. A worker that can't build part of an entry asks before the issue closes, and the review of a later part reads what the earlier parts left.
+- A Question about findings still open quotes each one, so it can be answered without opening the pull request.
+
+####### Fixed
+- **A loop over many Objectives no longer pays for pages that have not changed** ([#1742](https://github.com/clockgrove/pendulum/issues/1742)). Once they outgrew its memory of them, it read them in full on every tick, which could spend GitHub's whole hourly limit and stop every other loop on the same login.
+- **Local stages no longer download the same packages for each Objective** ([#1744](https://github.com/clockgrove/pendulum/issues/1744)). pnpm's packages were laid in the wrong folder and its metadata in none, and a repository that names its own install command started from nothing every time. A new Objective now starts from what the machine already has.
+- **A plan can be started right after it was filed** ([#1746](https://github.com/clockgrove/pendulum/issues/1746)). `pendulum file-plan --release` refused it while GitHub's issue list still showed the counts from before.
+
 ## 1.4
 
 ### [1.4.24](https://github.com/clockgrove/pendulum/releases/tag/v1.4.24) · 2026-12-27

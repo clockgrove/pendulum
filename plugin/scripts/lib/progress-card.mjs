@@ -25,6 +25,7 @@ export const ROWS = Object.freeze({
   setup: ["Set up", "setting up"],
   edit: ["Checked your edit", "checking your edit"],
   build: ["Built the change", "building the change"],
+  compare: ["Compared the project's list with its goal", "comparing the project's list with its goal"],
   rebased: ["Resolved conflicts", "resolving conflicts"],
   conflict: ["Resolved a conflict", "resolving a conflict"],
   drift: ["Drift advisory", "checking for drift"],
@@ -48,9 +49,9 @@ export const ROWS = Object.freeze({
   note: ["Note", "working"],
 });
 /** The rows whose steps are AI runs: each open until an ended run of its kind closes it. */
-const AI = new Set(["build", "rebased", "conflict", "review", "answer", "fix", "scope"]);
+const AI = new Set(["build", "compare", "rebased", "conflict", "review", "answer", "fix", "scope"]);
 /** A line's step (the stage's `step` code) to its row's kind. */
-export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
+export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", compare: "compare", conflict: "conflict", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
 /** Rows whose count shows (×N) when more than one of their steps happened. */
 const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "pathChecks", "flake", "fix", "review", "answer"]);
 /** The CI waits' rows: each wait runs from the line that began its round, and its chart section says how it ended. */
