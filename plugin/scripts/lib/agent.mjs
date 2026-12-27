@@ -22,8 +22,9 @@ const ALLOW = new Set();
  * Poetry trust their stores), and no code an agent wrote has run then. Every install still runs, fetching only what is
  * new. Cargo's registry lives in the runner's CARGO_HOME, which the agent cannot write.
  */
-// pnpm before 12 reads its store from npm_config_store_dir, pnpm 12 from pnpm_config_store_dir: both name the one store.
-export const STORE_DIRS = Object.freeze({ npm_config_cache: "npm", npm_config_store_dir: "pnpm", pnpm_config_store_dir: "pnpm", YARN_CACHE_FOLDER: "yarn", GOMODCACHE: "go", UV_CACHE_DIR: "uv", POETRY_CACHE_DIR: "poetry" });
+// pnpm before 12 reads its settings from npm_config_*, pnpm 12 from pnpm_config_*: both name the one store and the one
+// cache directory (`cacheDir`: the registry metadata pnpm 12 checks a lockfile against, on a frozen install too).
+export const STORE_DIRS = Object.freeze({ npm_config_cache: "npm", npm_config_store_dir: "pnpm", pnpm_config_store_dir: "pnpm", npm_config_cache_dir: "pnpm-cache", pnpm_config_cache_dir: "pnpm-cache", YARN_CACHE_FOLDER: "yarn", GOMODCACHE: "go", UV_CACHE_DIR: "uv", POETRY_CACHE_DIR: "poetry" });
 export const storeEnv = (home) => Object.fromEntries(Object.entries(STORE_DIRS).map(([k, d]) => [k, `${home}/.store/${d}`]));
 /** The runner-owned copy the workflow's cache restores and saves: in the runner's temp directory, which the agent cannot reach. */
 const savedStore = (env) => (env.RUNNER_TEMP ? `${env.RUNNER_TEMP}/pendulum-store` : null);

@@ -130,7 +130,7 @@ test("#1729: a paused stage built ahead continues on its kept checkout only whil
 });
 
 test("#1729: an install on a blocker's unmerged code is no clean fetch of the default branch's: it fills no shared store", () => {
-  const install = { resumed: false, ok: true, choice: { source: "auto", installs: [{ fetchOnly: true }] } };
+  const install = { resumed: false, ok: true, choice: { fetchOnly: true } };
   assert.deepEqual([cleanFetch(install), cleanFetch({ ...install, stacked: true })], [true, false]);
 });
 
