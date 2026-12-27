@@ -2816,12 +2816,13 @@ async function main() {
           return rec.structured ?? null;
         };
         let states = null;
+        const kids = await projectReads.children(project.parent);
         if (project.compared) {
           const children = [];
-          for (const c of await projectReads.children(project.parent)) children.push({ number: c.number, open: c.state === "open", lines: c.state === "open" ? null : linesIn(await projectReads.comments(c.number), c.number, ownNote) });
+          for (const c of kids) children.push({ number: c.number, open: c.state === "open", lines: c.state === "open" ? null : linesIn(await projectReads.comments(c.number), c.number, ownNote) });
           states = lineStates({ entries: acceptanceEntries(project.body), record: project.record, children });
         }
-        const found = await secondCompare({ parent: { number: project.parent, title: project.title, body: project.body }, base: outbox.base, deleted, states, call, tag: randomBytes(8).toString("hex") });
+        const found = await secondCompare({ parent: { number: project.parent, title: project.title, body: project.body }, base: outbox.base, deleted, states, children: kids.map((c) => ({ number: c.number, title: c.title ?? "", state: c.state, entries: acceptanceEntries(c.body) })), call, tag: randomBytes(8).toString("hex") });
         if (found.failed) log(`project #${project.parent}: ${found.failed} gave no answer; the next review of this PR makes it`);
         else {
           await upsertComment(repo, project.parent, relistMark(project.parent), relistNote({ pr: pr.number, list: listSha(project.body), files, lines: found.lines, homeless: found.homeless }), token);

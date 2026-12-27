@@ -120,20 +120,23 @@ export function relistPrompt({ parent, title, base, deleted, tag }) {
 /**
  * The second comparison (#1738): an independent listing of what a pull request's deleted files belong to, as its base
  * holds it, compared with the project's list. `parent` ({number, title, body}), `states` (project.mjs lineStates of
- * the parent's entries, or null when its list was never compared), `call(prompt, schema, label)` (the reviewer's
- * harness). Returns `{failed}` or `{homeless: [{text, source}], lines}`: the reader's lines the list does not have, and
- * those it has in a line with no home (nothing asks for it, and nothing left it out).
+ * the parent's entries, or null when its list was never compared), `children` (its sub-issues, `{number, title, state,
+ * entries}`), `call(prompt, schema, label)` (the reviewer's harness). Returns `{failed}` or `{homeless: [{text, source}], lines}`: the reader's lines the list does not have, and
+ * those it has in a line with no home (nothing asks for it, and nothing left it out), unless a sub-issue's own entries ask for the line.
  */
-export async function secondCompare({ parent, base, deleted, states = null, call, tag }) {
+export async function secondCompare({ parent, base, deleted, states = null, children = [], call, tag }) {
   const lines = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
   if (!lines) return { failed: "the listing of what is removed" };
   const entries = entriesOf(parent.body);
-  const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children: [], tag }), compareSchema({ entries, lines }), "relist-compare");
+  const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children, tag }), compareSchema({ entries, children, lines }), "relist-compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
-  const missing = new Set(compareOutcome({ entries, lines, answer }).missing.map((m) => m.text));
+  const missing = new Set(compareOutcome({ entries, lines, children, answer }).missing.map((m) => m.text));
   const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none").map((x) => x.id));
-  const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, String(m?.entry)]));
-  return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || none.has(under.get(i + 1))).map((l) => ({ text: l.text, source: l.source })) };
+  // A line under an entry with no home is homeless unless a sub-issue asks for the line itself.
+  const numbers = new Set(children.map((c) => c.number));
+  const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, m]));
+  const bare = (i) => none.has(String(under.get(i + 1)?.entry)) && !numbers.has(under.get(i + 1)?.issue);
+  return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || bare(i)).map((l) => ({ text: l.text, source: l.source })) };
 }
 
 /** The second comparison's comment on the parent, below its marker line, with its record `{list, files, lines, homeless}`. */

@@ -37,7 +37,7 @@ export const LIST_SCHEMA = object({ lines: { type: "array", items: object({ text
 export function compareSchema({ entries = [], children = [], decisions = [], lines = [] }) {
   const decision = oneOrNull("string", [...new Set(decisions.map((d) => d?.key).filter((k) => typeof k === "string"))]);
   return object({
-    mine: { type: "array", items: object({ line: { type: "integer", enum: lines.map((_, i) => i + 1) }, entry: oneOrNull("string", entries.map((e) => String(e.id))), decision }) },
+    mine: { type: "array", items: object({ line: { type: "integer", enum: lines.map((_, i) => i + 1) }, entry: oneOrNull("string", entries.map((e) => String(e.id))), issue: oneOrNull("integer", children.map((c) => c.number)), decision }) },
     entries: { type: "array", items: object({ entry: { type: "string", enum: entries.map((e) => String(e.id)) }, issue: oneOrNull("integer", children.map((c) => c.number)), holds: { type: "boolean" }, decision, evidence: { type: "string" } }) },
   });
 }
@@ -71,7 +71,7 @@ export function comparePrompt({ issue, title, lines = [], entries = [], children
   const list = (xs) => xs.map((e) => `- ${e.id}: ${e.text}`).join("\n");
   return [
     `Issue #${issue} of this repository is a project: ${title}. You listed what must be true when it is done. Now compare your list with the project's own list and with the work filed for it. Judge by what a line asks, never by its wording.`,
-    "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `decision`, the key of a maintainer's decision below that leaves the thing out of the project, else null.",
+    "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `issue`, the number of the piece of work below whose own entries ask for it, or null when none does; `decision`, the key of a maintainer's decision below that leaves the thing out of the project, else null.",
     "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not); `holds`, true only when this checkout already does it today and you found where; `decision`, the key of a maintainer's decision below that leaves it out, else null; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
     "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema.",
     DATA,
@@ -96,7 +96,8 @@ export function listOf(answer) {
  *  - `holds`: the ids the repository already does; `left`: {entry id: decision key}, those a decision leaves out;
  *  - `paths`: {entry id: [files]}, the files an existing behaviour needs, from the reader's lines that the entry covers;
  *  - `uncovered`: [{entry, text}], the parent's lines with no home; `missing`: [{text, source}], the reader's lines the
- *    parent's list lacks and no decision leaves out.
+ *    parent's list lacks, no sub-issue asks for and no decision leaves out; `unlisted`: [{text, source, issue}], those
+ *    the list lacks and a sub-issue asks for: the work is filed, so nobody is asked, and the comment counts them.
  * An entry the answer does not judge has no home: unknown is never covered.
  */
 export function compareOutcome({ entries = [], lines = [], children = [], decisions = [], answer = null }) {
@@ -118,13 +119,15 @@ export function compareOutcome({ entries = [], lines = [], children = [], decisi
   const mine = new Map((Array.isArray(answer?.mine) ? answer.mine : []).filter((m) => Number.isInteger(m?.line)).map((m) => [m.line, m]));
   const paths = {};
   const missing = [];
+  const unlisted = [];
   lines.forEach((l, i) => {
     const m = mine.get(i + 1);
     if (m && ids.has(String(m.entry))) {
       if (l.paths.length) paths[m.entry] = [...new Set([...(paths[m.entry] ?? []), ...l.paths])].sort();
-    } else if (!(m && keys.has(m.decision))) missing.push({ text: l.text, source: l.source });
+    } else if (m && numbers.has(m.issue)) unlisted.push({ text: l.text, source: l.source, issue: m.issue });
+    else if (!(m && keys.has(m.decision))) missing.push({ text: l.text, source: l.source });
   });
-  return { homes, holds, left, paths, uncovered, missing };
+  return { homes, holds, left, paths, uncovered, missing, unlisted };
 }
 
 /** What a compare was made on: the parent's entries and its sub-issues' numbers, hashed, so a later change of either shows. */
@@ -142,6 +145,7 @@ export function compareNote(outcome, { sha, at, total, commit = null, reader = "
   const lines = [
     `Pendulum compared this project's list with its goal: ${count(total, "line", "lines")}; ${Object.keys(outcome.homes).length} asked for by a sub-issue, ${outcome.holds.length} already true, ${Object.keys(outcome.left).length} left out by a decision, ${outcome.uncovered.length} with no home.`,
   ];
+  if (outcome.unlisted?.length) lines.push(`${count(outcome.unlisted.length, "thing", "things")} the goal asks for ${outcome.unlisted.length === 1 ? "is" : "are"} not in the list, and a sub-issue asks for ${outcome.unlisted.length === 1 ? "it" : "each"}.`);
   if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...outcome.uncovered.map((u) => `- ${u.entry}: ${clip(u.text)}`));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...outcome.missing.map((m) => `- ${clip(m.text)}${m.source ? ` (${clip(m.source, 120)})` : ""}`));
