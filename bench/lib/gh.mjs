@@ -1,37 +1,46 @@
-// GitHub REST through `gh api`, with whatever `gh` is logged in as (or
-// GH_TOKEN). Claude's cloud blocks GraphQL, so the scorecard is REST only. Every read goes through `api(path)`, which score.mjs swaps
-// for a snapshot reader offline, so nothing here is needed to run a test.
+// GitHub REST as Pendulum's own `rest` reads it, with whatever `gh` is logged in as (or GH_TOKEN). Claude's cloud blocks
+// GraphQL, so the scorecard is REST only. Every read goes through `api(path)`, which score.mjs swaps for a snapshot
+// reader offline, so nothing here is needed to run a test.
 import { execFile } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { ReadCache, rest } from "../../plugin/scripts/lib/github.mjs";
 
 const run = promisify(execFile);
 
-const HEADERS = ["-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28"];
+/** The pages this process read (rest's `cache`): one that has not changed since is a 304, which GitHub does not count. */
+const READS = new ReadCache();
 
-/** One REST GET, parsed. With `paginate`, every page, flattened. Throws with the HTTP status on failure. */
+/**
+ * One REST GET, parsed. With `paginate`, every page, flattened; an endpoint that wraps its list ({total_count,
+ * artifacts}) stays wrapped per page. Throws a GitHubError with the HTTP `status`. `token`: default, the gh login's.
+ */
 export async function ghApi(path, { paginate = false, token } = {}) {
-  const args = ["api", path, ...HEADERS];
-  if (paginate) args.push("--paginate", "--slurp");
-  const env = { ...process.env };
-  if (token) env.GH_TOKEN = token;
-  try {
-    const { stdout } = await run("gh", args, { env, maxBuffer: 256 * 1024 * 1024 });
-    const text = stdout.trim();
-    if (!text) return paginate ? [] : null;
-    const value = JSON.parse(text);
-    if (!paginate) return value;
-    // --slurp wraps each page; an endpoint that wraps its list ({total_count, artifacts}) stays wrapped per page.
-    return Array.isArray(value) ? value.flatMap((page) => (Array.isArray(page) ? page : [page])) : [value];
-  } catch (error) {
-    const text = String(error.stderr || error.message || "");
-    const status = ghStatus(error.stdout);
-    const e = new Error(`gh api ${path} failed${status ? ` (${status})` : ""}: ${text.trim().slice(0, 300)}`);
-    e.status = status;
-    throw e;
+  const pages = [];
+  for (let at = path; at; ) {
+    let link = null;
+    const page = await rest(at, { token, cache: READS, onLink: (l) => (link = l) });
+    if (!paginate) return page;
+    pages.push(page);
+    at = nextPage(at, page, link);
   }
+  return pages.flatMap((page) => (Array.isArray(page) ? page : [page]));
+}
+
+/**
+ * The page after `page` (read at `path`, with its Link header), or null. A full page is followed even when its Link
+ * names none: a 304 answers with the Link kept from before, and the list may have grown past the page since.
+ */
+export function nextPage(path, page, link) {
+  const next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];
+  if (next) return next;
+  const list = Array.isArray(page) ? page : Object.values(page ?? {}).find(Array.isArray);
+  const query = new URLSearchParams(path.split("?")[1]);
+  if (!list || list.length < (Number(query.get("per_page")) || 30)) return null;
+  query.set("page", String((Number(query.get("page")) || 1) + 1));
+  return `${path.split("?")[0]}?${query}`;
 }
 
 /**
