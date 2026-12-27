@@ -195,7 +195,8 @@ test("edit check: the work stage's passes read their own credential as they star
   const src = readFileSync(join(SCRIPTS, "worker.mjs"), "utf8");
   const passes = src.indexOf("  cred = await credentialEnv(");
   assert.ok(passes > src.indexOf("await installDeps(") && passes < src.indexOf("await openHandoff("), "the passes' credential is read as they start");
-  assert.equal((src.match(/credentialEnv\(/g) || []).length, 2, "the passes' read and the edit check's own, nothing shared");
+  // The third is a project's reader on the reviewer's harness (#1738): that harness's own credential, read in its branch.
+  assert.equal((src.match(/credentialEnv\(/g) || []).length, 3, "the passes' read, the edit check's own and the project reader's, nothing shared");
 });
 
 /** The merge pass's check of issue 7 on its read: its text and who wrote it (`trusted`: the text the trust check's own read finds), and the plan comment with `record`. */
