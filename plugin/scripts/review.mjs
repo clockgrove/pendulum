@@ -163,7 +163,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { pathChecksOnPr } from "./lib/handoff.mjs";
+import { PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
@@ -320,7 +320,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     `You are the Pendulum reviewer for the pull request on issue #${issue}: ${issueTitle}.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr) exactly. Read the repository as you need to.`,
     "Do NOT post anything to GitHub yourself: the job posts your findings. Your answer is one JSON object of this shape, which the run's answer schema checks; the end of this prompt says how to deliver it:",
     '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "...", "deferred": false, "decision": null}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ...", "decision": null}]}\n```',
-    "Every field is given. `entry` is an acceptance entry's id exactly as listed below; on a comment about a repository rule or a Pendulum review rule rather than an entry it is null. `deferred` is false and `decision` null unless what follows calls for them. `acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
+    "Every field is given. `entry` is an acceptance entry's id exactly as listed below; on a comment about a repository rule or a Pendulum review rule rather than an entry it is null. `deferred` is false and `decision` null unless what follows calls for them. `acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show that everything the entry's words ask for holds (the pendulum-review-pr reference, \"Whole entries\"), `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
@@ -529,9 +529,11 @@ export const splitPartBrief = (part) => {
     : "";
   // Not the last part while the ledger has an item open after it (#957), even when a claimed item serves every entry.
   const open = (part.open || []).map((i) => `${i.id} ("${i.text}", acceptance ${i.acceptance.join(", ")})`).join(", ");
+  // What a merged part left for a later one is checked on each part after it (#1731): only their bodies say it (handoff.mjs partsText).
+  const earlier = part.number > 1 ? ` The bodies of the parts merged before it are in $PENDULUM_IN/${PARTS_FILE}: what one of them left for a later part is checked in this review, as the pendulum-review-pr reference says under "Split parts".` : "";
   const later = part.last
-    ? " Nothing is left after it: judge every entry, none deferred."
-    : `${deferred} It is not the last part: plan ${(part.open || []).length === 1 ? "item" : "items"} ${open} ${(part.open || []).length === 1 ? "is" : "are"} left for a later part, and their work is not this part's to deliver. An entry a claimed item serves is judged on what the claimed items deliver of it.`;
+    ? ` Nothing is left after it: judge every entry, none deferred, on what all the parts deliver together.${earlier}`
+    : `${earlier}${deferred} It is not the last part: plan ${(part.open || []).length === 1 ? "item" : "items"} ${open} ${(part.open || []).length === 1 ? "is" : "are"} left for a later part, and their work is not this part's to deliver. An entry a claimed item serves is judged on what the claimed items deliver of it.`;
   return `This PR is part ${part.number} of this Objective, which is split into sequential PRs by its plan ledger. It claims these plan items, and they are what it delivers:\n${items}\n${later} That changes only those judgments: review every line this part changes, every claim its body makes for this part, and the repository's rules and checklist answers exactly as for any PR. A defect in this part's own lines is a finding on those lines even when the entry it relates to is deferred: a schema, constraint, signature or error this part adds that a later part's entry cannot be built on as it stands (a column that cannot hold a record that entry needs, a call with no way to bound or stop it, a refusal whose reason is lost) is raised now, not left for that part.`;
 };
 
@@ -2461,7 +2463,7 @@ async function main() {
   const exitsNow = exitsOf(commentsNow, issue).records ?? [];
   const ledgerNow = ledgerOf(commentsNow, issue);
   const splitPart = !closesWith(ledgerNow, exitsNow, pr.number);
-  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow).filter((n) => n !== pr.number).length });
+  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow, ledgerNow).filter((n) => n !== pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new

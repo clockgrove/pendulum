@@ -21,7 +21,7 @@ These sections, in this order, each under exactly this `##` heading (the reviewe
 - `## Fake-only proofs`: each entry proved only against a fake or in-memory stand-in, and why the real path could not run here. Write `none` when there are none.
 - `## Design checklist`: when the repository has one, each question answered with `file:line` evidence, or `n/a` with the reason.
 - `## Assumptions`: the plan's list, with any item that starts with `QUESTION:` first and phrased as the question a human must answer; an answered one no longer starts with it.
-- `## Undone`: anything the issue asked for that this PR does not deliver, with the reason and, for a split Objective, that a later part delivers it.
+- `## Undone`: anything the issue asked for that this PR does not deliver, with the reason and, for a split Objective, the plan item of a later part that delivers it. On a later part, what `$PENDULUM_IN/parts.md` shows an earlier part left for later is yours unless a plan item still open delivers it. On the PR that delivers the last items, part of an acceptance entry listed here is a `QUESTION:` (pendulum-objective-plan, the Question rule), never only a note. Not so: a hand-over's line (below), a part a recorded decision leaves out, and one an open issue takes as that rule allows; name the decision or the issue.
 - `## Blocked` (only when blocked beyond recovery): what blocked you, in one paragraph.
 
 ## Hand-over

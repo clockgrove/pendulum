@@ -11,7 +11,7 @@ You get the Objective's issue text, the PR diff and the PR body. You produce rev
 ## Read in this order
 
 1. The issue: goal, acceptance entries, recorded decisions.
-2. The PR body: the acceptance table, validation results, fake-only proofs, the design checklist answers, assumptions, undone items.
+2. The PR body: the acceptance table, validation, fake-only proofs, design checklist answers, assumptions, undone items.
 3. The repository's rule files: [reference.md](reference.md) beside this file, "Repository rules".
 4. The diff, file by file, with the body's claims beside it.
 
@@ -26,7 +26,7 @@ A review comment is tied to a line on the new side of the diff (one that fits no
 
 No comment without a named entry or rule. A defect a Pendulum review rule names is a finding; style, naming and taste are not, unless a repository rule makes them one.
 
-Before writing a comment, find the body's answer to it (an assumption, a checklist row, an Undone item). A claim the body makes is a finding only when the diff or the issue shows it false; preferring another reading of an entry the diff satisfies is not. Post only what survives a rebuttal that cites the body.
+Before writing a comment, find the body's answer to it (an assumption, a checklist row). A claim the body makes is a finding only when the diff or the issue shows it false. Post only what survives a rebuttal that cites the body; a body that delivers less than an entry asks is none: reference.md, "Whole entries".
 
 ## What to look for
 

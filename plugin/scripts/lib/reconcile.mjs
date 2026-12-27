@@ -805,8 +805,11 @@ export const epochIn = (issue, comments, { writersKnown = true } = {}) => epochO
 /** The PRs whose merge Pendulum has followed (a next part queued, the split's cap Blocked), oldest first. */
 export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.followed)).map((x) => x.followed);
 
-/** The Objective's earlier parts that merged, for a later part's hand-off: the followed PRs' numbers. */
-export const mergedPartsOf = (exits) => [...new Set(followedOf(exits))];
+/**
+ * The Objective's earlier parts that merged, oldest first: the followed PRs' numbers, and with `ledger` the PRs its
+ * items are booked to as well, which is all that names them after a restart (the exit records start over, #1731).
+ */
+export const mergedPartsOf = (exits, ledger = null) => [...new Set([...(ledger?.items ?? []).map((i) => i.pr).filter(Number.isInteger), ...followedOf(exits)])].sort((a, b) => a - b);
 
 /**
  * The plan ledger (ledger.mjs) on the Objective's plan comment, the one every route reads and writes (ledger.mjs

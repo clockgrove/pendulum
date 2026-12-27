@@ -169,7 +169,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 Two states need you; neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked; any PR becomes a draft.
-- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
+- **Question:** the work needs a choice that changes a public contract, contradicts a recorded decision, grants new access, or leaves an entry partly undelivered. The worker takes the simplest reading, finishes the rest, and asks in the draft PR. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
 Then:
 

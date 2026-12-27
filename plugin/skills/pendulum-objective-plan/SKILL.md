@@ -29,7 +29,9 @@ One PR is the default. Give an item a later `part` only when its change belongs 
 
 No one is there to answer, so choose the simplest reading that meets every entry and decision, and record it under Assumptions.
 
-Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. Any other choice, such as an addition that leaves every existing use working or one that is easy to undo, is an assumption, never a Question.
+An assumption chooses how an entry is met, never how much of it. Plan all that an entry's words ask: narrowing it, refusing outright what it wants governed by a rule, or leaving part of it to later work is not yours to choose. Part of it goes to another issue only when that issue is open, a maintainer's, and asks for that part (`pendulum-ci issue <number>` prints it, where the task card names the helper).
+
+Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, grants new access (a permission, a credential, a service newly reachable from outside), or leaves undelivered a part of an entry this Objective cannot build. Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. A person answers it without the plan: it stands on its own, and one about an entry quotes the words that would not be met and says what is built instead. Any other choice, such as an addition that leaves every existing use working or one that is easy to undo, is an assumption, never a Question.
 
 ## Needs from outside
 
