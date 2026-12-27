@@ -2,7 +2,7 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { marker, outsideAcceptance, selectReady } from "../scripts/lib/logic.mjs";
-import { compare, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, listOf, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -87,4 +87,8 @@ test("#1738: the compare record is read back from Pendulum's own comment only", 
   const read = compareIn(comments, 7, () => true);
   assert.deepEqual([read.id, read.sha, read.homes, read.uncovered], [5, "abc", { 1: 11 }, ["2", "3", "4"]]);
   assert.equal(marker(7, "compare"), compareMark(7));
+});
+
+test("#1738: only a project's parent is told to prove the whole", () => {
+  assert.deepEqual([projectCardNote(0), projectCardNote(3).length > 0], ["", true]);
 });

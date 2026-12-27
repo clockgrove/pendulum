@@ -202,3 +202,12 @@ export async function compare({ issue, title, outside, entries, children = [], d
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that list with the project's" };
   return { outcome: compareOutcome({ entries, lines, children, decisions, answer }), sha: compareSha(entries, children), total: entries.length };
 }
+
+/**
+ * The task card's note for a project's parent whose sub-issues have closed (`total` of them), or "": its stage proves
+ * the whole, which no sub-issue's own checks did.
+ */
+export function projectCardNote(total) {
+  if (!(total > 0)) return "";
+  return `\n\nThis Objective is a project's parent: its ${total} sub-issue${total === 1 ? "" : "s"}, closed now, built the project, and its acceptance entries are what the finished whole must do. A closed sub-issue is no proof of an entry. Prove every entry on the code as it is now, end to end, the way its users will use it (pendulum-prove-acceptance): the tests that take the whole belong here, written once. A piece an entry needs and the code lacks is yours to build in this Objective; ask a Question only where an entry needs the owner's decision.`;
+}

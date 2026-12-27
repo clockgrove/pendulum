@@ -14,6 +14,7 @@ import { carriesWorkflow, installIntact, runValidation, sandboxStartStuck, scrat
 import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
+import { projectCardNote } from "./project.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
 import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
@@ -889,7 +890,7 @@ export function fixClosingText({ commands = [], setupGuard = null, awaits = [], 
   return `Fix the cause in the code (never weaken, skip or delete a test unless the issue asks)${commands.length ? ", run the validation commands yourself" : ""} and commit on the same branch; Pendulum pushes it. Then update the Validation section of \`$PENDULUM_OUT/pr.md\`. A failing policy check (license allowlist, vulnerability or supply-chain policy, budget, required CI configuration) is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy; if meeting it needs a policy change, change nothing for it, say so in pr.md, and your exit record asks that Question.${awaited}${note ? ` ${note}` : ""} Ask no other questions.`;
 }
 
-export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], decided = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null, ciOpen = false }) {
+export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], decided = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null, ciOpen = false, subIssues = 0 }) {
   const template = readFileSync(templatePath, "utf8");
   // What proves an acceptance entry on this route (proofs.mjs): the commands Pendulum runs, the required checks, and the
   // entries a maintainer decision answered (`decided`, proofs.mjs decidedEntries).
@@ -897,7 +898,7 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
   const card = renderTaskCard(template, { ...taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }), proofs });
   // What the backend's sandbox asks of the model (local: scratch files under TMPDIR, databases through pendulum-db).
   const recorded = decisionsSection(decisions);
-  return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}${lfsCardNote(lfsLeftOut)}${ciCardNote(ciOpen)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
+  return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}${lfsCardNote(lfsLeftOut)}${ciCardNote(ciOpen)}${projectCardNote(subIssues)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
 }
 
 /**

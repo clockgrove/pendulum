@@ -11,7 +11,7 @@ const BUDGETS = {
   "README.md": 800,
   "docs/INSTALL.md": 5000,
   "docs/PRIVACY.md": 800,
-  "docs/USAGE.md": 5500,
+  "docs/USAGE.md": 5700,
   "docs/REPORT.md": 4500,
   "docs/LOCAL.md": 8000,
   "docs/ADAPTERS.md": 6000,

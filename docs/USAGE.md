@@ -62,6 +62,14 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 - **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work merged PRs delivered as done, and Pendulum checks each.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
+### Projects
+
+Several Objectives that deliver one goal are a project. Its parent is an Objective whose GitHub sub-issues are the others, and whose acceptance entries list what must be true when the whole is done.
+
+- **Compare:** before any sub-issue starts, the parent's first stage compares its list with its goal. A reader that sees the goal and not the list makes its own. Pendulum's comment on the parent names each line no sub-issue asks for and each thing the goal asks that the list lacks; those are one Question. Sub-issues already started are never held.
+- **Wait:** the parent shows Waiting while a sub-issue is open, and its comment says how many are.
+- **Prove:** once none is open, the parent's work proves every line on the finished whole, end to end, and builds a small missing piece itself. A closed sub-issue is no proof.
+
 ## Choose the harness and models
 
 The workflow's settings below are the repository's defaults, which doctor lists; a label overrides one for its Objective alone.

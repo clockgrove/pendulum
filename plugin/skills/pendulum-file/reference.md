@@ -45,6 +45,17 @@ To split it:
 
 **A started Objective found too big.** Narrow it to its first part. Stop it (`pendulum stop <issue>`). Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
 
+## Projects
+
+Several Objectives that deliver one goal are a project when the goal says more than each one's own entries do: a feature in parts, a redesign, a replacement, a migration. Unrelated Objectives filed together are none, and neither is one alone. Decide it as you size the set, and show it as one line of the set.
+
+1. **Write the parent first.** It is an Objective: its `## Goal` is the project's, and its `## Acceptance` lists what must be true when the whole is done, one line per thing a user, an author, an operator or a caller can do or that must keep working. Take the lines from the goal, the user's decisions, the documents the goal names and what exists today where the project touches it. Where it replaces or removes something, list what that thing does, read from its code, tests, tools, documents and configuration. Never make the list by summing up the Objectives.
+2. **Every other Objective is its sub-issue**: `parent` in a `pendulum file-plan` plan, or GitHub's sub-issue relation.
+3. **Start the parent with the set.** Its first stage compares the list with the goal before any sub-issue starts: a reader that is shown the goal and not the list makes a list of its own. Pendulum's comment on the parent names each line no sub-issue asks for, and each thing the goal asks that the list lacks; with any, the parent asks one Question. Show the user those lines only, and ask once for all of them: an Objective more, a line more, or left out.
+4. **The parent then waits for its sub-issues**, and its comment says how many are open. Once none is, it proves every line on the finished whole, end to end, and builds what small piece is missing. Tests that take the whole are its entries, not a sub-issue's.
+
+A change of mind is an edit of the parent's list, or a comment on the parent that leaves a line out. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
+
 ## Proof after the merge
 
 No worker can meet an acceptance entry that needs a run after the merge: the Objective closes with the entry open, or its draft waits on the measuring as if nobody had started. Split such an entry in two:
