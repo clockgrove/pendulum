@@ -45,6 +45,21 @@ To split it:
 
 **A started Objective found too big.** Narrow it to its first part. Stop it (`pendulum stop <issue>`). Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
 
+## Projects
+
+Several Objectives that deliver one goal are a project when the goal says more than each one's own entries do: a feature in parts, a redesign, a replacement, a migration. Unrelated Objectives filed together are none, and neither is one alone. Decide it as you size the set, and show it as one line of the set.
+
+1. **Write the parent first.** It is an Objective: its `## Goal` is the project's, and its `## Acceptance` lists what must be true when the whole is done, one line per thing a user, an author, an operator or a caller can do or that must keep working. Take the lines from the goal, the user's decisions, the documents the goal names and what exists today where the project touches it. Where it replaces or removes something, list what that thing does, read from its code, tests, tools, documents and configuration. Never make the list by summing up the Objectives.
+2. **Every other Objective is its sub-issue**: `parent` in a `pendulum file-plan` plan, or GitHub's sub-issue relation. Never make a parent and its own sub-issue block each other: the parent waits for them as it is.
+3. **Start the parent with the set.** Its first stage compares the list with the goal: a reader that is shown the goal and not the list makes a list of its own. Sub-issues not yet started wait for that while the parent can run. With anything the goal asks that nothing builds, the parent asks one Question that lists each. Show the user those lines only, and ask once for all of them: an Objective more, left to the parent's own run at the end, or left out: a comment on the parent says the project does not include it, and a line of the list is also taken out of the list. A line is dropped only by taking it out of that list: what stays in it, the parent builds at the end. Their answer on the parent, then a resume, brings the compare again; the sub-issues go on meanwhile.
+4. **The parent then waits for its sub-issues**, and its comment says how many are open. Once none is, it proves every line on the finished whole, end to end, and builds what small piece is missing. Tests that take the whole are its entries, not a sub-issue's.
+
+While a line is open, the review of a sub-issue judges the lines that count on it, and a sub-issue whose pull request deletes a file such a line of its parent still needs is made to wait for the open sibling that delivers the line. With no such sibling its review raises a finding, which no comment or resolved thread settles. The ways out: keep the file; take the line out of the parent's list and say in a comment on the parent that the project does not include it; or file an Objective for it under the parent and, once Pendulum's compare comment on the parent names it for the line, mark the pull request ready. `pendulum status` names the lines planned nowhere.
+
+Pendulum may say in a comment that Objectives linked by dependencies look like one project, with a drafted parent. Asked to file it: file the draft as an Objective on the user's yes, then add each named Objective as its sub-issue (`gh api repos/OWNER/NAME/issues/<parent>/sub_issues -F sub_issue_id=<that issue's id>`).
+
+A change of mind is an edit of the parent's list: a reworded line counts as a new one. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
+
 ## Proof after the merge
 
 No worker can meet an acceptance entry that needs a run after the merge: the Objective closes with the entry open, or its draft waits on the measuring as if nobody had started. Split such an entry in two:

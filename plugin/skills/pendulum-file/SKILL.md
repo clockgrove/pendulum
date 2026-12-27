@@ -11,7 +11,7 @@ A worker builds from the issue alone, unattended. Write it with the user; don't 
 
 ## Write the issue
 
-- **Title:** the outcome, briefly.
+- **Title:** the outcome.
 - **`## Goal`:** two or three sentences on what a user or caller can then do, and why. No files, functions or steps the user did not fix.
 - **`## Acceptance`:** a list of what a reviewer can check through the real path: a command and its output, a request and its response, a behaviour a test proves, exact values where they matter. Use the repository's names; define ambiguous terms.
 - **`## Context`,** if any: the user's decisions, contracts to keep, what is out of scope (never under Acceptance). Docs go beside the code, not in AGENTS.md.
@@ -23,13 +23,13 @@ Ask only what the issue needs; else write the simplest reading and say so.
 
 ## Size it
 
-One Objective is one outcome that merges on its own and one review pass can judge, at any size. Before showing a draft:
+One Objective is one outcome that merges on its own and one review pass can judge, at any size. Before a draft:
 
 - **Useful alone?** What someone would use alone is its own Objective. An outcome's limits, warnings, storage, tests and docs stay with it.
 - **"Works in every…"?** Name the places. The first stays; others needing their own work are one more Objective.
 - **Fewest that pass.** A piece nobody uses alone goes with the first outcome that needs it; small outcomes in the same code stay together.
 
-Link several ([reference.md](reference.md), Sizing); show the whole set.
+Link several ([reference.md](reference.md), Sizing; one goal: Projects); show the whole set.
 
 ## Check it
 

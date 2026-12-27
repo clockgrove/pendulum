@@ -39,6 +39,7 @@ import { simpleCommand } from "./shell.mjs";
 import { shellQuote } from "./handover.mjs";
 import { hunksOf, newLine } from "./hunks.mjs";
 import { drive } from "./steps.mjs";
+import { projectRule } from "./project.mjs";
 
 /**
  * The re-check's verdicts (#815): `fixed`, `answered` and `deferred` (#1092: to the open plan items it names, which
@@ -222,7 +223,7 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
   const own = ownChange(diff, finding.path, line);
   const from = finding.raisedFrom ?? finding.raisedOn ?? null;
   return [
-    `${raisedBy(finding)}, at ${findingPlace(finding)}${finding.raisedAt ? `, ${when(finding.raisedAt)}` : ""}${from ? `, on commit ${short(from)}` : ""}.${codeScanning(finding) ? " It is a code scanning alert: only a fix settles it, never a maintainer's decision, a rule or an argument." : ""}`,
+    `${raisedBy(finding)}, at ${findingPlace(finding)}${finding.raisedAt ? `, ${when(finding.raisedAt)}` : ""}${from ? `, on commit ${short(from)}` : ""}.${codeScanning(finding) ? " It is a code scanning alert: only a fix settles it, never a maintainer's decision, a rule or an argument." : ""}${projectRule(finding.body, finding)}`,
     "",
     ...data("The finding:", cut(finding.body, INPUT_CAPS.finding)),
     ...data(`The author's reply${bodyDiff === undefined ? "" : " (it says the fix is in the pull request's body, its description)"}:`, cut(reply, INPUT_CAPS.reply)),
@@ -830,7 +831,8 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
   // The exact check: the test the reply names fails without the fix and passes with it (namedTestRunner). One that fails
   // on the head leaves the finding open; one that passes without the fix too, or cannot be checked, is no evidence, so
   // the reviewer's re-check judges that reply as any other, its note kept for the Block (`pre`).
-  const tested = answered.filter((f) => replies.get(String(f.id)).test);
+  // One of Pendulum's own project findings (project.mjs projectRule) is settled by its rule alone, never by a test.
+  const tested = answered.filter((f) => replies.get(String(f.id)).test && !projectRule(f.body));
   const pre = new Map();
   for (const f of tested) {
     const test = replies.get(String(f.id)).test;
@@ -848,7 +850,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const at = (x) => findingPlace(tested.find((f) => String(f.id) === String(x.id)));
     await say(`finding check: ${tested.length - failed.length - pre.size} of ${tested.length} named test(s) fail without the fix and pass with it${failed.length ? `; failed on the head: ${failed.slice(0, 5).map(at).join(", ")}${failed.length > 5 ? ` and ${failed.length - 5} more` : ""}` : ""}${pre.size ? `; no evidence from ${pre.size}, judged by the reviewer's re-check` : ""}`, { step: "check", tests: { proven: tested.length - failed.length - pre.size, of: tested.length, failed: failed.length } });
   }
-  const judged = answered.filter((f) => !replies.get(String(f.id)).test || pre.has(String(f.id)));
+  const judged = answered.filter((f) => !tested.includes(f) || pre.has(String(f.id)));
   if (judged.length) {
     const diffs = new Map();
     for (const from of new Set(judged.map((f) => f.raisedOn || since))) diffs.set(from, from ? await Promise.resolve(diffOf(from)).catch(() => null) : null);
@@ -879,7 +881,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     };
     const places = new Map();
     for (const f of judged) places.set(String(f.id), await placeOf(f));
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, ...(typeof f.stands === "boolean" ? { stands: f.stands } : {}), ...(typeof f.listed === "boolean" ? { listed: f.listed } : {}), diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     // On a split part that is not the last, the plan items it claims and those open for later parts (#1092).
     const split = splitItems(part);
     const verdicts = await check.judge(items, { repo: repoFull, prNumber, head, diffs, issue: issueBody, rules, decisions, handover, split });
@@ -896,10 +898,13 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       if (v?.verdict) judgedAs.push({ id: it.id, verdict: v.verdict });
       // Code scanning's alert is settled by a fix only: `answered` or `deferred` leaves it open, as no decision settles it.
       const fixOnly = codeScanning(it) && (v?.verdict === "answered" || v?.verdict === "deferred");
+      // Pendulum's own finding on a deletion its project's line still needs (project.mjs heldFinding), which Pendulum
+      // read on this head as still standing (`stands`): no verdict settles it.
+      const stands = it.stands === true && RESOLVING.has(v?.verdict);
       // A `deferred` verdict takes the finding only to plan items open for later parts (#1092); any other id defers nothing.
       const to = v?.verdict === "deferred" ? deferredTo(split, v.items) : null;
       const notOpen = v?.verdict === "deferred" && !to;
-      if (RESOLVING.has(v?.verdict) && !fixOnly && !notOpen) {
+      if (RESOLVING.has(v?.verdict) && !fixOnly && !notOpen && !stands) {
         how.set(String(it.id), v.verdict === "fixed" ? "fixed-verdict" : v.verdict);
         yes.set(String(it.id), `${who} judged this answer ${to ? `deferred to plan item${to.length === 1 ? "" : "s"} ${to.map((i) => i.id).join(", ")}, open for a later part,` : v.verdict}${head ? ` on ${short(head)}` : ""}: ${reason}`);
       } else if (!v?.verdict) {
@@ -909,6 +914,8 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       } else {
         const note = fixOnly
           ? `judged ${v.verdict}, not fixed, by ${who}, and only a fix settles a code scanning alert: ${reason}`
+          : stands
+            ? `judged ${v.verdict} by ${who}, but the head still deletes the file, and the project's line is still in its list and not delivered: ${reason}`
           : notOpen
             ? `judged deferred by ${who} to ${v.items?.length ? `plan item(s) ${v.items.slice(0, 5).join(", ")}, not all open for a later part` : "no plan item"}, so it is not deferred: ${reason}`
             : `judged not ${it.fixed ? "fixed" : "resolved"} by ${who}: ${reason}`;

@@ -188,11 +188,13 @@ export function noReviewReason(recs, reviewOf) {
  * `proofs` (base-proofs.mjs reviewProofs, #1556): Pendulum's own findings on the entries' tests, `findings` ([{path,
  * test, body}], each put on its file's first line in the diff, its record `test` and no `entry`: it judges the test, not
  * the entry), and
- * `line`, its one line in the body on how every one ended.
+ * `line`, its one line in the body on how every one ended. `held` (project-review.mjs deletionsHeld, #1738): Pendulum's
+ * own findings on the files the PR deletes that an open line of a project still needs, `[{path, body}]`.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null, held = [] }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
-  if (!review && !foundation) throw new Error("no review to post: no pass answered");
+  // With no pass's answer, only Pendulum's own findings (`held`) make a review.
+  if (!review && !foundation && !(held || []).length) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
   if (foundation?.parsed === false) throw new Error("no review to post: the foundation pass's answer held no findings JSON");
   const judged = review?.acceptance || [];
@@ -200,7 +202,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const extra = own(foundation?.comments);
   const files = diffLines(diff);
   const tests = (proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }));
-  const raw = [...own(review?.comments), ...extra, ...tests];
+  const raw = [...own(review?.comments), ...extra, ...tests, ...own(held)];
   // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
   const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
@@ -227,7 +229,8 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // to record has no record line.
   const posted = (c) => {
     const entry = firstPass.has(c) ? entryKey(c.entry) : "";
-    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...decidedBy(c) };
+    // One of Pendulum's own (`held`) may carry a record of its own (project.mjs lineFindings: `{project}`).
+    const record = { ...(entry ? { entry } : {}), ...(tests.includes(c) ? { test: c.test } : {}), ...(own(held).includes(c) && c.record ? c.record : {}), ...decidedBy(c) };
     return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(c.body)}`;
   };
   const comments = snapComments(

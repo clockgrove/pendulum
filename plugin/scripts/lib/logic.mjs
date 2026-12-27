@@ -1103,16 +1103,33 @@ export const noBlockersCounted = (issue) => issue?.issue_dependencies_summary?.t
  * blocker for each counted relation not among them (`unseen`): relations not read at all, or a list that left one out
  * (a blocker the token may not see). The summary's own open count lags a just-added dependency (#1157), so it is never
  * read. A summary counting no blocker at all, or none, adds none. The body's text never blocks. Relations that could
- * not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count, names, unseen}`: `names`
- * the read open ones, each as blockerName gives it for `here` (the Objective's `owner/name`).
+ * not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count, names, unseen, children}`:
+ * `names` the read open ones, each as blockerName gives it for `here` (the Objective's `owner/name`); `children` its
+ * open sub-issues (openChildrenOf), which hold its start as a blocker does.
  */
 export function openBlockersOf(issue, here = null) {
   const total = issue.issue_dependencies_summary?.total_blocked_by;
   const read = issue.blockedBy ?? [];
   const names = read.filter((r) => r.state === "open").map((r) => blockerName(r, here));
   const unseen = Number.isInteger(total) ? Math.max(0, total - read.length) : 0;
-  return { count: names.length + unseen, names, unseen };
+  // A parent whose next stage compares its list with its goal (project.mjs projectHolds) starts before its sub-issues.
+  const children = issue.compares ? 0 : openChildrenOf(issue).open;
+  return { count: names.length + unseen + children, names, unseen, children };
 }
+
+/**
+ * An issue's GitHub sub-issues as its listing counts them (`sub_issues_summary`): `{open, total}`. An Objective with
+ * sub-issues is the parent of a project (project.mjs): its acceptance is what the whole must do, its sub-issues deliver
+ * it, and it starts, to prove the whole, once none is open. A listing with no summary has none.
+ */
+export function openChildrenOf(issue) {
+  const s = issue?.sub_issues_summary;
+  const total = Number.isInteger(s?.total) ? s.total : 0;
+  return { open: Math.max(0, total - (Number.isInteger(s?.completed) ? s.completed : 0)), total };
+}
+
+/** What an Objective waits on beside the blockers it names (openBlockersOf), each as a phrase: those not read, and its open sub-issues. */
+export const waitsBeside = (open) => [open.unseen ? `${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read` : "", open.children ? `${open.children} open sub-issue${open.children === 1 ? "" : "s"}` : ""].filter(Boolean);
 
 /**
  * Why GitHub refused a `dependencies/blocked_by` read, and the fix, from its status (`{status, rateLimited}`, the
@@ -1291,8 +1308,7 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
     const open = openBlockersOf(issue, repo);
     // Not the one open blocker it is built ahead on (#1729, `ahead`): that one's finished code is what its stage starts on.
     if (open.count && !(Object.hasOwn(ahead, issue.number) && open.count === 1 && open.names[0] === ahead[issue.number])) {
-      const unseen = open.unseen ? [`${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read`] : [];
-      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}`, ...(open.names.length ? {} : { code: UNDECIDED }) });
+      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...waitsBeside(open)].join(", ")}`, ...(open.names.length || open.children ? {} : { code: UNDECIDED }) });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {
@@ -2828,9 +2844,10 @@ export function ruleFileCandidates(paths = []) {
  * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
  * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
  * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
- * `foundation`.
+ * `foundation`. `lines`: the lines of a project's list the Objective is the home of ([{id}]); with some, the answer
+ * judges each in `lines`, and with none the schema has no such field. `removal` (REMOVAL_SCHEMA) is always asked.
  */
-export function reviewSchema({ entries = [], decisions = [], foundation = false } = {}) {
+export function reviewSchema({ entries = [], decisions = [], foundation = false, lines = [] } = {}) {
   const ids = (entries || []).map((e) => String(e.id));
   const keys = [...new Set((decisions || []).map((d) => d?.key).filter((k) => typeof k === "string"))];
   const one = (values, nullable) => (values.length ? { type: nullable ? ["string", "null"] : "string", enum: nullable ? [...values, null] : values } : { type: nullable ? ["string", "null"] : "string" });
@@ -2839,7 +2856,28 @@ export function reviewSchema({ entries = [], decisions = [], foundation = false 
   const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: foundation ? one(ids.length ? [...ids, "foundation"] : [], false) : one(ids, true), body: { type: "string" }, ...(foundation ? {} : { decision }) });
   if (foundation) return object({ comments: { type: "array", items: comment } });
   const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
-  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment } });
+  // The lines of its project's list this Objective is the home of (project.mjs linesFor): judged only where it has some.
+  const line = lines.length ? { lines: { type: "array", items: object({ line: one(lines.map((l) => String(l.id)), false), met: { type: "boolean" }, evidence: { type: "string" } }) } } : {};
+  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment }, removal: REMOVAL_SCHEMA, ...line });
+}
+
+/** Where a removal of behaviour is asked for (reviewSchema `removal.asked`): the issue, its project's list, a maintainer's decision; null for nowhere. */
+export const REMOVAL_ASKED = Object.freeze(["issue", "project", "decision"]);
+/**
+ * The reviewer's required answer on what the change takes away (#1738): `kind`, `none` (it removes nothing anyone
+ * has), `moved` (what it removes was unused, or lives on elsewhere) or `behaviour` (users, callers, authors or
+ * operators lose something they have); for `behaviour`, `lost` says what and `path` where it was, and `asked` where
+ * that loss is asked for, null when nowhere.
+ */
+const REMOVAL_SCHEMA = { type: "object", additionalProperties: false, required: ["kind", "lost", "path", "asked"], properties: { kind: { type: "string", enum: ["none", "moved", "behaviour"] }, lost: { type: "string" }, path: { type: ["string", "null"] }, asked: { type: ["string", "null"], enum: [...REMOVAL_ASKED, null] } } };
+
+/**
+ * Pendulum's own finding for a reviewer's `removal` answer (REMOVAL_SCHEMA), or null: behaviour is lost and nothing
+ * asks for the loss. Any other answer, or none, is no finding: only a stated, unasked loss is.
+ */
+export function removalFinding(removal) {
+  if (removal?.kind !== "behaviour" || REMOVAL_ASKED.includes(removal.asked)) return null;
+  return { path: typeof removal.path === "string" && removal.path ? removal.path : undefined, body: `Pendulum: the reviewer found that this change removes behaviour someone has, and that neither the issue, its project's list nor a maintainer's decision asks for that: ${String(removal.lost ?? "").trim() || "it did not say what"}. Keep the behaviour, or have a maintainer say on the issue that it goes.` };
 }
 
 /**
@@ -2887,8 +2925,18 @@ export function entryLabel(text) {
   return { label: m ? m[1] || m[2] : null, words: m ? t.slice(m[0].length).trim() : t };
 }
 
-export function acceptanceEntries(body) {
+export const acceptanceEntries = (body) => acceptanceRead(body).entries;
+
+/**
+ * An issue's text with its Acceptance section left out (acceptanceEntries reads that section): its goal, context and
+ * decisions, as a reader gets them who makes a list of its own of what the goal asks (project.mjs).
+ */
+export const outsideAcceptance = (body) => acceptanceRead(body).outside;
+
+/** One read of an issue's text: its acceptance `entries` (acceptanceEntries) and every line `outside` that section. */
+function acceptanceRead(body) {
   const entries = [];
+  const outside = [];
   // The section's heading level while inside it, else 0.
   let level = 0;
   let current = null;
@@ -2896,17 +2944,25 @@ export function acceptanceEntries(body) {
   for (const raw of String(body || "").replace(/\r\n?/g, "\n").split("\n")) {
     if (/^\s*(```|~~~)/.test(raw)) {
       fence = !fence;
+      if (!level) outside.push(raw);
       continue;
     }
-    if (fence) continue;
+    if (fence) {
+      if (!level) outside.push(raw);
+      continue;
+    }
     const heading = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (heading) {
       current = null;
       if (level && heading[1].length > level) continue;
       level = heading[2].toLowerCase() === "acceptance" ? heading[1].length : 0;
+      if (!level) outside.push(raw);
       continue;
     }
-    if (!level) continue;
+    if (!level) {
+      outside.push(raw);
+      continue;
+    }
     const item = /^\s{0,1}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(raw);
     if (item) {
       current = { id: entryLabel(item[1]).label, text: item[1].trim() };
@@ -2925,12 +2981,15 @@ export function acceptanceEntries(body) {
     seen.add(entryKey(e.id));
     return e.id;
   });
-  return entries.map((e, i) => {
-    let id = labels[i];
-    for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
-    seen.add(entryKey(id));
-    return { id, text: e.text };
-  });
+  return {
+    entries: entries.map((e, i) => {
+      let id = labels[i];
+      for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
+      seen.add(entryKey(id));
+      return { id, text: e.text };
+    }),
+    outside: outside.join("\n"),
+  };
 }
 
 // ------------------------------------------------------- no-queue fallback

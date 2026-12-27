@@ -21,12 +21,12 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -40,15 +40,18 @@ import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
-import { accountGate, authorGate, choiceGate, planGate, startTime } from "./lib/objective-trust.mjs";
+import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { ranWith, stageEfforts } from "./lib/choice.mjs";
+import { compareReader, readerPick, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
+import { randomBytes } from "node:crypto";
+import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
+import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
@@ -187,6 +190,8 @@ async function main() {
   let cred = { env: {} };
   // The early decision calls' own credential read (readyDecisionEnv), masked like `cred` in everything the stage saves.
   let decisionCred = {};
+  // The credential of a project's reader on another harness than the work's (its compare): masked as the stage's own.
+  let readerCred = {};
   // The worker secrets' values (lib/worker-secrets.mjs), masked in the uploaded stream like every other secret.
   let shellSecretValues = [];
   // The gateway relay for an opted-in Vercel AI Gateway or OpenRouter key (lib/worker-relay.mjs), closed and booked when the stage ends.
@@ -209,7 +214,7 @@ async function main() {
   let chosenLabels = [];
   let access;
   // Every secret the stage holds, masked in what it uploads.
-  const heldSecrets = () => [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...(access?.keeper.issued ?? []), inputs.githubToken, inputs.appPrivateKey];
+  const heldSecrets = () => [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...(access?.keeper.issued ?? []), inputs.githubToken, inputs.appPrivateKey];
   // A cancelled job (the runner's stop signal) still leaves the stage's own usage record (session.mjs onCancel).
   onCancel((sig) =>
     cancelledEnd(sig, {
@@ -287,15 +292,15 @@ async function main() {
     requests?.stop();
     const workerKey = relay ? relay.totals() : null;
     // The raw harness stream is uploaded for 90 days: every secret this job held is masked in it first.
-    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
-    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
     let usage;
     try {
       // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
-      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
       // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
       // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
       const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
@@ -531,7 +536,7 @@ async function main() {
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
-    const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
+    const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
     if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs, rebaseStage.restack);
@@ -582,6 +587,7 @@ async function main() {
   }
   Object.assign(inputs, chosen.inputs);
   chosenLabels = chosen.labels;
+  const readerChoice = compareReader({ args, choice: chosen.choice });
   // A foundation Objective (`pendulum:foundation`): its rebased PR keeps its review only when that covers the foundation pass.
   const foundation = !!chosen.foundation;
   // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
@@ -1170,6 +1176,7 @@ async function main() {
     issueTitle: issueData.title,
     issueBody: issueData.body,
     decisions,
+    subIssues: openChildrenOf(issueData).total,
     maxUsd: passCap(),
     maxParts: inputs.maxParts,
     timeoutMinutes: inputs.timeoutMinutes,
@@ -1229,6 +1236,116 @@ async function main() {
   // send-back's conflict pass and its reruns, its rebase stage's fix passes, the catch-up conflict pass, the regeneration
   // fix passes after a conflict) at rebase_effort, else at the worker's.
   const efforts = stageEfforts(inputs, { rebaseMode, rebaseConflict });
+  // A project's parent with a sub-issue still open (lib/project.mjs): this stage compares the parent's list with its
+  // goal and builds nothing. Each read is a session of its own, so the reader's list is answered before it is shown the
+  // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
+  // Question, and with none the parent waits for its sub-issues, which go on either way.
+  const kids = rebaseMode ? { open: 0 } : openChildrenOf(issueData);
+  // What a judging read's session gets: the harness's own environment without the worker's secrets, which a read of
+  // issue text has no use for.
+  const secretNames = Object.keys(packShellSecrets(shellSecrets));
+  const readEnv = Object.fromEntries(Object.entries(harnessEnv).filter(([k]) => !secretNames.includes(k)));
+  // An issue's title and text as its author and editors vouch for them (objective-trust.mjs), or null: one Pendulum
+  // does not trust reaches no judge's or reader's prompt.
+  const vouched = (n) => objectiveTrusted(repo, n, token).then((t) => (t.ok ? { number: n, title: t.title, body: t.body } : null));
+  // One judging read of this stage (a project's compare, a linked set's judgement): a session of its own on the work
+  // harness, its answer by `schema`, its cost in this stage's records.
+  const judgeCall = async (prompt, schema, label) => {
+    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: readEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+    records.push(pass);
+    passes += 1;
+    return pass.structured ?? null;
+  };
+  // A linked set this Objective was named to judge (lib/project-group.mjs): whether it and the Objectives its
+  // dependencies join are one project with no parent. A notice only: whatever the call says, or fails to say, is
+  // recorded on every member at once, a set read as one goal gets its drafted parent in this Objective's comment, and
+  // this stage goes on to its own work.
+  if (!rebaseMode && !kids.total) {
+    try {
+      const group = groupIn(await listComments(repo, issue, token), issue, ownNote);
+      if (group && !group.verdict) {
+        let found = { verdict: "none" };
+        try {
+          await progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+          const members = (await Promise.all(group.members.map((n) => (n === issue ? { number: n, title: issueData.title, body: issueData.body } : vouched(n))))).filter(Boolean);
+          const answer = members.length > 1 ? await judgeCall(judgePrompt({ members, tag: randomBytes(8).toString("hex") }), JUDGE_SCHEMA, "group") : null;
+          const draft = draftOf(answer);
+          found = { verdict: draft ? "project" : "none", draft, why: String(answer?.why ?? "").slice(0, 300) };
+        } catch (e) {
+          if (e instanceof UsageLimitReached) throw e;
+          log(`linked set: not judged (${String(e?.message || e).slice(0, 160)}); recorded as read, and this Objective goes on`);
+        }
+        // This Objective's own comment first: it carries the draft.
+        for (const n of [issue, ...group.members.filter((m) => m !== issue)]) await upsertComment(repo, n, groupMark(n), groupNote({ members: group.members, judge: issue, on: n, ...found }), token).catch((e) => log(`linked set: #${n}: ${String(e?.message || e).slice(0, 120)}`));
+      }
+    } catch (e) {
+      if (e instanceof UsageLimitReached) throw e;
+      log(`linked set: ${String(e?.message || e).slice(0, 160)}; this Objective goes on with its own work`);
+    }
+  }
+  if (kids.open > 0) {
+    await progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+    // The reader runs on the reviewer's harness and model as a review stage would choose them (choice.mjs
+    // compareReader), not the work's: a list by the model that wrote the first one shares its blind spots. On another
+    // harness than the work's it needs that harness's own credential, read here as the review stage reads it and
+    // masked with the stage's own. Where this stage's route did not prepare that harness (the Action installs the
+    // work harness alone for a work stage), or no credential is read, the work harness reads, and the comment says so.
+    const otherCred = readerChoice && readerChoice.harness !== inputs.harness ? await credentialEnv({ harness: readerChoice.harness, credential: inputs.credential, inputs, env: reviewerStageEnv(process.env) }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) })) : null;
+    const reader = { env: readEnv, ...readerPick({ chosen: readerChoice, work: { harness: inputs.harness, model: inputs.workReviewerModel || inputs.model || "", effort: efforts.work }, cred: otherCred }) };
+    if (reader.cred) {
+      readerCred = reader.cred;
+      for (const v of Object.values(reader.cred)) mask(v);
+      reader.env = { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reader.cred, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
+    }
+    if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
+    // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no
+    // session to go on from, it is not made.
+    let readerSession = null;
+    const call = async (prompt, schema, label, { same = false } = {}) => {
+      if (same && !readerSession) return null;
+      const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      records.push(pass);
+      passes += 1;
+      readerSession = pass.sessionId ?? null;
+      return pass.structured ?? null;
+    };
+    let end;
+    let prior = null;
+    try {
+      // Its record's time is when the decisions it read were read: a comment made while it runs is after it, and due.
+      const readAt = new Date().toISOString();
+      const said = await decisionsNow();
+      prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
+      const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
+      // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
+      const children = [];
+      // One of another repository is left out: its number means nothing here.
+      for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+    } catch (e) {
+      // A usage limit or an outage ends the stage as it ends any other; neither is a compare that failed.
+      if (e instanceof UsageLimitReached || outageMet(e)) throw e;
+      end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };
+    }
+    if (end.failed) {
+      const reason = `this project's list could not be compared with its goal: ${end.failed} gave no answer`;
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "work" }, token);
+      await finish("blocked", reason);
+      return;
+    }
+    const question = compareAsks(end.outcome, prior) ? compareQuestion(end.outcome) : "";
+    if (question) {
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "question", reason: compareAsked(end.outcome), question, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
+      await finish("question", compareAsked(end.outcome));
+      return;
+    }
+    const homeless = end.outcome.uncovered.length + end.outcome.missing.length;
+    await finish("waiting", `compared with its goal: ${homeless ? `${homeless} planned nowhere, asked before (Pendulum's comment on this issue lists them)` : "every line is planned"}; it proves the whole once its ${kids.open} open sub-issue${kids.open === 1 ? " has" : "s have"} closed`, null, null, { event: "sub-issues", on: `${kids.open} open`, until: new Date().toISOString() });
+    return;
+  }
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
