@@ -1310,6 +1310,8 @@ async function main() {
     // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no
     // session to go on from, it is not made.
     let readerSession = null;
+    // The model that read, for its comment: the fallback reviewer once a call moved to it (`fallback`).
+    let readBy = reader.model;
     const call = async (prompt, schema, label, { same = false } = {}) => {
       if (same && !readerSession) return null;
       const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
@@ -1317,6 +1319,7 @@ async function main() {
       records.push(pass);
       passes += 1;
       readerSession = pass.sessionId ?? null;
+      if (readBy) readBy = pass.model ?? readBy;
       return pass.structured ?? null;
     };
     let end;
@@ -1332,7 +1335,7 @@ async function main() {
       // One of another repository is left out: its number means nothing here.
       for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
       end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
       if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;

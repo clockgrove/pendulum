@@ -1529,7 +1529,7 @@ export function refusalReason(r) {
  * The Blocked (or paused) reason for a subscription's usage limit (usage.mjs usageLimited): the harness, the fields, the
  * reset when the harness reported it (`resetAt`, ms), and why no other model ran: every model of the subscription draws
  * on the same limit. A limit the model has to itself (usage.mjs modelLimited) says so instead, met by a pass that has no
- * stand-in (harness.mjs standIn: only reviewer and decision calls do). Never the provider's prose: the reset is the
+ * stand-in (harness.mjs standIn: only reviewer, comparison and decision calls do). Never the provider's prose: the reset is the
  * structured one.
  */
 export function usageLimitReason(r, { waited = false } = {}) {
@@ -1538,7 +1538,7 @@ export function usageLimitReason(r, { waited = false } = {}) {
   const own = modelLimited(r);
   const why = `${r.harness} reached ${own ? "its model's own usage limit" : "its subscription's usage limit"}${fields ? ` (${fields})` : ""}${reset ? `, which resets at ${reset}` : ", with no reset time reported"}`;
   if (waited) return `${why}; the stage waited for the reset until its time ran out. Resume to run it again.`;
-  if (own) return `${why}; not run again on another model: only reviewer and decision calls move to the harness's fallback. Resume ${reset ? "after the reset" : "once the limit has reset"}.`;
+  if (own) return `${why}; not run again on another model: only reviewer, comparison and decision calls move to the harness's fallback. Resume ${reset ? "after the reset" : "once the limit has reset"}.`;
   return `${why}; not run again on another model, since every model of the subscription draws on the same limit. Resume ${reset ? "after the reset" : "once the limit has reset"}.`;
 }
 
