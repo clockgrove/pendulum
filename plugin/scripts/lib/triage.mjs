@@ -1227,7 +1227,7 @@ export function* redCancelSteps(failedRuns, { sha = "", required = [], cache = n
   const all = [];
   const ids = new Set();
   for (const r of failedRuns || []) {
-    let c = null;
+    let c;
     try {
       c = yield* cancelSteps(r, { sha, runs: failedRuns, cache });
     } catch {

@@ -3922,7 +3922,7 @@ export function restartedAt(comments) {
   for (const c of comments || []) {
     const m = RESTART_RECORD.exec(c?.body || "");
     if (!m || !trustedAuthor(c)) continue;
-    let at = null;
+    let at;
     try {
       at = JSON.parse(m[1])?.at;
     } catch {
@@ -4830,7 +4830,7 @@ export const SESSION_RESERVE_MS = STAGE_GRACE_MS + 3 * 60_000;
 export const sessionCapEnv = ({ vendor, setting, minutes }) => (Number(setting) > Number(minutes) && Number(minutes) > 0 && vendor ? { PENDULUM_STAGE_SESSION_CAP: JSON.stringify({ vendor: String(vendor), setting: Number(setting), minutes: Number(minutes) }) } : {});
 /** What a time-cap Block adds when the vendor's session cut the stage (PENDULUM_STAGE_SESSION_CAP); "" otherwise. */
 export function sessionCapNote(cap) {
-  let c = null;
+  let c;
   try {
     c = JSON.parse(cap || "null");
   } catch {

@@ -65,7 +65,7 @@ function judgeOutput(text) {
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new Error(`BENCH_OUT is not JSON: ${error.message}`);
+    throw new Error(`BENCH_OUT is not JSON: ${error.message}`, { cause: error });
   }
   if (typeof value?.judgeVersion !== "string" || !value.judgeVersion)
     throw new Error("BENCH_OUT has no judgeVersion");

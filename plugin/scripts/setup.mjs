@@ -1401,7 +1401,7 @@ async function main() {
     try {
       before = workflowSettings(readFileSync(outPath, "utf8"));
     } catch (e) {
-      throw new Error(`could not read ${outPath} as YAML (${e.message}): fix it, or move it away to render from the defaults`);
+      throw new Error(`could not read ${outPath} as YAML (${e.message}): fix it, or move it away to render from the defaults`, { cause: e });
     }
   }
   const args = { ...keptArgs(before, explicit, template), ...explicit };

@@ -11,11 +11,12 @@ const REPO = resolve(import.meta.dirname, "../..");
 const { Linter } = createRequire(join(REPO, "tools/deps/package.json"))("eslint");
 const FILE = join(REPO, "plugin/scripts/lint-fixture.mjs");
 
-/** The lines `rule` reports in `code` (which may leave a name unused), with `baseline` (file: allowed count) standing in for the file's. */
+/** The lines `rule` reports in `code`, with `baseline` (file: allowed count) standing in for the file's; another rule's are left out. */
 const hits = (code, baseline = {}, rule = "pendulum/no-text-match") =>
   new Linter({ cwd: REPO })
-    .verify(code, [...config, { files: ["plugin/scripts/**/*.mjs"], rules: { "no-unused-vars": "off", [rule]: ["error", { baseline }] } }], { filename: FILE })
-    .map((m) => (m.ruleId === rule ? m.line : `${m.ruleId}: ${m.message}`));
+    .verify(code, [...config, { files: ["plugin/scripts/**/*.mjs"], rules: { [rule]: ["error", { baseline }] } }], { filename: FILE })
+    .filter((m) => m.ruleId === rule || m.fatal)
+    .map((m) => (m.fatal ? m.message : m.line));
 
 test("no-text-match counts a substring search, an equality and a switch on outside text; a baseline that holds them passes", () => {
   const code = [

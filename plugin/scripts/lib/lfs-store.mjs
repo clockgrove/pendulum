@@ -264,7 +264,7 @@ export function openLfsStore(dir) {
   const sweep = (now = Date.now()) => {
     rmSync(join(dir, "logs"), { recursive: true, force: true });
     for (const d of ["incomplete", "tmp"]) {
-      let names = [];
+      let names;
       try {
         names = readdirSync(join(dir, d));
       } catch {

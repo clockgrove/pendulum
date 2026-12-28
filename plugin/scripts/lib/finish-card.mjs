@@ -992,7 +992,7 @@ const stageCost = (r) => (r.usd === null ? "unknown" : r.usd === 0 && !r.unknown
  */
 function stageTable(d, t, rows, costs) {
   const cost = new Map(d.stages.map((s, i) => [s, costs[i]]));
-  let lines = [];
+  const lines = [];
   const stageRows = rows.filter((r) => r.kind === "stage");
   const fold = stageRows.length > TABLE_ROWS;
   // Each moment of the clock in one row, so the rows add up to the Total: a stage or hold row's Took is its time inside
@@ -1720,7 +1720,7 @@ export function* recordSteps(n, want) {
       page = null;
     }
     for (const a of artifactsToRead(page?.artifacts || [], name, runs)) {
-      let rec = null;
+      let rec;
       try {
         rec = yield { read: "download", artifact: a };
       } catch {
@@ -1886,7 +1886,7 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   const labelled = (issue.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HANDOVER_LABEL);
   // A read that failed leaves the card without it: `pendulum status` still lists it.
   if (merged && labelled) {
-    let owed = null;
+    let owed;
     try {
       owed = yield* owedSteps(repo, issue, { comments, own: mine, head: yield* headSteps(owedAsk), ask: owedAsk });
     } catch {

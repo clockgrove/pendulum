@@ -13,13 +13,12 @@ import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../script
 import { drive } from "../scripts/lib/steps.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen, prUnchanged } from "../scripts/lib/github.mjs";
-import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum[bot]");
 const NOW = Date.parse("2026-12-03T12:00:00Z");

@@ -188,7 +188,7 @@ export async function saveSecrets(repo, values, { org = false, env = process.env
     try {
       r = await exec("gh", args, { input, timeoutMs: SECRET_SET_MS, env });
     } catch (e) {
-      throw new Error(`gh secret set ${name} could not start (${e.code === "ENOENT" ? "gh is not on PATH" : e.message})`);
+      throw new Error(`gh secret set ${name} could not start (${e.code === "ENOENT" ? "gh is not on PATH" : e.message})`, { cause: e });
     }
     if (r.code !== 0) throw Object.assign(new Error(`gh secret set ${name} failed (${r.timedOut ? `no answer in ${SECRET_SET_MS / 1000} s` : `exit ${r.code}`}): ${scrub(`${r.stderr}${r.stdout}`, Object.values(values)).trim().slice(0, 300)}`), { saved });
     saved.push(name);

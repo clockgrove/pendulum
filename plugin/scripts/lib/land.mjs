@@ -291,7 +291,7 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
   }
   const { names } = setup;
   for (;;) {
-    let d = null;
+    let d;
     let facts = null;
     m = { ...m, poll: m.poll + 1 };
     try {

@@ -62,7 +62,7 @@ export function checkSocketRoot(root = RELAY_SOCKET_ROOT, { rootUid = 0 } = {}) 
     real = realpathSync(root);
     st = statSync(real);
   } catch (e) {
-    throw new Error(`${root} could not be read (${e?.code || e?.message || e})`);
+    throw new Error(`${root} could not be read (${e?.code || e?.message || e})`, { cause: e });
   }
   const owner = rootUid === 0 ? "root" : `uid ${rootUid}`;
   if (!st.isDirectory()) throw new Error(`${real} is not a directory`);
@@ -81,7 +81,7 @@ export function makeSocketDir(dir, { uid = process.getuid?.() ?? 0 } = {}) {
     try {
       mkdirSync(d, { mode: 0o700 });
     } catch (e) {
-      if (e?.code !== "EEXIST") throw new Error(`${d} could not be made (${e?.code || e?.message || e})`);
+      if (e?.code !== "EEXIST") throw new Error(`${d} could not be made (${e?.code || e?.message || e})`, { cause: e });
     }
     checkOwnDir(d, uid);
   }
@@ -121,7 +121,7 @@ export function checkSocketDir(dir, { uid = process.getuid?.() ?? 0, root = RELA
     try {
       st = checkOwnDir(d, uid);
     } catch (e) {
-      if (e?.code) throw new Error(`${d} could not be read (${e.code})`);
+      if (e?.code) throw new Error(`${d} could not be read (${e.code})`, { cause: e });
       throw e;
     }
   }

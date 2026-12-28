@@ -332,7 +332,7 @@ export async function collectObjective(api, repoFull, issue, { download = null, 
       bodyEdits = null;
     }
   }
-  let artifacts = [];
+  let artifacts;
   const foreign = [];
   try {
     artifacts = await listArtifacts(api, repoFull, issue, foreign);
@@ -363,7 +363,7 @@ export async function collectObjective(api, repoFull, issue, { download = null, 
       }
     }
   }
-  let workflowRuns = null;
+  let workflowRuns;
   try {
     workflowRuns = await humanWorkflowRuns(api, repoFull, issueData, issueTimeline, pulls, { workflow, label, comments: issueComments, app });
   } catch {

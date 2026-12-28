@@ -351,7 +351,7 @@ export function localRecords(checkout, n) {
   const out = new Map();
   if (!checkout) return out;
   const dir = join(checkout, ".pendulum", String(n));
-  let names = [];
+  let names;
   try {
     names = readdirSync(dir).filter((d) => /^usage-[A-Za-z0-9._-]+$/.test(d));
   } catch {
@@ -622,7 +622,7 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   const source = { stopped: null, comments: 0, pullsRead: false, artifactsRead: new Set(), artifacts: { listed: 0, downloaded: 0, cached: 0, expired: 0, noResult: 0, failed: 0, unreadable: 0, foreign: 0 }, foreignIssues: new Set(), cut: new Map(), threadsWhole: new Set(), localRecords: 0, selfKnown: false, login: null, appFrom: appId !== null ? "flag" : null };
   const issues = new Map();
   const pulls = [];
-  let comments = [];
+  const comments = [];
   const artifacts = new Map();
   const summaries = new Map();
   // What `--findings` reads, by PR (findingReads); null when it was not asked for.

@@ -159,7 +159,7 @@ export function codexKeyBilling(value) {
   if (!chatgptLogin(value)) return "api";
   const v = String(value).trim();
   if (!v.startsWith("{")) return "subscription";
-  let mode = null;
+  let mode;
   try {
     mode = JSON.parse(v)?.auth_mode;
   } catch {

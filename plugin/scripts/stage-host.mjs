@@ -138,7 +138,7 @@ export function hostAfterFailedLaunch(usageDir) {
 
 /** Remove the stage record in `usageDir`, and its exit record, when it names a host that is gone. */
 function dropDeadRecord(usageDir) {
-  let rec = null;
+  let rec;
   try {
     rec = JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
   } catch {

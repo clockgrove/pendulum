@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { resolveInputs, variableSettings } from "../scripts/lib/inputs.mjs";
 import { askRefusal } from "../scripts/lib/cross-os.mjs";
-import { CHECK_ATTR, PATH_CHECK_LABEL, dispatchable, openPathChecks, pathChecks } from "../scripts/lib/path-checks.mjs";
+import { CHECK_ATTR, PATH_CHECK_LABEL, dispatchable, openPathChecks, pathChecks, pathChecksBodyLine, pathChecksLineMarker } from "../scripts/lib/path-checks.mjs";
 import { workValidation } from "../scripts/lib/session.mjs";
 import { stepOf } from "../scripts/lib/progress-card.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
@@ -17,7 +17,6 @@ import { besideGreen, capOrOwedExit, reviewOverlap, reviewValidation } from "../
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { prTextOf, withPathChecksLine } from "../scripts/lib/handoff.mjs";
 import { handoverLineMarker } from "../scripts/lib/handover.mjs";
-import { pathChecksBodyLine, pathChecksLineMarker } from "../scripts/lib/path-checks.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // #1106: a check the repository runs only after merge, declared with the paths it covers, runs in the work stage on a

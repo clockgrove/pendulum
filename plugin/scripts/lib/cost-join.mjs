@@ -104,7 +104,7 @@ export const sessionsOf = streamSessions;
  * twice and a killed pass not at all; the stage's own record says what was reported and what is unknown.
  */
 export function parseUsageText(text) {
-  let value = null;
+  let value;
   try {
     value = JSON.parse(String(text || "").trim());
   } catch {
@@ -477,7 +477,7 @@ export function stageSpendRecords(n, stages = [], vendors = [], { all = false } 
     const ran = stageHarnessOf(body);
     if (ran) [harness, model] = [ran.harness, ran.model];
     const line = /^<!-- pendulum:spend (\{[^\n]*\}) -->$/m.exec(body);
-    let spend = null;
+    let spend;
     try {
       spend = line ? JSON.parse(line[1]) : null;
     } catch {

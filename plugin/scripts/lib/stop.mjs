@@ -697,7 +697,7 @@ export function* restartSteps(issue, { repo, at, by = null, project = undefined 
     }
   }
   if (pr?.number) {
-    let queued = null;
+    let queued;
     try {
       queued = yield { read: "queue", pr: pr.number };
     } catch {

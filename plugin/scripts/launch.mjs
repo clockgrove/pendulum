@@ -24,7 +24,7 @@
 // First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
 import "./lib/sealed-env.mjs";
 import { LOCAL_LABEL, hasLocalLabel } from "./lib/local.mjs";
-import { githubNow } from "./lib/github.mjs";
+import { githubNow, checksOn, findPr, findProject, getIssue, getPr, getRepo, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, stintOf, writeExit } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -37,7 +37,6 @@ import { mintInstallationToken } from "./lib/app-token.mjs";
 import { harnessBudgetUsd, openSandbox, sessionCeilingUsd, stageVendorCost, storedUsd } from "./lib/adapters/sandbox.mjs";
 import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
-import { checksOn, findPr, findProject, getIssue, getPr, getRepo, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";

@@ -124,7 +124,7 @@ export function waitOf(comments, issue) {
     const body = String(c?.body || "");
     if (!trustedAuthor(c) || !body.startsWith(mark)) continue;
     const m = /^(\{[^\n]*\}) -->/.exec(body.slice(mark.length));
-    let data = null;
+    let data;
     try {
       data = m ? JSON.parse(m[1]) : null;
     } catch {

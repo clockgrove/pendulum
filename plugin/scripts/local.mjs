@@ -65,9 +65,9 @@ import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clo
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
 import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
-import { passMaxUsd } from "./lib/harness.mjs";
+import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
-import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
+import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -80,9 +80,7 @@ import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverB
 import { firstRuns, firstRunsText, landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
-import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS, runHere } from "./lib/backend.mjs";
-import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
@@ -224,7 +222,7 @@ export const runExit = (r) => (r?.exit === "delivered" ? 0 : r?.exit === "paused
 export const FOLLOW_QUICK_MS = 15_000;
 
 export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = Date.now, stopping = () => false }) {
-  let queue = true;
+  let queue;
   try {
     queue = yield { read: "has-queue" };
   } catch {
@@ -327,7 +325,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       phase = entry ? inQueue(entry) : { kind: "out", text: `waiting for a person to merge it${queue ? " or put it in the merge queue" : ""} (auto_merge is off)` };
     }
     if (phase.text !== said) log(`#${issue}: following PR #${prNumber}: ${(said = phase.text)}`);
-    let pr = null;
+    let pr;
     try {
       pr = yield { read: "pr" };
     } catch {
@@ -395,7 +393,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
     while (!stopping()) {
       yield { wait: Math.max(1, Math.min(FOLLOW_QUICK_MS, until - now())) };
       if (now() >= until) break;
-      let pr = null;
+      let pr;
       try {
         pr = yield { read: "pr-quick" };
       } catch {
@@ -1408,14 +1406,14 @@ export function resumeDecision(facts, own) {
  */
 export function reapLeftRuns(ws) {
   let n = 0;
-  let dirs = [];
+  let dirs;
   try {
     dirs = readdirSync(ws).filter((d) => d.startsWith("usage-"));
   } catch {
     return 0;
   }
   for (const d of dirs) {
-    let files = [];
+    let files;
     try {
       files = readdirSync(join(ws, d)).filter((f) => GROUP_RECORD.test(f));
     } catch {
@@ -1438,7 +1436,7 @@ export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || scr
  */
 export function reapSocketDirs(ws, opts = {}) {
   let n = 0;
-  let dirs = [];
+  let dirs;
   try {
     dirs = readdirSync(ws).filter((d) => d.startsWith("usage-"));
   } catch {
@@ -1480,7 +1478,7 @@ const usageDirs = (ws) => {
 export function liveStage(ws) {
   for (const dir of usageDirs(ws)) {
     const file = join(dir, STAGE_RECORD);
-    let rec = null;
+    let rec;
     try {
       rec = JSON.parse(readFileSync(file, "utf8"));
     } catch {
@@ -1508,7 +1506,7 @@ export function liveStage(ws) {
 export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   const ws = join(checkout, ".pendulum", String(issue));
   const live = liveStage(ws);
-  let dirs = [];
+  let dirs;
   try {
     // Oldest first by start time, whatever the stage: usage-<stage>-<time>.
     const startOf = (d) => d.split("-").slice(2).join("-");
@@ -1525,14 +1523,14 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   let at = 0;
   let last = null;
   const tracker = harnessActivity(() => at);
-  let text = "";
+  let text;
   try {
     text = readFileSync(join(ws, dir, "events.jsonl"), "utf8");
   } catch {
     text = "";
   }
   for (const line of text.split("\n")) {
-    let t = NaN;
+    let t;
     try {
       const e = JSON.parse(line);
       // Claude Code stamps its own lines `timestamp`, the lines it relays `written_at`.
@@ -1597,7 +1595,7 @@ export function repoServe({ checkout = null, repo, home = homedir() }) {
   const record = checkout ? localServeStatus(checkout, { home }) : undefined;
   const own = record && record.repo && record.repo.toLowerCase() !== same ? null : record;
   if (own && own.running !== false) return own;
-  let names = [];
+  let names;
   try {
     names = readdirSync(servesDir(home));
   } catch {
@@ -1663,7 +1661,7 @@ async function retried(what, fn, { tries = 3, waitMs = 2_000 } = {}) {
     try {
       return await fn();
     } catch (e) {
-      if (i >= tries) throw new Error(`${what} failed ${tries} times (${String(e?.message || e).slice(0, 160)}); nothing was started, run it again`);
+      if (i >= tries) throw new Error(`${what} failed ${tries} times (${String(e?.message || e).slice(0, 160)}); nothing was started, run it again`, { cause: e });
       await new Promise((r) => setTimeout(r, waitMs * i));
     }
   }
@@ -1990,7 +1988,7 @@ export class Local {
       execFileSync("codex", ["sandbox", ...codexLocalConfig({ domains: this.domains(), clone: this.dev, env }), "--", "sh", "-c", probe], { cwd: this.dev, env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
     } catch (e) {
       const why = e.status === 9 ? "a command in it could write the home directory" : `it does not run here (${String(e.stderr || e.message).trim().slice(0, 200)})`;
-      throw new Error(`local mode cannot start: Codex's sandbox is not confining: ${why}`);
+      throw new Error(`local mode cannot start: Codex's sandbox is not confining: ${why}`, { cause: e });
     }
   }
 
@@ -3169,7 +3167,7 @@ export class Local {
    */
   leftHere(running) {
     const root = join(this.dev, ".pendulum");
-    let names = [];
+    let names;
     try {
       names = readdirSync(root);
     } catch {
@@ -3180,7 +3178,7 @@ export class Local {
       const issue = Number(name);
       if (String(issue) !== name || issue <= 0 || running.has(issue) || this.inStage?.has(issue)) continue;
       for (const usageDir of usageDirs(join(root, name))) {
-        let rec = null;
+        let rec;
         try {
           rec = JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
         } catch {
@@ -4419,7 +4417,7 @@ export class Local {
    */
   async cleanup(running) {
     const root = join(this.dev, ".pendulum");
-    let names = [];
+    let names;
     try {
       names = readdirSync(root).filter((n) => /^\d+$/.test(n));
     } catch {
@@ -6098,7 +6096,7 @@ export class Local {
     let ticks = 0;
     let ended = false;
     // Whether a stage ended in the tick that started it: it may be tried again with nothing changed on GitHub.
-    let atOnce = false;
+    let atOnce;
     // What the last whole tick leaves to the rounds after it (wholeTick), or null: the next one is whole.
     let was = null;
     const track = (n, p) => {
@@ -6607,11 +6605,11 @@ async function committedInputs(dir, repoFull, defaultBranch, opts = null) {
   );
   // One that does not parse holds protected paths, maintainers and worker secrets no one can read: nothing goes on, as
   // serve, run and review do not start on it (never the defaults, which would protect less).
-  let workflow = {};
+  let workflow;
   try {
     workflow = text === null ? {} : workflowEnv(text);
   } catch (e) {
-    throw new Error(`origin/${defaultBranch}'s ${e.message}: nothing was done; fix the file on ${defaultBranch} and run this again`);
+    throw new Error(`origin/${defaultBranch}'s ${e.message}: nothing was done; fix the file on ${defaultBranch} and run this again`, { cause: e });
   }
   let variables = {};
   if (opts) {
@@ -7065,7 +7063,7 @@ async function deliverOn(issue, flags, card) {
   const tmp = privateTmp({ ...process.env });
   // The session's hand-over (handoff.mjs handoverChecker), checked in Pendulum's mirror once the branch is up.
   let handover;
-  let ahead = 0;
+  let ahead;
   try {
     const outbox = await openOutbox({ branch, defaultBranch, ahead: aheadRefs(comments, issue), checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
     // A merge Pendulum makes itself here (the default branch's workflow change, an unsynced checkout) carries the

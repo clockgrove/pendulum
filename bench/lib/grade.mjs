@@ -39,6 +39,7 @@ export function checkoutInto(repo, commit, tree) {
   } catch (error) {
     throw new Error(
       `can't check out ${commit} from ${repo}: ${String(error.stderr ?? error.message).trim()}`,
+      { cause: error },
     );
   }
 }

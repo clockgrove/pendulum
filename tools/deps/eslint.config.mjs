@@ -610,6 +610,23 @@ export default [
       "require-yield": "error",
       "use-isnan": "error",
       "valid-typeof": "error",
+      // Code that says one thing and does another, or hides why something failed: a value set and never read, an error
+      // thrown on without the one it stands for, a loop that runs once, a callback that forgets its return, a `==` that
+      // converts, a `let` that never changes.
+      "array-callback-return": "error",
+      "default-case-last": "error",
+      eqeqeq: ["error", "always", { null: "ignore" }],
+      "no-duplicate-imports": "error",
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-self-compare": "error",
+      "no-throw-literal": "error",
+      "no-unreachable-loop": "error",
+      "no-useless-assignment": "error",
+      "no-useless-catch": "error",
+      "no-var": "error",
+      "prefer-const": ["error", { destructuring: "all" }],
+      "preserve-caught-error": "error",
       // Unused code: an import, a variable or a function nothing reads misleads the next reader and is searched, reviewed
       // and kept working for nothing. Three uses pass: a field named to leave it out of a copy (`{ id, ...rest }`), `_`,
       // and a parameter before one that is read. An export nothing uses is knip's to find (knip.jsonc).

@@ -1582,12 +1582,12 @@ export const SCENARIOS = [
       const ours = await c.mergeNow(pr.number, ready.head.sha);
       c.evidence.secondCaller = ours;
       c.log(`second caller's merge of PR #${pr.number}: ${ours.status} ${ours.message}`);
-      let end = await c.ended(f.number);
+      const end = await c.ended(f.number);
       let p = await c.pull(pr.number);
       if (end === "blocked" && p.merged) {
         c.log(`#${f.number} Blocked on a merged PR: one more tick, which must clear it (#760)`);
         await c.dispatchTick();
-        end = (await c.waitFor(`#${f.number}'s Block cleared`, async () => (objectiveEnd(await c.issue(f.number)) === "closed" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true })) ?? end;
+        await c.waitFor(`#${f.number}'s Block cleared`, async () => (objectiveEnd(await c.issue(f.number)) === "closed" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true });
       }
       p = await c.pull(pr.number);
       const v = await c.issue(f.number);
@@ -1795,8 +1795,8 @@ export const SCENARIOS = [
       // an answer pass of its own. The scenario's bound ends the rounds.
       const tickets = [];
       const spent = new Set();
-      let ask = null;
-      let commit = null;
+      let ask;
+      let commit;
       for (;;) {
         ask = reviewAsk(o.fn);
         tickets.push(ask.ticket);
@@ -3341,7 +3341,7 @@ export const SCENARIOS = [
       const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
       // Outside any clone: the command names its repository, as status gives it.
       const r = await c.write(command, () => run(process.execPath, [local, "resume", String(n), "--repo", c.repo, "--json"], { cwd: tmpdir(), timeout: 180_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
-      let out = null;
+      let out;
       try {
         out = JSON.parse(r.stdout);
       } catch {

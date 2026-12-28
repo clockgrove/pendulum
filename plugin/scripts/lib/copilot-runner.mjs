@@ -471,7 +471,7 @@ function toolPins(clone) {
     if (tool) pin(tool, version);
   }
   for (const f of ["mise.toml", ".mise.toml"]) {
-    let tools = {};
+    let tools;
     try {
       tools = parseToml(read(f)).tools || {};
     } catch {
@@ -673,7 +673,7 @@ export const claudeEnvText = (lead) => `export PATH=${lead.map((d) => sq(d)).joi
  * its package.json (pnpm@..., yarn@...), else its lockfile (pnpm-lock.yaml, yarn.lock). Null for npm or no package.json.
  */
 export function packageManagerOf(clone) {
-  let pm = "";
+  let pm;
   try {
     pm = String(JSON.parse(readFileSync(join(clone, "package.json"), "utf8")).packageManager || "");
   } catch {

@@ -5,11 +5,10 @@
 // more entry here.
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GitRefusal, NO_SRT_LINE, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
+import { GitRefusal, NO_SRT_LINE, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir, openedStageHosts, runnerDomains } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, handed, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
-import { openedStageHosts, runnerDomains } from "./local.mjs";
 import { confine, refusedHosts } from "./egress.mjs";
 import { fileURLToPath } from "node:url";
 

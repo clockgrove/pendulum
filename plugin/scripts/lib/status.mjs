@@ -401,7 +401,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
   const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], closedParents: [], incomplete: [], unexplained: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
-  let blocked = new Map();
+  let blocked;
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
     budget.take("user");
@@ -839,7 +839,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
 function* maxConcurrentRead(repo, budget) {
   const file = yield* getOne(budget, "workflow", `repos/${repo.full}/contents/.github/workflows/pendulum.yml`, { on404: () => null });
   if (unread(file)) return file;
-  let workflow = {};
+  let workflow;
   try {
     workflow = file?.content ? workflowEnv(Buffer.from(file.content, "base64").toString("utf8"), { warn: () => {} }) : {};
   } catch (e) {

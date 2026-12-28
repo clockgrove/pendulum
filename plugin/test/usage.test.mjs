@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SHELL_SECRET_KEYS, finalText, harnessCommand, scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { localSandbox } from "../scripts/lib/local.mjs";
-import { CODEX_PRICES, copilotSessionTotal, mergeUsage, parseClaude, parseCodex, parseCopilot, parseUsage, priceCodex, sinceSession } from "../scripts/lib/usage.mjs";
+import { CODEX_PRICES, copilotSessionTotal, mergeUsage, parseClaude, parseCodex, parseCopilot, parseUsage, priceCodex, sinceSession, clampTotal } from "../scripts/lib/usage.mjs";
 import { copilotCount, decideExit, harnessActivity, sumSpend } from "../scripts/lib/logic.mjs";
-import { clampTotal } from "../scripts/lib/usage.mjs";
 
 const fixture = (f) => readFileSync(join(import.meta.dirname, "fixtures", f), "utf8");
 

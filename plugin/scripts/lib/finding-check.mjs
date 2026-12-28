@@ -410,7 +410,7 @@ export function openFindingCheck({ stage, run = runHarness }) {
       log(`finding check: no re-check (${timeoutMs === null ? "too little of the stage's time is left" : "the pass cap is spent"}); ${items.length} finding(s) held`);
       return recheckResults(items, null, "unavailable");
     }
-    let rec = null;
+    let rec;
     try {
       rec = await run({ harness: stage.harness, model: stage.model, effort: stage.effort, prompt: recheckPrompt({ ...ctx, items }), schema: recheckSchema(items.map((it) => it.id), { split: !!ctx.split }), maxUsd, ...(stage.agent ? { agent: stage.agent } : {}), reviewer: true, cwd: stage.cwd, env: stage.env, timeoutMs, eventsFile: stage.eventsFile, label: RECHECK_LABEL });
     } catch (e) {

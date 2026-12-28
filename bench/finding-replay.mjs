@@ -161,7 +161,7 @@ const floorOf = (text) => Number(/(\d\.\d+)/.exec(String(text || ""))?.[1]) || M
 /** The log's lines with their UTC times (`<!-- 22:24Z -->`), dated from the comment's start, in order. */
 function logLines(body, startedIso) {
   const start = Date.parse(startedIso);
-  let day = new Date(start);
+  const day = new Date(start);
   day.setUTCHours(0, 0, 0, 0);
   let last = start - 60_000;
   const out = [];

@@ -2,8 +2,7 @@
 // Objective is the home of, which the reviewer then judges, and the deletions the pull request may not make yet. Each
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
-import { acceptanceEntries } from "./logic.mjs";
-import { acceptanceEntries as entriesOf, lastRecord, marker, recordLine } from "./logic.mjs";
+import { acceptanceEntries, lastRecord, marker, recordLine } from "./logic.mjs";
 import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
@@ -204,7 +203,7 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
   const first = listOf(await call(relistPrompt({ parent: parent.number, title: parent.title, base, deleted, tag }), LIST_SCHEMA, "relist"));
   if (!first) return { failed: "the listing of what is removed" };
   const lines = [...first, ...(await moreLines(call, "relist-more"))];
-  const entries = entriesOf(parent.body);
+  const entries = acceptanceEntries(parent.body);
   const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children, tag }), compareSchema({ entries, children, lines }), "relist-compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
   const out = compareOutcome({ entries, lines, children, answer });
@@ -235,4 +234,4 @@ export const relistFindings = (parent, homeless, deleted) =>
   }));
 
 /** What the second comparison is made on: the project's entries alone. */
-export const listSha = (body) => compareSha(entriesOf(body), []);
+export const listSha = (body) => compareSha(acceptanceEntries(body), []);

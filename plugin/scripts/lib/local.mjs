@@ -1394,7 +1394,7 @@ export function homeBut(home, keeps = []) {
   const kept = [...new Set(keeps.filter(Boolean).flatMap((k) => [resolve(k), realish(k)]))].filter((k) => within(k, home));
   const out = [];
   const walk = (at) => {
-    let names = [];
+    let names;
     try {
       names = readdirSync(at).sort();
     } catch {

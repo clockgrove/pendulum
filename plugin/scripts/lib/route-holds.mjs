@@ -414,7 +414,7 @@ export async function routeStarts(repo, { names, harness, store, now = Date.now(
     const body = String(c.body || "");
     if (!isSelf(c) || !PROGRESS.test(body)) continue;
     const m = HARNESS_LINE.exec(body);
-    let v = null;
+    let v;
     try {
       v = m ? JSON.parse(m[1]) : null;
     } catch {

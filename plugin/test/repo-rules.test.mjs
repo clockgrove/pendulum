@@ -67,7 +67,7 @@ test("every relative link in the docs and skills names a file that exists, and a
       if (/^[a-z]+:/i.test(target)) continue;
       const [path, anchor] = target.split("#");
       const file = path ? join(ROOT, f, "..", decodeURIComponent(path)) : join(ROOT, f);
-      let text = null;
+      let text;
       try {
         text = readFileSync(file, "utf8");
       } catch (e) {

@@ -51,7 +51,6 @@ const runTag = `conf-${Date.now().toString(36)}-${randomBytes(3).toString("hex")
 const TAGS = { pendulum: "conformance", run: runTag };
 let id = null;
 let destroyed = false;
-let snapshotId = null;
 const timer = setTimeout(() => {
   failed("whole run within budget", new Error(`over ${BUDGET_MS / 60_000} minutes`));
   finish().finally(() => process.exit(1));
@@ -279,7 +278,6 @@ async function main() {
 /** Whatever this run made is destroyed: its id, and anything else carrying its run tag (a create that half-failed). */
 async function finish() {
   clearTimeout(timer);
-  if (snapshotId) await adapter.deleteSnapshot(snapshotId).then(() => console.log(`cleanup: deleted snapshot ${snapshotId}`), (e) => failed(`cleanup deletes snapshot ${snapshotId}`, e));
   if (destroyed) return;
   const ids = new Set(id ? [id] : []);
   for (const s of await adapter.list({ tag: ["run", runTag] }).catch(() => [])) ids.add(s.id);

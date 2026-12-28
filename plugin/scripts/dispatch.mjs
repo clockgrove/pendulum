@@ -788,7 +788,7 @@ export const closedPrNeedsStop = (pr) => !!pr && !(pr.draft === true && !(pr.lab
  * failed read stops nothing this tick; the next one tries again. Steps of doneSteps.
  */
 function* stopClosedPrSteps() {
-  let pr = null;
+  let pr;
   try {
     pr = yield { read: "open-pr" };
   } catch {
@@ -3436,7 +3436,7 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
  */
 async function crossWake(inputs, { dryRun = false }) {
   const { readFileSync } = await import("node:fs");
-  let payload = {};
+  let payload;
   try {
     payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   } catch {
@@ -3469,7 +3469,7 @@ async function main() {
   if (args.cross_wake !== undefined) return crossWake(inputs, { dryRun: args.dry_run === "true" });
   if (args.watch !== undefined) {
     const token = await appToken(inputs);
-    let prs = [];
+    let prs;
     try {
       prs = JSON.parse(String(args.watch || "[]"));
     } catch {
@@ -3480,7 +3480,7 @@ async function main() {
     return;
   }
   const { readFileSync } = await import("node:fs");
-  let payload = {};
+  let payload;
   try {
     payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   } catch {

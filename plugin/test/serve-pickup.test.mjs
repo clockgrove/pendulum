@@ -12,10 +12,9 @@ import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
-import { committedWorkflowNow } from "../scripts/lib/local.mjs";
+import { committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
-import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
 
 const LOCAL_MJS = fileURLToPath(new URL("../scripts/local.mjs", import.meta.url));
 const ident = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
@@ -469,7 +468,7 @@ test("restartOn with a stage in flight: the stage runs on, in its own process, o
       const lines = `${rest}${b}`.split("\n");
       rest = lines.pop();
       for (const line of lines) {
-        let v = null;
+        let v;
         try {
           v = JSON.parse(line);
         } catch {
@@ -510,7 +509,7 @@ test("a serve whose process is gone leaves its stage running: the next serve her
     const lines = `${rest}${b}`.split("\n");
     rest = lines.pop();
     for (const line of lines) {
-      let v = null;
+      let v;
       try {
         v = JSON.parse(line);
       } catch {

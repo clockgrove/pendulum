@@ -88,7 +88,7 @@ const LOOPBACK = new Set(["0100007F", "00000000", "00000000000000000000000000000
 export function loopbackListeners(read = (p) => readFileSync(p, "utf8"), { skipUid = null } = {}) {
   const ports = new Set();
   for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    let text = "";
+    let text;
     try {
       text = read(file);
     } catch {

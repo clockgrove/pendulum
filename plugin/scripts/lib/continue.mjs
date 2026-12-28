@@ -100,7 +100,7 @@ const counts = (ws, name) => !name.startsWith("usage-work-") || ["result.json", 
  * one), or null.
  */
 export function lastStage(ws, own) {
-  let names = [];
+  let names;
   try {
     names = readdirSync(ws);
   } catch {
@@ -230,7 +230,7 @@ export async function enterStage({ ws, own, now, holds, putOn, clean, restore, r
   const last = lastStage(ws, own);
   let d = { continue: false, from: null, changed: [], reason: null };
   if (pauseOf(last)) {
-    let guards = null;
+    let guards;
     try {
       guards = await now();
     } catch {

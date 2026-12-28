@@ -96,7 +96,7 @@ export function newestRecord(comments, mark, read) {
     const body = String(c?.body || "");
     if (!trustedAuthor(c) || !body.startsWith(mark)) continue;
     const m = /^(\{[^\n]*\}) -->/.exec(body.slice(mark.length));
-    let d = null;
+    let d;
     try {
       d = m ? JSON.parse(m[1]) : null;
     } catch {

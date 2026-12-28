@@ -1,11 +1,10 @@
 import "./temp.mjs";
-import { reconcile } from "../scripts/lib/reconcile.mjs";
+import { reconcile, LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { localLimits, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { LIMIT } from "../scripts/lib/harness.mjs";
 import { OUTAGE } from "../scripts/lib/network.mjs";
-import { LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
 import { MAX_PARTS } from "../scripts/lib/handoff.mjs";
 import { STALL_DEFAULTS } from "../scripts/lib/logic.mjs";
 

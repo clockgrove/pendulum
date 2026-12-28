@@ -8,10 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { harnessBudgetUsd, sessionCeilingUsd, stageVendorCost, storedUsd } from "../scripts/lib/adapters/sandbox.mjs";
 import { VERCEL_RATES } from "../scripts/lib/adapters/sandbox-vercel.mjs";
-import { spendOf, spendParts, vendorBody, vendorLine } from "../scripts/lib/logic.mjs";
+import { spendOf, spendParts, vendorBody, vendorLine, setSelf } from "../scripts/lib/logic.mjs";
 import { startedFields } from "../scripts/stage.mjs";
 import { bookVendor, stageProgressComment, startInSandbox } from "../scripts/launch.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
 
 const R = VERCEL_RATES;
 const H = 3_600_000;

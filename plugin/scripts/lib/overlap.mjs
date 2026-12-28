@@ -750,7 +750,7 @@ function* writeNote(issue, note, log) {
  * branch update) or "rebase" (a send-back). Returns orderSteps' answer.
  */
 export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, prHead = undefined, ...args }) {
-  let comments = null;
+  let comments;
   try {
     comments = yield { read: "order-comments", issue: args.issue };
   } catch {
