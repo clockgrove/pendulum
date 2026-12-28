@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, treeUse, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -485,4 +485,57 @@ test("#1386: a name machine.json's `secrets` lists never reaches a stage through
     for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+});
+
+test("#1784: a stage's take is its host's and every process's below it, and ends with it", () => {
+  const root = mkdtempSync(join(tmpdir(), "proc-"));
+  // One process: its parent, its own ticks, and those of its ended children.
+  const proc = (pid, parent, own, ended = 0, kb = 0) => {
+    mkdirSync(join(root, String(pid)), { recursive: true });
+    writeFileSync(join(root, String(pid), "stat"), `${pid} (a) b (c) S ${parent} 0 0 0 0 0 0 0 0 0 ${own} 0 ${ended} 0 20 0\n`);
+    writeFileSync(join(root, String(pid), "status"), `Name:\ta\nVmRSS:\t${kb} kB\n`);
+  };
+  const machine = (busy, idle) => writeFileSync(join(root, "stat"), `cpu  ${busy} 0 0 ${idle} 0 0 0 0 0 0\n`);
+  machine(0, 0);
+  proc(10, 1, 100, 0, 1024);
+  proc(11, 10, 50, 0, 1024);
+  proc(12, 11, 30, 0, 2048);
+  proc(20, 1, 5);
+  proc(30, 1, 900);
+  const before = treeUse([10, 20, 99], { root });
+  // 2,400 ticks pass on 24 threads. Stage 10's grandchild ended, and its parent holds what it took; another program is no stage's.
+  machine(1000, 1400);
+  proc(11, 10, 50, 30 + 170);
+  rmSync(join(root, "12"), { recursive: true });
+  rmSync(join(root, "20"), { recursive: true });
+  proc(30, 1, 1700);
+  const after = treeUse([10, 20], { root });
+  assert.deepEqual(stageTakes(before, after, 24), [{ threads: 1.7, bytes: 2 * 1024 ** 2 - 1024 ** 2 }]);
+  assert.deepEqual([stageTakes(null, after, 24), stageTakes(before, before, 24), treeUse([], { root })], [[], [], null]);
+});
+
+test("#1784: as many stages start as the machine carries at what they take, by CPU and memory; with nothing measured, one per reading", () => {
+  const GB = 1024 ** 3;
+  const homeDir = home();
+  const takes = (n) => addUse(homeDir, Array.from({ length: n }, (_, i) => ({ threads: i % 2 ? 2 : 0, bytes: 2 * GB })));
+  takes(20);
+  assert.equal(stageUse(homeDir), null, "twenty minutes say too little");
+  for (let i = 0; i < 10; i++) takes(20);
+  const use = stageUse(homeDir);
+  assert.ok(Math.abs(use.threads.mean - 1) < 0.01 && Math.abs(use.threads.variance - 1) < 0.01 && Math.abs(use.bytes.mean - 2 * GB) < 1e-3 * GB, JSON.stringify(use));
+  // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that varies less is carried more often.
+  assert.deepEqual([carries(24, { mean: 1, variance: 1 }), carries(24, { mean: 1, variance: 0 }), carries(0, { mean: 1, variance: 1 }), carries(-5, { mean: 1, variance: 1 })], [16, 24, 0, 0]);
+  const even = { threads: { mean: 1, variance: 1 }, bytes: { mean: 2 * GB, variance: 0 } };
+  const reading = (busy) => ({ busy, idle: 24 - busy, from: 0, at: 60_000 });
+  const starts = (busy, held, newer, { available = 100 * GB, use: u = even } = {}) => cpuRoom(reading(busy), held, newer, { use: u, cpus: 24, memory: { available, keep: 4 * GB } }).starts;
+  // Four run: twelve more start together, and those beside twelve just started are none.
+  assert.deepEqual([starts(4, 4, 0), starts(4, 16, 12), starts(4, 10, 6)], [12, 0, 6]);
+  // Work outside takes 8 of the threads: ten fit in the rest. Memory for two more: two.
+  assert.deepEqual([starts(12, 4, 0), starts(4, 4, 0, { available: 8 * GB }), starts(4, 6, 2, { available: 8 * GB })], [carries(16, even.threads) - 4, 2, 0]);
+  // Full by the average, one starts per reading as before; so with nothing measured.
+  assert.deepEqual([starts(16, 16, 0), starts(4, 4, 0, { use: null }), starts(4, 4, 1, { use: null })], [1, 1, 0]);
+  const now = new Date().toISOString();
+  const fits = (room, n) => cpuFits(room, 0)(Array.from({ length: n }, () => ({ since: now })));
+  const room = cpuRoom(reading(4), 4, 0, { use: even, cpus: 24, memory: { available: 100 * GB, keep: 4 * GB } });
+  assert.deepEqual([fits(room, 15), fits(room, 16)], [true, false], "a loop that read before another's starts takes no slot past what the machine carries");
 });

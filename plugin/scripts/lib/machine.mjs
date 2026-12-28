@@ -650,6 +650,121 @@ export function readCpuNote(home = homedir()) {
   }
 }
 
+/** Where the machine's loops keep what a stage takes (addUse). */
+export const useFile = (home = homedir()) => join(home, ".cache", "pendulum", "stage-use.json");
+/** The minutes of stage time what a stage takes is averaged over, the newest counting most: a day of it. */
+const USE_MINUTES = 24 * 60;
+/** The minutes of stage time from which that average is used: an hour of it. With fewer, one stage starts per CPU reading (cpuRoom). */
+const USE_FROM = 60;
+
+/**
+ * What the stages of `hosts` (their hosts' pids) took so far, each with every process below it, read from `root`
+ * (Linux's /proc): `{at, all, ticks, hosts}`: the machine's clock ticks at `now` (readCpu, busy and idle), those of its
+ * ended children included with each process (stat's cutime), and `hosts` by pid `{ticks, bytes}`, `bytes` its memory
+ * now (VmRSS, which counts shared pages for each). Null where /proc cannot be read.
+ */
+export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
+  const cpu = readCpu({ root, now });
+  if (!cpu || !hosts.length) return null;
+  const below = new Map();
+  const ticks = new Map();
+  let pids;
+  try {
+    pids = readdirSync(root).filter((d) => Number(d) > 0);
+  } catch {
+    return null;
+  }
+  for (const d of pids) {
+    try {
+      const line = readFileSync(join(root, d, "stat"), "utf8");
+      // After the command's closing bracket, whatever it holds: the state, the parent, then utime, stime, cutime and cstime as fields 14 to 17.
+      const f = line.slice(line.lastIndexOf(")") + 2).split(" ").map(Number);
+      ticks.set(Number(d), f[11] + f[12] + f[13] + f[14]);
+      below.set(f[1], [...(below.get(f[1]) ?? []), Number(d)]);
+    } catch {
+      // ended meanwhile
+    }
+  }
+  const memory = (pid) => {
+    try {
+      const line = readFileSync(join(root, String(pid), "status"), "utf8").split("\n").find((l) => l.split(":")[0] === "VmRSS");
+      return line ? parseInt(line.split(":")[1], 10) * 1024 : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const out = new Map();
+  for (const host of hosts) {
+    if (!ticks.has(host)) continue;
+    const sum = { ticks: 0, bytes: 0 };
+    for (const next = [host]; next.length; ) {
+      const pid = next.pop();
+      sum.ticks += ticks.get(pid);
+      sum.bytes += memory(pid);
+      next.push(...(below.get(pid) ?? []));
+    }
+    out.set(host, sum);
+  }
+  return { at: now, all: cpu.busy + cpu.idle, hosts: out };
+}
+
+/**
+ * What each stage took between two looks (treeUse), those running at both: `{threads, bytes}`. Of the machine's own
+ * ticks, which stand still while it sleeps. A stage whose count fell (a process below it left its tree) is left out.
+ */
+export function stageTakes(prev, cur, cpus) {
+  const all = cur && prev ? cur.all - prev.all : 0;
+  if (!(all > 0)) return [];
+  return [...cur.hosts].filter(([pid, u]) => prev.hosts.has(pid) && u.ticks >= prev.hosts.get(pid).ticks).map(([pid, u]) => ({ threads: ((u.ticks - prev.hosts.get(pid).ticks) / all) * cpus, bytes: u.bytes }));
+}
+
+/** The file's sums (addUse), or none: `{n, threads: [sum, sum of squares], bytes: [..]}`. */
+function useSums(home) {
+  try {
+    const u = JSON.parse(readFileSync(useFile(home), "utf8"));
+    if ([u.n, ...u.threads, ...u.bytes].every((v) => Number.isFinite(v) && v >= 0)) return u;
+  } catch {
+    // none yet
+  }
+  return { n: 0, threads: [0, 0], bytes: [0, 0] };
+}
+
+/** Count `takes` (stageTakes over a minute) in the machine's average, a file every loop here shares. A write lost to another loop's loses one minute. */
+export function addUse(home, takes) {
+  if (!takes.length) return;
+  const u = useSums(home);
+  const keep = 1 - 1 / USE_MINUTES;
+  for (const t of takes) {
+    u.n = u.n * keep + 1;
+    for (const k of ["threads", "bytes"]) u[k] = [u[k][0] * keep + t[k], u[k][1] * keep + t[k] ** 2];
+  }
+  try {
+    mkdirSync(dirname(useFile(home)), { recursive: true, mode: 0o700 });
+    writeSlot(useFile(home), u);
+  } catch {
+    // the next minute's is counted
+  }
+}
+
+/** What one stage takes on this machine over a minute: `{threads, bytes}`, each `{mean, variance}`; null with less than USE_FROM measured. */
+export function stageUse(home = homedir()) {
+  const u = useSums(home);
+  if (u.n < USE_FROM) return null;
+  const of = ([sum, squares]) => ({ mean: sum / u.n, variance: Math.max(0, squares / u.n - (sum / u.n) ** 2) });
+  return { threads: of(u.threads), bytes: of(u.bytes) };
+}
+
+/**
+ * How many stages `room` carries when each takes `mean` with `variance` over a minute: as many as take no more than it
+ * in all but about one minute in forty (two standard deviations over their mean, as the sum of many that vary each by itself).
+ */
+export function carries(room, { mean, variance }) {
+  if (!(mean > 0)) return 0;
+  // n * mean + 2 * sqrt(n * variance) = room, solved for sqrt(n).
+  const root = (Math.sqrt(variance + mean * Math.max(0, room)) - Math.sqrt(variance)) / mean;
+  return Math.floor(root ** 2 + 1e-9);
+}
+
 /**
  * How many of `holders` (slotHolders) took their slot after `from`: stages a CPU reading from then has not wholly
  * seen. A holder whose time does not read counts as one: not known to have been held through it.
@@ -657,23 +772,34 @@ export function readCpuNote(home = homedir()) {
 export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(h.since) <= from)).length;
 
 /**
- * The pace of starts on this machine (#1361, #1623): `{busy, idle, seen, newer, starts, ms}`, or null without the
- * counters (`cpu`, cpuWindow's), when nothing paces starts here. One stage starts per CPU reading, and none
- * while any slot was taken since the reading began (`newer`, takenSince), by any loop: what that stage adds is not yet
- * in the reading. Whether the machine has capacity is saturation's alone to say.
+ * The pace of starts on this machine (#1361, #1623, #1784): `{busy, idle, seen, newer, starts, most, ms}`, or null
+ * without the counters (`cpu`, cpuWindow's), when nothing paces starts here. Whether the machine has capacity now is
+ * saturation's alone to say.
+ * `most`: the stages the machine carries at what one takes here (`use`, stageUse), so that many run at once however
+ * close together they start: by its CPU, less what work outside Pendulum takes (what is busy beyond what the stages
+ * seen take), and by the memory available over `memory.keep`, which the stages the reading has not seen take from too.
+ * 0 with nothing measured. Beside that, one stage starts per CPU reading, and none while any slot was taken since the
+ * reading began (`newer`, takenSince), by any loop: what that stage adds is not yet in the reading.
  * `busy` and `idle`: the machine's threads over the reading, work outside Pendulum included, null with no window read;
  * `ms`: how long it ran; `seen`: the slots held all through it (`held` less `newer`).
  */
-export function cpuRoom(cpu, held, newer) {
+export function cpuRoom(cpu, held, newer, { use = null, cpus = 0, memory = null } = {}) {
   if (!cpu) return null;
-  return { busy: cpu.busy, idle: cpu.idle, seen: Math.max(0, held - newer), newer, starts: newer > 0 ? 0 : 1, ms: cpu.at - cpu.from };
+  const seen = Math.max(0, held - newer);
+  let most = 0;
+  if (use && cpu.busy !== null) {
+    const outside = Math.max(0, cpu.busy - seen * use.threads.mean);
+    const fits = memory?.available == null ? Infinity : seen + carries(memory.available - memory.keep, use.bytes);
+    most = Math.min(carries(cpus - outside, use.threads), fits);
+  }
+  return { busy: cpu.busy, idle: cpu.idle, seen, newer, starts: Math.max(newer > 0 ? 0 : 1, most - held), most, ms: cpu.at - cpu.from };
 }
 
 /**
- * takeSlot's `fits` for a loop's reading (`room`, cpuRoom, and the time the reading began): whether none of `holders`
- * took its slot since. Always, without a reading.
+ * takeSlot's `fits` for a loop's reading (`room`, cpuRoom, and the time the reading began): whether the machine carries
+ * one more beside `holders`, or none of them took its slot since. Always, without a reading.
  */
-export const cpuFits = (room, from) => (holders) => !room || takenSince(holders, from) === 0;
+export const cpuFits = (room, from) => (holders) => !room || holders.length < room.most || takenSince(holders, from) === 0;
 
 /**
  * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
@@ -689,7 +815,7 @@ export function paceOpens(shots, holders) {
 const threads = (n) => Number(n.toFixed(1));
 /** A cpuRoom as one line, for the tick line and doctor: the pace, and the busy threads where they were read. */
 export function cpuLine(room, cpus) {
-  const pace = room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
+  const pace = room.most > 0 ? `it carries ${room.most} stage(s) at what one takes here, and one more starts per CPU reading` : room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
   return room.busy === null ? pace : `${pace} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s)`;
 }
 
