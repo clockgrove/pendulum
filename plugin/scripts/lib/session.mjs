@@ -7031,10 +7031,9 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return upsertComment(repo, issue, requeueWaitMarker(issue), s.body, opts);
       case "queue":
         return mergeQueueHeads(repo, s.base, opts);
-      case "trial":
-        return (ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts))).conflicts(s.head, s.other);
       case "strict":
         return strictUpToDate(repo, opts);
+      case "trial":
       case "ready":
       case "open-prs":
       case "sibling":
