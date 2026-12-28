@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
-import { FINISH_RETRY_MS, centsOf, finishCardBody, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { FINISH_RETRY_MS, centsOf, finishCardBody, changesByBranch, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { closedPrNeedsStop, doneSteps } from "../scripts/dispatch.mjs";
@@ -644,4 +644,14 @@ test("#1750: the Done pass looks for open lines on a closed parent only; a passi
   assert.deepEqual((await tidy({ ...parent, closed: { ...closedIssue(3), sub_issues_summary: { total: 0, completed: 0 } } })).steps, ["label", "card-move", "stop"]);
   // A tidy only its card brings (no finish due, no state label) reads nothing again.
   assert.deepEqual((await tidy({ ...parent, labels: [] })).steps, ["label", "card-move", "stop"]);
+});
+
+test("#1796: only a merged card settles that nothing is late; a change to any pull request of the branch shows", () => {
+  const pr = (number, updated_at) => ({ number, updated_at, merged_at: "2026-11-17T02:00:00Z", head: { ref: "pendulum/3", repo: { full_name: "acme/app" } } });
+  const question = `${finishMarker(3)}\n<!-- pendulum:3:finish-end ${JSON.stringify({ end: "question", at: "2026-11-17T01:00:00Z" })} -->`;
+  assert.deepEqual([lateThreadPrs(question, 3, "acme/app", [pr(4, "2026-11-17T02:40:00Z")]), lateThreadPrs(undefined, 3, "acme/app", [])], [null, null]);
+  const at = (...pulls) => changesByBranch(pulls).get("pendulum/3");
+  const [older, newer] = [pr(4, "2026-11-17T02:40:00Z"), pr(5, "2026-11-17T03:00:00Z")];
+  assert.equal(at(older, newer), at(newer, older));
+  assert.notEqual(at(older, newer), at(pr(4, "2026-11-17T02:50:00Z"), newer));
 });

@@ -31,7 +31,7 @@ import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, wa
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
+import { FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
@@ -3006,8 +3006,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const changed = await closedPrsUpdatedSince(repo, since, opts);
       const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
       // One whose pull requests changed no further since this process found nothing late on its card is not read again (#1796).
-      const moved = new Map();
-      for (const p of changed) if (!(Date.parse(moved.get(p.head?.ref)) >= Date.parse(p.updated_at))) moved.set(p.head?.ref, p.updated_at);
+      const moved = changesByBranch(changed);
       const movedAt = (c) => moved.get(`pendulum/${c.number}`);
       const late = cardsHere.filter((c) => movedAt(c) && lateChecked.get(closeKey(repo, c)) !== movedAt(c));
       await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, (c) =>
@@ -3019,10 +3018,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       for (const c of late) {
         const comments = closedComments.get(c.number);
         if (!comments) continue;
-        const card = ownCard(comments, c.number, pendulumOwn(appId));
-        const prs = lateThreadPrs(card?.body, c.number, repo.full, changed);
-        if (!prs.length) {
-          if (card) lateChecked.set(closeKey(repo, c), movedAt(c));
+        const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
+        // Only a merged card's answer stands: these comments may be from before the Done pass wrote it, over a Question's or a Block's.
+        if (!prs?.length) {
+          if (prs) lateChecked.set(closeKey(repo, c), movedAt(c));
           continue;
         }
         const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
