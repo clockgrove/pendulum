@@ -655,7 +655,7 @@ test("#1825: a P0 that cannot start keeps no place: its loop gone, stopping, at 
   assert.deepEqual([left({}, []), left({ stopping: true }), left({ wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" } }), left({ limitHold: () => "spent" })], [1, 1, 1, 1]);
   // What a loop said ends with its process: another process has its pid now.
   noteUrgent({ dir, repo: "o/a", issues: [5] });
-  assert.deepEqual(urgentElsewhere({ dir, repo: "o/b" }), [{ repo: "o/a", issue: 5 }]);
+  assert.deepEqual(urgentElsewhere({ dir, repo: "o/b" }), [{ repo: "o/a", issue: 5, now: true }]);
   const [file] = readdirSync(join(dir, "urgent"));
   writeFileSync(join(dir, "urgent", file), JSON.stringify({ pid: process.pid, start: "1", boot: bootId(), repo: "o/a", issues: [5] }));
   assert.deepEqual([b.slots.left(), readdirSync(join(dir, "urgent"))], [1, []]);
@@ -677,6 +677,9 @@ test("#1825: on a saturated machine, where a waiting P0 finds no place either, a
   const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, { mem: 40 });
   a.loop.sayUrgent([P0], a.slots);
   assert.deepEqual([a.slots.left([P0]), b.slots.take(1)], [0, 1]);
+  // Held through a dispatch that did not start its pick, the slot goes to the loop's due review.
+  b.slots.reclaim();
+  assert.equal(b.slots.left(), 1);
 });
 
 test("#1825: the place left for a P0 comes off the machine's free ones, not off what the loop's own cap leaves it", () => {
@@ -691,7 +694,7 @@ test("#1825: a P0 that has its slot keeps no second place", () => {
   a.loop.sayUrgent([P0, { ...P0, issue: 6 }], a.slots);
   assert.equal(b.slots.left(), 1);
   a.slots.take(1, { urgent: [P0] });
-  assert.deepEqual([b.slots.left(), b.loop.machineBox(1).waiting], [1, [{ repo: "o/a", issue: 6 }]]);
+  assert.deepEqual([b.slots.left(), b.loop.machineBox(1).waiting], [1, [{ repo: "o/a", issue: 6, now: true }]]);
 });
 
 test("#1825: a loop with no room under its own memory limit keeps a place only while the pace would give it one", () => {
@@ -700,7 +703,7 @@ test("#1825: a loop with no room under its own memory limit keeps a place only w
   const cpu = (newer) => cpuRoom({ busy: 2, idle: 22, from: 0, at: CPU_WINDOW_MS }, 2, newer, { use, cpus: 24, memory: { available: 14 * GB, keep: 4 * GB }, mine: { running: 1, left: GB / 2, files: new Set() } });
   assert.deepEqual([cpu(1).own, cpu(1).starts, cpu(1).carried], [0, 0, 8]);
   a.loop.sayUrgent([P0], { look: () => ({ capLeft: 4, cpu: cpu(1) }) });
-  assert.deepEqual([1, 0].map((newer) => urgentElsewhere({ dir, repo: "o/b", cpu: cpu(newer) }).length), [0, 1]);
+  assert.deepEqual([1, 0].map((newer) => urgentElsewhere({ dir, repo: "o/b", cpu: cpu(newer) })[0].now), [false, true]);
 });
 
 test("#1825: a loop started again in its process keeps no place while its start waits", async () => {

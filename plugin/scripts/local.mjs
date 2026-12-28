@@ -5801,7 +5801,7 @@ export class Local {
     let unclaimed = 0;
     const left = (urgent = []) => {
       const open = look().room + unclaimed;
-      const may = placesBeside(open, { places: (now.places ?? now.room) + unclaimed, urgent: urgent.length, waiting: now.waiting?.length ?? 0 });
+      const may = placesBeside(open, { places: (now.places ?? now.room) + unclaimed, urgent: urgent.length, waiting: now.waiting ?? [], saturated: now.saturated });
       if (may < open) now = { ...now, force: false, limit: null, leaves: true, why: `the next place on this machine is left to ${now.waiting.map((x) => `${x.repo}#${x.issue}`).join(", ")}, waiting there as P0` };
       return may;
     };

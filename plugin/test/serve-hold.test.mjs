@@ -629,14 +629,14 @@ const reads = async (loop) => {
  * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes 2 s and then wants two starts, whose stages never
  * end. Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
  */
-async function served(t, loops, { forS, load = {}, everyS = 300 }) {
+async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) {
   t.after(stopWaiting);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const t0 = Date.now();
   const at = () => (Date.now() - t0) / 1000;
   const home = mkdtempSync(join(tmpdir(), "home-"));
   mkdirSync(join(home, ".cache", "pendulum"), { recursive: true });
-  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages: 24 }));
+  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages }));
   const proc = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
   writeFileSync(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n");
   const out = loops.map(() => ({ ticks: [], starts: [] }));
@@ -730,6 +730,34 @@ test("#1825 serve: the start the machine's pace next admits goes to the loop wit
   // Once it started, the first loop's own go on, a reading apart.
   assert.deepEqual(first.starts, [2, 130, 192]);
   assert.equal(lines.filter((l) => l.includes("o/p0#6")).length, 1);
+});
+
+test("#1825 serve: loops that hold no stage between their own do not start one past a waiting P0, by the pace or a full budget; on a saturated machine each still does", async (t) => {
+  // The P0's loop keeps one stage running; each of `n` others runs stages of 160 s, more always queued, and they end by turns.
+  const run = async (n, given) => {
+    const begun = {};
+    const starts = [];
+    const other = (i) => {
+      let ms = (160_000 * (i + 1)) / n;
+      const stage = () => {
+        starts.push(Date.now());
+        const ends = tickPause(ms, () => {}).then(() => ({ exit: "delivered" }));
+        ms = 160_000;
+        return ends;
+      };
+      return { repoFull: `o/other${i}`, wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" }, runObjective: stage };
+    };
+    await served(t, [...Array.from({ length: n }, (_, i) => other(i)), withP0s(begun)], { forS: 600, everyS: 30, ...given });
+    t.mock.timers.reset();
+    const since = (at) => (at - starts[0]) / 1000;
+    return { p0: begun[6] && since(begun[6]), starts: starts.map(since) };
+  };
+  // The pace opens a reading after the last start; the budget's first free place comes at 160 s, the P0's loop looking every 30 s.
+  for (const [n, stages, at] of [[4, 24, 66], [2, 2, 172]]) {
+    const { p0, starts } = await run(n, { stages });
+    assert.deepEqual([p0, starts.filter((s) => s > 0 && s < at)], [at, []]);
+  }
+  assert.deepEqual(await run(1, { load: { mem: 40 } }), { p0: undefined, starts: [0, 162, 324, 486] });
 });
 
 test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for its P0", async (t) => {

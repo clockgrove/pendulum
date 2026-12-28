@@ -345,7 +345,7 @@ Every loop on a machine shares one stage budget: one slot per working stage, non
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 of 24; niced work counts idle);
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). Another loop's wait at its own limit (`MemoryMax=`) does not count.
   Saturated, nothing starts, resumes included.
-- **No loop starves:** a loop holding none starts one stage, unless another's `P0` awaits that place.
+- **No loop starves:** a loop holding none starts one stage, but after another's `P0` unless saturated.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
 - **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full`) for 30 s, `serve` pauses its newest stage, never its only one.
   Its work resumes once the stages beside it ended and a slot is free.

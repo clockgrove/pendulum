@@ -337,9 +337,9 @@ export function noteUrgent({ dir, repo, issues, own = null }) {
 }
 
 /**
- * The P0s the other loops here wait with (noteUrgent) and could start now, each `{repo, issue}`. What a process that is
- * gone said counts for nothing, and is removed; nor does a stopped one's, nor more than its loop's own memory limit
- * carries beyond the pace's one start (`cpu`, cpuRoom's, null where nothing paces starts).
+ * The P0s the other loops here wait with (noteUrgent), each `{repo, issue, now}`. What a process that is gone said counts
+ * for nothing, and is removed; nor does a stopped one's. `now`: whether its loop could start it now: no more of them
+ * than its own memory limit carries, or the pace's one start (`cpu`, cpuRoom's, null where nothing paces starts).
  */
 export function urgentElsewhere({ dir, repo, cpu = null }) {
   let files;
@@ -353,7 +353,7 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
       const rec = JSON.parse(readFileSync(file, "utf8"));
       if (holderGone(rec)) rmSync(file, { force: true });
       // A dot file is one being written (viaDot).
-      else if (basename(file)[0] !== "." && !processStopped(rec.pid)) return rec.issues.slice(0, cpu && rec.own !== null ? Math.max(paced(cpu.newer), rec.own) : undefined).map((issue) => ({ repo: rec.repo, issue }));
+      else if (basename(file)[0] !== "." && !processStopped(rec.pid)) return rec.issues.map((issue, i) => ({ repo: rec.repo, issue, now: !cpu || rec.own === null || i < Math.max(paced(cpu.newer), rec.own) }));
     } catch {
       // removed meanwhile, or no loop's: it keeps no place
     }
@@ -363,10 +363,12 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
 
 /**
  * How many places a loop takes of the `room` it has (machineRoom, its own cap and limits counted), with `urgent` P0s of
- * its own to start and `waiting` ones elsewhere: one of the machine's free `places` is left for each of those, but its
- * own P0s are never held for them. With no place free there is none to leave, and a loop holding no stage still starts one.
+ * its own to start and `waiting` ones elsewhere (urgentElsewhere): one of the machine's free `places` is left for each of
+ * those that could start now, but its own P0s are never held for them. The one start of a loop holding no stage waits for
+ * them too, with no place free: it would refill the budget, or start the pace's wait again, each time. Not while the
+ * machine is `saturated`: a P0's loop gets no place then either.
  */
-export const placesBeside = (room, { places, urgent, waiting }) => (places > 0 ? Math.min(room, Math.max(urgent, places - waiting)) : room);
+export const placesBeside = (room, { places, urgent, waiting, saturated }) => (saturated || !waiting.length ? room : Math.min(room, Math.max(urgent, places - waiting.filter((x) => x.now).length)));
 
 /** A dot file beside slot file `file` to write it whole in: readers skip dot files. */
 const tempFor = (file) => join(dirname(file), `.${basename(file)}.${randomBytes(4).toString("hex")}`);
@@ -1002,7 +1004,7 @@ export const stageToPause = (stages) => (stages.length < 2 ? null : stages.reduc
 export const stallText = (stall, since, now) => `memory pressure kept every task ${stall.of === "group" ? "of this loop" : "on this machine"} waiting ${pct(stall.full)} of the time (PSI full avg10, over ${STALL.full}% for ${Math.round((now - since) / 1000)} s)`;
 
 /**
- * How many new stages a loop may start now (resumes count as starts): `{room, force, why, limit, budget, held, pressure, cpu, capLeft, places}`.
+ * How many new stages a loop may start now (resumes count as starts): `{room, force, why, limit, budget, held, pressure, cpu, capLeft, places, saturated}`.
  * `running`: the stages this loop holds; `cap`: its own cap (loopCap). Room is what the machine's budget and the loop's
  * cap leave, and none while the machine is saturated; but a loop that holds no stage may always start one (`force`),
  * so no loop waits forever behind the others or behind work outside Pendulum. `why` says what holds starts, or null.
@@ -1012,7 +1014,8 @@ export const stallText = (stall, since, now) => `memory pressure kept every task
  * average and a stage's CPU builds after its start, so the reading alone admits a burst it has not seen (#1361). `limit` says so when that is
  * what bounds this tick's starts short of the budget and the cap; it is `why` when it leaves none. `capLeft`: how many
  * starts wait for the machine alone: what the cap leaves, none while this loop's own memory group holds them.
- * `places`: the machine's free places now, whoever takes them: this loop's cap and its own memory limits not counted.
+ * `places`: the machine's free places now, whoever takes them: this loop's cap and its own memory limits not counted;
+ * `saturated`: whether the machine is, for every loop.
  */
 export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null }) {
   const sat = saturation(pressure, limits, cpu);
@@ -1030,5 +1033,5 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;
   }
-  return { room, force, why, limit, budget, held, pressure, cpu, capLeft: sat?.own ? 0 : mine, places: full ? 0 : Math.min(free, cpu ? cpu.carried : free) };
+  return { room, force, why, limit, budget, held, pressure, cpu, capLeft: sat?.own ? 0 : mine, places: full ? 0 : Math.min(free, cpu ? cpu.carried : free), saturated: !!full };
 }
