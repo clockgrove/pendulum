@@ -3536,8 +3536,9 @@ async function main() {
         if (!here && parkOnChecks({ heldRed, answer, waiting: overlap.waiting() }) && (await endOnChecks())) return;
         const waits = here && !heldRed && !answer;
         const pre = await overlap.reviewerDone({ leaveAfter: waits ? sleep(remainingMs(deadlineAt) / 2, null, { ref: false }) : null });
-        // A red would get its fix pass now: with its place taken meanwhile, a new stage gives it one, in its turn.
-        if (waits && (!pre || (pre.held && placeTaken({ repo: repo.full, issue })))) {
+        // A red check would get its fix pass now: with its place taken meanwhile, a new stage gives it one, in its turn. (A red
+        // of the stage's own commands is fixed here: the next stage would not run them again.)
+        if (waits && (!pre || (pre.held?.fromChecks && placeTaken({ repo: repo.full, issue })))) {
           records.push(...(pre?.usage.splice(0) ?? []));
           if (await endOnChecks()) return;
         }
