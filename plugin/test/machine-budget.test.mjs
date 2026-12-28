@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, treeUse, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -510,32 +510,66 @@ test("#1784: a stage's take is its host's and every process's below it, and ends
   rmSync(join(root, "20"), { recursive: true });
   proc(30, 1, 1700);
   const after = treeUse([10, 20], { root });
-  assert.deepEqual(stageTakes(before, after, 24), [{ threads: 1.7, bytes: 2 * 1024 ** 2 - 1024 ** 2 }]);
-  assert.deepEqual([stageTakes(null, after, 24), stageTakes(before, before, 24), treeUse([], { root })], [[], [], null]);
+  assert.deepEqual([...stageTakes(before, after, 24)], [[10, { threads: 1.7, bytes: 1024 ** 2 }]]);
+  assert.deepEqual([stageTakes(null, after, 24).size, stageTakes(before, before, 24).size, treeUse([], { root })], [0, 0, null]);
 });
 
-test("#1784: as many stages start as the machine carries at what they take, by CPU and memory; with nothing measured, one per reading", () => {
-  const GB = 1024 ** 3;
+
+test("#1784: what a stage takes is learned from whole stages that ended, as many as the budget holds", () => {
   const homeDir = home();
-  const takes = (n) => addUse(homeDir, Array.from({ length: n }, (_, i) => ({ threads: i % 2 ? 2 : 0, bytes: 2 * GB })));
-  takes(20);
-  assert.equal(stageUse(homeDir), null, "twenty minutes say too little");
-  for (let i = 0; i < 10; i++) takes(20);
-  const use = stageUse(homeDir);
-  assert.ok(Math.abs(use.threads.mean - 1) < 0.01 && Math.abs(use.threads.variance - 1) < 0.01 && Math.abs(use.bytes.mean - 2 * GB) < 1e-3 * GB, JSON.stringify(use));
-  // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that varies less is carried more often.
+  // A light start, a heavy end: a stage's own minutes, two of 0 threads and two of 2, and 3 GB at its most.
+  const stage = [[0, 1], [0, 1], [2, 3], [2, 2]].reduce((was, [threads, gb]) => tally(was, { threads, bytes: gb * GB }), null);
+  for (let i = 0; i < 3; i++) addUse(homeDir, stage);
+  assert.equal(stageUse(homeDir, 4), null);
+  addUse(homeDir, stage);
+  assert.deepEqual(stageUse(homeDir, 4), { threads: { mean: 1, variance: 1 }, bytes: { mean: 3 * GB, variance: 0 } });
+  // The file keeps the newest: heavier ones take over from the older.
+  const heavy = tally(null, { threads: 5, bytes: GB });
+  for (let i = 0; i < 420; i++) addUse(homeDir, heavy);
+  assert.deepEqual(stageUse(homeDir, 4).threads, { mean: 5, variance: 0 });
+});
+
+test("#1784: as many stages start as the threads, the memory and the loop's own limit carry; with nothing measured, one per reading", () => {
+  // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that never varies is carried 24 times.
   assert.deepEqual([carries(24, { mean: 1, variance: 1 }), carries(24, { mean: 1, variance: 0 }), carries(0, { mean: 1, variance: 1 }), carries(-5, { mean: 1, variance: 1 })], [16, 24, 0, 0]);
   const even = { threads: { mean: 1, variance: 1 }, bytes: { mean: 2 * GB, variance: 0 } };
-  const reading = (busy) => ({ busy, idle: 24 - busy, from: 0, at: 60_000 });
-  const starts = (busy, held, newer, { available = 100 * GB, use: u = even } = {}) => cpuRoom(reading(busy), held, newer, { use: u, cpus: 24, memory: { available, keep: 4 * GB } }).starts;
-  // Four run: twelve more start together, and those beside twelve just started are none.
-  assert.deepEqual([starts(4, 4, 0), starts(4, 16, 12), starts(4, 10, 6)], [12, 0, 6]);
-  // Work outside takes 8 of the threads: ten fit in the rest. Memory for two more: two.
-  assert.deepEqual([starts(12, 4, 0), starts(4, 4, 0, { available: 8 * GB }), starts(4, 6, 2, { available: 8 * GB })], [carries(16, even.threads) - 4, 2, 0]);
-  // Full by the average, one starts per reading as before; so with nothing measured.
-  assert.deepEqual([starts(16, 16, 0), starts(4, 4, 0, { use: null }), starts(4, 4, 1, { use: null })], [1, 1, 0]);
-  const now = new Date().toISOString();
-  const fits = (room, n) => cpuFits(room, 0)(Array.from({ length: n }, () => ({ since: now })));
-  const room = cpuRoom(reading(4), 4, 0, { use: even, cpus: 24, memory: { available: 100 * GB, keep: 4 * GB } });
-  assert.deepEqual([fits(room, 15), fits(room, 16)], [true, false], "a loop that read before another's starts takes no slot past what the machine carries");
+  const at = 60_000;
+  // `each`: what every held stage says it takes now; `quiet`: those that say nothing.
+  const room = (busy, held, { newer = 0, each = [1, 2], quiet = 0, available = 100, use = even, left = null, running = held } = {}) => {
+    const holders = Array.from({ length: held }, (_, i) => ({ file: `s${i}`, since: new Date(0).toISOString(), ...(i < held - quiet ? { use: { threads: each[0], bytes: each[1] * GB, at } } : {}) }));
+    const mine = { running, left: left === null ? null : left * GB, files: new Set(holders.slice(0, running).map((h) => h.file)) };
+    return cpuRoom({ busy, idle: 24 - busy, from: 0, at }, held, newer, { use, cpus: 24, holders, memory: { available: available * GB, keep: 4 * GB }, mine });
+  };
+  const starts = (...a) => room(...a).starts;
+  // Four run: twelve more start together, and beside twelve just started none does.
+  assert.deepEqual([starts(4, 4), starts(4, 16, { newer: 12 }), starts(4, 10, { newer: 6 })], [12, 0, 6]);
+  // Ten stages take little now beside a build of 7 threads: the build's are not theirs, nor are those of a stage that says nothing.
+  assert.deepEqual([starts(8, 10, { each: [0.1, 1] }), starts(8, 10, { each: [0.8, 1] }), starts(8, 10, { each: [1, 1], quiet: 8 })], [1, 6, 1]);
+  // Ten GB free over what is kept: five stages at their most. Those that run at half of theirs will take the rest first.
+  assert.deepEqual([starts(4, 4, { available: 14 }), starts(4, 4, { available: 14, each: [1, 1] })], [5, 3]);
+  // The loop's own limit leaves room for two more, whatever the machine has.
+  assert.deepEqual([starts(4, 4, { left: 4 }), starts(4, 4, { left: 4, running: 1 }), starts(4, 4, { left: 0, newer: 1 })], [2, 2, 0]);
+  assert.deepEqual([room(4, 4), room(4, 4, { available: 14 }), room(4, 4, { left: 4 }), room(4, 4, { use: null })].map((r) => r.by), ["threads", "memory", "limit", null]);
+  // Full, one starts per reading as before; so with nothing measured.
+  assert.deepEqual([starts(16, 16), starts(4, 4, { use: null }), starts(4, 4, { use: null, newer: 1 })], [1, 1, 0]);
+  const fits = (n) => cpuFits(room(4, 4), 0)(Array.from({ length: n }, () => ({ since: new Date().toISOString() })));
+  assert.deepEqual([fits(15), fits(16)], [true, false], "a loop that read before another's starts takes no slot past what the machine carries");
+});
+
+test("#1784: the memory left to a loop is its lowest limit's, less what is used and not only cached", () => {
+  const cgroups = mkdtempSync(join(tmpdir(), "cg-"));
+  const root = mkdtempSync(join(tmpdir(), "proc-"));
+  mkdirSync(join(root, "self"));
+  const group = (path, max, current, cache) => {
+    mkdirSync(join(cgroups, path), { recursive: true });
+    for (const [name, text] of [["memory.max", max], ["memory.current", current], ["memory.stat", `anon 1\ninactive_file ${cache}`]]) writeFileSync(join(cgroups, path, name), `${text}\n`);
+  };
+  group("slice", 8 * GB, 5 * GB, GB);
+  group("slice/loop", "max", 2 * GB, 0);
+  group("free", "max", 2 * GB, 0);
+  const left = (path) => {
+    writeFileSync(join(root, "self", "cgroup"), `0::/${path}\n`);
+    return groupMemory({ root, cgroups });
+  };
+  assert.deepEqual([left("slice/loop"), left("free"), groupMemory({ root: join(root, "none"), cgroups })], [4 * GB, null, null]);
 });
