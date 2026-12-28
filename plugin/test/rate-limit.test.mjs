@@ -63,7 +63,8 @@ const settle = () => new Promise((r) => setImmediate(r));
 test("a waiting process: a spent primary limit waits to its reset for all callers, nothing sent meanwhile, a create sent again; one line in, one out", async () => {
   const reset = START + 20 * 60_000;
   await clocks(async ({ lines, held, release, now }) => {
-    waitOutages();
+    let waits = 0;
+    waitOutages({ onWait: () => (waits += 1) });
     const sent = [];
     // One call against the core quota: refused while the limit is spent, `value` after the reset.
     const call = (what, value, again = async () => true) =>
@@ -81,6 +82,7 @@ test("a waiting process: a spent primary limit waits to its reset for all caller
     await settle();
     assert.equal(sent.length, 1, "no request goes to GitHub while the limit is spent");
     assert.equal(held.length, 1, "the later callers wait on the same sleep");
+    assert.equal(waits, 3, "each caller's wait is told to the process");
     const slept = await release();
     assert.ok(slept >= reset - START && slept <= reset - START + OUTAGE.quotaJitterMs, `the reset plus a little jitter: ${slept}`);
     assert.deepEqual(await Promise.all([first, ...later]), [{ ok: 7 }, { ok: "pulls" }, { id: 9 }]);
