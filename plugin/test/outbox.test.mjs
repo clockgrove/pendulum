@@ -1121,12 +1121,16 @@ test("#907 with required checks on the local route, the head is pushed before th
     const pushed = join(dir, "pushed");
     const box = { push: async () => (writeFileSync(pushed, ""), true), expected: () => "a".repeat(40) };
     const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT: join(dir, "srt.json"), PENDULUM_LOCAL_SANDBOX: "{}", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
-    const checks = { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" };
+    const prIs = (state) => ({ names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t", settled: async () => ({ head: { sha: "a".repeat(40) }, mergeable_state: state }) });
+    const checks = prIs("blocked");
     const ran = join(dir, "ran");
     process.env.PENDULUM_LOCAL = "1";
     const v = await validationLoop({ checkout: dir, commands: [`test -f ${pushed} && touch ${ran}`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: box, checks, handOff: true });
     assert.equal(v.handedOff, "a".repeat(40));
     assert.equal(readdirSync(dir).includes("ran"), true, "the commands ran on the pushed head and passed");
+    // #1802: GitHub starts no checks for a head that conflicts, and its rebase validates another: the commands end there.
+    const c = await validationLoop({ checkout: dir, commands: ["sleep 25"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 20_000, outbox: box, checks: prIs("dirty"), handOff: true });
+    assert.deepEqual([c.conflict, c.commandsGreen, c.usage], [true, false, []]);
   } finally {
     delete process.env.PENDULUM_LOCAL;
     rmSync(dir, { recursive: true, force: true });

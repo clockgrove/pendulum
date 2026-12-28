@@ -2169,9 +2169,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
   // `part`: the commands after the regeneration check, with `before`, the run of those before it (its results first).
   // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
-  const runCommands = async (part = commands, before = null) => {
+  const runCommands = async (part = commands, before = null, signal = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
   // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
@@ -2262,7 +2262,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The commands listed before the regeneration check, where this pass runs the commands; the rest run after it.
     const first = (!byChecks || commandsNow) && beforeRegeneration.length ? await runCommands(beforeRegeneration) : null;
     if (first && !first.green) return first;
-    const afterRegeneration = () => (first ? runCommands(commands.slice(beforeRegeneration.length), first) : runCommands());
+    const afterRegeneration = (signal = null) => (first ? runCommands(commands.slice(beforeRegeneration.length), first, signal) : runCommands(commands, null, signal));
     // The regeneration check (checkout.mjs openRegeneration): on a head whose change touches a declared generated path
     // and that it has not passed yet; null when it has nothing to check.
     if (regeneration) {
@@ -2282,7 +2282,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
     const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
-      const local = await afterRegeneration();
+      // GitHub starts no checks for a head that conflicts with the default branch, and its rebase validates another one:
+      // the commands end as soon as GitHub says so (#1802).
+      const stop = new AbortController();
+      const over = { done: false };
+      if (checks.prNumber) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
+      const local = await afterRegeneration(stop.signal);
+      over.done = true;
+      if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
       if (!local.green) return local;
     }
     // The hand-over with its change applied, before the head is handed off or its checks awaited: not on a first pass

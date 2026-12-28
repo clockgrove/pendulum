@@ -29,7 +29,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -2277,6 +2277,17 @@ async function main() {
   // token; locally nothing.
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   const srt = srtConfined(inputs.harness, process.env);
+  // The PR conflicts after a sibling merged: no red. Unlabelled and In review, the dispatcher sends it back for a rebase.
+  const conflictEnd = async () => {
+    const reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
+    log(reason);
+    await dropLabel();
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
+    await finish("delivered", reason);
+  };
+  // Already so as the stage starts, on a head not validated yet, whose checks GitHub therefore never starts: nothing is
+  // set up for it (#1802).
+  if (inputs.ciChecks.length && conflictsAt(pr, pr.head.sha) && !(await headMarks(repo, pr.number, issue, pr.head.sha, token)).validated) return void (await conflictEnd());
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const preparing = await checkoutStep(progress);
   // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
@@ -2597,12 +2608,7 @@ async function main() {
     if (pre.usage.length || handoverNews) pr = await publish(pr);
     if (pre.moved) return void (await movedEnd(pre.moved));
     if (pre.conflict) {
-      // Not red: the PR conflicts after a sibling merged. Unlabelled and In review, the dispatcher sends it back for a rebase.
-      const reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
-      log(reason);
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
-      await finish("delivered", reason);
+      await conflictEnd();
       return false;
     }
     // A red that stands Blocks; a red held for the answer pass (pre.held) goes on to it. A refused push Blocks with its
