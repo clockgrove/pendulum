@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase, working } from "../scripts/lib/machine.mjs";
+import { STAGE_IDLE } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -572,4 +573,26 @@ test("#1784: the memory left to a loop is its lowest limit's, less what is used 
     return groupMemory({ root, cgroups });
   };
   assert.deepEqual([left("slice/loop"), left("free"), groupMemory({ root: join(root, "none"), cgroups })], [4 * GB, null, null]);
+});
+
+test("#1801: a stage that only waits for its checks leaves its slot to another, and counts again once it works", () => {
+  const homeDir = home(1);
+  const dir = slotsDir(homeDir);
+  const usage = join(homeDir, "usage");
+  mkdirSync(usage);
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir } });
+  const running = new Map();
+  const slots = loop.takeSlots({ room: 0, budget: 1, dir }, running);
+  slots.take(1, { force: true });
+  slots.start(7, "review", () => new Promise(() => {}));
+  assert.deepEqual([loop.workingHere(running), takeSlot({ dir, budget: 1 })], [1, null]);
+  writeFileSync(join(usage, STAGE_IDLE), "");
+  loop.noteIdle(usage, 7);
+  const other = takeSlot({ dir, budget: 1 });
+  assert.deepEqual([loop.workingHere(running), working(slotHolders(dir)).length, slotHolders(dir).length], [0, 1, 2]);
+  assert.equal(takeSlot({ dir, budget: 1 }), null);
+  rmSync(join(usage, STAGE_IDLE));
+  loop.noteIdle(usage, 7);
+  assert.deepEqual([loop.workingHere(running), working(slotHolders(dir)).length], [1, 2]);
+  other.release();
 });

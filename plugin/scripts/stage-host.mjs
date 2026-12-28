@@ -23,6 +23,8 @@ import { PAUSE_SIGNAL, processRecord, sameProcess } from "./lib/proc.mjs";
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
 export const STAGE_EXIT = "stage-exit.json";
+/** There while a stage only waits for its required checks: its loop does not count its slot meanwhile (machine.mjs working). */
+export const STAGE_IDLE = "stage-idle";
 /** The file in a stage's usage directory that names its host's process while it runs (proc.mjs processRecord), with its card. */
 export const STAGE_RECORD = "stage-process.json";
 /**

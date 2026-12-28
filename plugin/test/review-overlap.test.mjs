@@ -246,6 +246,45 @@ test("#908: reviewOverlap reads as only waiting once its pass waits for the head
   o.stop();
 });
 
+test("#1801: a review done but for its checks says so until they end, and leaves a wait that took its time, never its own work", async () => {
+  const at = async (steps) => {
+    const g = gate();
+    const said = [];
+    let leave;
+    const leaveAfter = new Promise((r) => (leave = r));
+    let say;
+    const run = async ({ onRead, onPhase }) => {
+      say = onPhase;
+      onRead({ failed: [] }, [going]);
+      await onPhase("waiting", { step: "ci", sha: SHA, wait: true });
+      await g.ended;
+      return { green: true };
+    };
+    const o = reviewOverlap({ run, progress: async () => {}, head: () => SHA, onIdle: (is) => said.push(is) });
+    await o.beside();
+    const beside = said.length;
+    const done = o.reviewerDone({ leaveAfter });
+    await steps({ say: (step) => say("line", step), leave, end: g.open });
+    const pre = await done;
+    o.stop();
+    return [beside, said, pre];
+  };
+  const wait = { step: "ci", sha: SHA, wait: true };
+  assert.deepEqual(await at(({ end }) => end()), [0, [true, false], { green: true }]);
+  assert.deepEqual(await at(({ leave }) => leave()), [0, [true, false], null]);
+  // A path check runs: the stage works, and stays.
+  assert.deepEqual(
+    await at(async ({ say, leave, end }) => {
+      await say({ step: "test" });
+      leave();
+      await new Promise(setImmediate);
+      await say({ ...wait, wait: false, late: true });
+      end();
+    }),
+    [0, [true, false, true, false], { green: true }],
+  );
+});
+
 test("#908: a review stage with something to answer never ends waiting on its checks, whatever its budget: a spent cap is its Block", () => {
   assert.equal(parkOnChecks({ heldRed: null, answer: true, waiting: true }), false);
 });

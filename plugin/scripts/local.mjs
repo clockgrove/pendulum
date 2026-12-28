@@ -96,8 +96,8 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse } from "./lib/machine.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
+import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, working } from "./lib/machine.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -3033,6 +3033,7 @@ export class Local {
       let watcher = null;
       let over = false;
       const check = () => {
+        if (!over) this.noteIdle(usageDir, rec.issue);
         if (over || (!existsSync(join(usageDir, STAGE_EXIT)) && existsSync(join(usageDir, STAGE_RECORD)) && sameProcess(rec) !== false)) return;
         over = true;
         watcher?.close();
@@ -3078,7 +3079,7 @@ export class Local {
   stageEnded(usageDir, rec) {
     const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
     try {
-      for (const f of [STAGE_RECORD, STAGE_EXIT]) rmSync(join(usageDir, f), { force: true });
+      for (const f of [STAGE_RECORD, STAGE_EXIT, STAGE_IDLE]) rmSync(join(usageDir, f), { force: true });
     } catch {
       // left: liveStage finds its process gone
     }
@@ -5502,6 +5503,22 @@ export class Local {
     return { home, dir: slotsDir(home), proc: this.machine?.proc ?? "/proc", cgroups: this.machine?.cgroups ?? (this.machine?.proc ? null : "/sys/fs/cgroup") };
   }
 
+  /** How many of this loop's stages use the machine now: all in `running` but those that only wait for their checks (noteIdle). */
+  workingHere(running) {
+    return running.size - [...(this.stagesHere?.values() ?? [])].filter((s) => s.idle).length;
+  }
+
+  /** Whether the stage in `usageDir` only waits for its checks (STAGE_IDLE), on its slot for every loop here to read. */
+  noteIdle(usageDir, issue) {
+    const mine = this.stagesHere?.get(issue);
+    const idle = existsSync(join(usageDir, STAGE_IDLE));
+    if (!mine || !!mine.idle === idle) return;
+    mine.idle = idle;
+    mine.slot.assign({ idle });
+    // A start this loop has no slot for can have this one.
+    if (idle && this.noRoom?.length) this.wake?.();
+  }
+
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
@@ -5521,7 +5538,7 @@ export class Local {
     const cap = loopCap(process.env.PENDULUM_LOCAL_MAX_CONCURRENT ?? this.wf.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
     let holders = [];
     try {
-      holders = slotHolders(dir);
+      holders = working(slotHolders(dir));
     } catch (e) {
       this.slotTrouble(e);
     }
@@ -5570,7 +5587,8 @@ export class Local {
   takeSlots(box, running) {
     let now = box;
     const held = [];
-    const look = () => (now = this.machineBox(running.size + held.length));
+    const busy = () => this.workingHere(running) + held.length;
+    const look = () => (now = this.machineBox(busy()));
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
@@ -5580,7 +5598,7 @@ export class Local {
       if (got === n) return got;
       let { room } = look();
       while (got < n && (must || room > 0)) {
-        const slot = this.slotFor(now, must || running.size + held.length === 0, { cmd: "serve" });
+        const slot = this.slotFor(now, must || busy() === 0, { cmd: "serve" });
         if (!slot) {
           // Another loop took it since the look: what holds the rest is read again.
           look();
@@ -5626,7 +5644,7 @@ export class Local {
     const reclaim = (promised = 0) => {
       unclaimed = Math.max(0, held.length - promised);
     };
-    const opens = () => this.machineBox(running.size + held.length).opens;
+    const opens = () => this.machineBox(busy()).opens;
     return { take, left: () => look().room + unclaimed, box: () => now, start, spare, reclaim, opens };
   }
 
@@ -6075,7 +6093,7 @@ export class Local {
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
       // machine's load. Each start takes its slot of the budget just before it is started or picked (takeSlots), and
       // holds it while it runs.
-      const box = this.machineBox(running.size);
+      const box = this.machineBox(this.workingHere(running));
       // This loop's cap, read again at each tick from the settings as they are then (refreshSettings), said when it changes.
       const capNow = Math.min(box.cap, box.budget);
       if (capNow !== shownCap) log(`this loop: at most ${capNow} Objective stage(s) at once on this machine (${box.cap >= box.budget ? `the machine's budget${box.cap > box.budget ? `; PENDULUM_LOCAL_MAX_CONCURRENT ${box.cap} is above it` : ""}` : "PENDULUM_LOCAL_MAX_CONCURRENT"})`);
