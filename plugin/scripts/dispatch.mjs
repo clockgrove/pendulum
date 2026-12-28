@@ -21,7 +21,7 @@ import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { closedParentLines } from "./lib/project-review.mjs";
+import { closedParentLines, wholeStands } from "./lib/project-review.mjs";
 import { sanitize } from "./lib/handoff.mjs";
 import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
@@ -2951,8 +2951,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
                   closing: async () => {
                     const [pr = null] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${number}`)}&sort=created&direction=desc&per_page=20`, opts));
                     const exits = exitsOf(comments, number).records;
-                    // What its newest stage to finish found (one stopped or paused since finished nothing): closing it is the answer.
-                    const whole = exits?.findLast((x) => ["question", "blocked", "delivered"].includes(x.kind))?.whole === true;
+                    const whole = wholeStands(exits);
                     if (whole || !pr?.merged_at) return { pr, whole };
                     const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
                     return { pr, followed: followedOf(exits), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };

@@ -71,6 +71,13 @@ export async function deletionsHeld({ read, own, issue, here, objectiveLabel }) 
 export const closedByMerge = ({ pr, followed = [], reopened = [] }) => !!pr?.merged_at && !followed.includes(pr.number) && !reopened.some((at) => Date.parse(at) > Date.parse(pr.merged_at));
 
 /**
+ * Whether a project's parent still asks if it is done (logic.mjs decideExit `whole`, #1780), so closing it is the answer:
+ * by its newest exit record that says where the project is. One stopped, paused, or waiting for an account since found
+ * nothing new; one waiting for its sub-issues has more to build.
+ */
+export const wholeStands = (exits) => (exits || []).findLast((x) => ["question", "blocked", "delivered"].includes(x.kind) || (x.kind === "waiting" && x.event === "sub-issues"))?.whole === true;
+
+/**
  * The lines a closed project parent leaves open, for the one comment that names them (project.mjs closedNote, #1750),
  * or null when there is nothing to say: this close was reported already (a later close is reported anew), its list
  * was never compared, its own merge closed it (closedByMerge over `read.closing()`: `{pr, followed, reopened}`), a
