@@ -2919,7 +2919,7 @@ function trialStore(remote, base) {
   if (kept && existsSync(join(kept.dir, "HEAD"))) return kept;
   if (!trialExit) process.once("exit", () => dropTrialStores());
   trialExit = true;
-  const store = { dir: mkdtempSync(join(base, "trial-merge-")), ready: null, fetched: new Set(), turn: Promise.resolve() };
+  const store = { dir: mkdtempSync(join(base, "trial-merge-")), ready: null, fetched: new Set(), asked: new Set(), turn: Promise.resolve() };
   trialStores.set(remote, store);
   return store;
 }
@@ -3033,6 +3033,13 @@ export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
     async main() {
       await open();
       return main;
+    },
+    /** Fetches the heads `shas` in one go, each asked for so once; where that fails, the merge that needs one fetches it. */
+    async fetch(shas) {
+      await open();
+      const more = [...new Set(shas)].filter((s) => !store.fetched.has(s) && !store.asked.has(s));
+      for (const s of more) store.asked.add(s);
+      if (more.length && (await fetch(more)).code === 0) for (const s of more) store.fetched.add(s);
     },
     async conflicts(a, b) {
       await open();
