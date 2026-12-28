@@ -3002,9 +3002,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
       const moved = new Set(changed.map((p) => p.head?.ref));
       const late = cardsHere.filter((c) => moved.has(`pendulum/${c.number}`));
-      await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, async (c) => closedComments.set(c.number, await listComments(repo, c.number, cached)));
+      await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, (c) =>
+        listComments(repo, c.number, cached).then(
+          (list) => closedComments.set(c.number, list),
+          () => retry(`#${c.number}'s comments`),
+        ),
+      );
       for (const c of late) {
         const comments = closedComments.get(c.number);
+        if (!comments) continue;
         const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
         if (!prs.length) continue;
         const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
