@@ -2902,9 +2902,37 @@ export class TrialUnread extends Error {
   }
 }
 
+// This process's trial-merge mirrors, by remote: `{dir, ready, fetched, turn}` (trialStore).
+const trialStores = new Map();
+let trialExit = false;
+
 /**
- * Trial merges of two PR heads against the default branch, in one scratch mirror kept for its caller's lifetime (git
- * merge-tree, no worktree, no hooks): the default branch (`remote`'s HEAD) is fetched once, each head by id once, blobs
+ * The scratch mirror (a bare repository) this process keeps for its trial merges of `remote`'s commits, made again if
+ * its directory went: commits never change, so a tick fetches what is new, not the whole history (#1776). `fetched`:
+ * the heads it has; `turn`: the last fetch of the default branch, one at a time, as they share its ref. It goes with the process, or when that fetch fails.
+ */
+function trialStore(remote, base) {
+  const kept = trialStores.get(remote);
+  if (kept && existsSync(join(kept.dir, "HEAD"))) return kept;
+  if (!trialExit) process.once("exit", () => dropTrialStores());
+  trialExit = true;
+  const store = { dir: mkdtempSync(join(base, "trial-merge-")), ready: null, fetched: new Set(), turn: Promise.resolve() };
+  trialStores.set(remote, store);
+  return store;
+}
+
+/** Removes this process's trial-merge mirrors, or `remote`'s alone; the next trial merge makes a new one. */
+export function dropTrialStores(remote = null) {
+  for (const [key, store] of trialStores) {
+    if (remote !== null && key !== remote) continue;
+    trialStores.delete(key);
+    rmSync(store.dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Trial merges of two PR heads against the default branch, in this process's scratch mirror (trialStore; git
+ * merge-tree, no worktree, no hooks): the default branch (`remote`'s HEAD) is fetched once for its caller's lifetime, each head by id once, blobs
  * as the merges need them. `conflicts(a, b)` resolves to `{conflict, files, main}`: whether the two would conflict once
  * one of them has merged into the default branch `main`, and the paths (sorted; none when git names none). When both
  * heads merge cleanly into `main`, that is exact: the two merged trees are merged with `main` as their base. When one
@@ -2914,13 +2942,13 @@ export class TrialUnread extends Error {
  * sibling over a change of `main`'s, and git's merge follows renames and line regions on both sides. When neither's
  * changes can be made on the other's base (a file deleted or renamed against a change), whether they clash cannot be
  * told: it is a conflict, naming those files. Rejects with
- * TrialUnread when a commit cannot be had or git cannot merge them. `close()` removes the mirror.
+ * TrialUnread when a commit cannot be had or git cannot merge them. `close()`: the next call reads the default branch again.
  */
 export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
+  let store = null;
   let dir = null;
   let ready = null;
   let main = null;
-  const fetched = new Set();
   const memo = new Map();
   const once = (key, fn) => {
     if (!memo.has(key)) memo.set(key, fn());
@@ -2935,16 +2963,30 @@ export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
     if (r.code !== 0) throw new TrialUnread(`${what} (git exit ${r.code})`);
     return r.stdout.trim();
   };
-  const fetch = (refs) => git(["fetch", "-q", "--no-tags", "--filter=blob:none", "origin", ...refs]);
+  const fetch = (refs) => git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", ...refs]);
+  const make = async () => {
+    await must(["init", "-q", "--bare"], "the trial-merge mirror could not be made");
+    await must(["config", "remote.origin.url", remote], "the trial-merge mirror could not be made");
+  };
+  const readMain = async () => {
+    if ((await fetch(["+HEAD:refs/trial/main"])).code !== 0) {
+      // A mirror broken on disk (a git process killed while it held a lock) would fail so every time.
+      dropTrialStores(remote);
+      throw new TrialUnread("the default branch could not be fetched");
+    }
+    return must(["rev-parse", "refs/trial/main"], "the default branch could not be read");
+  };
   const open = () =>
     (ready ??= (async () => {
-      dir = mkdtempSync(join(base, "trial-merge-"));
-      await must(["init", "-q", "--bare"], "the trial-merge mirror could not be made");
-      await must(["config", "remote.origin.url", remote], "the trial-merge mirror could not be made");
-      if ((await fetch(["HEAD"])).code !== 0) throw new TrialUnread("the default branch could not be fetched");
-      main = await must(["rev-parse", "FETCH_HEAD"], "the default branch could not be read");
+      store = trialStore(remote, base);
+      dir = store.dir;
+      await (store.ready ??= make().catch((e) => ((store.ready = null), Promise.reject(e))));
+      const mine = store.turn.then(readMain);
+      store.turn = mine.catch(() => null);
+      main = await mine;
     })());
   const have = async (shas) => {
+    const { fetched } = store;
     const missing = [...new Set(shas)].filter((s) => !fetched.has(s));
     if (!missing.length) return;
     if ((await fetch(missing)).code !== 0) {
@@ -3014,11 +3056,8 @@ export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
       return { conflict: true, files: [...unmade].sort(), main };
     },
     close() {
-      if (dir) rmSync(dir, { recursive: true, force: true });
-      dir = null;
       ready = null;
       main = null;
-      fetched.clear();
       memo.clear();
     },
   };

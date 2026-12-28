@@ -23,7 +23,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { closedParentLines } from "./lib/project-review.mjs";
 import { sanitize } from "./lib/handoff.mjs";
-import { closedMark, closedNote, compareDue, compareIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -675,12 +675,14 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
         await said(failed);
       }
     }
-    const compared = !compareDue(compareIn(comments, issue.number, ownComment), { entries: acceptanceEntries(issue.body), children, saidAt: saidAtOf(comments, personAnswer) });
-    parents.push({ number: issue.number, open: kids.open, compared, children, state: statuses[issue.number], paused: stagePaused(recon[issue.number]?.decision), blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
+    const record = compareIn(comments, issue.number, ownComment);
+    const entries = acceptanceEntries(issue.body);
+    const compared = !compareDue(record, { entries, children, saidAt: saidAtOf(comments, personAnswer) });
+    parents.push({ number: issue.number, open: kids.open, compared, homes: homesStand(record, entries), children, state: statuses[issue.number], paused: stagePaused(recon[issue.number]?.decision), blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
   }
   const holds = projectHolds({ parents, fresh: (n) => !(recon[n]?.facts.exits?.length > 0) });
   for (const issue of wanted) if (holds.compares.includes(issue.number)) issue.compares = true;
-  for (const p of parents) for (const n of p.children) if (holds.held[n] && holds.compares.includes(p.number) && by.has(n)) by.get(n).comparing = by.get(p.number);
+  for (const p of parents) for (const n of p.children) if (!p.homes && holds.held[n] && holds.compares.includes(p.number) && by.has(n)) by.get(n).comparing = by.get(p.number);
   return { ...holds.held, ...held };
 }
 
@@ -2146,7 +2148,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const memo = { openPrs: () => openPrOf.all(), issue: (n) => listedBy.get(n), comments: (n) => recon[n]?.facts.read?.comments };
   // How many order notes the tick has ended so far (overlap.mjs orderReleases): one ended while a PR waited wakes it.
   const releasedBefore = orderReleases();
-  // The tick's trial merges of PR heads (overlap.mjs siblingTrials), in one scratch mirror made at the first one.
+  // The tick's trial merges of PR heads (overlap.mjs siblingTrials), against the default branch as read at the first one.
   let trialsTick = null;
   const trialsOf = () => (trialsTick ??= siblingTrials(repo, opts));
   // The Objectives the merge order holds this tick (a merge, a branch update or a send-back's rebase).

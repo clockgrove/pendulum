@@ -15,7 +15,7 @@ import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
 import { closedIn, closedMark, closedNote, otherProjects } from "../scripts/lib/project.mjs";
-import { compare, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 
@@ -138,7 +138,7 @@ const [K1, K2, K3] = entries3.map((e) => lineKey(e.text));
 const compared = { sha: "x", at: "2026-12-26T00:00:00Z", commit: "c0", homes: { [K1]: 11 }, holds: [K3], paths: { [K1]: ["old/restart.mjs"], [K2]: ["old/choices.mjs"] }, uncovered: [K2], missing: 0 };
 const HERE = "o/r";
 const asParent = (more = {}) => ({ number: 7, title: "One engine", body: parentBody, repository_url: `https://api.github.com/repos/${HERE}`, labels: [{ name: "pendulum:objective" }], ...more });
-const projectOf = (read, issue = 11) => childProject({ issue, read: { trusted: async () => true, ...read }, own: ownAll, here: HERE, objectiveLabel: "pendulum:objective" });
+const projectOf = (read, issue = 11, more = {}) => childProject({ ...more, issue, read: { trusted: async () => true, ...read }, own: ownAll, here: HERE, objectiveLabel: "pendulum:objective" });
 const ownAll = () => true;
 const parentComments = [{ body: `${compareMark(7)}\n<!-- pendulum:compare ${JSON.stringify(compared)} -->` }];
 
@@ -149,6 +149,9 @@ test("#1738: a sub-issue's review judges the parent's lines it is the home of", 
   // A parent whose list was never compared: said, never read as "no lines to judge".
   assert.equal((await projectOf({ ...read, comments: async () => [] })).compared, false);
   assert.equal(await projectOf(read, 12), null);
+  // An early part of a split Objective is judged on none: the last one is, with every part in the code (#1777).
+  const early = await projectOf(read, 11, { later: true });
+  assert.deepEqual([early.compared, early.lines], [true, []]);
   // The reviewer's answer has a `lines` field only then, each line named by its id.
   assert.deepEqual(reviewSchema({ entries: [], lines: project.lines }).properties.lines.items.properties.line.enum, ["1"]);
   assert.equal("lines" in reviewSchema({ entries: [] }).properties, false);
@@ -286,20 +289,25 @@ test("#1738: the lines record is read only from Pendulum's own comment on the su
 });
 
 // A compare as the worker makes and records it: line 1 asked for by #11, the rest uncovered; read back from its comment.
+const asks = (outcome, prior) => compareQuestion(compareAsks(outcome, prior)) !== "";
 const comparedNow = (list = entries, more = {}) => {
   const outcome = compareOutcome({ entries: list, lines: [], children, decisions, answer: { mine: [], entries: [{ entry: "1", issue: 11, holds: false, decision: null }] } });
-  const record = compareIn([{ id: 5, created_at: "2026-12-27T00:00:00Z", body: `${compareMark(7)}\n${compareNote(outcome, { sha: compareShaOf({ entries: list, children: [11] }), at: "2026-12-27T00:00:00Z", total: list.length, asked: compareAsks(outcome, null), ...more })}` }], 7, ownAll);
+  const record = compareIn([{ id: 5, created_at: "2026-12-27T00:00:00Z", body: `${compareMark(7)}\n${compareNote(outcome, { sha: compareShaOf({ entries: list, children: [11] }), at: "2026-12-27T00:00:00Z", total: list.length, asked: asks(outcome, null), ...more })}` }], 7, ownAll);
   return { outcome, record };
 };
 
 test("#1738: a project asks once about a line nothing builds, by the compare's own record", () => {
   const { outcome, record } = comparedNow();
-  // The same compare again asks nothing; a line added since is asked about.
-  assert.deepEqual([compareAsks(outcome, null), compareAsks(outcome, record), compareAsks(comparedNow([...entries, { id: "5", text: "a new line" }]).outcome, record)], [true, false, true]);
+  // The same compare again asks nothing. A line added since is asked about, unless the project asked its Question before:
+  // the list then says what a person decided, and a line kept there with no sub-issue is built at the end (#1776).
+  const grown = comparedNow([...entries, { id: "5", text: "a new line" }]).outcome;
+  const later = { ...record, asked: false };
+  assert.deepEqual([asks(outcome, null), asks(outcome, record), asks(grown, later), asks(grown, record), asks(grown, { ...later, settled: true })], [true, false, true, false, false]);
+  assert.deepEqual(compareAsks(grown, later).uncovered.map((u) => u.text), ["a new line"], "only the new one is asked about");
   // What the list lacks is known by what it is, not by how many: one thing in place of another is asked about.
   const lacks = (text) => ({ homes: {}, holds: [], paths: {}, uncovered: [], missing: [{ text }] });
   const before = compareIn([{ body: `${compareMark(7)}\n${compareNote(lacks("hints never spoil"), { sha: "s", at: "2026-12-27T00:00:00Z", total: 0 })}` }], 7, ownAll);
-  assert.deepEqual([compareAsks(lacks("hints never spoil"), before), compareAsks(lacks("a save can be exported"), before)], [false, true]);
+  assert.deepEqual([asks(lacks("hints never spoil"), before), asks(lacks("a save can be exported"), before)], [false, true]);
   // The Question carries the lines themselves.
   assert.equal(compareQuestion(outcome).split("\n").filter((l) => /^\d+\. /.test(l)).length, outcome.uncovered.length);
 });
@@ -318,6 +326,10 @@ test("#1738: a parent holds its sub-issues while its compare can start or runs, 
   const held = (more) => Object.keys(projectHolds({ parents: [{ ...parent, ...more }] }).held);
   // Queued and free to start, or its compare running: held until the compare's record is there.
   assert.deepEqual([held({ state: "Queued" }), held({ state: "Running" }), held({ state: "Running", compared: true })], [["11"], ["11"], []]);
+  // Compared again after its Question was answered (#1776): lines added, or taken out where no sub-issue asked for them,
+  // hold nothing. A line a sub-issue builds that was reworded does.
+  const again = (list) => held({ state: "Queued", homes: homesStand({ homes: { [E1]: 11 } }, list) });
+  assert.deepEqual([again([entries[0], { id: "9", text: "a new line" }]), again([{ ...entries[0], text: "reworded" }])], [[], ["11"]]);
   // A compare paused on a usage limit holds nobody meanwhile; one whose stage holds its lease is running.
   const tick = (decision) => held({ state: "Running", paused: stagePaused(decision) });
   assert.deepEqual([tick({ state: "Running", action: "wait", event: "usage-limit" }), tick({ state: "Running", action: "wait", event: "lease" }), tick({ state: "Running", action: "nothing" })], [[], ["11"], ["11"]]);
@@ -327,6 +339,9 @@ test("#1738: a parent holds its sub-issues while its compare can start or runs, 
   const w = waitingWrites({ number: 11, here: HERE, state: "Waiting", labels: [], blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }], comments: [], own: ownAll });
   assert.deepEqual([w.add, w.note?.id], [["pendulum:after:7"], null]);
   assert.ok(w.note.body.length > 0);
+  // The parent's own state is not in it: a change of that is no edit of every sub-issue (#1776).
+  const next = waitingWrites({ number: 11, here: HERE, state: "Waiting", labels: w.add, blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: ["pendulum:running"], compares: true }], comments: [{ id: 1, body: w.note.body }], own: ownAll });
+  assert.deepEqual(next, { add: [], remove: [], note: null });
 });
 
 test("#1738: a blocker between a parent and its own sub-issue is refused at filing, and starts no stage while it is on GitHub", () => {

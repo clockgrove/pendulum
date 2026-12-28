@@ -2795,7 +2795,7 @@ async function main() {
     log(`project: ${what} could not be read (${String(e?.message || e).slice(0, 120)}); this review goes on without`);
     return null;
   };
-  const project = alreadyReviewed ? null : await childProject({ issue, read: projectReads, own: ownNote, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
+  const project = alreadyReviewed ? null : await childProject({ issue, read: projectReads, own: ownNote, here: repo.full, objectiveLabel: inputs.objectiveLabel, later: splitPart }).catch(projectUnread("this Objective's parent"));
   if (project?.lines.length) log(`project #${project.parent} counts on this Objective for line(s) ${project.lines.map((l) => l.id).join(", ")} of its list: the reviewer judges each`);
   // The deletion hold on `head` (project.mjs deletionWay): the files it deletes that a line of this Objective's own
   // project names, and what becomes of each.

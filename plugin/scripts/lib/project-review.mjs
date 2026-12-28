@@ -25,13 +25,14 @@ const inRepo = (i, here) => String(i?.repository_url ?? "").toLowerCase().split(
  * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
  * number and text (projectParent), whether the parent's list was ever compared with its goal (its compare `record`),
  * and the parent's lines it is the home of (project.mjs linesFor). `read.comments(n)`: an issue's comments; `own(c)`:
- * whether a comment is Pendulum's.
+ * whether a comment is Pendulum's. `later`: whether parts of the Objective are still to come after the pull request
+ * under review: it then has no lines, which are judged on the last part, when all of the Objective's work is there (#1777).
  */
-export async function childProject({ issue, read, own, here, objectiveLabel }) {
+export async function childProject({ issue, read, own, here, objectiveLabel, later = false }) {
   const parent = await projectParent({ issue, read, here, objectiveLabel });
   if (!parent) return null;
   const record = compareIn(await read.comments(parent.number), parent.number, own);
-  return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: linesFor(issue, record, acceptanceEntries(parent.body)) };
+  return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: later ? [] : linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
 
 /**

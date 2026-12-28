@@ -1,11 +1,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
+import { dropTrialStores } from "../scripts/lib/outbox.mjs";
 import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
 import { filesKnown, forgetFiles, objectiveOfPr, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
 import { planEdits, planOf, planScope, planWrite } from "../scripts/lib/handoff.mjs";
@@ -158,6 +159,23 @@ test("#365: a sibling conflict is a trial merge of the two heads: many shared fi
     // #8 shares one of #7's ten files and writes the same line of it: they conflict there.
     const one = G.head("eight-one", { ...edits(["src/one.ts", "src/two.ts", "src/three.ts", "src/four.ts"], 0), "README.md": [2] });
     assert.deepEqual(await trials.conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    // The next tick's trials use the copy this process has: no second one is made (#1776).
+    const copies = () => readdirSync(tmpdir()).filter((n) => n.startsWith("trial-merge-")).sort();
+    const had = copies();
+    trials.close();
+    forgetFiles();
+    const next = siblingTrials(repoOf(REPO), { token: "t" });
+    assert.deepEqual(await next.conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    assert.deepEqual([had.length, copies()], [1, had]);
+    // One broken on disk fails that tick and is made afresh for the next.
+    writeFileSync(join(tmpdir(), had[0], "config"), "[");
+    next.close();
+    forgetFiles();
+    await assert.rejects(siblingTrials(repoOf(REPO), { token: "t" }).conflicts(one, h7));
+    forgetFiles();
+    assert.deepEqual(await siblingTrials(repoOf(REPO), { token: "t" }).conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    dropTrialStores();
+    assert.deepEqual(copies(), []);
   } finally {
     trials.close();
     G.reset();

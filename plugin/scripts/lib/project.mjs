@@ -181,11 +181,11 @@ export function otherProjects({ issue, open = [], children = [] }) {
 /**
  * The compare comment's text below its marker line (compareMark): what a person reads on a phone (how many lines have which home, then each
  * line with none), and the record Pendulum decides on later (compareIn): `{sha, at, commit, homes, holds, paths,
- * uncovered: [ids], missing: n}`, `commit` the default branch's commit the reader read, which `paths` name files of.
+ * uncovered: [ids], missing: n, asked, settled}`, `asked` whether this compare asked its Question, `settled` whether an earlier one did, `commit` the default branch's commit the reader read, which `paths` name files of.
  */
-export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false }) {
+export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false, settled = false }) {
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const record = recordLine("compare", { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked });
+  const record = recordLine("compare", { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked, settled });
   // GitHub refuses a comment over its limit, and the record must be in it: a list past the room left ends in a count.
   // The kilobyte is for the headings below and the marker line above.
   let room = COMMENT_MAX - Buffer.byteLength(record) - 1024;
@@ -232,6 +232,16 @@ export function compareIn(comments, issue, own) {
 export const compareDue = (record, { entries = [], children = [], saidAt = null } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number }))) || (record.asked === true && Number.isFinite(Date.parse(saidAt)) && !(Date.parse(saidAt) <= Date.parse(record.at)));
 
 /**
+ * Whether a parent's sub-issues may start while its list is compared again: a compare was made (`record`), and every
+ * line it found a sub-issue for is still in the list (`entries`) as it was. Lines added since, and lines no sub-issue
+ * asked for that were taken out (a person's answers to its Question), change nothing the sub-issues build (#1776).
+ */
+export const homesStand = (record, entries = []) => {
+  const now = new Set(entries.map((e) => lineKey(e.text)));
+  return !!record && Object.keys(record.homes ?? {}).every((k) => now.has(k));
+};
+
+/**
  * The one Question a compare asks on the parent, or "": the lines themselves, in the project's own words, and what
  * each choice does, so that it is decided from this comment alone, on a phone.
  */
@@ -255,14 +265,17 @@ export function compareQuestion(outcome) {
 }
 
 /**
- * Whether a compare's `outcome` asks its Question, given the record of the compare before it (`prior`, or null): only
- * for something with no home that the one before did not already ask about, so a project asks once for each. What a
- * person answered and left without a home stays in the compare comment and in `pendulum status`, and asks no more.
+ * What a compare's `outcome` asks its Question about, given the record of the compare before it (`prior`, or null), as
+ * an outcome of those alone: what has no home and the one before did not already ask about, so a project asks once for
+ * each. Once a project has asked (`asked`, `settled`), a line in its list asks no more: the Question says that a line
+ * kept there without a sub-issue is built by the parent's own run at the end, so the list is a person's answer (#1776).
+ * What stays without a home is in the compare comment and in `pendulum status`.
  */
 export function compareAsks(outcome, prior = null) {
   const asked = new Set(prior?.uncovered ?? []);
   const lacked = new Set(prior?.missing ?? []);
-  return outcome.uncovered.some((e) => !asked.has(e.key)) || outcome.missing.some((m) => !lacked.has(lineKey(m.text)));
+  const settled = !!(prior?.asked || prior?.settled);
+  return { uncovered: settled ? [] : outcome.uncovered.filter((e) => !asked.has(e.key)), missing: outcome.missing.filter((m) => !lacked.has(lineKey(m.text))) };
 }
 
 /**
@@ -274,7 +287,8 @@ export const stagePaused = (decision) => decision?.action === "wait" && decision
 /**
  * Which projects compare first, and which sub-issues wait for that (#1738): `parents`, each open parent Objective
  * `{number, open, compared, children}` (`open`: its open sub-issues' count; `compared`: whether its compare record
- * still stands, compareDue; `children`: its sub-issues' numbers, null when unread); `fresh(n)`: whether
+ * still stands, compareDue; `homes`: whether what its sub-issues build does, homesStand, when its next compare holds none;
+ * `children`: its sub-issues' numbers, null when unread); `fresh(n)`: whether
  * no stage of Objective `n` has run. Each parent also carries `state` (its Pendulum state this tick), `blocked` (its
  * open blockers' count) and `refused` (a hold of this tick's own on its start): only one whose compare can start now
  * (Queued, no open blocker, not refused) or runs already (Running) holds any; one Blocked, asking, drafted or itself
@@ -291,6 +305,7 @@ export function projectHolds({ parents = [], fresh = () => true }) {
     const comparing = (p.state === "Running" && !p.paused) || (p.state === "Queued" && !p.blocked && !p.refused);
     if (p.compared || !comparing || !(p.open > 0)) continue;
     compares.push(p.number);
+    if (p.homes) continue;
     for (const n of p.children ?? []) if (fresh(n)) held[n] = `its project #${p.number} is compared with its goal first`;
   }
   // A parent that waits for its own parent's compare does not compare yet.
