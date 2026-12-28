@@ -7,6 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { slotsDir, urgentElsewhere } from "../scripts/lib/machine.mjs";
 import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
@@ -381,6 +382,20 @@ test("checkTokenOnce: the start checks its token unless this loop's earlier imag
   await loop.checkTokenOnce({ check, before: () => false });
   assert.deepEqual(checked, [["acme/app", "github_pat_x", { max: 7 }]]);
   await assert.rejects(loop.checkTokenOnce({ check: async () => Promise.reject(new Error("too wide")), before: () => false }), /too wide/);
+});
+
+test("#1825 restartOn: what a loop said of its waiting P0 is gone before it starts again", async () => {
+  const fx = pendulumRepo();
+  fx.release("9.9.9");
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const checkout = await releaseCheckout("v9.9.9", { home, url: fx.url });
+  const waiting = () => urgentElsewhere({ dir: slotsDir(home), repo: "o/other" }).length;
+  const seen = [];
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", token: "t", holder: holderId(), machine: { home }, pendulum: { version: "0.9.30", commit: null }, releaseOpts: { home }, execve: () => seen.push(waiting()) });
+  loop.writeUrgent({ issues: [5], own: null });
+  seen.push(waiting());
+  loop.restartOn({ ref: "v9.9.9", checkout, state: "ready" });
+  assert.deepEqual(seen, [1, 0]);
 });
 
 test("restartOn: a checkout that changed after its fetch is not run; serve stays and fetches it afresh later", async () => {

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
-import { bootId } from "../scripts/lib/proc.mjs";
+import { bootId, processRecord, processStopped } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -610,9 +610,9 @@ test("#1801: a stage that only waits for its checks leaves its slot to another, 
 });
 
 /** Two loops on a machine of `stages` places, `a` and `b`, each running `runs` stages: each one's slots, and its loop. */
-const twoLoops = (stages, runs) => {
+const twoLoops = (stages, runs, load = {}) => {
   const homeDir = home(stages);
-  const root = proc({});
+  const root = proc(load);
   const [a, b] = ["o/a", "o/b"].map((repoFull) => {
     const loop = Object.assign(Object.create(Local.prototype), { repoFull, wf: {}, machine: { home: homeDir, proc: root }, limitHold: () => null });
     const running = new Map();
@@ -633,12 +633,12 @@ test("#1825: the next free place goes to a P0 waiting in another loop, though a 
   assert.deepEqual([b.slots.take(1), b.slots.box().leaves, b.slots.box().why.includes("o/a#5")], [0, true, true]);
   // Both wait with a P0: whichever looks first has the place.
   b.loop.sayUrgent([{ ...P0, issue: 8 }], b.slots);
-  assert.deepEqual([b.slots.left(1), a.slots.left(1), a.slots.left()], [1, 1, 0]);
-  assert.equal(a.slots.take(1, { urgent: 1 }), 1);
+  assert.deepEqual([b.slots.left([P0]), a.slots.left([P0]), a.slots.left()], [1, 1, 0]);
+  assert.equal(a.slots.take(1, { urgent: [P0] }), 1);
   // A loop's own P0 takes a place, and its other work leaves one for the other loop's.
   const roomy = twoLoops(5, { "o/a": 1, "o/b": 1 });
   roomy.a.loop.sayUrgent([P0], roomy.a.slots);
-  assert.deepEqual([roomy.b.slots.left(), roomy.b.slots.take(3, { urgent: 1 })], [2, 2]);
+  assert.deepEqual([roomy.b.slots.left(), roomy.b.slots.take(3, { urgent: [{ ...P0, issue: 8 }] })], [2, 2]);
 });
 
 test("#1825: a P0 that cannot start keeps no place: its loop gone, stopping, at its own cap or on a spent account", () => {
@@ -659,4 +659,58 @@ test("#1825: a P0 that cannot start keeps no place: its loop gone, stopping, at 
   const [file] = readdirSync(join(dir, "urgent"));
   writeFileSync(join(dir, "urgent", file), JSON.stringify({ pid: process.pid, start: "1", boot: bootId(), repo: "o/a", issues: [5] }));
   assert.deepEqual([b.slots.left(), readdirSync(join(dir, "urgent"))], [1, []]);
+});
+
+test("#1825: a stopped loop's P0 keeps no place", async (t) => {
+  const { b, dir } = twoLoops(3, { "o/a": 1, "o/b": 1 });
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e6)"]);
+  t.after(() => child.kill("SIGKILL"));
+  mkdirSync(join(dir, "urgent"));
+  writeFileSync(join(dir, "urgent", `${child.pid}.o%2Fc.json`), JSON.stringify({ ...processRecord(child.pid), repo: "o/c", issues: [5], own: null }));
+  assert.equal(b.slots.left(), 0);
+  child.kill("SIGSTOP");
+  while (!processStopped(child.pid)) await new Promise(setImmediate);
+  assert.equal(b.slots.left(), 1);
+});
+
+test("#1825: on a saturated machine, where a waiting P0 finds no place either, a loop holding no stage starts its one", () => {
+  const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, { mem: 40 });
+  a.loop.sayUrgent([P0], a.slots);
+  assert.deepEqual([a.slots.left([P0]), b.slots.take(1)], [0, 1]);
+});
+
+test("#1825: the place left for a P0 comes off the machine's free ones, not off what the loop's own cap leaves it", () => {
+  const { a, b } = twoLoops(6, { "o/a": 1, "o/b": 1 });
+  a.loop.sayUrgent([P0], a.slots);
+  b.loop.wf = { PENDULUM_LOCAL_MAX_CONCURRENT: "2" };
+  assert.equal(b.slots.left(), 1);
+});
+
+test("#1825: a P0 that has its slot keeps no second place", () => {
+  const { a, b } = twoLoops(5, { "o/a": 1, "o/b": 1 });
+  a.loop.sayUrgent([P0, { ...P0, issue: 6 }], a.slots);
+  assert.equal(b.slots.left(), 1);
+  a.slots.take(1, { urgent: [P0] });
+  assert.deepEqual([b.slots.left(), b.loop.machineBox(1).waiting], [1, [{ repo: "o/a", issue: 6 }]]);
+});
+
+test("#1825: a loop with no room under its own memory limit keeps a place only while the pace would give it one", () => {
+  const { a, dir } = twoLoops(5, { "o/a": 1, "o/b": 1 });
+  const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: GB, variance: 0 } };
+  const cpu = (newer) => cpuRoom({ busy: 2, idle: 22, from: 0, at: CPU_WINDOW_MS }, 2, newer, { use, cpus: 24, memory: { available: 14 * GB, keep: 4 * GB }, mine: { running: 1, left: GB / 2, files: new Set() } });
+  assert.deepEqual([cpu(1).own, cpu(1).starts, cpu(1).carried], [0, 0, 8]);
+  a.loop.sayUrgent([P0], { look: () => ({ capLeft: 4, cpu: cpu(1) }) });
+  assert.deepEqual([1, 0].map((newer) => urgentElsewhere({ dir, repo: "o/b", cpu: cpu(newer) }).length), [0, 1]);
+});
+
+test("#1825: a loop started again in its process keeps no place while its start waits", async () => {
+  const { a, b } = twoLoops(3, { "o/a": 1, "o/b": 1 });
+  a.loop.sayUrgent([P0], a.slots);
+  let left;
+  a.loop.startVariables = async () => {
+    left = b.slots.left();
+    throw new Error("unread");
+  };
+  await assert.rejects(a.loop.init({ serve: true }));
+  assert.equal(left, 1);
 });

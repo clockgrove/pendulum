@@ -1314,6 +1314,16 @@ export function startTime(pid) {
   }
 }
 
+/** Whether process `pid` is stopped (SIGSTOP, Ctrl-Z, a debugger): it runs nothing until it is continued. */
+export function processStopped(pid) {
+  if (process.platform === "linux") return ["T", "t"].includes(procStat(pid)?.[0]);
+  try {
+    return ps(["-o", "state=", "-p", String(pid)]).trim()[0] === "T";
+  } catch {
+    return false;
+  }
+}
+
 /** A process as Pendulum names it in a record: its pid, start time and boot (sameProcess checks one). */
 export const processRecord = (pid = process.pid) => ({ pid, start: startTime(pid), boot: bootId() });
 
