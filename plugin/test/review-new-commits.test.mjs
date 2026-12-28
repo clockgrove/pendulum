@@ -253,7 +253,7 @@ test("#367: the decision model judges whether the answer and fix passes wrote on
     assert.deepEqual([g.review, g.verdict, g.confidence], [false, "only_asked", 0.93]);
     assert.equal(asked.length, 1);
     assert.equal(asked[0].question, ANSWER_QUESTION);
-    assert.deepEqual(ANSWER_QUESTION.choices.map((c) => c.value), ["only_asked", "more_than_asked"]);
+    assert.deepEqual(ANSWER_QUESTION.choices.map((c) => c.value), ["only_asked", "more_than_asked", "new_mechanism"]);
     assert.match(asked[0].input, /^- "app\.txt" line 2: "acceptance A: two is wrong"$/m, "the finding's path and its body as JSON strings");
     assert.ok(asked[0].input.startsWith("Diff written after the review:\n"), "the diff first");
     assert.match(asked[0].input, /not ok 1 - app\.txt line 2 reads 'two reviewed'/);
@@ -639,6 +639,40 @@ test("an unsure gate answer goes to the second opinion, whose sure answer decide
   ({ ask, again } = fakeAsk((input) => (fileOf(input) === "f2.txt" ? unsure : yes), { second: { verdict: "only_asked", confidence: 0.8 } }));
   g = await answerGate({ diff: many, ask });
   assert.deepEqual([g.review, g.parts, g.tally.covered, g.again, again.length, fileOf(again[0].input)], [false, 3, 3, { model: "test/harness", parts: 1 }, 1, "f2.txt"]);
+});
+
+test("#1828: a part that does what was asked by a new mechanism gets its files a review pass, sure at once or at the second opinion", async () => {
+  const diff = manyFiles(3);
+  const mechanism = { verdict: "new_mechanism", confidence: 0.94 };
+  const held = [true, "new_mechanism", 0.94, ["f2.txt"], 2, 1];
+  const outcome = (g) => [g.review, g.verdict, g.confidence, g.doubted, g.tally.covered, g.tally.more];
+  let { ask, again } = fakeAsk((input) => (fileOf(input) === "f2.txt" ? mechanism : yes), { second: yes });
+  assert.deepEqual([...outcome(await answerGate({ diff, ask })), again.length], [...held, 0]);
+  ({ ask, again } = fakeAsk((input) => (fileOf(input) === "f2.txt" ? { verdict: "only_asked", confidence: 0.55 } : yes), { second: mechanism }));
+  assert.deepEqual([...outcome(await answerGate({ diff, ask })), again.length], [...held, 1]);
+});
+
+test("#1828: the reviewer of a later stage is told which files a new mechanism holds, beside those held for another reason", async () => {
+  const r = repos();
+  setSelf(SELF);
+  try {
+    for (const f of ["a.txt", "b.txt", "c.txt"]) r.put(f, "a row the finding asked for\n".repeat(700));
+    r.run("commit", "-q", "-m", "answer");
+    const head = r.push();
+    const says = { "a.txt": { verdict: "new_mechanism", confidence: 0.94 }, "b.txt": { verdict: "new_mechanism", confidence: 0.5 } };
+    const { ask } = fakeAsk((input) => says[fileOf(input)] ?? yes);
+    const read = await inMirror(r, async (box) => {
+      const gate = await answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments: [], ask });
+      const cover = coverAfter({ answerQuestion: false, answerFrom: r.reviewed, answerTo: head, head, reviewedAt: r.reviewed, gate });
+      const recorded = { ...record(r.reviewed, "2026-11-15T10:30:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}\nPendulum: covered.` };
+      const scope = await reviewScope(box.git, { reviews: [review(r.reviewed)], comments: [recorded], issue: 7, base: box.base, head });
+      return reviewRead({ scope, head, wholeDiff: (h) => mirrorDiff(box.git, box.base, h, { mergeBase: true }) });
+    });
+    assert.deepEqual(read.scoped, { doubted: ["a.txt", "b.txt"], rest: ["c.txt"], mechanism: ["a.txt"] });
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
 });
 
 test("a fresh answer to a review pass on held commits gets its own review pass, not a Block: it holds only new commits", async () => {

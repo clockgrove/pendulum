@@ -3531,7 +3531,7 @@ const heldAfter = (held, at, since) => (since && !(Date.parse(at) > Date.parse(s
  * reads them is that answer's review; `held`, with it, how many gate holds in a row they are (coveredTail), 0 for a
  * record written before `since` (the Objective's last activation, restart, Block or PR Question: stop.mjs
  * recoveryEpoch, as readAnswerRounds counts), since a person's resume or answer gives the holds back. `doubted`:
- * the record's `{to, paths}` (#1120), the head the gate judged and the files it doubted, or null (a review, or a record
+ * the record's `{to, paths, mechanism?}` (#1120), the head the gate judged and the files it doubted, or null (a review, or a record
  * that doubted all of it).
  */
 export function coveredHead({ reviews = [], comments = [], issue, since = null }) {
@@ -3803,7 +3803,7 @@ export function bodyChanges(mgit, read) {
  * it (sinceReview), or null for the whole PR. `head`: the head it was decided for; `answer` and `held`: coveredHead's.
  * `doubted` (#1120): the files the answer gate doubted (coveredHead `doubted`), while `head` is the head it judged or a
  * rebase of it, so nothing was written since that the gate did not judge (review.mjs reviewRead reads those files'
- * changes alone); else null. `conflicts` (#1315): the files the covered head's merge with the default branch conflicts in,
+ * changes alone); else null. `mechanism` with it (#1828): those of them held for a new mechanism. `conflicts` (#1315): the files the covered head's merge with the default branch conflicts in,
  * `diff` holding each as it was resolved (sinceReview); `conflictOnly` with it: Pendulum's records prove the commits since
  * are a send-back's conflict stage's and nothing else (conflictOnly). `merges` (#1595): the default branch's merges the
  * review of a resolution names (mergesSince), among the commits since the covered head when those are what is read,
@@ -3816,7 +3816,7 @@ export async function reviewScope(mgit, { reviews, comments, issue, base, head, 
   const held = at.answer ? { held: at.held } : {};
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
-  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}), merges: await mergesSince(mgit, { base, from: typeof s.diff === "string" ? at.sha : base, head }) };
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, ...(judged && at.doubted.mechanism ? { mechanism: at.doubted.mechanism } : {}), why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}), merges: await mergesSince(mgit, { base, from: typeof s.diff === "string" ? at.sha : base, head }) };
 }
 
 /**
@@ -5063,10 +5063,10 @@ const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(?::answer:(\d
  */
 const DOUBT_MAX = 60_000;
 
-/** The gate's doubt (review.mjs coverAfter: `{to, paths}`) as JSON on one line with no `>`, so no path can end the comment's marker; "" over DOUBT_MAX. */
+/** The gate's doubt (review.mjs coverAfter: `{to, paths, mechanism?}`) as JSON on one line with no `>`, so no path can end the comment's marker; "" over DOUBT_MAX. */
 const doubtJson = (doubted) => {
   // JSON leaves U+2028 and U+2029 bare, which the record's pattern reads as line ends: escaped like `>`.
-  const json = JSON.stringify({ to: doubted.to, paths: doubted.paths }).replaceAll(">", "\\u003e").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  const json = JSON.stringify({ to: doubted.to, paths: doubted.paths, mechanism: doubted.mechanism }).replaceAll(">", "\\u003e").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
   return json.length <= DOUBT_MAX ? json : "";
 };
 
@@ -5080,16 +5080,29 @@ export function coveredTail(sha, { answer = false, held = 1, doubted = null } = 
   return `${sha}${answer ? `:answer:${held}` : ""}${json ? ` ${json}` : ""} -->`;
 }
 
-/** The covered record's doubt from its JSON (coveredTail): `{to, paths}`, or null for none or one that does not read. */
+/** The covered record's doubt from its JSON (coveredTail): `{to, paths, mechanism?}`, or null for none or one that does not read. */
 function doubtOf(json) {
   try {
     const v = json ? JSON.parse(json) : null;
     // `to` is checked as a commit id where it is read (mirrorCommit): one that is not reads as no rebase of it.
-    return typeof v?.to === "string" && Array.isArray(v.paths) && v.paths.length && v.paths.every((p) => typeof p === "string") ? { to: v.to, paths: v.paths } : null;
+    if (typeof v?.to !== "string" || !Array.isArray(v.paths) || !v.paths.length || !v.paths.every((p) => typeof p === "string")) return null;
+    const mechanism = Array.isArray(v.mechanism) ? v.paths.filter((p) => v.mechanism.includes(p)) : [];
+    return { to: v.to, paths: v.paths, ...(mechanism.length ? { mechanism } : {}) };
   } catch {
     return null;
   }
 }
+
+const fileCount = (n) => (n === 1 ? "1 file" : `${n} files`);
+
+/** Why the doubt's files get a review pass, as a person reads it: a new mechanism (#1828), one of the other reasons, or how many files each. */
+const doubtSaid = ({ paths, mechanism = [] }) => {
+  const byMechanism = "do what the review's findings and the failing checks asked by a new mechanism that no review has read";
+  const other = "resolve a merge's conflicts or could not be read as only what the review's findings and the failing checks asked";
+  if (!mechanism.length) return other;
+  const others = paths.length - mechanism.length;
+  return others ? `are held for two reasons (${fileCount(mechanism.length)} ${byMechanism}; ${fileCount(others)} ${other})` : byMechanism;
+};
 
 /**
  * Record on the PR the head Pendulum's review covers (#350, coveredHead): the head its review stage leaves after its
@@ -5105,8 +5118,8 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
   const said = !answer
     ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review (its reviewed head with the answer and fix passes that followed); later commits beyond a rebase get a review pass before the merge.`
     : doubted
-      ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${doubted.paths.length === 1 ? "1 file" : `${doubted.paths.length} files`} resolve a merge's conflicts or could not be read as only what the review's findings and the failing checks asked, so they get a review pass before the merge.`
-      : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it do more than the review's findings and the failing checks asked (or that could not be told), so they get a review pass before the merge.`;
+      ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${fileCount(doubted.paths.length)} ${doubtSaid(doubted)}, so they get a review pass before the merge.`
+      : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it could not be read as only what the review's findings and the failing checks asked with no new mechanism, so they get a review pass before the merge.`;
   await upsertComment(repo, prNumber, COVERED(issue), said, opts, { head: coveredTail(sha, { answer, held, doubted }) });
   return doubted;
 }
