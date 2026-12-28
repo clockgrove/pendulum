@@ -4,6 +4,17 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.1](https://github.com/clockgrove/pendulum/releases/tag/v1.6.1) · 2026-12-28
+
+- **A project's comparison goes on when only its reader's model is out of quota** ([#1771](https://github.com/clockgrove/pendulum/issues/1771)). It moves to the fallback reviewer at once, as reviews do, and no longer waits days for the reset.
+- **A comparison asks only about what is really missing** ([#1773](https://github.com/clockgrove/pendulum/issues/1773)). What another open project covers, and rules with nothing to build, are listed in its comment and not asked about. Every item stands there in full.
+- **Skills ask for few, full updates** ([#1774](https://github.com/clockgrove/pendulum/issues/1774)). A session that runs or watches Pendulum tells you what is done, going on and next, in place of a line for each step.
+- **The local loop's ticks are much shorter on a long queue** ([#1776](https://github.com/clockgrove/pendulum/issues/1776)), so it can start a stage after each CPU reading. A tick that outlasts its interval names its longest steps.
+- **A project asks its Question once** ([#1776](https://github.com/clockgrove/pendulum/issues/1776)). A later comparison asks nothing more about a line in its list, and holds a sub-issue only when a line it builds was changed or taken out.
+- **A split Objective is judged on its project's lines at its last part** ([#1777](https://github.com/clockgrove/pendulum/issues/1777)), not on early parts that cannot deliver them.
+- **A comparison asks nothing about what already works** ([#1779](https://github.com/clockgrove/pendulum/issues/1779)). What a document describes, the repository does today and the project keeps is listed in its comment with the file that does it.
+- **An early part is no longer held by a finding on its project's list** ([#1785](https://github.com/clockgrove/pendulum/issues/1785)). One raised before this release settles at the next review; the last part's review judges the line.
+
 ### [1.6.0](https://github.com/clockgrove/pendulum/releases/tag/v1.6.0) · 2026-12-28
 
 A local loop keeps its slots busy and finishes started work first, stages that outgrow the machine's memory no longer stall it, and a red default branch can start its own fix.
