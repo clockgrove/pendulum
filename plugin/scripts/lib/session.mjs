@@ -1982,7 +1982,8 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  * Three options let a stage take the checks' wait apart from the fix passes:
  * - `handOff`: with required checks, the first head whose local part is green (the commands first on the local route)
  *   is pushed and not waited for: the result is `{handedOff: sha}` (worker.mjs hands it to the review stage, which waits
- *   for its checks beside the reviewer).
+ *   for its checks beside the reviewer). With `commandsLater` the commands are left to that stage too, on every pass:
+ *   the result says so (`commandsLeft`).
  * - `holdRed()`: asked at a red that would get a fix pass (after triage's rerun and the base-failure check); an answer
  *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command, shape}) instead, for the caller's
  *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments). It is not among the stage's seen reds
@@ -2035,7 +2036,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, commandsLater = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2226,7 +2227,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst), nor on any pass of a
     // review round whose required checks are its validation (`checksAlone`, #1222).
-    const commandsNow = localFirst && !checksAlone && !(checksOnlyFirst && passes === 1);
+    const commandsNow = localFirst && !checksAlone && !commandsLater && !(checksOnlyFirst && passes === 1);
     // The read-only paths as the head under test has them (outbox.mjs restoreReadOnly, #869), when anything here reads
     // the working tree: a HEAD the agent's sandbox moved (its rebase or merge of the default branch) leaves their old
     // bytes, which no fix pass can write, so a red they caused would loop. One that cannot be put back is no red of the
@@ -2292,7 +2293,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (ho) return ho;
     }
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
-    if (handOff) return { handedOff: sha, ranCommands: commandsNow, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}` };
+    if (handOff) return { handedOff: sha, ranCommands: commandsNow, commandsLeft: !!localFirst && !commandsNow, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}` };
     // The CI round begins once the commands on the machine end: its wait's row covers only the wait (#1221).
     await begin(commandsNow ? null : sha);
     // Checks the stage asks GitHub to run on this head itself (cross-os.mjs: a workflow dispatched on the branch), once per
@@ -2807,7 +2808,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (!v.ranCommands) passes -= 1;
       log(`${label}: ${v.command} run while the review starts; handed to the review stage`);
       if (onPhase) await onPhase(`${label}: ${v.command} run while the review starts; handed to the review stage`, { step: "handoff", sha: v.handedOff });
-      return { green: false, handedOff: v.handedOff, passes, lastOutput: "", command: v.command, usage, handed };
+      return { green: false, handedOff: v.handedOff, commandsLeft: v.commandsLeft, passes, lastOutput: "", command: v.command, usage, handed };
     }
     // The same head as the red the fix pass had: not a pass of its own.
     if (v.again) passes -= 1;

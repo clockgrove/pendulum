@@ -1127,6 +1127,11 @@ test("#907 with required checks on the local route, the head is pushed before th
     const v = await validationLoop({ checkout: dir, commands: [`test -f ${pushed} && touch ${ran}`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: box, checks, handOff: true });
     assert.equal(v.handedOff, "a".repeat(40));
     assert.equal(readdirSync(dir).includes("ran"), true, "the commands ran on the pushed head and passed");
+    assert.equal(v.commandsLeft, false);
+    // #1803: a rebased head its reviewer reads again is handed over at its push, its commands left to the review stage.
+    rmSync(pushed);
+    const later = await validationLoop({ checkout: dir, commands: ["exit 1"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: box, checks, handOff: true, commandsLater: true });
+    assert.deepEqual([later.handedOff, later.commandsLeft, later.passes, readdirSync(dir).includes("pushed")], ["a".repeat(40), true, 0, true]);
   } finally {
     delete process.env.PENDULUM_LOCAL;
     rmSync(dir, { recursive: true, force: true });

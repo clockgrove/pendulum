@@ -1827,6 +1827,24 @@ async function main() {
   if (pr) io.set({ prNumber: pr.number });
   if (pr?.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
 
+  /**
+   * Whether this stage's rebase keeps the PR's review, asked once. Only Pendulum's own clean one of the head that review
+   * covers does (#350): one whose conflict the harness resolved, or of commits written after the review (a Question's
+   * answer the work stage wrote before this send-back), goes to the review job, whose reviewer reads them. So does one
+   * of a foundation Objective whose review came before the label (handoff.mjs reviewsCover: that job runs the foundation
+   * pass alone), and one of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
+   */
+  let keeps = null;
+  const keepsReview = (on) =>
+    (keeps ??= (async () => {
+      if (!rebaseMode || !rebasedTo || begun.decision.answers) return false;
+      const reviews = await listReviews(repo, on.number, token).catch(() => []);
+      const cover = reviewsCover(reviews, issue);
+      if (!cover.reviewed || (foundation && !cover.foundation)) return false;
+      const scope = await reviewScope(outbox.git, { reviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
+      if (!scope.covered) log(`PR #${on.number}: commits since the head Pendulum's review covers (${String(scope.since || "").slice(0, 7) || "none"}) are more than this rebase; the review job reviews them`);
+      return !!scope.covered;
+    })());
 
   // 7. Pendulum's own validation passes, failures back to the harness while its fix passes make progress (validationLoop).
   let validation = null;
@@ -1853,6 +1871,10 @@ async function main() {
     const paths = pr && (pathSet.checks.length || pathSet.problem)
       ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
       : null;
+    // A head that goes back to the review job is handed to it at its push: its reviewer and its validation, the commands
+    // on this machine among it, run beside each other there. Only a rebase that keeps its review waits here, since it
+    // merges on what this stage finds.
+    const toReview = !!rec.ok && !!pr && (!rebaseMode || !(await keepsReview(pr)));
     validation = await workValidation({
       usageDir,
       regeneration,
@@ -1887,10 +1909,10 @@ async function main() {
       // lib/shared-reds.mjs): kept on the PR, so only with one.
       sharedReds: pr ? openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
-      // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A
-      // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
-      // (green checks are what outweigh its error).
-      handOff: !!rec.ok && !rebaseMode && !!pr,
+      // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A pass
+      // whose harness erred waits here (green checks are what outweigh its error).
+      handOff: toReview,
+      commandsLater: rebaseMode && toReview,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
       handoverLeg: handover, scratch,
     }, { cross, paths });
@@ -2115,8 +2137,8 @@ async function main() {
     // the review label goes on first, because the App applying it is what fires the review job.
     const head = (await observe(repo, outbox, { branch, prNumber: pr.number }, token)).pr.head.sha;
     // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
-    // postHandedOff, read back by review.mjs).
-    if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
+    // postHandedOff, read back by review.mjs). Unmarked while its commands have not run: the review runs those too.
+    if (validation?.handedOff) await (validation.commandsLeft ? null : postHandedOff(repo, pr.number, issue, head, token));
     // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
     // review stage validates it before its review.
     else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${head.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
@@ -2132,23 +2154,8 @@ async function main() {
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and
     // it merges once its required checks are green (the dispatcher's next tick). Not yet reviewed: relabel (remove,
     // then add) so the review job fires now.
-    // Only Pendulum's own clean rebase keeps the review: a head the harness made (a conflict resolved, a validation fix)
-    // goes back to the reviewer, and nothing of it is recorded mergeable.
-    // A foundation Objective's review covers the foundation pass too (handoff.mjs reviewsCover): one reviewed before the
-    // label goes back to the review job, which runs that pass alone.
-    // And only a rebase of the head that review covers (#350): commits written after it (a Question's answer the work
-    // stage wrote before this send-back) go to the review job, whose reviewer reads them.
-    const prReviews = rebaseMode && rebasedTo && outbox.expected() === rebasedTo ? await listReviews(repo, pr.number, token).catch(() => []) : null;
-    const cover = prReviews ? reviewsCover(prReviews, issue) : null;
-    // Nor the rebase of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
-    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation) && !begun.decision.answers;
-    if (reviewed) {
-      const scope = await reviewScope(outbox.git, { reviews: prReviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
-      if (!scope.covered) {
-        log(`PR #${pr.number}: commits since the head Pendulum's review covers (${String(scope.since || "").slice(0, 7) || "none"}) are more than this rebase; the review job reviews them`);
-        reviewed = false;
-      }
-    }
+    // A head the harness made since (a validation fix) goes back to the reviewer, and nothing of it is recorded mergeable.
+    let reviewed = !validation?.handedOff && outbox.expected() === rebasedTo && (await keepsReview(pr));
     // A maintainer's comment no pass has read (a change asked for after the review) has not reached the code: no merge.
     // The review job runs instead (relabel below) and its answer pass applies it. Unreadable comments Block.
     if (rebaseMode && reviewed) {
