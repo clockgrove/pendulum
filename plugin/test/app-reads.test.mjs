@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppReader, READS, setAppReader } from "../scripts/lib/app-reads.mjs";
 import { readerMinter } from "../scripts/lib/app-token.mjs";
-import { callPurpose, callsLine, noteCall, readKey, relationsSteps } from "../scripts/lib/github.mjs";
+import { callPurpose, callsLine, checkRuns, noteCall, readKey, relationsSteps, tokenLacks } from "../scripts/lib/github.mjs";
 import { setWriters } from "../scripts/lib/logic.mjs";
 
 const API = "https://api.github.test";
@@ -127,4 +127,32 @@ test("blockers the App may have left out: an issue whose answer has another coun
   steps.next([{ id: "I1", blockedBy: { totalCount: 1, nodes: [blocker] } }, { id: "I2", blockedBy: { totalCount: 0, nodes: [] } }]);
   const end = steps.next([{ id: "B", labels: { totalCount: 0, nodes: [] } }]);
   assert.deepEqual([...end.value.keys()], [1]);
+});
+
+test("a read the App makes, given to a login that may not make it: a failed read, not what the login lacks, unless the App may not either", async () => {
+  const { reader } = readerAt();
+  await reader.renew();
+  const sha = "b".repeat(40);
+  const answers = { "app-1": 403, login: 403 };
+  const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil((Date.now() + HOUR) / 1000)), "x-ratelimit-resource": "core" };
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const app = String(new Headers(init.headers).get("authorization")).endsWith("app-1");
+    const status = answers[app ? "app-1" : "login"];
+    return new Response(JSON.stringify({ message: "no" }), { status, headers: app && answers.limited ? spent : { "x-accepted-github-permissions": "checks=read" } });
+  };
+  setAppReader(reader);
+  try {
+    const repo = { owner: "acme", name: "app", full: "acme/app" };
+    answers.limited = true;
+    await assert.rejects(checkRuns(repo, sha, { token: "login", noRateWait: true }), { status: 403 });
+    assert.equal(tokenLacks(repo, "login").checks, false);
+    reader.held.clear();
+    answers.limited = false;
+    await assert.rejects(checkRuns(repo, sha, { token: "login", noRateWait: true }));
+    assert.equal(tokenLacks(repo, "login").checks, true);
+  } finally {
+    globalThis.fetch = real;
+    setAppReader(null);
+  }
 });

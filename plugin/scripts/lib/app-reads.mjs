@@ -130,6 +130,15 @@ export class AppReader {
   }
 
   /**
+   * Whether the App makes the read of `url` (`kind` as in `ask`) and only gave no answer to the last one (its limit used
+   * up, its token being replaced): a refusal of the login's then says nothing, since the App's next answer will.
+   */
+  makes(url, kind) {
+    const live = !!this.renewing || (!!this.cur && Date.parse(this.cur.expiresAt) > this.now());
+    return live && !this.refused.has(kind) && !this.refused.has(new URL(url).pathname);
+  }
+
+  /**
    * `{value}`, the App's answer to a read of `url` that its caller makes with `token`, or null when the login is to be
    * asked: no reader token now, the App's limit used up, or a refusal. `kind` is what a 403 refuses: the read's purpose,
    * or a GraphQL query; a 404 refuses the one path. Neither is asked of the App again with the same token. `send(token)`

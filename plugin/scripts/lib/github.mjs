@@ -47,8 +47,11 @@ export class GitHubError extends Error {
   }
 }
 
-/** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
-export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
+/**
+ * Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). Not
+ * where the App makes this read and only gave no answer now (rest's `appAway`): the App's next answer decides it.
+ */
+export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited && !e.appAway;
 /**
  * Whether GitHub refused a read because the token lacks `permission` (`checks`, `statuses`, `actions`): such a refusal
  * whose x-accepted-github-permissions header (answerError's `accepts`) names reading it.
@@ -1056,12 +1059,20 @@ const askApp = (url, kind, token, send) => appReader()?.ask({ url, kind, token: 
 /** Whether `token`'s quota for `path` is spent as this process last met it (#1019: a card waits to move till it is not). */
 export const restSpent = (path, token) => spentUntil(quotaKey(`${API()}/${path}`, tokenOf(token))) !== null;
 
-export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null, holdWait = true, viaApp = false } = {}) {
-  if (method === "GET" && !viaApp && appReader()) {
+export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null, holdWait = true, viaApp = false, appAsked = false } = {}) {
+  if (method === "GET" && !viaApp && !appAsked && appReader()) {
     const at = new URL(path.replace(/^\//, ""), `${API()}/`).href;
     const purpose = callPurpose(at);
-    const got = appReader().answers(at, purpose) ? await askApp(at, purpose, token, (app) => rest(path, { token: app, viaApp: true, paginate, raw, maxBytes, deadlineAt, noRateWait: true, cache, signal, stopSignal, onLink, onCut })) : null;
-    if (got) return got.value;
+    if (appReader().answers(at, purpose)) {
+      const got = await askApp(at, purpose, token, (app) => rest(path, { token: app, viaApp: true, paginate, raw, maxBytes, deadlineAt, noRateWait: true, cache, signal, stopSignal, onLink, onCut }));
+      if (got) return got.value;
+      try {
+        return await rest(path, { token, paginate, raw, maxBytes, deadlineAt, noRateWait, cache, signal, stopSignal, onLink, onCut, holdWait, appAsked: true });
+      } catch (e) {
+        if (permissionRefused(e) && appReader()?.makes(at, purpose)) e.appAway = true;
+        throw e;
+      }
+    }
   }
   const edited = editedComment(method, path);
   const ends = [signal, stopSignal].filter(Boolean);
