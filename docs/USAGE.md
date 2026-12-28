@@ -48,7 +48,7 @@ An Objective is a feature or epic, delivered in one or more PRs. A quick fix is 
 - No new dependencies.
 ```
 
-Ready Objectives start `P0` first, then open PRs and paused stages, then new ones, each by priority (theirs or that of work waiting for them; early starts last), up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
+Ready Objectives start `P0` first, then open PRs and paused stages, then new ones, each by priority (theirs or that of work waiting for them; a project's comparison first, early starts last), up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs past it. A split plan lands as sequential PRs, up to `max_parts` (6 by default).
 
 ### Split Objectives and the plan ledger
 
