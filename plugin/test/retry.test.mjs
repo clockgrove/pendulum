@@ -145,6 +145,25 @@ test("graphql: a query is retried; a mutation is not resent after a 502, but is 
   assert.equal(graphqlError(200, new Headers(), { data: { ok: true } }, ""), null);
 });
 
+test("#1836: a GraphQL answer with no data and nothing but a message is GitHub failing, retried as a 500; an error about the request is not", async () => {
+  const error = (body) => graphqlError(200, new Headers(), body, "");
+  const failed = error({ data: null, errors: [{ message: "any words" }] });
+  assert.deepEqual([failed.status, transientError(failed), transientError(error({ errors: [{ message: "any words" }] })), transientError(error({ data: { user: null }, errors: [{ type: "INTERNAL", path: ["user"], message: "any words" }] }))], [500, true, true, true]);
+  const query = await retried("graphql", [failed, { ok: true }]);
+  assert.deepEqual([query.value, query.sent], [{ ok: true }, 2]);
+  const mutation = await retried("graphql", [failed, { ok: true }], createAgain(null));
+  assert.deepEqual([mutation.error?.status, mutation.sent], [500, 1], "it may have been done");
+  const about = [
+    { errors: [{ message: "m", locations: [{ line: 1, column: 6 }] }] },
+    { errors: [{ message: "m", path: ["query", "nope"], extensions: { code: "undefinedField" } }] },
+    { data: null, errors: [{ message: "m", type: "FORBIDDEN" }] },
+    { data: null, errors: [{ message: "m" }, { message: "m", type: "NOT_FOUND" }] },
+    { data: { a: 1 }, errors: [{ message: "m" }] },
+    { data: { a: null, b: null }, errors: [{ message: "m", type: "INTERNAL" }, { message: "m", type: "NOT_FOUND" }] },
+  ];
+  assert.deepEqual(about.map((body) => transientError(error(body))), about.map(() => false));
+});
+
 // #353: a 5xx on a state write is retried like a network error, and a write that is no create is safe to send again.
 
 test("#353: a comment GitHub answers 500 is looked for before it is sent again: found, it is not posted twice; absent, it is posted once more", async () => {
