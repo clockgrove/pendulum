@@ -63,15 +63,16 @@ export const mayHaveLanded = (e, sending, fromGitHub) => {
 if (!isMainThread && workerData?.restSync) {
   const { path, method, body, token, deadlineAt, noRateWait, state, port } = workerData;
   let answer;
-  let github = null;
+  let RefusedError = null;
   try {
-    github = await import("./github.mjs");
+    const { GitHubError, rest } = await import("./github.mjs");
+    RefusedError = GitHubError;
     Atomics.store(state, 0, SENDING);
     Atomics.notify(state, 0);
     // One try (restSyncCall).
-    answer = { ok: true, data: await github.rest(path, { method, body, token, deadlineAt, noRateWait }) };
+    answer = { ok: true, data: await rest(path, { method, body, token, deadlineAt, noRateWait }) };
   } catch (e) {
-    const sent = mayHaveLanded(e, Atomics.load(state, 0) === SENDING, !!github && e instanceof github.GitHubError);
+    const sent = mayHaveLanded(e, Atomics.load(state, 0) === SENDING, !!RefusedError && e instanceof RefusedError);
     answer = { ok: false, error: String(e?.message || e).slice(0, 200), sent };
   }
   port.postMessage(answer);

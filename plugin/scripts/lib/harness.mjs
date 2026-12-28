@@ -20,7 +20,7 @@ import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteB
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend, markStart } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
-import { CODEX_VERCEL_AI_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, holdSecrets, input, localLimits, log, maskable } from "./inputs.mjs";
+import { CODEX_VERCEL_AI_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, holdSecrets, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
@@ -60,9 +60,9 @@ export const VENDOR_TELEMETRY_OFF = {
  * The credential lists (inputs.mjs, where local.mjs and worker-secrets.mjs read them too): the model's
  * (MODEL_SECRET_KEYS), the runner's (RUNNER_SECRET_KEYS), GitHub's (GITHUB_TOKEN_KEYS), Pendulum's own service keys
  * (PENDULUM_SECRET_KEYS), which are for Pendulum's process only, never any child's, and the adopter's gateway key's names
- * (GATEWAY_KEY_NAMES: RELAYED_SECRET_KEYS and the unprefixed one), which a child gets only as an opted-in worker secret.
+ * (GATEWAY_KEY_NAMES: inputs.mjs RELAYED_SECRET_KEYS and the unprefixed one), which a child gets only as an opted-in worker secret.
  */
-export { PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS };
+export { PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS };
 
 /**
  * The credentials the harness must keep out of the commands its model runs, on every route: its own model credential

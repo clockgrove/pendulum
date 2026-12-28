@@ -85,14 +85,14 @@ function experiment() {
  * Each merged Objective's finish card in `w`, as Pendulum's App posts it: the real card (`card`, the finish-card module)
  * from its comments, timeline, PR and the usage records the card reads (its stages have no spend line, so every one).
  */
-function carded(w, card) {
-  const mine = card.pendulumOwn(APP.id);
+function carded(w, { finishCardBody, finishData, pendulumOwn }) {
+  const mine = pendulumOwn(APP.id);
   for (const pr of w.pulls.filter((p) => p.merged_at)) {
     const n = pr.number - 1000;
     const comments = w.comments.filter((c) => c.issue_url === issueUrl(n));
     const records = Object.entries(w.artifacts).filter(([name]) => name === `pendulum-usage-${n}` || name === `pendulum-usage-${n}-review`).flatMap(([name, list]) => list.map((a) => ({ ...a.record, artifact: name })));
-    const d = card.finishData({ repo: REPO.full, issue: w.issues.find((i) => i.number === n), timeline: w.timelines[n], comments, pulls: [{ pr, timeline: [], reviews: [], reviewComments: [] }], checks: [], records, mine });
-    w.comments.push({ id: (nextId += 1), issue_url: issueUrl(n), user: BOT, author_association: "CONTRIBUTOR", performed_via_github_app: { id: APP.id, slug: APP.slug }, created_at: pr.merged_at, updated_at: pr.merged_at, body: card.finishCardBody(d) });
+    const d = finishData({ repo: REPO.full, issue: w.issues.find((i) => i.number === n), timeline: w.timelines[n], comments, pulls: [{ pr, timeline: [], reviews: [], reviewComments: [] }], checks: [], records, mine });
+    w.comments.push({ id: (nextId += 1), issue_url: issueUrl(n), user: BOT, author_association: "CONTRIBUTOR", performed_via_github_app: { id: APP.id, slug: APP.slug }, created_at: pr.merged_at, updated_at: pr.merged_at, body: finishCardBody(d) });
   }
   return w;
 }
@@ -220,9 +220,9 @@ test("report --compare: a labeller whose permission the token may not read (403)
 });
 
 test("report --compare (#544): a merged Objective read from its finish card gives the same arm measures as its stages, with no artifact read", async () => {
-  // Through the module's namespace, so the suite loads on a tree without the summary and this test alone fails there.
-  const card = await import("../scripts/lib/finish-card.mjs");
-  const withCards = () => carded(experiment(), card);
+  // Imported here, so the suite loads on a tree without the summary and this test alone fails there.
+  const { finishCardBody, finishData, pendulumOwn } = await import("../scripts/lib/finish-card.mjs");
+  const withCards = () => carded(experiment(), { finishCardBody, finishData, pendulumOwn });
   const stages = await report(experiment(), ["--compare", "fast,slow"]);
   const cards = await report(withCards(), ["--compare", "fast,slow"]);
   // Every merged Objective in an arm is read from its card: #11-#13 and #21-#23 (not #15, #16 or #24, in no arm).

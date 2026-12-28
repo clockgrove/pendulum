@@ -1,14 +1,9 @@
 {
-  // Unused exports and files, across files, which ESLint cannot see: an export nothing uses is searched, reviewed and
-  // kept working for nothing. An export only a test uses passes (the tests call decisions directly), and so does one
-  // its own file uses. One that something other than an import reaches (Node, by a path) says so beside itself, with a
-  // `@public` doc tag. An unused local is ESLint's no-unused-vars.
+  // knip's run for unused files; unused exports are knip-exports.jsonc's, an unused local is ESLint's no-unused-vars.
   // Where the code starts: every script a person, action.yml, a workflow, a skill or bin/pendulum runs by its path sits
-  // directly in one of these folders; what they share sits in lib/.
+  // directly in one of these folders; what they share sits in lib/. A file in lib/ launched by its path is found where
+  // `new URL("./x.mjs", import.meta.url)` names it.
   "entry": ["plugin/agents/*.mjs", "plugin/scripts/*.mjs", "plugin/test/*.mjs", "bench/*.mjs", "bench/test/*.mjs", "tools/*.mjs", "tools/deps/*.mjs"],
   // The bench's sample repositories (bench/medium-base, bench/harness-start) are no code of ours to trim.
-  "project": ["plugin/{agents,scripts,test}/**/*.mjs", "bench/*.mjs", "bench/{lib,test}/**/*.mjs", "tools/**/*.mjs"],
-  // A script's own exports count too: most are there for a test.
-  "includeEntryExports": true,
-  "ignoreExportsUsedInFile": true
+  "project": ["plugin/{agents,scripts,test}/**/*.mjs", "bench/*.mjs", "bench/{lib,test}/**/*.mjs", "tools/**/*.mjs"]
 }

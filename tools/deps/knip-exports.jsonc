@@ -1,0 +1,12 @@
+{
+  // knip's run for unused exports, which ESLint cannot see: one nothing uses is searched, reviewed and kept working for
+  // nothing. An export only a test uses passes (the tests call decisions directly), and so does one its own file uses. One
+  // that something other than an import reaches (Node, by a path) says so beside itself, with a `@public` doc tag.
+  // Every file is an entry here, since knip skips the exports of a file it finds by `new URL("...", import.meta.url)`, even
+  // in a test that only reads its text, unless an entry pattern names the file. A module handed on whole
+  // (`f(await import("./x.mjs"))`) still counts as used throughout: take the names needed out of it.
+  "entry": ["plugin/{agents,scripts,test}/**/*.mjs", "bench/*.mjs", "bench/{lib,test}/**/*.mjs", "tools/*.mjs", "tools/deps/*.mjs"],
+  "project": ["plugin/{agents,scripts,test}/**/*.mjs", "bench/*.mjs", "bench/{lib,test}/**/*.mjs", "tools/**/*.mjs"],
+  "includeEntryExports": true,
+  "ignoreExportsUsedInFile": true
+}

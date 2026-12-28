@@ -32,10 +32,10 @@ import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
 import { aheadIn, aheadMarker } from "./ahead.mjs";
-import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
+import { BASIS, BASIS_NOTE, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
-export { COLORS, centsOf, costText, durationText, modelName };
+export { centsOf, costText, durationText, modelName };
 import { BILLING, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
 const OBJECTIVE = DEFAULTS.objective_label;

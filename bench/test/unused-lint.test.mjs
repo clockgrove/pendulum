@@ -1,5 +1,5 @@
 // The unused-code checks of `npm run lint`: ESLint's no-unused-vars as tools/deps/eslint.config.mjs sets it, and knip
-// under tools/deps/knip.jsonc, each on code of its own. Needs tools/deps installed (the Quality job installs it first).
+// under tools/deps/knip.jsonc (files) and knip-exports.jsonc, each on code of its own. Needs tools/deps installed (the Quality job installs it first).
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -28,22 +28,25 @@ test("no-unused-vars reports an unused import, variable, function and last param
   }
 });
 
-test("knip reports an export and a file nothing uses, and passes an export only a test uses, a script and a @public export", () => {
+test("knip reports an export and a file nothing uses, and passes an export only a test uses, a script, a file launched by its URL and a @public export", () => {
   const dir = mkdtempSync(join(tmpdir(), "knip-"));
   const files = {
     "package.json": "{}",
     "plugin/scripts/run.mjs": 'import { used } from "./lib/a.mjs";\nused();\nexport const alone = 1;\n',
     "plugin/scripts/lib/a.mjs": "export const used = () => 1;\nexport const tested = 2;\nexport const dead = 3;\n/** @public Read by its path. */\nexport const reached = 4;\n",
     "plugin/scripts/lib/orphan.mjs": "export const orphan = 1;\n",
-    "plugin/test/a.test.mjs": 'import { tested } from "../scripts/lib/a.mjs";\ntested;\n',
+    "plugin/scripts/lib/launched.mjs": "export const unread = 1;\n",
+    "plugin/test/a.test.mjs": 'import { tested } from "../scripts/lib/a.mjs";\ntested;\nnew URL("../scripts/lib/launched.mjs", import.meta.url);\n',
   };
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), text);
   }
-  const r = spawnSync(process.execPath, [join(REPO, "tools/deps/node_modules/knip/bin/knip.js"), "--config", join(REPO, "tools/deps/knip.jsonc"), "--include", "files,exports", "--reporter", "json", "--no-progress"], { cwd: dir, encoding: "utf8" });
-  assert.equal(r.status, 1, r.stderr);
-  const { issues } = JSON.parse(r.stdout);
-  assert.deepEqual(issues.flatMap((i) => (i.exports ?? []).map((e) => e.name)).sort(), ["alone", "dead"]);
-  assert.deepEqual(issues.filter((i) => i.files?.length).map((i) => i.file), ["plugin/scripts/lib/orphan.mjs"]);
+  const knip = (settings, include) => {
+    const r = spawnSync(process.execPath, [join(REPO, "tools/deps/node_modules/knip/bin/knip.js"), "--config", join(REPO, "tools/deps", settings), "--include", include, "--reporter", "json", "--no-progress"], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 1, r.stderr);
+    return JSON.parse(r.stdout).issues;
+  };
+  assert.deepEqual(knip("knip-exports.jsonc", "exports").flatMap((i) => i.exports.map((e) => e.name)).sort(), ["alone", "dead", "orphan", "unread"]);
+  assert.deepEqual(knip("knip.jsonc", "files").map((i) => i.file), ["plugin/scripts/lib/orphan.mjs"]);
 });

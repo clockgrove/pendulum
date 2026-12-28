@@ -60,7 +60,6 @@ export function handed(vars) {
  * come first on PATH (the tool cache, pipx's bin) writable by every uid, so a bare name could be the agent's.
  */
 export const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-export const bin = (name) => (AGENT ? `/usr/bin/${name}` : name);
 
 /** Every unit the agent runs in is named with this prefix, so a reap can stop them all. */
 const UNIT_PREFIX = "pendulum-agent-";

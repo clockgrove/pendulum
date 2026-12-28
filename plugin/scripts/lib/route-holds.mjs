@@ -2,7 +2,7 @@
 // Local mode keeps its holds in the machine's files (holds.mjs); these routes have no machine that outlives a job, so
 // the same records live on GitHub, written by Pendulum's App alone: one comment per usage limit met, on Pendulum's own
 // holds issue (HOLDS_TITLE, label `pendulum:account-holds`, closed and locked as the sandbox image's record issue is: github.mjs
-// findRecordIssue; normally one, two only after a race at the first limit until a writer moves the newer one's records
+// recordIssueSteps; normally one, two only after a race at the first limit until a writer moves the newer one's records
 // over and retires it). Only comments by Pendulum's own login there count (isSelf), and only as written: a record is
 // never edited, so one edited since (its updated_at is not its created_at: a person who can edit comments did it) holds
 // nothing. So no one else can make, move or lengthen a hold; a person who deletes a hold's comment lifts it, and one
