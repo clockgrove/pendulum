@@ -49,24 +49,32 @@ const cgroupTree = (groups, dir = mkdtempSync(join(tmpdir(), "cg-"))) => {
 };
 
 test("#1790: a group at its own memory limit holds its own loop's starts and no other's; a machine short of memory holds them all", () => {
-  // `me`: the group this loop runs in; the machine's own pressure reads 40% throughout.
-  const room = (me, groups, { first = false } = {}) => {
+  // `me`: the group this loop runs in; the machine's own pressure reads 40% throughout. `ago`: this loop's earlier look.
+  const room = (me, groups, { ago = 60_000, cgroups = cgroupTree({ user: { some: 40 }, "user/a": { some: 0, max: 5 }, "user/b": { some: 0 }, "user/b/job": { some: 0 } }) } = {}) => {
     const root = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), { mem: 40 });
     mkdirSync(join(root, "self"));
     writeFileSync(join(root, "self", "cgroup"), `0::/${me}\n`);
-    const cgroups = cgroupTree({ user: { some: 40 }, "user/a": { some: 0, max: 5 }, "user/b": { some: 0 }, "user/b/job": { some: 0 } });
-    const last = first ? null : groupPressure({ root, cgroups }).hits;
+    const { looks } = groupPressure({ root, cgroups, now: 0 });
     cgroupTree(groups, cgroups);
-    const r = machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root, cpus: 24, groups: groupPressure({ root, cgroups, last }) }) });
-    return [r.room, /this loop's memory group is saturated/.test(r.why ?? "")];
+    const at = (now, looks) => {
+      const g = groupPressure({ root, cgroups, looks, now });
+      const r = machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root, cpus: 24, groups: g }) });
+      return { looks: g.looks, got: [r.room, /this loop's memory group is saturated/.test(r.why ?? "")] };
+    };
+    const first = at(ago, looks);
+    // Asked again in the same tick, it answers the same.
+    assert.deepEqual(at(ago + 5, first.looks).got, first.got);
+    return first.got;
   };
   const capped = { "user/a": { some: 40, max: 9 } };
   assert.deepEqual([room("user/b", capped), room("user/a", capped)], [[4, false], [0, true]]);
-  // The groups in one at its limit wait for it too.
-  assert.deepEqual(room("user/a", { "user/b": { some: 40, max: 1 }, "user/b/job": { some: 40 } }), [4, false]);
-  // Others wait as well, or `a` met no limit since the last look: the machine's.
-  assert.deepEqual([room("user/a", { ...capped, "user/b/job": { some: 30 } }), room("user/b", { "user/a": { some: 40, max: 5 } })], [[0, true], [0, false]]);
-  assert.deepEqual(room("user/b", capped, { first: true }), [0, false], "a first look has nothing to compare with");
+  // The groups in one at its limit wait for it too: another loop starts, and one inside it does not, though it waits for nothing itself.
+  const slice = { "user/b": { some: 40, max: 1 }, "user/b/job": { some: 40 } };
+  assert.deepEqual([room("user/a", slice), room("user/b/idle", { ...slice, "user/b/idle": { some: 0 } })], [[4, false], [0, true]]);
+  // The others wait as well, each a little: the machine's. So is it with no limit met, and where no group can be read.
+  const few = Object.fromEntries(["c", "d", "e"].map((g) => [`user/${g}`, { some: 6 }]));
+  assert.deepEqual([room("user/b", { ...capped, ...few }), room("user/b", { ...few, "user/a": { some: 8, max: 5 } }), room("user/b", {}, { cgroups: join(tmpdir(), "no-cgroups") })], [[0, false], [0, false], [0, false]]);
+  assert.deepEqual(room("user/b", capped, { ago: 1000 }), [0, false], "a look too new says nothing of the waits before it");
 });
 
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.

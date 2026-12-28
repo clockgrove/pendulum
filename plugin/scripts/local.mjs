@@ -5521,9 +5521,9 @@ export class Local {
     } catch (e) {
       this.slotTrouble(e);
     }
-    // Which memory groups met a limit of their own since this loop's last look: what they wait for is theirs, not the machine's.
-    const groups = cgroups ? groupPressure({ root: proc, cgroups, last: this.limitHits ?? null }) : null;
-    this.limitHits = groups?.hits ?? null;
+    // What a memory group at a limit of its own waits for is its own, not the machine's.
+    const groups = cgroups ? groupPressure({ root: proc, cgroups, looks: this.memoryLooks }) : null;
+    this.memoryLooks = groups?.looks;
     const pressure = readPressure({ root: proc, groups });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;

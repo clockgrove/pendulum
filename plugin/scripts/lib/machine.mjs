@@ -469,17 +469,27 @@ function ownGroup(root) {
   }
 }
 
+/** How long a wait stays in PSI's avg10, an average that fades: three of its 10 seconds leave a twentieth of it. */
+const PSI_FADE_MS = 30_000;
+
 /**
  * Whose memory pressure the machine's is. Linux counts a wait in the machine's pressure whoever caused it: a group at
  * its own limit (systemd's MemoryMax=) waits for its own memory while the machine has plenty, and every loop here would
- * hold its starts for it. `last`: how often each limited group had met its limit (memory.events.local `max`) at this
- * loop's last look. Returns `{hits, others, own}`: those counts now, for the next look; the highest pressure (PSI `some`
- * avg10) among the groups that did not meet a limit of their own since, which wait too when the machine itself is short;
- * and this loop's own group's, whatever it waits for. `others` is null without an earlier look, `own` without a group.
+ * hold its starts for it. A group is at its limit when it met it (memory.events.local `max`) since an earlier look
+ * (`looks`, this loop's, each `{at, hits}`) at least PSI_FADE_MS old, so every wait the pressure still shows is covered.
+ * Returns `{looks, others, own}`: the looks to keep for the next call; `others`, the pressure (PSI `some` avg10) of the
+ * groups not at a limit, summed, which is never less than the time any of them waited; and `own`, that of the highest
+ * group at its limit that holds this loop (null: none). `others` is null when no group is known to be at a limit, or
+ * none can be read: the machine's pressure is then its own.
  */
-export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", last = null } = {}) {
+export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", looks = [], now = Date.now() } = {}) {
   const hits = new Map();
+  const base = looks.findLast((l) => now - l.at >= PSI_FADE_MS) ?? null;
+  const mine = ownGroup(root);
+  const here = mine === null ? null : join(cgroups, mine);
   const free = [];
+  let limits = 0;
+  let own = null;
   const walk = (dir, within) => {
     let groups = [];
     let met = 0;
@@ -491,14 +501,19 @@ export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", last
     }
     if (met) hits.set(dir, met);
     // One first seen now has met its limit since it began. The groups in one at its limit wait for it too.
-    const limited = within || met > (last?.get(dir) ?? 0);
-    for (const g of groups) walk(join(dir, g.name), limited);
+    const limited = !within && !!base && met > (base.hits.get(dir) ?? 0);
+    if (limited) {
+      limits += 1;
+      if (here !== null && (here === dir || here.startsWith(`${dir}/`))) own = psiAvg10(join(dir, "memory.pressure"), "some");
+    }
+    for (const g of groups) walk(join(dir, g.name), within || limited);
     // Only a group with none in it: any other's pressure holds theirs.
-    if (!limited && !groups.length) free.push(psiAvg10(join(dir, "memory.pressure"), "some") ?? 0);
+    const waits = within || limited || groups.length ? null : psiAvg10(join(dir, "memory.pressure"), "some");
+    if (waits !== null) free.push(waits);
   };
   walk(cgroups, false);
-  const own = ownGroup(root);
-  return { hits, others: last && free.length ? Math.max(...free) : null, own: own === null ? null : psiAvg10(join(cgroups, own, "memory.pressure"), "some") };
+  const known = limits > 0 && (free.length > 0 || own !== null);
+  return { looks: [...looks.filter((l) => l.at >= (base?.at ?? 0)), { at: now, hits }], others: known ? free.reduce((a, b) => a + b, 0) : null, own };
 }
 
 /**
@@ -506,7 +521,7 @@ export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", last
  * `{memPsi, load, cpus, memAvailable}` (memPsi memory pressure's avg10), each null where it cannot be read. `load`, the
  * 1-minute load average, is only said (pressureLine), never judged; without a loadavg file there it is Node's (macOS).
  * MemAvailable is read on Linux only, so elsewhere memory is not judged. With `groups` (groupPressure), memPsi leaves
- * out what other groups at limits of their own wait for; `own` then says that the wait is this loop's group's.
+ * out what other groups at limits of their own wait for; `own` then says that the wait is at the limit this loop is under.
  */
 export function readPressure({ root = "/proc", cpus = availableParallelism(), groups = null } = {}) {
   let load = null;
