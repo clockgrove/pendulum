@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { postReviewSteps } from "../scripts/lib/github.mjs";
-import { parseReplies, replyOf } from "../scripts/lib/handoff.mjs";
+import { parseReplies } from "../scripts/lib/handoff.mjs";
 import { bodyFindingId, bodyFindings, diffLines, filesDiff, findingLine, findingPath, fitToFiles, reviewBody, reviewComment, setSelf, snapComments } from "../scripts/lib/logic.mjs";
-import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
+import { afterAnswers, findingsOf, refusal, runSteps, summaryOf } from "./fixtures/review-steps.mjs";
 
 const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
 const lineMap = (diff) => Object.fromEntries(Object.entries(diffLines(diff)).filter(([, v]) => v.first !== null).map(([p, v]) => [p, { first: v.first, lines: [...v.lines].sort((a, b) => a - b) }]));
@@ -207,20 +207,15 @@ test("review diff: findings a 422 put in the review body count as unaddressed, r
     const allowed = ["r2-1", "r2-2", 11];
     const text = JSON.stringify([{ id: "r2-1", body: "fixed in abc" }, { id: "r2-1", body: "twice" }, { id: 11, body: "ok" }, { id: "r9-9", body: "not given" }]);
     assert.deepEqual(parseReplies(text, allowed), [{ id: "r2-1", body: "fixed in abc" }, { id: 11, body: "ok" }]);
-    const [reply] = parseReplies(JSON.stringify([{ id: "r2-1", body: "fixed in abc" }]), allowed);
-    const to = replyOf(7, reply);
-    assert.equal(to.comment, true, "a PR comment: a finding in the body has no thread");
-    assert.match(to.body, /^<!-- pendulum:7:reply:r2-1 -->\nOn review finding r2-1 \(in the review body\):\n\nfixed in abc$/);
-    assert.deepEqual(replyOf(7, { id: 11, body: "ok" }), { reply: 11, body: "<!-- pendulum:7:reply:11 -->\nok" }, "a line finding's answer goes in its thread");
-    assert.match(replyOf(7, { id: 11, body: "in the body", prBody: true }).body, /^<!-- pendulum:7:reply:11:pr_body -->\n/);
-    comments.push({ id: 900, user: { login: "pendulum[bot]" }, body: to.body });
-    // The reply alone leaves it open, with that answer (#368); the finding check's resolved marker answers it, a stranger's never.
+    pr.comments = summaryOf(text, ["r2-1"], { user: { login: "pendulum[bot]", type: "Bot" }, comments });
+    // The answer alone leaves it open, with that answer (#368); once the finding check settles it, it is answered: a stranger's word never counts.
     const before = await findingsOf(pr, null, { reviewIds: new Set([2]) });
     assert.deepEqual(before.result.map((c) => [c.id, c.earlier ?? null]), [["r2-1", "fixed in abc"], ["r2-2", null]]);
-    comments.push({ id: 51, user: { login: "mallory" }, author_association: "NONE", body: "<!-- pendulum:7:resolved:r2-1 -->\nresolved" });
-    assert.deepEqual((await findingsOf(pr, null, { reviewIds: new Set([2]) })).result.map((c) => c.id), ["r2-1", "r2-2"]);
-    comments.push({ id: 52, user: { login: "pendulum[bot]" }, author_association: "NONE", body: "<!-- pendulum:7:resolved:r2-1 -->\nPendulum: the answer to review finding r2-1 (in the review body) resolves it." });
-    assert.deepEqual((await findingsOf(pr, null, { reviewIds: new Set([2]) })).result.map((c) => c.id), ["r2-2"]);
+    const settled = [{ write: "answers", answers: [{ ...before.result[0].answer, verdict: "answered", settled: true }] }];
+    const as = async (user) => (await findingsOf({ ...pr, comments: afterAnswers(pr.comments, settled, user) }, null, { reviewIds: new Set([2]) })).result.map((c) => c.id);
+    const stranger = afterAnswers([], settled, { login: "mallory", type: "User" }).map((c) => ({ ...c, author_association: "NONE" }));
+    assert.deepEqual((await findingsOf({ ...pr, comments: [...pr.comments, ...stranger] }, null, { reviewIds: new Set([2]) })).result.map((c) => c.id), ["r2-1", "r2-2"]);
+    assert.deepEqual(await as({ login: "pendulum[bot]", type: "Bot" }), ["r2-2"]);
     // A PR with no finding in a body reads no PR comments.
     const clean = await findingsOf({ reviews: [{ id: 4, user: { login: "pendulum[bot]" }, body: review7.body }] }, null, { reviewIds: new Set([4]) });
     assert.deepEqual([clean.result, clean.names], [[], ["lineComments", "reviews"]]);

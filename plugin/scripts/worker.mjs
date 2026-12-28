@@ -22,13 +22,13 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
+import { githubNow, ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -961,7 +961,7 @@ async function main() {
         // The record of this rebase on the PR (logic.mjs ontoRecord): once this pass pushes, the dispatcher reads the
         // same conflict on the same base as no progress, and a new base as a new send-back.
         rebaseOnto = { from: rebaseDraft.from, base: rebaseDraft.onto, files: draftFiles(rebaseDraft) };
-        await prComment(repo, openPr.number, ontoRecord(issue, { ...rebaseOnto, defaultBranch }), token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
+        await recordOnPr(repo, openPr.number, issue, ontoRecord(issue, { ...rebaseOnto, defaultBranch, at: new Date(githubNow()).toISOString() }), token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
       }
     }
   }

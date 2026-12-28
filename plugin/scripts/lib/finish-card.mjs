@@ -20,11 +20,11 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
+import { checkRuns, getPr, listComments, listReviewComments, ownComment, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -1494,10 +1494,11 @@ export function finishEndOf(body, n) {
  * The finish card comment's whole body: its `finish` marker on its first line, its summary marker on its second, the
  * end line, and the card. Over COMMENT_MAX, the card leaves out its run log, then its per-stage list, then its cost
  * chart; with no summary that fits (summaryMarker null), or a body still over COMMENT_MAX with it, it goes without it.
+ * `done`: its Done lines (logic.mjs doneLine), under the end line.
  */
-export function finishCardBody(d) {
+export function finishCardBody(d, done = []) {
   const summary = summaryMarker(d);
-  const head = (withSummary) => [finishMarker(d.issue), ...(withSummary && summary ? [summary] : []), finishEndMarker(d)].join("\n");
+  const head = (withSummary) => [finishMarker(d.issue), ...(withSummary && summary ? [summary] : []), finishEndMarker(d), ...done].join("\n");
   for (const fit of [{}, { log: false }, { log: false, list: false }, { log: false, list: false, chart: false }]) {
     const body = `${head(true)}\n${renderFinishCard(d, fit)}`;
     if (body.length <= COMMENT_MAX) return body;
@@ -1747,16 +1748,17 @@ export function* recordSteps(n, want) {
  * finds more than one card of Pendulum's, it writes the first and deletes the rest. With `prBody` (not when Pendulum acts
  * under a person's login), a merged card's PR gets the headline block at the top of its body first, read just before it
  * is written; a refusal of that write (not a passing failure) leaves the PR as it is and the card is still written.
- * Returns "posted", "updated", "had", "nothing ran" (no stage and no PR: nothing to show), or "no self" (Pendulum's own
+ * Returns "posted", "updated", "updated, another login's" (the card is another login's, so it does not record `removing`), "had", "nothing ran" (no stage and no PR: nothing to show), or "no self" (Pendulum's own
  * login unknown, so no marker can be trusted). `records(n, want)`: the usage records (objectiveRecords) of its stages
  * with no spend line, for their dollars, and of its stages whose harness line names no model, for their model; read
- * only when there is such a stage. A failed read or write throws. Its reads and writes are finishCardSteps', made on
+ * only when there is such a stage. `removing`: the state labels the Done pass takes off next, which the card records
+ * (logic.mjs doneLine). A failed read or write throws. Its reads and writes are finishCardSteps', made on
  * GitHub (cardIo).
  */
-export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "" } = {}) {
+export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
-  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify }), cardIo(repo, issue.number, opts, records));
+  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify, removing }), cardIo(repo, issue.number, opts, records));
 }
 
 /** finishCardSteps' steps made on GitHub for Objective `n` (postFinishCard); `records(n, want)` reads the usage records. */
@@ -1806,7 +1808,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
  * `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
  */
-export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "" } = {}) {
+export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
   const n = issue.number;
   const branch = yield { read: "branch" };
   // How the run ended: a Block or a Question applied; else, closed, merged when the newest PR on its branch merged.
@@ -1894,10 +1896,10 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
     }
     if (owed && !owed.waitsFor) Object.assign(d, { handover: owed, notify: String(notify || "").trim() || null });
   }
-  const body = finishCardBody(d);
   // Read again just before the write: a card another writer wrote meanwhile decides as one there from the start.
   const now = cardsOf(yield { read: "comments" });
   if (stands(now[0] && finishEndOf(now[0].body, n))) return "had";
+  const body = finishCardBody(d, cardDone(now[0], issue, removing));
   if (merged && prBody) {
     const pr = yield { read: "pr", number: last.pr.number };
     try {
@@ -1920,7 +1922,36 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
       log(`  #${n}: a second finish card (${extra.id}) was not deleted (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`);
     }
   }
-  return "updated";
+  return removing.length && !isSelf(now[0]) ? "updated, another login's" : "updated";
+}
+
+/**
+ * The Done lines a card is written with: those on the card there now (`had`), and one for the labels `removing` after
+ * this close. None on a card another login wrote (the App's): a comment's author never changes, so the line would say
+ * that login takes them off.
+ */
+const cardDone = (had, issue, removing) => [...new Set([...doneLines(had?.body, issue.number).map((r) => r.line), ...(removing.length && (!had || isSelf(had)) ? [doneLine(issue.number, { closed: issue.closed_at, labels: removing })] : [])])];
+
+/**
+ * Where a Done pass records the `labels` it is about to remove from Objective `n`, closed at `closed` (null when not
+ * known), among its `comments`: `{id, body}`, its own finish card (`mine`) with the line added; `{mark, body}`, a comment
+ * of its own, with no card to hold it; or null when the card says so already.
+ */
+export function doneWrite(comments, n, { closed, labels, mine }) {
+  const card = ownCard(comments, n, mine);
+  const lines = String(card?.body ?? "").split("\n");
+  const end = lines.findIndex((l) => l.startsWith(`<!-- pendulum:${n}:finish-end `));
+  const line = doneLine(n, { closed, labels });
+  if (closed && doneLines(card?.body, n).some((r) => r.line === line)) return null;
+  const body = lines.toSpliced(end + 1, 0, line).join("\n");
+  return closed && end >= 0 && body.length <= COMMENT_MAX ? { id: card.id, body } : { mark: marker(n, "done"), body: doneRecord(labels) };
+}
+
+/** The record of the labels a Done pass removes next (doneWrite), written on Objective `number`. */
+export async function recordDone(repo, number, { closed, labels }, opts) {
+  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: ownComment });
+  if (w?.id) await rest(`repos/${repo.full}/issues/comments/${w.id}`, { ...opts, method: "PATCH", body: { body: w.body } });
+  else if (w) await upsertComment(repo, number, w.mark, w.body, opts);
 }
 
 /** Pendulum's own finish card of Objective `n` among `comments` (its `finish` marker, by Pendulum: `mine`), the first; undefined with none. */

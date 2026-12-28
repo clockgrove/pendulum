@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, mergeStepWrites, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
-import { HOLD_LABEL, PLACEHOLDER_MARKER, REVIEW_LABEL, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
+import { prNotes, HOLD_LABEL, PLACEHOLDER_MARKER, REVIEW_LABEL, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -62,7 +62,7 @@ test("#2647: two sibling PRs on one file: the second conflicts at its merge and 
     assert.equal(staleDecision({ pr, rebases: seen.recent, stuck: seen.stuck, queue: true }), "rebase");
     const notice = rebaseNotice(2, pr);
     assert.match(notice, /conflicts with `main` after other PRs merged; sending it back to the worker to rebase/);
-    assert.ok(notice.startsWith(marker(2, "rebase", HEAD)));
+    assert.deepEqual(prNotes([own(notice)], 2, "rebase").map((x) => x.key), [HEAD]);
     seen = await seenOf(pr, [own(notice)]);
     assert.deepEqual([seen.effective, seen.already], [0, true], "the same head again: no second notice, no rebase counted");
 

@@ -18,6 +18,7 @@ import { authorFix, objectiveTrusted } from "./objective-trust.mjs";
 import { READ_BACK, serveNext, shownSteps, tokenNext, unreadBlockersText, unreadRefusal, unwaitSteps, waitsText } from "./resume.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
+import { settleLabels } from "./objective-labels.mjs";
 
 /** Each command's JSON schema: its name and major version. */
 export const HALT_SCHEMA = Object.freeze({ start: "pendulum-start/1", stop: "pendulum-stop/1", restart: "pendulum-restart/1" });
@@ -138,12 +139,20 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
   }
 }
 
+/** What follows once the facts show the command's label: a stop sets its Objective's own labels. Returns its state now; a start said its own before the write. */
+function* writtenSteps(kind, facts) {
+  if (kind === "start") return {};
+  if (kind === "stop") yield { settle: facts };
+  return { to: stateOf(facts) };
+}
+
 /**
  * The reads and writes of `pendulum start` (`kind` "start"), `pendulum stop` ("stop") or `pendulum restart` ("restart") as steps (steps.mjs,
  * answered by haltIO), resume.mjs resumeSteps' own: `{read: "user"}`, `{read: "app"}`, `{read: "facts"}`, `{read:
  * "permission", actor}`, `{read: "queue", pr}` (its open PR's place in the merge queue, unknown when the read fails); for a restart `{read: "head"}` (the branch's head sha, null when it has
  * none) and `{show: discards}` (restartDiscards, said before any write; with `check`, the last step) then `{write: "label"}` (the restart label made
- * when the repository lacks it); `{write: "apply"}` (the command's label: put on, or for a start taken off), `{pause: ms}` before a read back. A start
+ * when the repository lacks it); `{write: "apply"}` (the command's label: put on, or for a start taken off), `{pause: ms}` before a read back; and for a stop, once
+ * Draft shows, `{settle: facts}` (objective-labels.mjs settleLabels: its PR and labels as the dispatcher would leave them). A start
  * reads `{read: "trust"}` (objective-trust.mjs objectiveTrusted) and, for the state it then shows, `{read: "blockers"}`
  * (resume.mjs shownSteps), before its write; with no App id known off the local route, first `{read: "head"}` and
  * `{read: "pulls"}` (every PR from its branch), either of which shows a stage ran. `sha`: the text the user said yes to
@@ -155,7 +164,7 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
  * whether it is in the merge queue, which the label takes it out of; null unread), else null; `people`, who vouches for a started issue's text (`{role, login}`), `sha` that text's, `blockers` the open issues it
  * waits on and `blockersUnread` why they could not be read (shownSteps); `runsUnread`, why an earlier run could not be
  * ruled out (no App id), else null; `outcome` started, stopped, restarted, already (a stop
- * with Draft on, a start with it off: nothing written), checked (`check`: what a restart discards or a start's readiness, nothing written), refused, unconfirmed (written, the label not read back) or failed (a write failed);
+ * with Draft on, a start with it off: that label not written again), checked (`check`: what a restart discards or a start's readiness, nothing written), refused, unconfirmed (written, the label not read back) or failed (a write failed);
  * `stage`, the stage the label ends (haltVerdict); `to`, its state after the write.
  */
 export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, sha = null, waiting = null, readBack = READ_BACK, tokenFrom = null }) {
@@ -218,7 +227,7 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
     }
     out.writes.push({ op: "add", label: waiting });
   }
-  if (v.already) return done("already", kind === "start" ? yield* shownSteps(facts, counted, repo) : { to: stateOf(facts) });
+  if (v.already) return done("already", kind === "start" ? yield* shownSteps(facts, counted, repo) : yield* writtenSteps(kind, facts));
   if (kind === "start") {
     if (recordsUnread && !facts.issue.restart) {
       let ran;
@@ -277,16 +286,16 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
       return done("unconfirmed", { to: after ? stateOf(after) : null, error: `the read back failed: ${String(e?.message || e).slice(0, 200)}` });
     }
   }
-  if (kind === "start" && shows(after)) return done("started");
-  return done(shows(after) ? DONE[kind] : "unconfirmed", { to: after ? stateOf(after) : null });
+  if (shows(after)) return done(DONE[kind], yield* writtenSteps(kind, after));
+  return done("unconfirmed", { to: after ? stateOf(after) : null });
 }
 
 /**
  * The GitHub call of each step of haltSteps on Objective `n` of `repo`, as the caller's token (`opts`), as resume.mjs
  * resumeIO makes them (the caller's login set as Pendulum's own, Pendulum's App from `appId` or primePendulumApp);
- * `show` goes to `show(discards)`.
+ * `show` goes to `show(discards)`; `over`: objective-labels.mjs settleLabels'.
  */
-export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, show = () => {} }) {
+export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, over = null, show = () => {} }) {
   const branch = encodeURIComponent(`pendulum/${n}`).replace(/%2F/g, "/");
   return async (s) => {
     if (s.read === "user") {
@@ -318,6 +327,7 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
       }
     }
     if ("show" in s) return show(s.show);
+    if (s.settle) return settleLabels(repo, { number: n, labels: s.settle.labels }, s.settle, opts, { over });
     if (s.write === "label") return ensureLabel(repo, RESTART_LABEL, RESTART_LABEL_SPEC.color, RESTART_LABEL_SPEC.description, opts);
     if (s.write === "apply") return kind === "start" ? removeLabel(repo, n, LABEL[kind], opts) : addLabels(repo, n, s.labels, opts);
     if (s.write === "unwait") return removeLabel(repo, n, s.label, opts);
@@ -331,10 +341,10 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
  * on GitHub (haltIO; `io`, a test's own steps). Its caller's own login (logic.mjs setSelf) is saved before and restored
  * after, as resume.mjs resumeObjective does. Returns haltSteps' result.
  */
-export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, sha = null, waiting = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
+export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, over = null, checkout = null, serve = undefined, check = false, sha = null, waiting = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, waiting, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
+    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, waiting, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, over, show }));
   } finally {
     setSelf(self);
   }
@@ -369,7 +379,7 @@ export function haltText(r) {
     case "checked":
       return `#${r.issue} not restarted (--check): nothing written.${stage}${then}\n`;
     case "already":
-      return `#${r.issue} is stopped already (\`${label}\` on): ${to}; ${r.writes.length ? `\`${r.writes[0].label}\` added` : "nothing written"}.${then}\n`;
+      return `#${r.issue} is stopped already (\`${label}\` on): ${to}; ${r.writes.length ? `\`${r.writes[0].label}\` added` : "only its state and status labels were set, where they differed"}.${then}\n`;
     case "refused":
       return `#${r.issue} not ${r.kind === "stop" ? "stopped" : "restarted"}, nothing written: ${r.refused.reason} (${r.refused.code}).${then}\n`;
     case "unconfirmed":

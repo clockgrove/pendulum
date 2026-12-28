@@ -11,9 +11,9 @@
 // what it asks (#1006, #1092: every claimed and open item shown, deferredTo checks the ids it names), or unresolved. Its answer is one JSON object held to recheckSchema, a verdict per finding (recheckOf); a session that
 // errored, or an answer that cannot be read, holds every finding it covered, and an entry that cannot be read holds its
 // finding.
-// Only that test or the re-check's `fixed` or `answered` resolves the finding's thread, with that evidence posted in
-// it, which is what marks it answered (session.mjs unaddressedReviewComments), and the only resolve of a finding's thread (#1218); a thread a
-// person who can push started is never resolved here (#752): the evidence goes up in it under the judged marker, which
+// Only that test or the re-check's `fixed` or `answered` resolves the finding's thread, its verdict and evidence written
+// in the finding's answer first (answers.mjs), and nothing else resolves one (#1218). A thread a person who can push
+// started is never resolved here (#752): its answer goes up in it, once, under the judged marker, which
 // settles the finding for the stage, and the thread stays open until a person resolves it, the merge waiting until then
 // (session.mjs conversationSteps); a test failing on the head or an `unresolved` leaves it open for the next answer
 // round within the bound, named with what was found, and a held finding (no verdict) for a check again in the next
@@ -26,10 +26,11 @@
 import { randomBytes } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { runError } from "./adapters/decider-harness.mjs";
-import { listReviewComments, postReply, rest, resolveThread, reviewThreads } from "./github.mjs";
+import { answerDue, putAnswers, settling } from "./answers.mjs";
+import { postReply, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, handledReply, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { agentGitCommand } from "./lfs.mjs";
@@ -210,7 +211,7 @@ export function deferredTo(split, ids) {
 const itemLines = (items) => items.map((i) => `${i.id}: ${i.text} (acceptance ${i.acceptance.join(", ") || "none"})`).join("\n");
 
 /**
- * One finding's part of the re-check (#815), the shape the #802 replay's reviewer arm was given (bench/finding-replay.mjs):
+ * One finding's part of the re-check (#815):
  * who raised it (raisedBy), where and when, on which commit, a code scanning alert's note that no decision settles it;
  * the finding (its body names the acceptance entry or rule), the reply, the finding's place then and now (`finding.place`, #721, placeParts; no part at all without one), what the PR changed in
  * the finding's own file since it was raised (`diff`, ownChange), and, for a reply that says its fix is in
@@ -259,7 +260,7 @@ const fence = (tag) => (title, text) => [title, `<<<BEGIN ${tag}>>>`, String(tex
 
 /**
  * What the re-check is given on one answered finding, as one text (findingPart, then contextParts), no held secret
- * (inputs.mjs redactSecrets) in it: the replay bench (bench/finding-replay.mjs) records it as a finding's context.
+ * (inputs.mjs redactSecrets) in it.
  */
 export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, handover = null, issue = "", rules = "", decisions = [], split = null }, tag = randomBytes(8).toString("hex")) {
   const data = fence(tag);
@@ -627,105 +628,15 @@ export const listedFindings = (list = []) =>
     return { id: c?.id, outcome: "open", ...(c?.from ? { from: c.from } : review ? { review } : {}) };
   });
 
-/** A writer's thread that may get the handled reply (#780): open, and without the finding check's own verdict (#752). */
-const handledOpen = (t) => !!t && !t.resolved && !t.judged;
-
-/**
- * Put up each handled reply in `due` (writer comment id to the values of logic.mjs handledReply), one per thread, as
- * steps (steps.mjs): `{read: "lineComments"}` (the PR's, for the replies already up), then for each `{write: "edit", id,
- * body}` (an existing one of Pendulum's is edited, never a second posted) or `{write: "reply", id, body}` (in the
- * writer's thread); one an answer pass's route would only repeat is left as it is (`keep`). The thread is never
- * resolved. A failed read or post is logged and changes nothing else.
- */
-function* handledSteps({ issue, due, note = log }) {
-  if (!due.size) return;
-  let replies;
-  try {
-    replies = (yield { read: "lineComments" }) || [];
-  } catch (e) {
-    note(`handled reply: the PR's line comments could not be read (${e?.status ?? e?.code ?? "error"}); none goes up`);
-    return;
-  }
-  for (const [writerId, values] of due) {
-    const r = handledReply({ issue, writerId, ...values, replies });
-    if (r.keep) continue;
-    try {
-      yield r.update ? { write: "edit", id: r.update, body: r.body } : { write: "reply", id: writerId, body: r.body };
-      note(`handled reply: comment ${writerId}, a writer's decision answered ${values.answerUrl ? `at ${values.answerUrl}` : "by the answer pass"}, has it in its own thread, which stays open for a person to resolve`);
-    } catch (e) {
-      note(`handled reply: comment ${writerId}'s thread could not take it (${e?.status ?? e?.code ?? "error"})`);
-    }
-  }
-}
-
-/** Each step of settleSteps and answerFedSteps done on GitHub, on PR `prNumber` of Objective `issue`. */
+/** Each step of settleSteps and owedSteps done on GitHub, on PR `prNumber` of Objective `issue`. */
 const settleStep = ({ repo, issue, prNumber, thirdParty, opts, progress = null }) => (s) => {
   if (s.read === "threads") return reviewThreads(repo, prNumber, issue, opts, { thirdParty, unlisted: true });
-  if (s.read === "lineComments") return listReviewComments(repo, prNumber, opts);
-  if (s.write === "comment") return rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body: s.body } });
+  if (s.write === "answers") return putAnswers(repo, { prNumber, issue }, s.answers, opts);
   if (s.write === "reply") return postReply(repo, prNumber, s.id, s.body, opts);
-  if (s.write === "edit") return rest(`repos/${repo.full}/pulls/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
   if (s.write === "resolve") return resolveThread(s.thread, opts);
   if (s.write === "findings") return progress.findings({ items: s.items }, { write: true });
   throw new Error(`no such step: ${JSON.stringify(s)}`);
 };
-
-/**
- * The handled replies of the finding route (#780), as a map of writer comment id to the values of logic.mjs
- * handledReply: each finding of Pendulum's own reviewer that the check just resolved (`findings`) and that carries out a
- * writer's line comment taken as a recorded decision (logic.mjs findingDecision, among `decisions`, the trusted ones) on
- * the same file as that comment (its thread's `path`, in `threads` by root id: the reviewer names the decision, never
- * which thread gets the reply; another file, nothing) gets the reply in that writer's own thread, once its verdict is
- * known: where it was answered (the finding's thread: its `html_url`, else built from `repoFull` and `prNumber`), the
- * commit the check judged (`head`), the verdict (`yes`, its evidence by finding id). Not when that thread is resolved,
- * carries the finding check's own verdict (`judged`, #752), or is itself among the findings judged now (`answered`).
- * One reply per writer comment: the first finding that carries it out answers it.
- */
-export function handledDue({ repoFull, prNumber, findings = [], answered = [], threads = new Map(), yes = new Map(), decisions = [], head = null }) {
-  const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
-  const own = new Set(answered.map((f) => String(f.id)));
-  const due = new Map();
-  for (const f of findings) {
-    const writerId = findingDecision(f);
-    const t = writerId ? threads.get(writerId) : null;
-    if (handledOpen(t) && t.path && t.path === f.path && byKey.has(`line:${writerId}`) && !own.has(writerId) && !due.has(writerId)) {
-      due.set(writerId, { decision: byKey.get(`line:${writerId}`), answerUrl: f.html_url || `https://github.com/${repoFull}/pull/${prNumber}#discussion_r${f.id}`, commit: head, verdict: yes.get(String(f.id)) ?? null });
-    }
-  }
-  return due;
-}
-
-/**
- * The handled replies of the answer pass's route (#780): each writer's line comment among the trusted decisions
- * (`decisions`) whose key (`line:<id>`) the stage's answer pass was fed and read, as it records them (`read`, logic.mjs
- * decisionsRead: only a pass that finished, pushed and did not Block), gets the reply in its own thread with the commit
- * it pushed (`commit`; null when it pushed none) and no link or verdict. Run after the finding check, whose route,
- * richer, goes first; a reply already up stays (handledReply `keep`). Not when the thread is resolved, carries the
- * finding check's own verdict (#752), or was itself among the comments the pass answered (`answered`, their ids).
- */
-export async function answerFedHandled({ repo, issue, prNumber, read = {}, decisions = [], commit = null, answered = [], thirdParty = [], opts }) {
-  await drive(answerFedSteps({ issue, read, decisions, commit, answered }), settleStep({ repo, issue, prNumber, thirdParty, opts }));
-}
-
-/**
- * answerFedHandled's reads and writes as steps (steps.mjs): `{read: "threads"}` (github.mjs reviewThreads, with
- * `unlisted`), read only when a fed writer's line comment is there, then handledSteps'.
- */
-export function* answerFedSteps({ issue, read = {}, decisions = [], commit = null, answered = [], note = log }) {
-  const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
-  const own = new Set(answered.map(String));
-  const keys = Object.keys(read || {}).filter((k) => /^line:\d+$/.test(k) && byKey.has(k) && !own.has(k.slice(5)));
-  if (!keys.length) return;
-  let threads;
-  try {
-    threads = new Map((yield { read: "threads" }).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t]));
-  } catch (e) {
-    note(`handled reply: the review threads could not be read (${e?.status ?? e?.code ?? "error"}); none goes up`);
-    return;
-  }
-  const due = new Map(keys.filter((k) => handledOpen(threads.get(k.slice(5)))).map((k) => [k.slice(5), { decision: byKey.get(k), commit }]));
-  yield* handledSteps({ issue, due, note });
-}
 
 /** What the check found on a finding it leaves open, as a Block names it (session.mjs openFindingsExit). */
 export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-fixed", notCheckable: "not-checkable" });
@@ -742,16 +653,13 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  *   or `answered` resolves the finding, with the reviewer's reason as its evidence; `unresolved` leaves it open
  *   (`not-fixed`); no verdict (the session errored, or its answer or the finding's entry could not be read) holds it, to
  *   be judged again (`unjudged`).
- * A finding resolved on the test or the verdict gets that evidence in its thread first (a reply under Pendulum's resolved
- * marker, `<!-- pendulum:<issue>:resolved:<id> -->`), then its thread resolved (GraphQL resolveReviewThread); a finding in
- * the review body gets the evidence in a PR comment under that marker, which is what resolves it. A finding in a thread a
- * person who can push started (github.mjs reviewThreads `writer`, #752) gets the evidence under the judged marker,
- * `<!-- pendulum:<issue>:judged:<id> -->`, and its thread is left open: only a person resolves it; so does one whose
- * opener is a member or collaborator whose push access no read settled (reviewThreads `unverified`). `thirdParty`: the
- * reviewers outside Pendulum the stage answers (third-party-review.mjs answeredReviewers), whose threads keep their rules
- * as named reviewers' whoever opened them. A finding of Pendulum's own reviewer resolved here that carries out a writer's
- * line comment taken as a recorded decision then gets the handled reply in that writer's own thread (handledDue,
- * #780), which stays open. `diffOf(from)` gives
+ * Every verdict goes in the finding's answer first (`answer`, answers.mjs), all in one write, and only then is a thread
+ * resolved (GraphQL resolveReviewThread); a finding in the review body is settled by that write. A finding in a thread a
+ * person who can push started (github.mjs reviewThreads `writer`, #752) gets its answer and the evidence as one reply
+ * there, under the judged marker, `<!-- pendulum:<issue>:judged:<id> -->`, and its thread is left open: only a person
+ * resolves it; so does one whose opener is a member or collaborator whose push access no read settled (reviewThreads
+ * `unverified`). `thirdParty`: the reviewers outside Pendulum the stage answers (third-party-review.mjs
+ * answeredReviewers), whose threads keep their rules as named reviewers' whoever opened them. `diffOf(from)` gives
  * git's diff of what the pull request changed from `from` to its head (session.mjs answerDiff), `from` the commit a
  * finding was raised on (`raisedOn`, else `since`). `bodyDiffOf(at)` gives what the PR body changed from the time a
  * finding was raised (`raisedAt`) to now (session.mjs bodyChanges, #584): a reply that says its fix is in the body
@@ -773,8 +681,8 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * replies, and the test's run line is the agent's, while the answer gate that reads these (review.mjs answerInput)
  * judges that agent's work; `outcomes`, how
  * each answered finding ended (#546), each {id, outcome} (logic.mjs FINDING_OUTCOMES), from the branch the check took
- * and whether it ended settled (its evidence posted and its thread resolved, or judged for a person's thread, or a
- * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
+ * and whether it ended settled (its verdict written and its thread resolved, or judged for a person's thread, or a
+ * thread already resolved), never from a note. The stage's progress reporter, when it keeps a findings record
  * (`progress.findings`), gets them in it, written at once.
  * `judged`: judgeAnswers' result for these very options (judgedOnly), judged already, so only its settling runs (#1525).
  */
@@ -798,7 +706,7 @@ export const judgedOnly = ({ repo, issue, thirdParty, opts, judged, ...judging }
 export function* checkSteps({ issue, prNumber, repoFull, decisions = [], head = null, progress = null, judged: given = null, ...judging }) {
   const judged = given ?? (yield { await: judgeAnswers({ repoFull, prNumber, decisions, head, progress, ...judging }) });
   if (!judged.answered.length) return { resolved: [], open: [], unjudged: [], found: [], verdicts: [], outcomes: [] };
-  return { ...(yield* settleSteps({ issue, prNumber, repoFull, ...judged, decisions, head, record: typeof progress?.findings === "function" })), verdicts: judged.verdicts };
+  return { ...(yield* settleSteps({ issue, ...judged, head, record: typeof progress?.findings === "function" })), verdicts: judged.verdicts };
 }
 
 /**
@@ -931,62 +839,136 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
   return { answered, yes, how, unjudged, found, verdicts: judgedAs };
 }
 
+/** Finding `f`'s answer with the check's verdict on it: `evidence` of one it resolves as `outcome` (FINDING_OUTCOMES), or what it `found`; null for no verdict. */
+function verdictOn(f, { outcome, evidence, found, head, settled }) {
+  if (!outcome && (!found || found.kind === FOUND.notCheckable)) return null;
+  return { ...f.answer, head: f.answer.head ?? head, ...(outcome ? { verdict: outcome, evidence, settled } : { verdict: "not-fixed", evidence: found.note }) };
+}
+
 /**
- * The finding check's settling (checkAnswers) as steps (steps.mjs): which finding judged by judgeAnswers (`answered`,
- * `yes`, `how`, `unjudged`, `found`) gets which evidence post, judged reply or thread resolve, then the handled replies
- * (handledDue, handledSteps) and, with `record`, the findings record. Steps: `{read: "threads"}` (github.mjs
- * reviewThreads, with `unlisted`; read only when a line finding is resolved: a failure leaves them open), `{write:
- * "comment", body}` (a PR comment: a review body finding's evidence), `{write: "reply", id, body}` (in comment `id`'s
- * thread), `{write: "resolve", thread}`, and `{write: "findings", items}` (the outcomes, into the stage's findings
- * record: progress.findings); a write that fails leaves that finding open. Returns checkAnswers' answer.
+ * How a finding whose verdict settles it is finished, by its review thread `t`: `done` (resolved already, or told
+ * already), `tell` (a thread a person started, which is never Pendulum's to resolve, #752: the answer goes up in it once,
+ * and it stays open until its author or another writer resolves it; one whose opener's push access no read settled may be
+ * a person's), `resolve`, or null with no thread to finish. A finding of Pendulum's own reviewer (listed with neither
+ * `writer` nor `from`) is never in a person's thread. One not listed open (`unlisted`) is only ever found done: what its
+ * thread is was not told.
  */
-export function* settleSteps({ issue, prNumber, repoFull, answered, yes, how, unjudged, found, decisions = [], head = null, record = false, note = log }) {
-  const resolved = [];
-  // The findings in threads a person started that the check settled (#752): their verdict posted, their threads left open.
-  const judgedIds = [];
-  const lines = answered.filter((f) => yes.has(String(f.id)) && !isBodyFindingId(f.id));
-  let threads = new Map();
-  if (lines.length) {
+function finishOf(f, t) {
+  if (f.done) return "done";
+  if (!t) return null;
+  if (t.resolved || t.judged) return "done";
+  if (f.unlisted) return null;
+  return (t.writer || t.unverified) && (f.writer || f.from) ? "tell" : "resolve";
+}
+
+/** The one reply in a person's thread: the answer (not when a reply there has it already: its `inThread`), the check's evidence, and `elsewhere`, the findings that carried the comment out as a decision. */
+function toldReply(issue, { id, answer }, elsewhere) {
+  const also = elsewhere.length ? `\n\nIt was also taken as a maintainer's decision, answered at ${elsewhere.join(", ")}.` : "";
+  return `${marker(issue, "judged", id)}\n${answer.inThread ? "" : `${answer.body}\n\n`}Pendulum: ${answer.evidence} This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.${also}`;
+}
+
+/**
+ * Finish each finding of `due`, its verdict written: `{write: "resolve", thread}` or `{write: "reply", id, body}`
+ * (finishOf), by its thread in `threads` (by root id), then one `{write: "answers", answers}` that says they are
+ * settled. That one failing is only logged: a later stage writes it (owedSteps). `others`: the findings settled beside
+ * them, whose decisions a person's thread is told of. Returns the findings finished, and those of a person (`judged`).
+ */
+function* finishSteps({ issue, due, threads, others = [], note }) {
+  const finished = [];
+  const judged = [];
+  for (const f of due) {
+    const t = threads.get(String(f.id));
+    const way = finishOf(f, t);
     try {
-      // Read as the merge pass reads them, so a thread a person who can push started is known (`writer`).
-      threads = new Map((yield { read: "threads" }).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t]));
+      if (way === "tell") yield { write: "reply", id: f.id, body: toldReply(issue, f, others.filter((x) => findingDecision(x) === String(f.id) && x.html_url).map((x) => x.html_url)) };
+      if (way === "resolve") yield { write: "resolve", thread: t.id };
     } catch (e) {
-      note(`finding check: the review threads could not be read (${e?.status ?? e?.code ?? "error"}); the findings it resolved stay open`);
+      note(`finding check: ${findingPlace(f)} could not be finished (${e?.status ?? e?.code ?? "error"}); it stays open`);
+      continue;
+    }
+    if (way === "tell") {
+      judged.push(f);
+      note(`finding check: ${findingPlace(f)} (comment ${f.id}) is a thread a person started: its answer is posted in it, and it stays open for a person to resolve`);
+    }
+    if (way) finished.push(f);
+  }
+  const settled = finished.filter((f) => !f.answer.settled).map((f) => ({ ...f.answer, settled: true }));
+  if (settled.length) {
+    try {
+      yield { write: "answers", answers: settled };
+    } catch (e) {
+      note(`finding check: that ${settled.length} answer(s) are settled could not be written (${e?.status ?? e?.code ?? "error"}); the next review stage writes it`);
     }
   }
-  for (const f of answered.filter((x) => yes.has(String(x.id)))) {
-    const evidence = yes.get(String(f.id));
-    try {
-      if (isBodyFindingId(f.id)) {
-        yield { write: "comment", body: `${marker(issue, "resolved", f.id)}\nPendulum: on review finding ${f.id} (in the review body): ${evidence} The finding is resolved.` };
-      } else {
-        const t = threads.get(String(f.id));
-        if (!t) continue;
-        // A person's thread: one a writer started (github.mjs reviewThreads `writer`), and no finding of Pendulum's own
-        // reviewer, which unaddressedReviewComments tells by its review ids and lists with neither `writer` nor `from`.
-        // One whose opener's push access no read settled (`unverified`) may be a person's: left open the same way.
-        if (!t.resolved && (t.writer || t.unverified) && (f.writer || f.from)) {
-          // A thread a person started is never Pendulum's to resolve (#752): the verdict goes up in it, under the judged
-          // marker, and the thread stays open until its author or another writer resolves it; the merge waits until then.
-          yield { write: "reply", id: f.id, body: `${marker(issue, "judged", f.id)}\nPendulum: ${evidence} This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.` };
-          judgedIds.push(f.id);
-          note(`finding check: ${findingPlace(f)} (comment ${f.id}) is a thread a person started: the verdict is posted in it, and it stays open for a person to resolve`);
-          continue;
-        }
-        if (!t.resolved) {
-          // The evidence goes up first: a thread resolved without it would say nothing of why.
-          yield { write: "reply", id: f.id, body: `${marker(issue, "resolved", f.id)}\nPendulum: ${evidence} The finding is resolved.` };
-          yield { write: "resolve", thread: t.id };
-        }
-      }
-      resolved.push(f.id);
-    } catch (e) {
-      note(`finding check: ${findingPlace(f)} could not be marked resolved (${e?.status ?? e?.code ?? "error"}); it stays open`);
-    }
+  return { finished, judged };
+}
+
+const byRoot = (threads) => new Map(threads.filter((t) => t.rootId != null).map((t) => [String(t.rootId), t]));
+/** The PR's review threads by root id, read as the merge pass reads them, so one a person who can push started is known (`writer`); none on a failed read, which leaves their findings open. */
+function* threadsById(note) {
+  try {
+    return byRoot(yield { read: "threads" });
+  } catch (e) {
+    note(`finding check: the review threads could not be read (${e?.status ?? e?.code ?? "error"}); the findings it resolved stay open`);
+    return new Map();
   }
-  const done = new Set(resolved.map(String));
-  yield* handledSteps({ issue, due: handledDue({ repoFull, prNumber, findings: answered.filter((f) => done.has(String(f.id))), answered, threads, yes, decisions, head }), note });
-  const settled = new Set([...done, ...judgedIds.map(String)]);
+}
+
+/**
+ * What an earlier stage left between a verdict and its end, finished with no model: each of the PR's `answers`
+ * (answers.mjs answersOf) whose verdict settles its finding and is not marked settled. One whose finding is still among
+ * the `open` ones is finished as settleSteps would (not when a person has replied since: answers.mjs answerDue); any
+ * other is only marked, and only when its thread says it was finished: a thread missing from `threads`, or one a person
+ * may still wait for an answer in, leaves it owed. All three are what session.mjs openFindings gave, so nothing is read:
+ * the steps are finishSteps'. Returns the open findings it finished, each with its `answer`.
+ */
+export function* owedSteps({ issue, open, answers, threads, note = log }) {
+  const listed = new Map(open.map((f) => [String(f.id), f]));
+  const owed = [...(answers?.values() ?? [])].filter((a) => settling(a) && !a.settled);
+  const due = owed.map((a) => listed.get(String(a.id)) ?? { id: a.id, path: a.path, line: a.line, answer: a, unlisted: true }).filter((f) => answerDue(f) === "settle");
+  const { finished } = yield* finishSteps({ issue, due, threads: byRoot(threads), note });
+  return finished.filter((f) => !f.unlisted);
+}
+
+/** owedSteps on GitHub, on PR `prNumber`, over what session.mjs readOpenFindings gave (`open`, `answers`, `threads`): what it finished, in the shape checkAnswers gives (`resolved`, `verdicts`, `outcomes`). */
+export async function settleOwed({ repo, issue, prNumber, open, answers, threads, opts }) {
+  const finished = await drive(owedSteps({ issue, open, answers, threads }), settleStep({ repo, issue, prNumber, opts }));
+  return {
+    resolved: finished.map((f) => f.id),
+    verdicts: finished.map(({ id, answer: a }) => ({ id, verdict: a.verdict.startsWith("fixed") ? "fixed" : a.verdict, ...(a.verdict === "fixed-test" ? { tested: true } : {}) })),
+    outcomes: finished.map((f) => ({ id: f.id, outcome: f.answer.verdict })),
+  };
+}
+
+/**
+ * The finding check's settling (checkAnswers) as steps (steps.mjs), of the findings judged by judgeAnswers (`answered`,
+ * each with its `answer`; `yes`, `how`, `unjudged`, `found`): `{read: "threads"}` (github.mjs reviewThreads, with
+ * `unlisted`) when a line finding is resolved, one `{write: "answers", answers}` with every verdict, then finishSteps' on
+ * the ones it settles, and, with `record`, `{write: "findings", items}` (the outcomes, into the stage's findings record:
+ * progress.findings). With the verdicts not written nothing is resolved, and all stay open: a thread resolved without
+ * one would say nothing of why. Returns checkAnswers' answer.
+ */
+export function* settleSteps({ issue, answered, yes, how, unjudged, found, head = null, record = false, note = log }) {
+  const settles = (f) => yes.has(String(f.id));
+  const threads = answered.some((f) => settles(f) && !isBodyFindingId(f.id)) ? yield* threadsById(note) : new Map();
+  const foundOn = new Map(found.map((x) => [String(x.id), x]));
+  const judgedNow = answered.flatMap((f) => {
+    const id = String(f.id);
+    const settled = isBodyFindingId(f.id) || threads.get(id)?.resolved === true;
+    const answer = verdictOn(f, { outcome: how.get(id), evidence: yes.get(id), found: foundOn.get(id), head, settled });
+    return answer ? [{ ...f, answer, done: settled }] : [];
+  });
+  let finished = [];
+  let judged = [];
+  try {
+    if (judgedNow.length) yield { write: "answers", answers: judgedNow.map((f) => f.answer) };
+    const due = judgedNow.filter(settles);
+    ({ finished, judged } = yield* finishSteps({ issue, due, threads, others: due, note }));
+  } catch (e) {
+    note(`finding check: the verdicts could not be written (${e?.status ?? e?.code ?? "error"}); every finding stays open`);
+  }
+  const settled = new Set(finished.map((f) => String(f.id)));
+  const told = new Set(judged.map((f) => String(f.id)));
   // A finding left open: what the check found on it (a failed test or a no is not fixed; no verdict, not checkable), or
   // open when its resolution could not be posted.
   const left = new Map([...unjudged.map((u) => [String(u.id), "not-checkable"]), ...found.map((x) => [String(x.id), x.kind === FOUND.notCheckable ? "not-checkable" : "not-fixed"])]);
@@ -998,5 +980,5 @@ export function* settleSteps({ issue, prNumber, repoFull, answered, yes, how, un
       note(`finding check: the findings record could not be written (${String(e?.message || e).slice(0, 120)})`);
     }
   }
-  return { resolved, ...(judgedIds.length ? { judged: judgedIds } : {}), open: answered.filter((f) => !settled.has(String(f.id))).map((f) => f.id), unjudged, found, outcomes };
+  return { resolved: finished.filter((f) => !told.has(String(f.id))).map((f) => f.id), ...(judged.length ? { judged: judged.map((f) => f.id) } : {}), open: answered.filter((f) => !settled.has(String(f.id))).map((f) => f.id), unjudged, found, outcomes };
 }

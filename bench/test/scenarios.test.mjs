@@ -215,19 +215,13 @@ test("#1382: mid-stage-push-review pushes onto the head Pendulum's newest review
   assert.equal(answerNow(now("reviewing the change · Fable 5.2", "06:36:03Z")), null);
 });
 
-test("person-thread counts the finding check's judged verdict in the writer's thread as telling the writer, as the handled reply does", () => {
-  const bot = { type: "Bot" };
-  const at = (id, body, user = bot) => ({ id, in_reply_to_id: 67, user, body });
-  // The thread itself answered by the review stage's answer pass and judged: Pendulum posts no handled reply there (#752).
-  const judgedOnly = [at(1, "<!-- pendulum:1:reply:67 -->\nDone in aa1290c."), at(2, "<!-- pendulum:1:judged:67 -->\nPendulum: fixed."), { ...at(3, "<!-- pendulum:1:resolved:90 -->"), in_reply_to_id: 90 }];
-  assert.equal(writerTold(judgedOnly, 1, 67).told.id, 2);
-  assert.equal(writerTold(judgedOnly, 1, 67).twice, false);
-  assert.equal(writerTold([at(4, "<!-- pendulum:1:handled:67 -->\nPendulum: answered elsewhere."), ...judgedOnly], 1, 67).told.id, 4);
-  assert.equal(writerTold([at(5, "<!-- pendulum:1:judged:67 -->", { type: "User" }), at(1, "<!-- pendulum:1:reply:67 -->")], 1, 67).told, null);
-  assert.equal(writerTold([...judgedOnly, at(6, "<!-- pendulum:1:judged:67 -->")], 1, 67).twice, true);
-  // A handled reply before the judged verdict is allowed; one after it means the writer was told twice.
-  assert.equal(writerTold([at(10, "<!-- pendulum:1:handled:67 -->"), at(20, "<!-- pendulum:1:judged:67 -->")], 1, 67).late, false);
-  assert.equal(writerTold([at(20, "<!-- pendulum:1:judged:67 -->"), at(30, "<!-- pendulum:1:handled:67 -->")], 1, 67).late, true);
+test("person-thread takes the judged reply in the writer's thread as telling the writer, and any other of Pendulum's there as telling them twice", () => {
+  const at = (id, body, more = {}) => ({ id, in_reply_to_id: 67, user: { type: "Bot" }, body, ...more });
+  const judged = at(2, "<!-- pendulum:1:judged:67 -->\nDone.");
+  const others = [at(3, "<!-- pendulum:1:judged:90 -->", { in_reply_to_id: 90 }), at(4, "<!-- pendulum:1:judged:67 -->", { user: { type: "User" } })];
+  assert.deepEqual(writerTold([...others, judged], 1, 67), { told: judged, twice: false });
+  assert.equal(writerTold(others, 1, 67).told, null);
+  assert.equal(writerTold([at(1, "<!-- pendulum:1:reply:67 -->\nDone."), judged], 1, 67).twice, true);
 });
 
 test("store-cache adds its dev dependency to the repository's own package.json and lockfile, keeping theirs", () => {

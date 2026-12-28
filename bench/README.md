@@ -169,6 +169,7 @@ Each scenario lists the paths it covers (`covers` in `bench/lib/scenarios.mjs`; 
 - **`--run`** of a scenario that writes `pendulum.yml` (`setup-resume`) needs gh's `workflow` scope.
 - **`harness-start`** starts each harness once on a runner (`bench/harness-start/`) with a prompt that only reports what it was given. One without a credential is not exercised.
 - **`github-fails`** runs the commit's `dispatch()` here, as the operator's login, and fails one chosen call before or after GitHub took it.
+- **`answer-summary`** does so with the commit's answer readers and writers, each stage ended at its first write.
 - **`safety-only` and `answer-rounds` are never selected;** run them with `--run`. No Objective can force a reviewer finding; unit tests cover their decisions.
 - **`cross-os-sandbox` is never selected;** it needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets, which a bench repository does not have; it fails naming what is missing.
 
@@ -225,16 +226,6 @@ Both tools take the flags in their headers.
 ### Grader
 
 A grader command (such as `node bench/grade-auto.mjs --evidence DIR`) runs in the checkout with `BENCH_TREE`, `BENCH_COMMIT`, `BENCH_DEFINITION` and `BENCH_OUT`. It writes `{graderVersion, criteria: [{id, text, verdict, method, evidence}], metrics}`, each verdict `pass`, `fail` or `unknown`.
-
-## Finding-check replay
-
-`node bench/finding-replay.mjs --set DIR` replays settled review findings from adopter repositories against a blind gold panel, in three arms:
-
-- **A:** the finding check as Pendulum ships it (`openFindingCheck`, `judgeAnswers`), sandboxed like a local review stage, plus the verdict the decision model gave at the time (`A0`).
-- **B:** the reviewer re-checking its own finding through the bench's prompt, in the same sandbox.
-- **C:** trusting the worker's answer.
-
-Steps: `collect` rebuilds each record as the check saw it; `stratify` samples at a fixed seed; the arms and the gold panel judge blind on a tree that stops at the check's head; `bench/finding-replay-scan.mjs` voids any record whose judge made a network call or read outside its tree; `bench/lib/finding-score.mjs` applies decision rules 1 to 3 in order, then rule 4 only when none holds. Spot-check verdicts in `<set>/spotcheck.json` override the gold panel.
 
 ## Public scorecard
 

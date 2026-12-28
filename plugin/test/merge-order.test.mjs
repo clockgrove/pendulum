@@ -137,7 +137,7 @@ test("#1642: the dispatcher's send-back writes nothing on the PR as it is decide
     // No repository to call: a comment posted here would throw.
     const { sentBack, notice, sendBack } = await send({ recent: 1, already: false });
     assert.deepEqual([sentBack, notice.pr, sendBack.n], [true, 41, 2]);
-    assert.equal(sentBackAt([{ user: ME, body: notice.body }], 40, SIBLINGS[40].head), true);
+    assert.equal(sentBackAt([{ user: ME, body: notice.line }], 40, SIBLINGS[40].head), true);
     // Its notice already names this head (an earlier start that pushed nothing): sent back again, with no second one.
     const again = await send({ recent: 1, already: true });
     assert.deepEqual([again.sentBack, "notice" in again], [true, false]);
@@ -429,7 +429,7 @@ test("#1657: a rebase of a PR overtaken before it was finished counts toward no 
     const [overtaken, done] = [await send([noteOf(40, { kind: "rebasing" })]), await send([noteOf(40)])];
     assert.deepEqual([overtaken.sendBack, done.sendBack.n], [undefined, 2]);
     // Both pushed since: only the finished one's is among the day's rebases.
-    const said = [overtaken, done].map((d) => ({ user: ME, created_at: "2026-12-12T14:00:00Z", body: d.notice.body }));
+    const said = [overtaken, done].map((d) => ({ user: ME, created_at: "2026-12-12T14:00:00Z", body: d.notice.line }));
     const seen = await stepsOf(rebaseSeen({ issue: 40, pr: { number: 41, head: { sha: sha("9") }, mergeable_state: "clean" } }, NOW), (q) => ({ since: null, self: SELF, comments: said })[q.read]);
     assert.deepEqual([seen.value.recent, seen.value.effective], [1, 2]);
   });

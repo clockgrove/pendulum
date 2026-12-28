@@ -1214,9 +1214,15 @@ export function closedCardTidies(closed, { repo, objectiveLabel, now }) {
 }
 
 /**
- * The record a Done pass acting under a person's login posts (marker `done`) before it removes `labels`: the scorer
- * (bench/lib/objective.mjs) reads its `removed:` line, so those removals count as Pendulum's, not that person's.
+ * The record a Done pass acting under a person's login leaves before it removes `labels`, so the scorer
+ * (bench/lib/objective.mjs doneRecords) counts those removals as Pendulum's, not that person's: a line of the
+ * Objective's finish card that names the close it tidies after (`closed`), or with no card to hold it a comment of its
+ * own (marker `done`, doneRecord).
  */
+export const doneLine = (issue, { closed, labels }) => `${marker(issue, "done").replace(/ -->$/, "")} ${markerJson({ closed, removed: labels })} -->`;
+/** The Done lines (doneLine) in finish card `body`, in order, each `{line, closed, removed}`. */
+export const doneLines = (body, issue) =>
+  [...String(body ?? "").matchAll(new RegExp(`^<!-- pendulum:${Number(issue)}:done (\\{[^>\\n]*\\}) -->`, "gm"))].map((m) => ({ line: m[0], ...parsedObject(m[1]) })).filter((r) => typeof r.closed === "string" && Array.isArray(r.removed));
 export const doneRecord = (labels) => `Pendulum: this Objective is closed, so its state label is cleared and its card moves to Done.\nremoved: ${labels.join(" ")}`;
 
 /** The `code` of a pick skipped for want of room to start it: max_concurrent's or a local loop's machine's (dispatch.mjs roomHold). */
@@ -3062,28 +3068,52 @@ export function staleDecision({ pr, rebases = 0, stuck = null, queue = false, re
 const ONTO_FILES = 30;
 
 /**
- * The worker's record of a send-back rebase that conflicted, on the PR: the head it started `from`, the default
- * branch's `base` it rebased onto, and the `files` that conflicted. A record whose `from` is no longer the PR's head
+ * The worker's record of a send-back rebase that conflicted, one line of the PR's records comment, made `at`: the head
+ * it started `from`, the default branch's `base` it rebased onto, and the `files` that conflicted. A record whose `from` is no longer the PR's head
  * belongs to a pass that pushed; the dispatcher compares its base with the default branch now (staleDecision "stuck").
  */
-export function ontoRecord(issue, { from, base, files = [], defaultBranch = "main" }) {
+export function ontoRecord(issue, { from, base, files = [], defaultBranch = "main", at }) {
   const list = [...new Set((files || []).map(String).filter(Boolean))].slice(0, ONTO_FILES);
-  // JSON inside an HTML comment: `>` escaped, so no file name can close it.
-  const data = markerJson({ files: list });
-  return `${marker(issue, "onto", `${from}:${base}`).replace(/ -->$/, "")} ${data} -->\nPendulum: rebasing onto \`${defaultBranch}\` at ${String(base).slice(0, 7)} conflicts in ${conflictFiles(list)}; the worker resolves it.`;
+  return noteLine(marker(issue, "onto", `${from}:${base}`), { at, files: list }, `rebasing onto \`${defaultBranch}\` at ${String(base).slice(0, 7)} conflicts in ${conflictFiles(list.map((f) => f.replace(/[\s<>]+/g, " ")))}; the worker resolves it.`);
 }
 
-/** The record ontoRecord wrote, read from a comment's body, or null: `{from, base, files}`. */
-export function parseOnto(issue, body) {
-  const m = new RegExp(`^<!-- pendulum:${Number(issue)}:onto:([0-9a-f]{40,64}):([0-9a-f]{40,64}) (\\{[^\\n]*\\}) -->`).exec(String(body || ""));
-  if (!m) return null;
+/** One line of the PR's records comment (prNotes): its marker `mark` with `record` in it, as JSON no text of which can close it, then what a person reads. */
+export const noteLine = (mark, record, text) => `${mark.replace(/ -->$/, "")} ${markerJson(record)} --> Pendulum: ${text}`;
+
+/**
+ * Pendulum's notes of `kind` on Objective `issue`'s PR among its own `comments`, oldest first: `rebase`, a send-back
+ * (session.mjs rebaseNotice), or `onto`, a rebase that conflicted (ontoRecord). Each is a line of the PR's records
+ * comment (session.mjs recordOnPr) that carries its own time, or a comment of its own, whose time is its posting.
+ * `{key, at, data}`: what its marker names after the kind, when, and its record, `{}` for none.
+ */
+export function prNotes(comments, issue, kind) {
+  const note = new RegExp(`^<!-- pendulum:${Number(issue)}:${kind}:([0-9a-f:]+)(?: (\\{[^>\\n]*\\}))? -->`);
+  const read = (text, posted) => {
+    const m = note.exec(text);
+    if (!m) return [];
+    const data = parsedObject(m[2]) ?? lastRecord(text, "sendback") ?? {};
+    const at = posted ?? data.at;
+    return Number.isFinite(Date.parse(at)) ? [{ key: m[1], at, data }] : [];
+  };
+  const notes = (comments || []).flatMap((c) => {
+    const body = String(c?.body ?? "");
+    return body.startsWith(marker(issue, "records")) ? body.split("\n").slice(1).flatMap((l) => read(l, null)) : read(body, c?.created_at);
+  });
+  return notes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+/** `json` as an object, or null. */
+function parsedObject(json) {
   try {
-    const files = JSON.parse(m[3])?.files;
-    return { from: m[1], base: m[2], files: Array.isArray(files) ? files.filter((f) => typeof f === "string" && f).slice(0, ONTO_FILES) : [] };
+    const v = JSON.parse(json ?? "null");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
   } catch {
     return null;
   }
 }
+
+/** The rebases that conflicted, as ontoRecord noted them among `comments` (prNotes): `{from, base, files, at}` each. */
+export const ontoNotes = (comments, issue) =>
+  prNotes(comments, issue, "onto").map(({ key, at, data }) => ({ from: key.split(":")[0], base: key.split(":")[1], files: (Array.isArray(data.files) ? data.files : []).map(String), at }));
 
 /** Files named in a notice: code-quoted, at most ten, then how many more. */
 export function conflictFiles(files = []) {
@@ -3830,16 +3860,6 @@ export const answerableReviewer = (item) => {
   const login = loginKey(item?.user?.login);
   return item?.user?.type === "Bot" && login.endsWith("[bot]") && login !== JOB_TOKEN_LOGIN;
 };
-// Pendulum's answer to a line comment: its reply marker at the start (handoff.mjs postReplies).
-const REPLY_AT_START = /^<!-- pendulum:\d+:reply:\S+ -->/;
-
-/**
- * Whether `reply` is Pendulum's own answer to a line comment: its reply marker at the start (handoff.mjs postReplies), by
- * Pendulum or someone who can push. Such an answer alone answers nothing: the finding check judges it (finding-check.mjs),
- * and only its yes resolves the thread, which is what then marks the finding answered.
- */
-export const pendulumReply = (reply) => trustedAuthor(reply) && REPLY_AT_START.test(String(reply?.body ?? ""));
-
 // The finding check's verdict in a thread a person started: its judged marker at the start (finding-check.mjs checkAnswers).
 const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
 /**
@@ -3861,43 +3881,11 @@ export function findingDecision(f) {
   return typeof key === "string" && /^line:\d+$/.test(key) ? key.slice("line:".length) : null;
 }
 
-/**
- * Pendulum's one reply in a writer's own line-comment thread (#780) when that comment was taken as a maintainer's
- * recorded decision (`decision`, its record: session.mjs objectiveDecisions, key `line:<writerId>`) and answered outside
- * its own thread, under the handled marker, `<!-- pendulum:<issue>:handled:<writerId> -->`. Two routes answer it:
- * - a finding of Pendulum's reviewer that carries the decision out, resolved by the finding check: `answerUrl` (that
- *   finding's thread) and `verdict` (the check's evidence sentence);
- * - an answer pass fed the decision that ended applying it (no `answerUrl`): no link and no verdict.
- * Either way the reply names the commit that carries it (`commit`, when known) and says the thread stays open for a
- * person to resolve: Pendulum never resolves it (#752). `replies`: the thread's replies as they stand. `update` is the id
- * of Pendulum's own reply already under the marker there (by Pendulum's login, or before it is known someone who can
- * push, as upsertComment reads its own), which the caller edits instead of posting a second; null for none. `keep`: an
- * answer pass's route with a reply already up posts nothing (the reply there, of either route, already tells the
- * writer, and a finding's link and verdict are not lost to a reply that has neither).
- */
-export function handledReply({ issue, writerId, decision, answerUrl = null, commit = null, verdict = null, replies = [] }) {
-  const mark = marker(issue, "handled", writerId);
-  const ours = (r) => String(r?.in_reply_to_id) === String(writerId) && (selfLogin() ? isSelf(r) : trustedAuthor(r)) && String(r?.body ?? "").startsWith(mark);
-  const key = decision?.key ?? `line:${writerId}`;
-  const carried = commit ? ` The commit that carries it: ${commit}.` : "";
-  const lines = answerUrl
-    ? [
-        mark,
-        `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and answered in another thread: ${answerUrl}.${carried}`,
-        `The finding check's verdict on that answer: ${verdict}`,
-      ]
-    : [mark, `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and applied by Pendulum's answer pass, outside this thread.${carried}`];
-  lines.push("This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.");
-  const update = (replies || []).find(ours)?.id ?? null;
-  return { body: lines.join("\n"), update, keep: !answerUrl && update !== null };
-}
-
 // Any of Pendulum's marked comments: a marker of an Objective's at the start.
 const MARKED_AT_START = /^<!-- pendulum:\d+:/;
 /**
  * Whether `reply` is a person's reply in a review thread: by someone who can push (trustedAuthor), and not one of
- * Pendulum's marked comments (its answer, or the evidence the finding check posts before it resolves a thread,
- * finding-check.mjs). It never answers a finding (#1218): it is that person's decision on it, for the next answer pass
+ * Pendulum's marked comments (its answer in a person's thread, finding-check.mjs). It never answers a finding (#1218): it is that person's decision on it, for the next answer pass
  * (session.mjs openFindings `replied`); only the finding check settles the finding. A thread a person reopens after
  * Pendulum resolved it is open again.
  */
@@ -3938,7 +3926,7 @@ export function maintainerDecisions(comments) {
   // A restart (stop.mjs restartObjective) starts from the issue's current text: what was said before it is no decision.
   const since = Date.parse(restartedAt(all));
   // Pendulum's reviewer's own inline comments: those of a review whose body carries the review marker. A reply in its
-  // thread is Pendulum's only under its marker (its answer, the finding check's evidence), which no decision carries; any
+  // thread is Pendulum's only under its marker (its answer), which no decision carries; any
   // other reply is a person's decision on the finding (#1218), in local mode too, where reviewer, worker and developer
   // post as one login.
   const pendulumReviews = new Set(all.filter((c) => c?.kind === "review" && REVIEW_BODY.test(c.body || "") && trustedAuthor(c)).map((r) => r.id));

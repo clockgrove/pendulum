@@ -7,6 +7,8 @@
 import { createHash } from "node:crypto";
 import { blockerName, lastRecord, marker, recordLine, STATE_LABELS as LABEL_STATES } from "./logic.mjs";
 import { whenText } from "./clock.mjs";
+import { addLabels, listComments, ownComment, removeLabel, rest } from "./github.mjs";
+import { log } from "./inputs.mjs";
 
 export const AFTER_PREFIX = "pendulum:after:";
 /** GitHub's longest label name. */
@@ -102,3 +104,44 @@ export const unusedAfterLabels = (repoLabels, issues) => {
   const carried = new Set((issues || []).flatMap((i) => afterLabelsOf(i.labels)));
   return [...new Set(afterLabelsOf(repoLabels))].filter((l) => !carried.has(l));
 };
+
+/**
+ * Write what waitingWrites decided for Objective `n`: its after-labels, then its comment, each on
+ * its own, so a refused label never keeps the comment from being written. A failed write is logged; the next tick
+ * tries again. Returns whether any label was taken off.
+ */
+export async function applyWaitingWrites(repo, n, w, opts) {
+  let removed = false;
+  try {
+    if (w.add.length) await addLabels(repo, n, w.add, opts);
+    for (const l of w.remove) {
+      await removeLabel(repo, n, l, opts);
+      removed = true;
+    }
+  } catch (e) {
+    log(`  #${n}: its after-labels: ${String(e?.message || e).slice(0, 120)}`);
+  }
+  try {
+    if (w.note?.id) await rest(`repos/${repo.full}/issues/comments/${w.note.id}`, { ...opts, method: "PATCH", body: { body: w.note.body } });
+    else if (w.note) await rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body: w.note.body } });
+  } catch (e) {
+    log(`  #${n}: what it waits on: ${String(e?.message || e).slice(0, 120)}`);
+  }
+  return removed;
+}
+
+/**
+ * A stopped, drafted, unlabelled or closed Objective's after-labels taken off and its comment ended (waitingWrites'
+ * `stopped`). `comments`: its comments as read, else read here, and only for one still carrying an after-label.
+ * Returns whether any label was taken off.
+ */
+export async function endWaitingNote(repo, issue, comments, opts) {
+  if (!comments && !afterLabelsOf(issue.labels).length) return false;
+  comments ??= await listComments(repo, issue.number, opts).catch(() => null);
+  if (!comments) return false;
+  const w = waitingWrites({ number: issue.number, here: repo.full, state: "stopped", labels: issue.labels.map(labelOf), comments, own: ownComment });
+  if (!w.remove.length && !w.note) return false;
+  const removed = await applyWaitingWrites(repo, issue.number, w, opts);
+  issue.labels = issue.labels.map(labelOf).filter((l) => !w.remove.includes(l)).map((name) => ({ name }));
+  return removed;
+}

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
-import { FINISH_RETRY_MS, centsOf, finishCardBody, changesByBranch, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { doneLines, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { doneWrite, FINISH_RETRY_MS, centsOf, finishCardBody, changesByBranch, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { localPendulumActions } from "../../bench/lib/objective.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { closedPrNeedsStop, doneSteps } from "../scripts/dispatch.mjs";
@@ -363,6 +364,33 @@ test("finish card: the Done pass's card for each closed Objective Pendulum ran, 
   assert.equal((await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) }, comments: [closedPosted] }))).result, "had", "and a close for the same close");
 });
 
+test("under a person's login the card records which labels Pendulum takes off after the close, and the scorer counts those removals as Pendulum's", async () => {
+  const person = { login: "kirk", type: "User", id: 5 };
+  const issue = closedIssue(8);
+  const world = (comments = []) => ({ branch: [pr80], pulls: { 80: whole(pr80) }, comments });
+  const by = async (fn) => { setSelf("kirk"); try { return await fn(); } finally { setSelf(null); } };
+  const body = written((await by(() => cardSteps(issue, world(), { removing: STATE }))).steps);
+  assert.deepEqual(doneLines(body, 8).map((r) => [r.closed, r.removed]), [[issue.closed_at, STATE]]);
+  const comment = (text, at = NOW.toISOString()) => ({ id: 101, user: person, author_association: "OWNER", created_at: at, updated_at: at, body: text });
+  const removal = new Date(+NOW + 5_000).toISOString();
+  const counts = (comments, label = STATE[0]) => localPendulumActions({ issue, issueComments: comments, issueTimeline: [{ event: "closed", created_at: issue.closed_at }] })(removal, person, `unlabeled ${label}`);
+  assert.deepEqual([counts([comment(body)]), counts([comment(body)], "pendulum:blocked"), counts([])], [true, false, false]);
+  // The pass that finds its card there already: the line is added once, and a comment of its own holds it with no card.
+  const mine = (c) => c.user.login === "kirk";
+  const at = { closed: issue.closed_at, labels: STATE, mine };
+  assert.equal(doneWrite([comment(body)], 8, at), null);
+  const bare = written((await by(() => cardSteps(issue, world()))).steps);
+  const added = doneWrite([comment(bare)], 8, at);
+  assert.deepEqual([added.id, added.body], [101, body]);
+  // A Blocked card the App wrote on the other route: the edit cannot name this login, so the record goes apart.
+  const blocked = { ...comment(bare.replace(/(<!-- pendulum:8:finish-end )[^>]*-->/, '$1{"end":"blocked","at":"2026-01-01T00:00:00Z"} -->')), user: { login: "app[bot]", type: "Bot" }, performed_via_github_app: { id: 77, slug: "app" } };
+  const over = await by(() => cardSteps(issue, world([blocked]), { removing: STATE, appId: 77 }));
+  assert.deepEqual([over.steps.at(-1).write, over.result === "updated", doneLines(written(over.steps), 8)], ["edit", false, []]);
+  assert.deepEqual((await tidy({ number: 8, labels: STATE, due: true, closed: closedIssue(8, LOCAL), local: true, asPerson: true }, { card: over.result })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
+  const alone = doneWrite([], 8, at);
+  assert.equal(counts([comment(`${alone.mark}\n${alone.body}`)]), true);
+});
+
 test("finish card (#885): an App's review thread still open on the merged PR is named on the card, linked; one that lands after the merge is written into the card that stands, and nothing else on it changes", async () => {
   const thread = (rootId, resolved) => ({ id: `T${rootId}`, rootId, resolved, author: "chatgpt-codex-connector[bot]", path: "src/store.ts", line: 41, by: "unlisted", writer: false, judged: false, noFinding: false });
   const three = await card3(world3([], { threads: { 4: [thread(7041, false), thread(7042, true)] } }));
@@ -542,17 +570,20 @@ test("finish card (#544): the summary marker carries the card's own figures, fro
 
 /**
  * The Done pass's tidy of one closed Objective (dispatch.mjs doneSteps) at NOW, each step answered from `answers` by name
- * (a refusal is thrown in). Returns {result, steps}: its {done, finished}, and its steps' names in order.
+ * (a refusal is thrown in). Returns {result, steps}: its {done, finished}, and its steps' names in order; `removing`, the labels its card is told of.
  */
 async function tidy(o, answers = {}) {
   const steps = [];
+  let removing = null;
   const result = await drive(doneSteps({ now: NOW, note: () => {}, ...o }), (s) => {
     const name = s.read ?? s.write;
     steps.push(name);
+    if (s.removing) removing = s.removing;
     if (answers[name] instanceof Error) throw answers[name];
     return answers[name];
   });
-  return { result, steps };
+  // `removing` beside them, not among what a deepEqual compares.
+  return Object.defineProperty({ result, steps }, "removing", { value: removing });
 }
 const STATE = ["pendulum:in-review"];
 const LOCAL = ["pendulum:objective", "pendulum:local", ...STATE];
@@ -562,11 +593,12 @@ test("finish card (#589): the Done pass writes the card before the state label c
   assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   assert.deepEqual((await tidy(actions, { card: "updated" })).result, { done: true, finished: true });
   for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["book", "card", "label", "card-move", "stop"] }, String(card));
-  // Under a person's login (a local loop): the card, then the Done record, then the label. A Done record that fails keeps
-  // the label for the next tick.
+  // Under a person's login (a local loop): the card says which label comes off next; with none written, a Done record
+  // does before the label. One that fails keeps the label for the next tick.
   const loop = { number: 3, labels: STATE, due: true, closed: closedIssue(3, LOCAL), local: true, asPerson: true };
-  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
-  assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["book", "card", "done-record"] });
+  assert.deepEqual([(await tidy(loop, { card: "posted" })).steps, (await tidy(loop, { card: "posted" })).removing, (await tidy(actions, { card: "posted" })).removing], [["book", "card", "label", "card-move", "stop"], STATE, []]);
+  assert.deepEqual((await tidy(loop, { card: "had" })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
+  assert.deepEqual(await tidy(loop, { card: "had", "done-record": refused(502) }), { result: { done: false, finished: false }, steps: ["book", "card", "done-record"] });
   // A card met by a passing failure within FINISH_RETRY_MS of the close: the label waits, the open PR is stopped now.
   for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "card", "open-pr", "stop-pr"] });
   // The closing merge's booking on the plan ledger comes first; one a passing failure meets, or records it could not
@@ -593,7 +625,7 @@ test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's c
   // A person closed it by hand with its PR still open: the Action leaves its label for the loop, but stops its PR at once.
   assert.deepEqual((await tidy(action, { "open-pr": pr80 })).steps, ["open-pr", "stop-pr"]);
   // The loop's later tick posts the card, then tidies.
-  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "done-record", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   // Past the window (its route not running), or with no card due (its finish on record), the Action tidies it as before.
   assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "label", "card-move", "stop"]);
   assert.deepEqual((await tidy({ ...action, labels: [], due: false })).steps, ["label", "card-move", "stop"]);

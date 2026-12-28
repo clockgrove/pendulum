@@ -14,12 +14,14 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
+import { runAnswerSummary } from "./answer-summary.mjs";
+import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
 import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { prNotes, HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { closedMark, lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
@@ -29,7 +31,7 @@ import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
-import { PR_STATUS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { PR_STATUS, STATE_LABELS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseBody, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
@@ -60,7 +62,7 @@ const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
  * The Objective-state handling (the one loop every pass runs: reconcile and act, and the passes that call them): every
  * scenario that proves how an Objective's state moves selects on all of it.
  */
-const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
+const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/objective-labels.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const RED_DRILL_LABEL = "drill:red"; // red-hold: the label its PENDULUM_RED_LABELS names
 const RED_FIX_DRILL_LABEL = "drill:red-fix"; // red-fix: the label its PENDULUM_RED_FIX_LABELS names
 /**
@@ -256,25 +258,14 @@ export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedT
 
 /**
  * What Pendulum told a writer in their own line-comment thread `commentId` of Objective `issue` (person-thread), from the
- * PR's line comments `replies`: an App's replies in that thread under the handled marker (`handled`, logic.mjs
- * handledReply: the decision was answered outside the thread, #780) and under the finding check's judged marker
- * (`judged`, finding-check.mjs settleSteps: the thread itself was answered and judged settled, #752). Which one comes
- * depends on when the comment lands: an answer pass fed it as a decision only, or the reviewer's finding carrying it out,
- * gives the handled reply; the review stage listing the thread as an open finding, so its answer pass replies in it,
- * gives the judged verdict, and then no handled reply (handledDue skips a thread judged now). Both say the thread stays
- * open for a person to resolve. `told`: the handled reply if there is one, else the judged verdict; `twice`: either
- * marker more than once; `late`: a handled reply after a judged verdict (comment ids rise over time), which Pendulum
- * never posts (handledOpen skips a judged thread, finding-check.mjs).
+ * PR's line comments `replies`: an App's replies there under the finding check's judged marker, each the answer and its
+ * verdict together (finding-check.mjs settleSteps, #752). One is due, and no other of Pendulum's: `told`, the first;
+ * `twice`, whether Pendulum said anything more there.
  */
 export function writerTold(replies, issue, commentId) {
-  const under = (kind) => {
-    const mark = marker(issue, kind, commentId);
-    return (replies || []).filter((r) => String(r?.in_reply_to_id) === String(commentId) && r?.user?.type === "Bot" && String(r?.body ?? "").startsWith(mark));
-  };
-  const handled = under("handled");
-  const judged = under("judged");
-  const late = handled.some((h) => judged.some((j) => Number(h.id) > Number(j.id)));
-  return { handled, judged, told: handled[0] ?? judged[0] ?? null, twice: handled.length > 1 || judged.length > 1, late };
+  const own = (replies || []).filter((r) => String(r?.in_reply_to_id) === String(commentId) && r?.user?.type === "Bot" && String(r?.body ?? "").startsWith("<!-- pendulum:"));
+  const mark = marker(issue, "judged", commentId);
+  return { told: own.find((r) => r.body.startsWith(mark)) ?? null, twice: own.length > 1 };
 }
 
 /**
@@ -1266,7 +1257,7 @@ export const SCENARIOS = [
       if (Date.parse(fb.merged_at) < Date.parse(fa.merged_at)) return c.fail(`#${b.number}'s PR merged at ${fb.merged_at}, before its blocker's at ${fa.merged_at}`);
       if (says(fb)) return c.fail(`merged PR #${fb.number}'s body still says it is built on #${a.number}'s unmerged pull request`);
       // The restack started by itself: Pendulum's send-back for the blocker is on B's PR, and the scenario ran no tick.
-      const sentBack = (await c.issueComments(fb.number)).map((x) => (app(x) ? lastRecord(x.body, "sendback") : null)).filter((x) => x?.on === "blocker");
+      const sentBack = prNotes((await c.issueComments(fb.number)).filter(app), b.number, "rebase").filter((x) => x.data.on === "blocker");
       if (!sentBack.length) return c.fail(`PR #${fb.number} has no send-back for its blocker: its commits were not put onto the default branch by a rebase stage`);
       const landed = await recordOf();
       c.evidence.landed = landed;
@@ -1607,11 +1598,11 @@ export const SCENARIOS = [
     covers: [...STATE, "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/comment-check.mjs", "plugin/scripts/lib/answer-check.mjs"],
     issues: "#752, #780",
     minutes: 60,
-    proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum says so once in the writer's own thread (a handled reply when it was answered elsewhere, the finding check's verdict when the thread itself was answered), the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
+    proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum says so in the writer's own thread, the answer and the verdict in one reply, the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
     cost: "one small Objective with one answer pass and one finding-check decision; the hold window is wall clock, not spend",
     changes: "none (posts one line comment and resolves its thread as the operator's own login, a writer)",
     bases: ["leadingDigit"],
-    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for Pendulum's handled reply or the finding check's judged verdict in the writer's thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved with at most one of each in it", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
+    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for Pendulum's judged reply in the writer's thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved with that one reply of Pendulum's in it", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the leading decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-4096)\` returns 4 and \`${fn}(90210)\` returns 9 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1626,10 +1617,9 @@ export const SCENARIOS = [
       c.evidence.comment = comment.id;
       c.log(`line comment ${comment.id} on ${target.filename}:${line} as ${c.login}`);
       const told = async () => writerTold(await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true }), n, comment.id);
-      const marks = `${marker(n, "handled", comment.id)} or ${marker(n, "judged", comment.id)}`;
-      const first = await c.whileRuns(n, `Pendulum's handled reply or judged verdict (${marks}) in thread ${comment.id}`, async () => (await told()).told, { soft: true });
-      if (!first) return c.fail(`neither a handled reply nor a judged verdict in thread ${comment.id}: the writer's own thread was never told its decision was answered`);
-      c.evidence.told = { id: first.id, kind: first.body.startsWith(marker(n, "handled", comment.id)) ? "handled" : "judged" };
+      const first = await c.whileRuns(n, `Pendulum's judged reply (${marker(n, "judged", comment.id)}) in thread ${comment.id}`, async () => (await told()).told, { soft: true });
+      if (!first) return c.fail(`no judged reply in thread ${comment.id}: the writer's own thread was never told its comment was answered`);
+      c.evidence.told = first.id;
       // The hold: the review stage is over, the check is green on the head, and a merge pass ran after both; still open.
       const reviewEnd = await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
@@ -1652,9 +1642,7 @@ export const SCENARIOS = [
       if (!thread || thread.isResolved) return c.fail(`thread ${comment.id} was resolved by someone other than its author`);
       if (thread.queued) return c.fail(`PR #${pr.number} went into the merge queue while the person's thread was open`);
       const said = await told();
-      c.evidence.held.said = { handled: said.handled.length, judged: said.judged.length };
-      if (said.twice) return c.fail(`${said.handled.length} handled replies and ${said.judged.length} judged verdicts in thread ${comment.id}: one of a kind was posted twice`);
-      if (said.late) return c.fail(`a handled reply came after the judged verdict in thread ${comment.id}: the writer was told twice`);
+      if (said.twice) return c.fail(`Pendulum replied more than once in thread ${comment.id}: the writer was told twice`);
       c.log(`held: PR #${pr.number} open with ${CHECK} green, thread ${comment.id} unresolved after a merge pass`);
       const resolvedAt = new Date().toISOString();
       await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
@@ -1668,7 +1656,7 @@ export const SCENARIOS = [
       const later = await c.ranJobs((j) => (j.name === `work (${n})` || j.name === `review (pendulum/${n})`) && j.started_at >= resolvedAt, { all: true });
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the resolve: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved after the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)}): a worker pushed`);
-      return c.pass(`${said.handled.length ? "handled reply" : "judged verdict"} in the writer's thread${said.handled.length && said.judged.length ? " (and the judged verdict)" : ""}, held while open, merged after the resolve with no worker run`);
+      return c.pass("one judged reply in the writer's thread, held while open, merged after the resolve with no worker run");
     },
   },
   {
@@ -1879,9 +1867,10 @@ export const SCENARIOS = [
           const root = t.comments.nodes[0];
           return root?.author?.__typename === "Bot" && root.author.login !== "github-actions" && !(root.pullRequestReview?.body || "").includes(marker(n, "review"));
         });
+        const said = answersOf({ comments: await c.issueComments(pr.number), trusted: (x) => x.user?.type === "Bot" });
         return { queued: !!q.mergeQueueEntry, merged: q.merged, threads: apps.map((t) => {
           const root = t.comments.nodes[0];
-          return { id: t.id, rootId: root.databaseId, author: root.author.login, where: `${t.path}:${t.line ?? "?"}`, resolved: t.isResolved, answered: t.comments.nodes.slice(1).some((r) => r.author?.__typename === "Bot" && (r.body || "").startsWith(marker(n, "reply", String(root.databaseId)))) };
+          return { id: t.id, rootId: root.databaseId, author: root.author.login, where: `${t.path}:${t.line ?? "?"}`, resolved: t.isResolved, answered: said.has(String(root.databaseId)) };
         }) };
       };
       const first = await c.waitFor(`the Codex connector's line comment on PR #${pr.number}`, async () => {
@@ -1955,7 +1944,7 @@ export const SCENARIOS = [
       c.evidence.prs = prs.map((p) => p?.number ?? null);
       const pulls = await Promise.all(prs.map((p) => (p ? c.pull(p.number) : null)));
       const sendBacks = [];
-      for (const [i, p] of prs.entries()) if (p) sendBacks.push((await c.issueComments(p.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${filed[i].number}:rebase:`)).length);
+      for (const [i, p] of prs.entries()) if (p) sendBacks.push(prNotes(await c.issueComments(p.number), filed[i].number, "rebase").length);
       c.evidence.sendBacks = sendBacks;
       const main = JSON.parse(await c.raw(PENDING));
       c.evidence.pending = main.pending;
@@ -2361,7 +2350,7 @@ export const SCENARIOS = [
         if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first, so main never moved under its review`);
         throw e;
       }
-      const sendBackMarks = async () => (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      const sendBackMarks = async () => prNotes(await c.issueComments(pr.number), n, "rebase").length;
       // The review stage took the skill file onto the branch (its answer pass's update) before any send-back: a send-back's
       // marker goes up before its conflict pass pushes, so it is read first.
       const took = await c.waitFor(`PR #${pr.number}'s head to take ${skill} from main, a send-back, or #${n}'s end`, async () => ((await sendBackMarks()) ? "send-back" : (await hasSkill((await c.pull(pr.number)).head.sha)) ? "review" : (await over()) ? "ended" : null), { every: 20_000 });
@@ -2457,23 +2446,39 @@ export const SCENARIOS = [
     // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
     // to its repository (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
     selectable: false,
-    issues: "#907",
+    issues: "#907, #1824",
     minutes: 60,
-    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges",
+    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges; with no loop running and the Action off, `pendulum stop` leaves Draft alone of an Objective's state and status labels, and the single `pendulum run` leaves none after its merge",
     cost: "one small Objective worked on this machine",
-    changes: "makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs `pendulum run <issue> --wait` there",
-    covers: ["plugin/scripts/lib/backend.mjs"],
+    changes: "turns its repository's Pendulum workflow off; makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs `pendulum stop`, `pendulum start` and `pendulum run <issue> --wait` there",
+    covers: ["plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/objective-labels.mjs"],
     bases: ["digitProductOf"],
-    steps: ["file the Objective labelled pendulum:local", "run it on this machine with `pendulum run --wait`", "assert it merged", "record how long the required check had been running when the hand-off was written"],
+    steps: ["turn the Pendulum workflow off", "file the Objective labelled pendulum:local; put on it the labels and the unexpired lease a loop that died on this machine leaves", "run `pendulum stop`: assert Draft on and no state or status label; run `pendulum start`", "run it on this machine with `pendulum run --wait`", "assert it merged and its issue carries no state or status label", "record how long the required check had been running when the hand-off was written"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      // No dispatcher round anywhere: what the labels show is these commands' own doing.
+      await c.api(`repos/${c.repo}/actions/workflows/${WORKFLOW}/disable`, { method: "PUT" });
       const f = await c.file(o);
+      const shown = async () => (await c.issue(f.number)).labels.filter((l) => STATE_LABELS.includes(l) || l in PR_STATUS);
+      await c.api(`repos/${c.repo}/issues/${f.number}/labels`, { method: "POST", body: { labels: ["pendulum:running", "pendulum:building"] } });
+      // Its lease, unexpired, whose holder's process is gone: this machine's loop crashed a moment ago.
+      const { holderId } = await import("../../plugin/scripts/local.mjs");
+      const now = new Date().toISOString();
+      const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+      await new Promise((done) => gone.once("exit", done));
+      await c.api(`repos/${c.repo}/issues/${f.number}/comments`, { method: "POST", body: { body: leaseBody(f.number, { holder: holderId(undefined, gone.pid), route: "local", action: "work", since: now, renewed: now }) } });
       const dir = mkdtempSync(join(tmpdir(), "pendulum-local-checks-"));
       try {
         await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
         const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const cli = (kind) => c.write(`pendulum ${kind} ${f.number}`, () => run(process.execPath, [local, kind, String(f.number), "--repo", c.repo], { cwd: join(dir, "clone"), timeout: 180_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
+        const stop = await cli("stop");
+        c.evidence.afterStop = await shown();
+        if (stop.code !== 0 || c.evidence.afterStop.length || !(await c.issue(f.number)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum stop ${f.number}\` exited ${stop.code} and left ${c.evidence.afterStop.join(", ") || "no state or status label"}, Draft ${(await c.issue(f.number)).labels.includes("pendulum:draft") ? "on" : "off"}`);
+        const start = await cli("start");
+        if (start.code !== 0) return c.fail(`\`pendulum start ${f.number}\` exited ${start.code}: ${String(start.stderr || start.stdout || "").trim().split("\n").at(-1)}`);
         const r = await c.write(`pendulum run ${f.number} --wait`, () => run(process.execPath, [local, "run", String(f.number), "--repo", c.repo, "--checkout", join(dir, "clone"), "--wait"], { timeout: 55 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
         if (r.code) return c.fail(`pendulum run exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
       } finally {
@@ -2482,13 +2487,15 @@ export const SCENARIOS = [
       const pr = await c.prOf(f.number);
       const p = pr && (await c.pull(pr.number));
       if (!p?.merged) return c.fail(`#${f.number}'s PR did not merge`);
+      c.evidence.afterRun = await shown();
+      if (c.evidence.afterRun.length) return c.fail(`\`pendulum run ${f.number}\` merged PR #${pr.number} and left ${c.evidence.afterRun.join(", ")} on the issue`);
       // The hand-off record, and the required check on its head: with the push first, CI was running before it.
       const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.includes(`<!-- pendulum:${f.number}:handed-off:`));
       const sha = hand?.body.match(/handed-off:([0-9a-f]{40})/)?.[1];
       const runs = sha ? ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []) : [];
       const check = runs.find((x) => x.name === "test");
       if (hand && check?.started_at) c.evidence.ciBeforeHandOffSec = Math.round((Date.parse(hand.created_at) - Date.parse(check.started_at)) / 1000);
-      return c.pass(`merged on the local route; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
+      return c.pass(`stopped with Draft alone, then merged on the local route with no state or status label left; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
     },
   },
   {
@@ -3059,7 +3066,7 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
-      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      const sendBacks = prNotes(await c.issueComments(pr.number), n, "rebase").length;
       c.evidence.sendBacks = sendBacks;
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
@@ -3621,6 +3628,20 @@ export const SCENARIOS = [
     steps: ["turn the Pendulum workflow off", "a merged PR whose issue close is refused, first not sent, then sent and its answer lost", "an outage Block under its stage's live lease, then the lease released", "a restart", "a restart whose branch deletion and label removal are refused", "a stop whose PR's draft gets one 502", "after each: the issue, its PR and its records on GitHub, and what the ticks started"],
     objectives: () => [],
     run: (c) => runGithubFails(c, { sha: c.pin, check: CHECK }),
+  },
+  {
+    name: "answer-summary",
+    issues: "#1819",
+    minutes: 20,
+    proves: "a review stage that ends between any two writes of its answers leaves one answer summary on the PR, no reply in a finding's thread and one in a person's, with one worker pass and one check; a thread a person reopens is answered again; a PR with old replies goes on without a second answer",
+    cost: "no model and no stage",
+    changes: "turns its repository's Pendulum workflow off and runs the pinned commit's answer readers and writers here, as the operator's gh login, on two PRs it opens and reviews",
+    fresh: { queue: false },
+    covers: ["answers", "finding-check"].map((m) => `plugin/scripts/lib/${m}.mjs`),
+    bases: [],
+    steps: ["turn the Pendulum workflow off", "a PR with two of the reviewer's findings and a person's line comment; review stages on it, each ended right after its first write, until one writes nothing", "the person reopens one finding's thread with a reply; the stages again", "a PR whose findings were answered in one reply each, one of them resolved; the stages again", "after each: the PR's summaries, its threads' replies and state, and the worker passes and checks taken"],
+    objectives: () => [],
+    run: (c) => runAnswerSummary(c, { sha: c.pin }),
   },
 ];
 

@@ -59,7 +59,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -70,10 +70,11 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
-import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { postAnswers } from "./lib/answers.mjs";
+import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
-import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { mergeReadyOne, applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, dropTrialStores, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
@@ -96,6 +97,7 @@ import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
+import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, working } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
@@ -4972,7 +4974,7 @@ export class Local {
    * command that resumes it; runExit gives it PAUSED_EXIT. `resumeWith`: that command's flags after `--wait`.
    */
   async runToEnd(issue, { wait = false, resumeWith = "", ...given } = {}) {
-    return this.toEnd(issue, await this.runIssue(issue, { wait, ...given }), { wait, resumeWith, parts: true });
+    return this.toEnd(issue, this.runIssue(issue, { wait, ...given }), { wait, resumeWith, parts: true });
   }
 
   /**
@@ -4984,20 +4986,23 @@ export class Local {
     const issue = await this.reviewIssueOf(prNumber);
     const data = await getIssue(this.repo, issue, this.opts);
     await checkDraftRelease(this.repo, issue, this.objectiveLabel(), this.opts, data, "nothing to review");
-    return this.toEnd(issue, await this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
+    return this.toEnd(issue, this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
   }
 
   /**
-   * The end `r` of a run or review of `issue`, carried on: with `wait`, a pause waited out in place (waitPaused), and
+   * The end `r` of a run or review of `issue` (or its promise), carried on: with `wait`, a pause waited out in place (waitPaused), and
    * with `parts` each next part of a split Objective run once the one before it merged. One that ends paused logs the
    * command that resumes it (`pendulum run <issue> --wait`, then `resumeWith`), and runExit gives it PAUSED_EXIT.
    */
   async toEnd(issue, r, { wait = false, resumeWith = "", parts = true } = {}) {
-    for (;;) {
-      if (wait && r?.exit === "paused") r = await this.waitPaused(issue, r);
-      if (!parts || !r?.next) break;
-      r = await this.runObjective(issue, { wait: true });
+    try {
+      r = await this.carryOn(issue, await r, { wait, parts });
+    } catch (e) {
+      // Its stage threw under a lease this run took: that ends the run too. One refused before any changes nothing.
+      if (this.leased?.has(issue)) await this.settleEnd(issue);
+      throw e;
     }
+    await this.settleEnd(issue);
     // With --wait, delivered is merged: work delivered with its PR conflicting, left to the send-back, is not.
     if (wait && r?.exit === "delivered" && r.unreviewed) {
       log((await this.pendingMergeLine(issue)) || `#${issue}: its PR is not merged`);
@@ -5010,6 +5015,38 @@ export class Local {
       else log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): its lease stays on this machine; ${resume} resumes it here, as does a \`pendulum serve\` of this repository on this machine`);
     }
     return r;
+  }
+
+  /** toEnd's end `r`, its pauses waited out and its next parts run. */
+  async carryOn(issue, r, { wait, parts }) {
+    for (;;) {
+      if (wait && r?.exit === "paused") r = await this.waitPaused(issue, r);
+      if (!parts || !r?.next) return r;
+      r = await this.runObjective(issue, { wait: true });
+    }
+  }
+
+  /**
+   * The Objective's labels as a run or review that ended leaves them, read afresh (objective-labels.mjs settleLabels): no
+   * serve may come after it to set them. Its own lease, kept by a pause, a lapse or a signal, runs nothing any more. A PR
+   * left to merge is asked of the merge pass (mergeReadyOne) with its lease refused, so it answers and merges nothing; at
+   * most it writes the merge order's note.
+   */
+  async settleEnd(issue) {
+    try {
+      const data = await withBlockers(this.repo, await getIssue(this.repo, issue, this.opts), this.opts);
+      const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
+      const queue = await hasMergeQueue(this.repo, this.opts).catch(() => true);
+      const facts = await readFacts(this.repo, issue, this.opts, { issue: data, label: this.objectiveLabel(), holder: this.holder, queue, maxParts: this.maxParts(), ...stateSettings(stateInputs(inputs)) });
+      const merge = async (prNumber) => {
+        const report = {};
+        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, report, lease: async () => false, checkNames: inputs.ciChecks, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels }, this.opts);
+        return { how, report };
+      };
+      await settleLabels(this.repo, data, facts, this.opts, { merge, over: (holder) => holdsLease(holder, this.holder) || deadHereHolder(holder, { own: this.holder }) });
+    } catch (e) {
+      log(`#${issue}: its labels could not be settled (${String(e?.message || e).slice(0, 120)}); the next dispatcher round sets them`);
+    }
   }
 
   /**
@@ -7138,7 +7175,7 @@ async function deliverOn(issue, flags, card) {
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
   if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
   else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
-  const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
+  const replied = await deliverReplies(repo, pr, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
@@ -7166,7 +7203,8 @@ export const deliverExit = (record, ciChecks = [], answered = []) => unprovenBlo
  * or a review by an App this login cannot tell is Pendulum's (the Action's own App, say); every reply, when the PR's
  * review comments cannot be read. Returns how many were posted.
  */
-export async function deliverReplies(repo, prNumber, issue, text, opts) {
+export async function deliverReplies(repo, pr, issue, text, opts) {
+  const prNumber = pr.number;
   let open;
   let unread = null;
   try {
@@ -7190,7 +7228,7 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
     const why = unread ? `the PR's review comments could not be read (${unread})` : "not an open finding of a review this login can tell is Pendulum's own";
     log(`PR #${prNumber}: ${dropped.length} repl${dropped.length === 1 ? "y" : "ies"} not posted (${which}): ${why}`);
   }
-  return postReplies(repo, prNumber, issue, text, allowed, opts);
+  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, opts)).length;
 }
 
 /**
@@ -7991,7 +8029,7 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
   const c = await objectiveCommandContext(flags, env);
   const show = (d) => (flags.json ? log(discardsText(issue, d).trimEnd()) : out(discardsText(issue, d)));
-  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, waiting: flags.waiting === undefined ? null : waitingLabel(flags.waiting), show });
+  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, over: (holder) => deadHereHolder(holder), serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, waiting: flags.waiting === undefined ? null : waitingLabel(flags.waiting), show });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : haltText(r));
   return r.exit;
 }

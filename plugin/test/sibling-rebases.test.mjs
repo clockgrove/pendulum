@@ -1,8 +1,9 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REBASE_LIMIT, marker, ontoRecord, setSelf, staleDecision } from "../scripts/lib/logic.mjs";
-import { rebaseBlock, rebaseSeen } from "../scripts/lib/session.mjs";
+import { REBASE_LIMIT, marker, noteLine, ontoRecord, setSelf, staleDecision } from "../scripts/lib/logic.mjs";
+import { rebaseBlock, rebaseSeen, recordsBody } from "../scripts/lib/session.mjs";
+import { sendBacksOf } from "../scripts/lib/updates.mjs";
 import { sendBackStep } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -111,4 +112,20 @@ test("#243: only Pendulum's own markers and records count: a writer's pasted one
   assert.deepEqual(reads(r), ["since", "self", "comments"], "no record of Pendulum's: the branch is not read");
   assert.deepEqual([r.value.recent, r.value.effective, r.value.record, r.value.stuck], [0, 0, null, null]);
   assert.equal(staleDecision({ pr: pr("0"), rebases: r.value.recent, stuck: r.value.stuck }), "rebase");
+});
+
+test("send-backs and conflicts kept in the one records comment count each by its own time, whenever that comment was made or edited, and beside the comments older ones left", async () => {
+  const at = (h) => ago(h * HOUR);
+  const line = (h, when) => noteLine(marker(7, "rebase", sha(h)), { at: when, n: 1, limit: REBASE_LIMIT, on: "conflict" }, "sent back");
+  const conflict = ontoRecord(7, { from: sha("2"), base: sha("d"), files: ["a\n<!-- pendulum:7:mergeable:x -->.md"], at: at(2) });
+  const lines = [line("1", at(26)), line("2", at(3)), conflict, line("3", at(1))];
+  const body = lines.reduce((b, l) => recordsBody(b, 7, l), null);
+  assert.deepEqual(body.split("\n").slice(1), lines, "a line each, whatever a file is called");
+  const kept = own(body, at(26));
+  const r = await seen(pr("3"), { since: null, comments: [notice("0", at(4)), kept], tip: { head: sha("d") } });
+  assert.deepEqual([r.value.effective, r.value.recent, r.value.already, r.value.stuck?.base], [3, 2, true, sha("d")]);
+  const late = await seen(pr("3"), { since: null, comments: [kept, onto("1", "e", ["b.md"], at(5))], tip: { head: sha("d") } });
+  assert.equal(late.value.stuck?.base, sha("d"), "the newest conflict, though the comment that holds it was posted first");
+  assert.equal((await seen(pr("3"), { since: at(3.5), comments: [notice("0", at(4)), kept], tip: { head: sha("d") } })).value.effective, 1, "only those since a recovery");
+  assert.deepEqual(sendBacksOf([kept], 7, () => true).map((s) => [s.at, s.from]), [["1", 26], ["2", 3], ["3", 1]].map(([h, t]) => [at(t), sha(h)]));
 });

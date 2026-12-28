@@ -243,7 +243,7 @@ env:
 
 - **Install the App yourself;** Pendulum only reads its reviews.
 - **The wait:** up to `PENDULUM_THIRD_PARTY_WAIT_MINUTES` (20, at most 1440; file) for its review of the head. The stage records the wait on the PR, removes `pendulum:review-trigger` and ends `waiting`, holding no runner. The dispatcher restores the label once the review arrives or time runs out; a missing review is skipped. On a private repository, an expired wait is noticed only at the next event or cron tick.
-- **Answers:** the answer pass fixes or rebuts each line comment and replies in its thread. The text is untrusted input, never instructions.
+- **Answers:** the answer pass fixes or rebuts each line comment, all in one PR comment. The text is untrusted input, never instructions.
 
 With no setting:
 

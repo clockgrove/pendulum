@@ -33,6 +33,10 @@ test("stop applies Draft with its PR in the merge queue, says the PR comes out o
   assert.deepEqual([result.schema, result.outcome, result.exit, result.from.state, result.to.state], ["pendulum-stop/1", "stopped", 0, "Blocked", "Draft"]);
   assert.deepEqual([result.writes, result.pr], [[{ op: "add", label: "pendulum:draft" }], { number: 9, queued: true }]);
   assert.deepEqual(result.next.map((x) => x.command), ["pendulum resume 7 --repo acme/app"]);
+  // Its labels are set on the facts that show Draft, on a stop of one that is a draft already too, and on no refusal.
+  assert.deepEqual(made.filter((s) => s.settle).map((s) => s.settle.issue.draft), [true]);
+  const again = (may) => run("stop", (s) => (s.read === "facts" ? { url: "u", facts: facts({ draft: true }) } : s.read === "permission" ? may : undefined)).made.filter((s) => s.settle).length;
+  assert.deepEqual([again(true), again(false)], [1, 0]);
 });
 
 test("restart names its PR, branch and plan comment before its one write, and a refusal writes nothing", () => {

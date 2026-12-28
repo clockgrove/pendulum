@@ -9,7 +9,7 @@ import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFinding
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry, unjudgedEntries } from "../scripts/lib/handoff.mjs";
 import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { exitRecord as recordOfExit } from "../scripts/lib/reconcile.mjs";
-import { settledOpen } from "../scripts/review.mjs";
+import { owedAnswer } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
 import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 
@@ -341,8 +341,8 @@ test("#634: an entry whose finding is already open on the PR gets no second not-
 test("#638: an open finding about to be judged again holds back no not-met comment", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const review = { comments: [], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "" }] };
-  const open = [{ id: 5, path: "src/a.ts", line: 3, body: `${findingLine({ entry: "A" })}\nacceptance A: not met. the limit is gone` }];
-  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }], open: settledOpen(open, [5]) });
+  const open = [{ id: 5, path: "src/a.ts", line: 3, body: `${findingLine({ entry: "A" })}\nacceptance A: not met. the limit is gone`, answer: { at: "2026-11-17T10:00:00Z", verdict: null, settled: false } }];
+  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }], open: owedAnswer(open) });
   assert.deepEqual(post.comments.map((c) => c.body), [`${findingLine({ entry: "A" })}\nacceptance A: not met.`]);
 });
 
