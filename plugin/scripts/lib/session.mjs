@@ -3187,6 +3187,13 @@ export const HANDOVER_ONLY_RED = "These commands failed with your hand-over appl
 export const HANDOVER_RED = "These commands passed on the branch and failed only with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone): fix the hand-over there, or the branch's code if it is the branch's to change. Never commit a protected path: Pendulum posts the hand-over only once the repository's validation passes with it applied.";
 
 /**
+ * Whether a work stage hands its pushed head to its review while the checks run: with a harness that ended well and a pull
+ * request. A send-back's rebase does as a work stage does, unless its review still covers the head (`keeps`): it merges on
+ * what this stage finds. So does one with cross-OS legs (`cross`), which run in no review stage.
+ */
+export const handsToReview = async ({ ok, pr, rebase, cross, keeps }) => !!ok && !!pr && (!rebase || (!cross && !(await keeps(pr))));
+
+/**
  * The work stage's validation (worker.mjs), and the review stage's on each head it validates (review.mjs, path checks
  * only): validationLoop with `args`, then, on the head it left once it is green, a loop per round after it, each never
  * handed off: the path checks the change needs (`paths`, path-checks.mjs openPathChecks: its command checks, then a

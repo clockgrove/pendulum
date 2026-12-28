@@ -13,7 +13,7 @@ import { PLACEHOLDER_MARKER, setSelf, spendParts, stageSpendLine } from "../scri
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, coveredTail, answerLanded, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
+import { coveredHead, coveredTail, answerLanded, handsToReview, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
 import { EARLIER_FILE, earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
@@ -499,7 +499,7 @@ test("#350: an answer pass that applied maintainers' decisions in new commits ge
   assert.deepEqual(coverAfter({ answerQuestion: false, answerFrom: a, answerTo: a, head: null, reviewedAt: a }), { review: false, answer: false, record: null });
 });
 
-test("#350: the worker's rebase keeps the review only for a rebase of the covered head (its stage wiring)", () => {
+test("#350: a review's steps are joined in their order (its stage wiring)", () => {
   // The review stage's steps are the functions above; these are the calls that join them where no stage runs in a test.
   const src = readFileSync(join(ROOT, "plugin", "scripts", "review.mjs"), "utf8");
   assert.match(src, /const alreadyReviewed = scope\.covered;/);
@@ -515,9 +515,17 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict && !cover\?\.unrecorded \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
-  const worker = readFileSync(join(ROOT, "plugin", "scripts", "worker.mjs"), "utf8");
-  assert.match(worker, /const scope = await reviewScope\(outbox\.git, \{ reviews: prReviews, comments: prComments, issue, base: outbox\.base, head: rebasedTo \}\);\n\s+if \(!scope\.covered\) \{/);
-  assert.ok(worker.indexOf("const scope = await reviewScope(") < worker.indexOf("await recordMergeable(repo, pr.number, issue, rebasedTo, token);"));
+});
+
+test("#1803: a rebased head goes to its review while its checks run, unless its review stands or its cross-OS legs run here", async () => {
+  const pr = { number: 7 };
+  const at = (o) => handsToReview({ ok: true, pr, rebase: true, cross: null, keeps: async () => false, ...o });
+  assert.equal(await at({}), true);
+  assert.equal(await at({ keeps: async (on) => on === pr }), false, "its review covers the head: it merges on this stage's findings");
+  assert.equal(await at({ cross: { checks: [] } }), false);
+  assert.equal(await at({ rebase: false, cross: { checks: [] }, keeps: async () => true }), true, "a work stage's head always does");
+  assert.equal(await at({ ok: false }), false);
+  assert.equal(await at({ pr: null }), false);
 });
 
 test("#1348: an answer whose commits a person's push left uncarried is recorded nowhere as applied", () => {
