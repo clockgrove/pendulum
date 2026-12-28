@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.5](https://github.com/clockgrove/pendulum/releases/tag/v1.6.5) · 2026-12-28
+
+- **Far fewer comments** ([#1819](https://github.com/clockgrove/pendulum/issues/1819)). A round of answers to review findings is one comment on the pull request, edited in place, where it was a reply on every finding. A finished piece of work, a send-back and a conflict are lines of comments that are already there. Repositories that share one GitHub account reach its hourly limit on new content much later.
+- **Stopped work never looks like running work** ([#1824](https://github.com/clockgrove/pendulum/issues/1824)). `pendulum stop` and a single `pendulum run` set the Objective's labels themselves, also where no loop runs.
+
 ### [1.6.4](https://github.com/clockgrove/pendulum/releases/tag/v1.6.4) · 2026-12-28
 
 - **A loop where nothing changed costs almost nothing** ([#1755](https://github.com/clockgrove/pendulum/issues/1755)). It asks GitHub whether anything changed and stops there, in about a second and at no cost to the rate limit. When requests run low, the loop spreads its rounds so they last until the limit resets.
