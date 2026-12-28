@@ -214,6 +214,9 @@ export const reviewLeased = ({ facts }) => !!facts.lease && !facts.lease.unread 
 
 /** The closed Objectives whose `finished` record this process has read or written, by repository, issue and close: the Done pass reads those no more. */
 const finishedSeen = new Set();
+
+/** The closed Objectives (closeKey) whose finish card this process found nothing late on, by when their pull requests had last changed then. */
+const lateChecked = new Map();
 const closeKey = (repo, c) => `${repo.full}#${c.number}@${c.closed_at}`;
 
 export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
@@ -3000,8 +3003,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const since = cardsHere.map((c) => c.closed_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       const changed = await closedPrsUpdatedSince(repo, since, opts);
       const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
-      const moved = new Set(changed.map((p) => p.head?.ref));
-      const late = cardsHere.filter((c) => moved.has(`pendulum/${c.number}`));
+      // One whose pull requests changed no further since this process found nothing late on its card is not read again (#1796).
+      const moved = new Map();
+      for (const p of changed) if (!(Date.parse(moved.get(p.head?.ref)) >= Date.parse(p.updated_at))) moved.set(p.head?.ref, p.updated_at);
+      const movedAt = (c) => moved.get(`pendulum/${c.number}`);
+      const late = cardsHere.filter((c) => movedAt(c) && lateChecked.get(closeKey(repo, c)) !== movedAt(c));
       await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, (c) =>
         listComments(repo, c.number, cached).then(
           (list) => closedComments.set(c.number, list),
@@ -3011,8 +3017,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       for (const c of late) {
         const comments = closedComments.get(c.number);
         if (!comments) continue;
-        const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
-        if (!prs.length) continue;
+        const card = ownCard(comments, c.number, pendulumOwn(appId));
+        const prs = lateThreadPrs(card?.body, c.number, repo.full, changed);
+        if (!prs.length) {
+          if (card) lateChecked.set(closeKey(repo, c), movedAt(c));
+          continue;
+        }
         const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
         if (said !== "same" && said !== "checked") log(`  #${c.number}: merged PR ${prs.map((p) => `#${p}`).join(", ")} changed; its finish card's unanswered threads: ${said}`);
       }
