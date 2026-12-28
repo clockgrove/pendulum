@@ -2,7 +2,6 @@
 // re-check of its own finding) reads Pendulum's answer as resolving it, or a person resolved its thread; a person's reply
 // is their decision for the next answer pass, never an answer. Unresolved, or no verdict (the re-check held it), keeps it
 // open for another answer round within the bound.
-import { projectRule } from "../scripts/lib/project.mjs";
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -26,6 +25,7 @@ import { answerPrompt, findingReads } from "../scripts/review.mjs";
 import { findingsOf as openOf, refusal, runSteps, threadNodes } from "./fixtures/review-steps.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
+import { projectRule } from "../scripts/lib/project.mjs";
 
 const SELF = "pendulum-app[bot]";
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
