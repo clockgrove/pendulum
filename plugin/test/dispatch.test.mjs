@@ -4,7 +4,7 @@ import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { relationsSteps } from "../scripts/lib/github.mjs";
-import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, stageOrder, sumSpend } from "../scripts/lib/logic.mjs";
+import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, stageOrder, sumSpend, longestSteps } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -698,4 +698,8 @@ test("#1729: a check's end on a blocker's branch is a full tick when an Objectiv
   // No dependent of its own, a dependent with two open blockers, or an event that is no check's end: its own Objective alone.
   assert.deepEqual(scope("check_suite", { check_suite: { head_branch: "pendulum/3" } }, [listed[0], issue(7, ["pendulum:waiting"], { blocked_by: 2 })]), { issues: [3] });
   assert.deepEqual(scope("pull_request_review", { pull_request: { head: { ref: "pendulum/3", repo: repository }, base: { repo: repository } } }), { issues: [3] });
+});
+
+test("#1794: a tick names its three longest steps, and none that took no time", () => {
+  assert.deepEqual([longestSteps({ issues: 400, done: 86_000, locks: 9_000, facts: 8_000, review: 2_000 }), longestSteps({ issues: 400, facts: 1_200 }), longestSteps({ issues: 400 }), longestSteps(null)], ["done 86 s, locks 9 s, facts 8 s", "facts 1 s", "", ""]);
 });
