@@ -1,0 +1,130 @@
+// #1783: local mode's reads through the Pendulum App: which reads it answers, and when the login is asked instead.
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { AppReader, READS, setAppReader } from "../scripts/lib/app-reads.mjs";
+import { readerMinter } from "../scripts/lib/app-token.mjs";
+import { callPurpose, callsLine, noteCall, readKey, relationsSteps } from "../scripts/lib/github.mjs";
+import { setWriters } from "../scripts/lib/logic.mjs";
+
+const API = "https://api.github.test";
+const HOUR = 60 * 60_000;
+const START = Date.parse("2026-12-27T00:00:00Z");
+
+/** A reader on a clock of its own, whose mints are `app-1`, `app-2`..., each an hour long. */
+function readerAt(mint = null) {
+  const at = { now: START, minted: 0, stale: [] };
+  const given = async ({ stale }) => {
+    at.stale.push(stale);
+    return { token: `app-${(at.minted += 1)}`, mintedAt: at.now, expiresAt: new Date(at.now + HOUR).toISOString() };
+  };
+  const reader = new AppReader({ repo: "Acme/App", login: () => "login", mint: mint ?? given, now: () => at.now, note: () => {} });
+  const ask = (path, answer, { token = "login" } = {}) => {
+    const url = `${API}/${path}`;
+    const sent = [];
+    return reader
+      .ask({ url, kind: callPurpose(url), token, limitedUntil: (e) => e.resetAt, settlingMs: 5_000 }, async (t) => {
+        sent.push(t);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      })
+      .then((got) => ({ got, sent }));
+  };
+  return { reader, at, ask };
+}
+const refusal = (status, more = {}) => Object.assign(new Error(String(status)), { status, ...more });
+
+test("the App answers the listed reads of its own repository; one that names authors only once the writers are known; every other stays with the login", () => {
+  const { reader } = readerAt();
+  const answers = (path) => reader.answers(`${API}/${path}`, callPurpose(`${API}/${path}`));
+  const sha = "a".repeat(40);
+  const same = [`repos/acme/app/commits/${sha}/check-runs?per_page=100`, "repos/acme/app/contents/src/a.js?ref=main", "repos/acme/app/actions/runs/5/jobs"];
+  assert.deepEqual(same.map(answers), [true, true, true]);
+  assert.equal(answers("repos/acme/other/contents/a.js"), false, "another repository");
+  assert.equal(answers("repos/acme/app/issues/5/comments"), false);
+  setWriters("acme/app", ["ann"]);
+  assert.equal(answers("repos/acme/app/issues/5/comments"), true);
+  const kept = ["user", "repos/acme/app", "repos/acme/app/issues?state=open", "repos/acme/app/issues/5/dependencies/blocked_by", "repos/acme/app/pulls/5", "repos/acme/app/collaborators/ann/permission", "repos/acme/app/actions/jobs/5/logs", "repos/acme/app/something/new"];
+  assert.deepEqual(kept.filter(answers), []);
+  assert.ok(Object.values(READS).every((how) => typeof how === "object" || how.length > 0), "each kept read says why");
+});
+
+test("a read the App is refused goes to the login, and is not asked of the App again with that token: a 404 for its path, a 403 for its kind", async () => {
+  const { reader, at, ask } = readerAt();
+  await reader.renew();
+  assert.deepEqual(await ask("repos/acme/app/contents/a", "text"), { got: { value: "text" }, sent: ["app-1"] });
+  assert.equal((await ask("repos/acme/app/contents/gone", refusal(404))).got, null);
+  assert.deepEqual((await ask("repos/acme/app/contents/gone", "text")).sent, []);
+  assert.deepEqual((await ask("repos/acme/app/contents/a", "text")).sent, ["app-1"]);
+  await ask("repos/acme/app/actions/runs/1", refusal(403));
+  assert.deepEqual((await ask("repos/acme/app/actions/runs/2", {})).sent, []);
+  assert.deepEqual((await ask("repos/acme/app/contents/a", "text", { token: "notice" })).sent, [], "a call with another token is that token's");
+  await assert.rejects(ask("repos/acme/app/contents/a", refusal(502)), { status: 502 });
+  at.now += HOUR;
+  assert.deepEqual((await ask("repos/acme/app/contents/gone", "text")).sent, [], "expired: the login reads, and never waits for the new one");
+  await reader.renewing;
+  assert.deepEqual((await ask("repos/acme/app/contents/gone", "text")).sent, ["app-2"], "a new token may see more");
+});
+
+test("the App's limit used up holds the App's reads of that quota alone, until its reset", async () => {
+  const { reader, at, ask } = readerAt();
+  await reader.renew();
+  assert.equal((await ask("repos/acme/app/commits", refusal(403, { rateLimited: true, resetAt: START + 60_000 }))).got, null);
+  assert.deepEqual((await ask("repos/acme/app/contents/a", "text")).sent, []);
+  assert.deepEqual((await ask("graphql", {})).sent, ["app-1"]);
+  at.now = START + 60_000;
+  assert.deepEqual((await ask("repos/acme/app/commits", [])).sent, ["app-1"]);
+});
+
+test("a 401 has the token replaced, unless GitHub may still be handing it round; a mint that fails is not asked for at every read", async () => {
+  const { reader, at, ask } = readerAt();
+  await reader.renew();
+  await ask("repos/acme/app/commits", refusal(401));
+  assert.deepEqual((await ask("repos/acme/app/commits", [])).sent, ["app-1"]);
+  at.now += 5_000;
+  await ask("repos/acme/app/commits", refusal(401));
+  await reader.renewing;
+  assert.deepEqual([at.stale, (await ask("repos/acme/app/commits", [])).sent], [[null, "app-1"], ["app-2"]]);
+  let tries = 0;
+  const none = readerAt(async () => {
+    tries += 1;
+    throw new Error("suspended");
+  });
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal((await none.ask("repos/acme/app/commits", [])).got, null);
+    await none.reader.renewing;
+  }
+  assert.equal(tries, 1);
+});
+
+test("a stage's host hands on the loop's reader token while it lasts", async () => {
+  const held = { token: "app-1", mintedAt: 1, expiresAt: new Date(Date.now() + HOUR).toISOString() };
+  assert.equal(await readerMinter({ owner: "acme", repo: "app" }, held)(), held);
+});
+
+test("the App's tokens are one reader: one page kept, one limit in the calls line", async () => {
+  const { reader } = readerAt();
+  await reader.renew();
+  await reader.renew("app-1");
+  setAppReader(reader);
+  try {
+    assert.equal(readKey("u", { token: "app-1" }), readKey("u", { token: "app-2" }));
+    const calls = { by: new Map(), left: new Map(), limits: new Map() };
+    const headers = (n) => new Headers({ "x-ratelimit-remaining": String(n), "x-ratelimit-resource": "core" });
+    noteCall(calls, "repo", 200, headers(9), "t");
+    for (const [status, token] of [[200, "app-1"], [200, "app-2"], [304, "app-2"]]) noteCall(calls, "commits", status, headers(7), token);
+    assert.deepEqual([...calls.limits], [["core@e3b98a", 1], ["core@app", 2]]);
+    assert.equal(callsLine({ ...calls, since: START }, START + HOUR), "GitHub calls in the last 60 min: 3 counted (3 core, 0 GraphQL), 1 answered 304 (not counted): commits 2 (+1 304), repo 1; on each limit: core@app 2, core@e3b98a 1; quota left: core@e3b98a 9, core@app 7");
+  } finally {
+    setAppReader(null);
+  }
+});
+
+test("blockers the App may have left out: an issue whose answer has another count than its listing is read apart", () => {
+  const steps = relationsSteps([1, 2].map((number) => ({ number, node_id: `I${number}`, issue_dependencies_summary: { total_blocked_by: 1 } })), { counted: true });
+  steps.next();
+  const blocker = { id: "B", number: 9, state: "OPEN", repository: { nameWithOwner: "acme/app" } };
+  steps.next([{ id: "I1", blockedBy: { totalCount: 1, nodes: [blocker] } }, { id: "I2", blockedBy: { totalCount: 0, nodes: [] } }]);
+  const end = steps.next([{ id: "B", labels: { totalCount: 0, nodes: [] } }]);
+  assert.deepEqual([...end.value.keys()], [1]);
+});
