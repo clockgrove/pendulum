@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppReader, READS, setAppReader } from "../scripts/lib/app-reads.mjs";
 import { readerMinter } from "../scripts/lib/app-token.mjs";
-import { callPurpose, callsLine, checkRuns, noteCall, readKey, relationsSteps, tokenLacks } from "../scripts/lib/github.mjs";
+import { callPurpose, callsLine, checkRuns, noteCall, readKey, relationsSteps, rest, tokenLacks } from "../scripts/lib/github.mjs";
 import { setWriters } from "../scripts/lib/logic.mjs";
+import { sameMoment } from "../scripts/lib/moment.mjs";
 
 const API = "https://api.github.test";
 const HOUR = 60 * 60_000;
@@ -151,6 +152,31 @@ test("a read the App makes, given to a login that may not make it: a failed read
     answers.limited = false;
     await assert.rejects(checkRuns(repo, sha, { token: "login", noRateWait: true }));
     assert.equal(tokenLacks(repo, "login").checks, true);
+  } finally {
+    globalThis.fetch = real;
+    setAppReader(null);
+  }
+});
+
+test("in a moment a read the App may answer is asked once, whoever answers it, and each caller gets an answer of its own", async () => {
+  const { reader } = readerAt();
+  await reader.renew();
+  const real = globalThis.fetch;
+  let sent = 0;
+  globalThis.fetch = async () => {
+    sent += 1;
+    return new Response(JSON.stringify([{ name: "bug" }]), { status: 200 });
+  };
+  setAppReader(reader);
+  try {
+    const read = () => rest("repos/acme/app/labels", { token: "login" });
+    await sameMoment(async () => {
+      const [one, two] = await Promise.all([read(), read()]);
+      one[0].name = "changed";
+      assert.deepEqual([two, await read(), sent], [[{ name: "bug" }], [{ name: "bug" }], 1]);
+    });
+    await read();
+    assert.equal(sent, 2);
   } finally {
     globalThis.fetch = real;
     setAppReader(null);

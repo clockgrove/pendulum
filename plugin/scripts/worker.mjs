@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -41,7 +41,7 @@ import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
-import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime } from "./lib/objective-trust.mjs";
+import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
 import { compareReader, readerPick, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
@@ -49,6 +49,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { GitRefusal, openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
+import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
@@ -432,7 +433,9 @@ async function main() {
 
   async function run() {
   // 1. The issue.
-  let issueData = await withBlockers(repo, await getIssue(repo, issue, token), token);
+  // Read with what beginStage reconciles: its comments, its timeline and its open PR.
+  const [issueNow, aheadNotes, startEvents, startPr] = await Promise.all([getIssue(repo, issue, token).then((d) => withBlockers(repo, d, token)), listComments(repo, issue, token), listTimeline(repo, issue, token), findPr(repo, `pendulum/${issue}`, token)]);
+  let issueData = issueNow;
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueData?.body);
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
@@ -453,7 +456,6 @@ async function main() {
   // whatever a record's phase or the issue's relations say, so a record or relation that is wrong costs a stage's
   // time, never a review or a merge of the blocker's commits. Records whose author cannot be checked are no answer:
   // the stage does nothing (`aheadHeld`).
-  const aheadNotes = await listComments(repo, issue, token);
   const builtOn = aheadOf(aheadNotes, issue, { writersKnown });
   const built = aheadRefs(aheadNotes, issue, { writersKnown });
   const relationsUnread = blockersUnread(issueData);
@@ -482,7 +484,7 @@ async function main() {
 
   // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
   // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
-  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
+  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, comments: aheadNotes, events: startEvents, openPr: startPr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
@@ -511,9 +513,9 @@ async function main() {
   };
   stopLease = keepLease(repo, issue, leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
 
-  // The dispatcher's admission can be stale by the time a queued job begins. Use the same fresh timeline for admission
-  // and for the plan clock, before reading the text's author and starting any work.
-  const events = await listTimeline(repo, issue, token);
+  // The dispatcher's admission can be stale by the time a queued job begins. The timeline this stage began on (read
+  // again after a wait for the lease) serves for admission and for the plan clock, before reading the text's author and starting any work.
+  const events = begun.facts.events ?? (await listTimeline(repo, issue, token));
   const mayGo = labelTrust(repo, token);
   const activationHold = await draftActivationHold(events, issue, inputs.objectiveLabel, mayGo);
   if (activationHold) {
@@ -568,7 +570,8 @@ async function main() {
   // say when someone else changed it (github.mjs mirrorComments, #1021).
   mirrorComments(repo, issue);
   const readObjective = objectiveReader({ read: () => readWatched(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
-  await readObjective.prime();
+  // With it, under the lease now: the people who vouch for the issue's text, and the Objective's open PR (`prNow`).
+  const [, textTrust, prNow] = await Promise.all([readObjective.prime(), trustedIssue(repo, issue, issueData, token), findPr(repo, `pendulum/${issue}`, token).catch(() => null)]);
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
 
@@ -576,14 +579,13 @@ async function main() {
   // Only text a writer wrote reaches a harness (objective-trust.mjs): the stage acts on the title and body read with their
   // author, last editor and latest title renamer, and Blocks before any harness when one cannot push and is not a pinned
   // maintainer.
-  const trusted = await authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: gateExit });
+  const trusted = await authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: gateExit, check: () => textTrust });
   if (!trusted.ok) {
     log(trusted.reason);
     await finish("blocked", trusted.reason);
     return;
   }
   issueData = trusted.issueData;
-  const prNow = await findPr(repo, `pendulum/${issue}`, token).catch(() => null);
 
   // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
   // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
@@ -738,8 +740,7 @@ async function main() {
   // A stage whose Objective has a PR may be a send-back's rebase, which only the mirror says: its card names no kind
   // until then (progress.kindPending), so none of its writes says Work before Rebase (#617).
   if (prNow) progress.kindPending();
-  const preparing = await checkoutStep(progress);
-  const repoData = await getRepo(repo, token);
+  const [preparing, repoData, identity] = await Promise.all([checkoutStep(progress), getRepo(repo, token), gitIdentity(app, keeper.getter)]);
   const defaultBranch = repoData.default_branch || "main";
   const branch = `pendulum/${issue}`;
   // The env every child starts from, sandbox settings included. No GitHub token reaches a child: on Actions the agent
@@ -779,7 +780,6 @@ async function main() {
     await finish("blocked", branchSet.block.reason);
     return;
   }
-  const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
@@ -2134,14 +2134,19 @@ async function main() {
   } else if (decision.exit === "delivered" && pr) {
     // Delivered means an open, non-draft PR (Pendulum opens it as a draft until its own validation is green);
     // the review label goes on first, because the App applying it is what fires the review job.
-    const head = (await observe(repo, outbox, { branch, prNumber: pr.number }, token)).pr.head.sha;
-    // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
-    // postHandedOff, read back by review.mjs).
-    if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
-    // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
-    // review stage validates it before its review.
-    else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${head.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
-    else await postValidated(repo, pr.number, issue, head, token);
+    // The PR's comments, which its records' write reads (session.mjs recordOnPr), are read with the PR.
+    const head = await sameMoment(async () => {
+      askAhead([() => getPr(repo, pr.number, token), () => listComments(repo, pr.number, token)]);
+      const at = (await observe(repo, outbox, { branch, prNumber: pr.number }, token)).pr.head.sha;
+      // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
+      // postHandedOff, read back by review.mjs).
+      if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, at, token);
+      // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
+      // review stage validates it before its review.
+      else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${at.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
+      else await postValidated(repo, pr.number, issue, at, token);
+      return at;
+    });
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
     // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so
     // the review is told nothing else was written (session.mjs conflictOnly); unrecorded, that it may have been.

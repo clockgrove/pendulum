@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
-import { confirmRunning } from "../scripts/lib/stop.mjs";
+import { confirmRunning, resetStageStop } from "../scripts/lib/stop.mjs";
 import { mergeGate, progressReporter } from "../scripts/lib/session.mjs";
 import { refusingOrigin } from "./ports.mjs";
 import { SELF, mergeOf } from "./fixtures/merge-steps.mjs";
@@ -119,6 +119,17 @@ test("confirmRunning and the merge pass: a stopped Objective asks for the stop a
     assert.deepEqual([unread.value, unread.names], ["pending", ["pr", "issue"]]);
   } finally {
     setSelf(null);
+  }
+});
+
+test("#1810: a stage committed to its exit reads its issue no more", async () => {
+  resetStageStop();
+  let reads = 0;
+  const confirm = (commit) => confirmRunning({ read: async () => ((reads += 1), { number: 7, state: "open", labels: [{ name: "pendulum:objective" }] }), label: "pendulum:objective", onStop: () => {}, commit });
+  try {
+    assert.deepEqual([await confirm(true), await confirm(false), reads], [true, true, 1]);
+  } finally {
+    resetStageStop();
   }
 });
 

@@ -377,6 +377,9 @@ export async function mergeEditState({ repo, issue, node, posted, editedAt = nul
   return { state, record: judged.record, said: judged.said, kept: judged.kept };
 }
 
+/** The Objective's issue as editedSincePlan reads its text (GitHub's issue node), or undefined. */
+export const objectiveNode = async (repo, issue, opts) => (await graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts))?.repository?.issue;
+
 /**
  * Whether the Objective's text changed since its plan was made (the merge's check, session.mjs mergeReadyOne): its
  * title, body and harness and model labels now against the plan comment, as mergeEditState decides for a review, an edit
@@ -389,7 +392,7 @@ export async function editedSincePlan(repo, issue, opts, { check = null, progres
   await knowSelf(opts);
   const posted = await planComment(repo, issue, opts);
   if (!posted) return "same";
-  const node = (await graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts))?.repository?.issue;
+  const node = await objectiveNode(repo, issue, opts);
   if (!node) throw new Error(`#${issue} could not be read`);
   const editedAt = posted.record ? null : await textEditedAt(repo, issue, node.lastEditedAt ?? null, opts);
   const m = await mergeEditState({ repo, issue, node, posted, editedAt, check, trust: () => objectiveTrusted(repo, issue, opts) });
