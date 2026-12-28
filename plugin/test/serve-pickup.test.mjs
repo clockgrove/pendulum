@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
@@ -58,7 +58,7 @@ function pendulumRepo() {
     writeFileSync(
       join(work, "plugin", "scripts", "local.mjs"),
       loop ??
-        `if (process.argv.includes("--help")) process.exit(Object.keys(process.env).some((k) => k.includes("TOKEN")) ? 3 : 0);\nconsole.log(JSON.stringify({ version: ${JSON.stringify(version)}, pid: process.pid, argv: process.argv.slice(2), pluginRoot: process.env.PENDULUM_PLUGIN_ROOT ?? null, holder: process.env.PENDULUM_SERVE_HOLDER ?? null }));\n`,
+        `if (process.argv.includes("--help")) process.exit(Object.keys(process.env).some((k) => k.includes("TOKEN")) ? 3 : 0);\nconsole.log(JSON.stringify({ version: ${JSON.stringify(version)}, pid: process.pid, argv: process.argv.slice(2), pluginRoot: process.env.PENDULUM_PLUGIN_ROOT ?? null, holder: process.env.PENDULUM_SERVE_HOLDER ?? null, checked: process.env.PENDULUM_SERVE_CHECKED ?? null }));\n`,
     );
     git(work, "add", "-A");
     git(work, "commit", "-q", "-m", version);
@@ -347,7 +347,7 @@ test("restartOn: serve starts again on the release in the same process, with its
   const script = join(mkdtempSync(join(tmpdir(), "rs-")), "serve.mjs");
   writeFileSync(
     script,
-    `import { Local, holderId } from ${JSON.stringify(LOCAL_MJS)};\nconst loop = Object.assign(Object.create(Local.prototype), { holder: holderId(), pendulum: { version: "0.9.30", commit: null }, releaseOpts: { home: ${JSON.stringify(home)} } });\nconsole.log(JSON.stringify({ before: process.pid, holder: loop.holder }));\nloop.restartOn({ ref: "v9.9.9", checkout: ${JSON.stringify(checkout)} });\nconsole.log("not replaced");\n`,
+    `import { Local, holderId } from ${JSON.stringify(LOCAL_MJS)};\nconst loop = Object.assign(Object.create(Local.prototype), { holder: holderId(), repoFull: "acme/app", token: "github_pat_x", pendulum: { version: "0.9.30", commit: null }, releaseOpts: { home: ${JSON.stringify(home)} } });\nconsole.log(JSON.stringify({ before: process.pid, holder: loop.holder }));\nloop.restartOn({ ref: "v9.9.9", checkout: ${JSON.stringify(checkout)} });\nconsole.log("not replaced");\n`,
   );
   const r = spawnSync(process.execPath, [script, "serve", "--all", "--interval", "5"], { encoding: "utf8", env: { ...process.env, PENDULUM_PLUGIN_ROOT: "/old/plugin" }, timeout: 30_000 });
   assert.equal(r.status, 0, r.stderr);
@@ -358,8 +358,30 @@ test("restartOn: serve starts again on the release in the same process, with its
   assert.equal(ran.pid, before.before, "in the same process");
   assert.deepEqual(ran.argv, ["serve", "--all", "--interval", "5"]);
   assert.equal(ran.holder, before.holder, "the loop's holder goes with it: the leases its stages run under stay its own");
+  assert.equal(ran.checked, tokenMark("acme/app", "github_pat_x"), "its passed token check goes with it, as a digest");
   assert.equal(ran.pluginRoot, null);
   assert.doesNotMatch(r.stdout, /not replaced/);
+});
+
+test("checkedBefore: a token check is taken over only from this loop's own earlier image, for the same repository and token", () => {
+  const holder = holderId();
+  const mark = tokenMark("acme/app", "github_pat_x");
+  assert.equal(checkedBefore("Acme/App", "github_pat_x", { mark, holder }), true);
+  assert.equal(checkedBefore("acme/app", "github_pat_new", { mark, holder }), false, "another token");
+  assert.equal(checkedBefore("acme/other", "github_pat_x", { mark, holder }), false, "another repository");
+  assert.equal(checkedBefore("acme/app", "github_pat_x", { mark, holder: null }), false, "no loop handed it on");
+  assert.equal(checkedBefore("acme/app", "github_pat_x", { mark: "", holder }), false, "nothing handed on");
+});
+
+test("checkTokenOnce: the start checks its token unless this loop's earlier image did, and a refusal stops it", async () => {
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", bounded: () => 7 });
+  const checked = [];
+  const check = async (...args) => void checked.push(args);
+  await loop.checkTokenOnce({ check, before: () => true });
+  assert.deepEqual(checked, [], "passed before: no request");
+  await loop.checkTokenOnce({ check, before: () => false });
+  assert.deepEqual(checked, [["acme/app", "github_pat_x", { max: 7 }]]);
+  await assert.rejects(loop.checkTokenOnce({ check: async () => Promise.reject(new Error("too wide")), before: () => false }), /too wide/);
 });
 
 test("restartOn: a checkout that changed after its fetch is not run; serve stays and fetches it afresh later", async () => {
@@ -761,7 +783,7 @@ test("followPin: once fetched, every stage starts on the new pin, and serve star
   fx.release("9.9.9");
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const execs = [];
-  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
   const own = loop.stageRoot();
   // #7's long work stage runs in its own process; #8's is being set up when the repin lands.
   loop.inStage = new Map([[7, { issue: 7, stage: "work", release: "v0.9.30" }]]);

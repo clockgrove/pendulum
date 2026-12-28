@@ -466,6 +466,20 @@ export function inheritedHolder(handed = HANDED_HOLDER, { id = machineIdentity()
   const [, p, nonce, , boot = ""] = String(handed).split(":");
   return Number(p) === pid && !!nonce && boot === id.boot ? handed : null;
 }
+/**
+ * The env name a serve that starts again on a new release hands its passed token check on in (tokenMark): the same loop
+ * in the same process, which checks its token once however long it runs, so a switch sends none of its probes again.
+ */
+const CHECKED_ENV = "PENDULUM_SERVE_CHECKED";
+const HANDED_CHECK = process.env[CHECKED_ENV] || "";
+delete process.env[CHECKED_ENV];
+/**
+ * A token check's mark: this repository and this token, as a digest that gives neither away. A release that checks more
+ * (tokenCheckSteps) changes the text digested here, so a loop that switches to it is checked again.
+ */
+export const tokenMark = (repoFull, token) => createHash("sha256").update(`${repoFull.toLowerCase()} ${token}`).digest("hex");
+/** Whether the check of `token` was passed by this loop's own earlier image: its mark, handed with the loop's own holder. */
+export const checkedBefore = (repoFull, token, { mark = HANDED_CHECK, holder = inheritedHolder() } = {}) => !!holder && !!mark && mark === tokenMark(repoFull, token);
 /** The env name that tells a serve started again on a new release where it came from, for a failure at its start (main). */
 const SWITCHED_FROM_ENV = "PENDULUM_SERVE_SWITCHED_FROM";
 const SWITCHED_FROM = process.env[SWITCHED_FROM_ENV] || "";
@@ -1926,6 +1940,11 @@ export class Local {
     }
   }
 
+  /** The start's token check, unless this loop's own earlier image passed it for this token (checkedBefore). */
+  async checkTokenOnce({ check = checkToken, before = checkedBefore } = {}) {
+    if (!before(this.repoFull, this.token)) await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+  }
+
   /**
    * The settings (takeSettings, after the repository's variables), the token check, `serve`'s App id copy (keepAppId)
    * and the routing label.
@@ -1933,7 +1952,7 @@ export class Local {
   async init({ serve = false } = {}) {
     await this.startVariables({ serve });
     this.takeSettings();
-    await checkToken(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+    await this.checkTokenOnce();
     if (serve) await this.keepAppId();
     if (this.notice) {
       const minted = await this.notice().catch((e) => {
@@ -5577,7 +5596,7 @@ export class Local {
     }
     const going = [...(this.inStage?.values() ?? [])].map((s) => `#${s.issue}'s ${s.stage} stage on ${s.release}`);
     log(`serve starts again on clockgrove/pendulum@${r.ref} from ${r.checkout.dir}, in this process; it takes up the Objectives this loop holds paused${going.length ? ` and the stages in flight, which run on in their own processes: ${going.join("; ")}` : ""}`);
-    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: PLUGIN_ROOT };
+    const env = { ...process.env, [HOLDER_ENV]: this.holder, [CHECKED_ENV]: tokenMark(this.repoFull, this.token), [SWITCHED_FROM_ENV]: PLUGIN_ROOT };
     // The new release's skills and agents, from beside its own scripts.
     delete env.PENDULUM_PLUGIN_ROOT;
     try {
