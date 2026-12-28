@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -37,6 +37,47 @@ test("machineRoom: the budget's free slots and the loop's cap; nothing new while
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 5, pressure: calm })), [1, true]);
 });
 const pick = (r) => [r.room, r.force];
+
+/** A cgroup tree of `groups`, by path: `some`, its pressure's avg10, and `max`, how often it met its own limit. */
+const cgroupTree = (groups, dir = mkdtempSync(join(tmpdir(), "cg-"))) => {
+  for (const [path, { some, max = 0 }] of Object.entries(groups)) {
+    mkdirSync(join(dir, path), { recursive: true });
+    writeFileSync(join(dir, path, "memory.pressure"), `some avg10=${some.toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n`);
+    writeFileSync(join(dir, path, "memory.events.local"), `low 0\nhigh 0\nmax ${max}\noom 0\n`);
+  }
+  return dir;
+};
+
+test("#1790: a group at its own memory limit holds its own loop's starts and no other's; a machine short of memory holds them all", () => {
+  // `me`: the group this loop runs in; the machine's own pressure reads 40% throughout. `ago`: this loop's earlier look.
+  const room = (me, groups, { ago = 60_000, cgroups = cgroupTree({ user: { some: 40 }, "user/a": { some: 0, max: 5 }, "user/b": { some: 0 }, "user/b/job": { some: 0 } }) } = {}) => {
+    const root = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), { mem: 40 });
+    mkdirSync(join(root, "self"));
+    writeFileSync(join(root, "self", "cgroup"), `0::/${me}\n`);
+    const { looks } = groupPressure({ root, cgroups, now: 0 });
+    cgroupTree(groups, cgroups);
+    const at = (now, looks) => {
+      const g = groupPressure({ root, cgroups, looks, now });
+      const r = machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root, cpus: 24, groups: g }) });
+      return { looks: g.looks, got: [r.room, /this loop's memory group is saturated/.test(r.why ?? "")] };
+    };
+    const first = at(ago, looks);
+    // Asked again in the same tick, it answers the same.
+    assert.deepEqual(at(ago + 5, first.looks).got, first.got);
+    return first.got;
+  };
+  const capped = { "user/a": { some: 40, max: 9 } };
+  assert.deepEqual([room("user/b", capped), room("user/a", capped)], [[4, false], [0, true]]);
+  // The groups in one at its limit wait for it too: another loop starts, and one inside it does not, though it waits for nothing itself.
+  const slice = { "user/b": { some: 40, max: 1 }, "user/b/job": { some: 40 } };
+  assert.deepEqual([room("user/a", slice), room("user/b/idle", { ...slice, "user/b/idle": { some: 0 } })], [[4, false], [0, true]]);
+  // The others wait as well, each a little: the machine's. So is it with no limit met, and where no group can be read.
+  const few = Object.fromEntries(["c", "d", "e"].map((g) => [`user/${g}`, { some: 6 }]));
+  assert.deepEqual([room("user/b", { ...capped, ...few }), room("user/b", { ...few, "user/a": { some: 8, max: 5 } }), room("user/b", {}, { cgroups: join(tmpdir(), "no-cgroups") })], [[0, false], [0, false], [0, false]]);
+  // A tree that shows 2% of the machine's 40%: the rest waits outside it.
+  assert.deepEqual(room("user/b", { ...capped, "": { some: 2 } }), [0, false]);
+  assert.deepEqual(room("user/b", capped, { ago: 1000 }), [0, false], "a look too new says nothing of the waits before it");
+});
 
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.
 const calm = { memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };

@@ -13,7 +13,7 @@ const BUDGETS = {
   "docs/PRIVACY.md": 800,
   "docs/USAGE.md": 5840,
   "docs/REPORT.md": 4500,
-  "docs/LOCAL.md": 8016,
+  "docs/LOCAL.md": 8031,
   "docs/ADAPTERS.md": 6000,
   // The inventory tools/surface.mjs writes from the code (#1377): names and one-line meanings only, so it grows with the
   // surface, not with prose. Raise it with the change that adds the names.
