@@ -34,7 +34,7 @@ export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "
  * is available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
  * model or on GitHub, using no CPU, so a fixed share of the threads or of memory would hold starts on a machine with
  * room. This number bounds no burst: many stages can start inside one CPU reading (#1361). The pace of
- * starts does, by what each reading saw run (cpuRoom).
+ * starts, one per CPU reading, does (cpuRoom).
  */
 export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
 
@@ -395,7 +395,7 @@ function claimSlot(dir, slot, rec) {
  * test's hook, run between the first count and the take.
  * `fits`: whether one more stage may start beside the slots held (a loop's: cpuFits on its reading), asked of the other
  * holders before the take and again after it, as the count is: a slot another loop took since the reading began is
- * one of the starts it admits, so loops taking at once never together start more than those (each may let go, and
+ * the reading's one start, so loops taking at once never together start more than one on it (each may let go, and
  * then neither starts this tick). Never asked with `force`.
  */
 export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {}, fits = null, afterCount = null }) {
@@ -535,7 +535,7 @@ export const cpuFile = (home = homedir()) => join(home, ".cache", "pendulum", "c
  * `cpu` is the reading from windowBase's snapshot to now (cpuReading). Until a snapshot that old exists (the machine's
  * first loop, in its first minute; a reboot, by the boot the snapshots name), or when the two do not make a reading,
  * `cpu` is `{busy: null, idle: null, from, at}`: nothing is measured, and `from` is the oldest snapshot there is (now,
- * with none), so cpuRoom lets one stage start and no other beside it. `shots`: what saveCpu keeps, the snapshots
+ * with none), so cpuRoom still lets one stage start and no other beside it. `shots`: what saveCpu keeps, the snapshots
  * from the base on and this one.
  */
 export function cpuWindow({ home = homedir(), root = "/proc", cpus = availableParallelism(), now = Date.now(), boot = bootId() } = {}) {
@@ -593,56 +593,39 @@ export function readCpuNote(home = homedir()) {
 export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(h.since) <= from)).length;
 
 /**
- * How many stages one CPU reading (`cpu`, cpuWindow's) admits, given `seen`, the slots held all through it: as many as it
- * saw run, at least one, so starts double from one reading to the next and what each batch adds is read before the next
- * (TCP's slow start, https://www.rfc-editor.org/rfc/rfc5681#section-3.1); of those, only as many as leave the CPU short
- * of full (cpuFull) when each uses what the ones seen used on average, work outside Pendulum counted as theirs. One
- * with nothing measured.
- */
-export function startsPerReading({ busy, idle }, seen) {
-  const each = seen > 0 ? busy / seen : 0;
-  let n = 1;
-  while (busy !== null && n < seen && !cpuFull({ busy: busy + (n + 1) * each, idle: idle - (n + 1) * each })) n += 1;
-  return n;
-}
-
-/**
- * The pace of starts on this machine (#1361, #1623, #1776): `{busy, idle, seen, newer, admits, starts, ms}`, or null
- * without the counters (`cpu`, cpuWindow's), when nothing paces starts here. A reading admits `admits` stages
- * (startsPerReading), those started since it began (`newer`, takenSince, by any loop) counted: what they add is not yet
- * in it. `starts`: what is left of them. Whether the machine has capacity at all is saturation's to say.
+ * The pace of starts on this machine (#1361, #1623): `{busy, idle, seen, newer, starts, ms}`, or null without the
+ * counters (`cpu`, cpuWindow's), when nothing paces starts here. One stage starts per CPU reading, and none
+ * while any slot was taken since the reading began (`newer`, takenSince), by any loop: what that stage adds is not yet
+ * in the reading. Whether the machine has capacity is saturation's alone to say.
  * `busy` and `idle`: the machine's threads over the reading, work outside Pendulum included, null with no window read;
  * `ms`: how long it ran; `seen`: the slots held all through it (`held` less `newer`).
  */
 export function cpuRoom(cpu, held, newer) {
   if (!cpu) return null;
-  const seen = Math.max(0, held - newer);
-  const admits = startsPerReading(cpu, seen);
-  return { busy: cpu.busy, idle: cpu.idle, seen, newer, admits, starts: Math.max(0, admits - newer), ms: cpu.at - cpu.from };
+  return { busy: cpu.busy, idle: cpu.idle, seen: Math.max(0, held - newer), newer, starts: newer > 0 ? 0 : 1, ms: cpu.at - cpu.from };
 }
 
 /**
- * takeSlot's `fits` for a loop's reading (`room`, cpuRoom, and the time the reading began): whether fewer of `holders`
- * took their slot since than the reading admits. Always, without a reading.
+ * takeSlot's `fits` for a loop's reading (`room`, cpuRoom, and the time the reading began): whether none of `holders`
+ * took its slot since. Always, without a reading.
  */
-export const cpuFits = (room, from) => (holders) => !room || takenSince(holders, from) < room.admits;
+export const cpuFits = (room, from) => (holders) => !room || takenSince(holders, from) === 0;
 
 /**
- * When the pace (cpuRoom) may next admit a start beside `holders`, in ms: once a reading can begin after the first of
- * those started since the last one did (`from`), at the first of `shots` (cpuWindow's) left since it took its slot
- * (windowBase). Later than now whenever the pace holds a start now. Null with none left since, or with a holder whose time does not read.
+ * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
+ * the last of them took its slot is a whole window old, as a reading then begins there (windowBase). Later than now
+ * whenever the pace holds a start now. Null with none left since, or with a holder whose time does not read.
  */
-export function paceOpens(shots, holders, from) {
-  const newer = holders.map((h) => Date.parse(h.since)).filter((at) => !(at <= from));
-  const first = Math.min(...newer);
-  const shot = Math.min(...shots.filter((s) => s.at >= first).map((s) => s.at));
-  return Number.isFinite(shot) ? shot + CPU_WINDOW_MS : null;
+export function paceOpens(shots, holders) {
+  const last = Math.max(...holders.map((h) => Date.parse(h.since)));
+  const from = Math.min(...shots.filter((s) => s.at >= last).map((s) => s.at));
+  return Number.isFinite(from) ? from + CPU_WINDOW_MS : null;
 }
 
 const threads = (n) => Number(n.toFixed(1));
 /** A cpuRoom as one line, for the tick line and doctor: the pace, and the busy threads where they were read. */
 export function cpuLine(room, cpus) {
-  const pace = `${room.admits ?? 1} stage(s) start per CPU reading${room.newer ? `, and ${room.newer} started since this one began` : ""}`;
+  const pace = room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
   return room.busy === null ? pace : `${pace} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s)`;
 }
 

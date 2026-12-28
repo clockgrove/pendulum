@@ -2904,19 +2904,30 @@ export class TrialUnread extends Error {
 
 // This process's trial-merge mirrors, by remote: `{dir, ready, fetched, turn}` (trialStore).
 const trialStores = new Map();
+let trialExit = false;
 
 /**
  * The scratch mirror (a bare repository) this process keeps for its trial merges of `remote`'s commits, made again if
  * its directory went: commits never change, so a tick fetches what is new, not the whole history (#1776). `fetched`:
- * the heads it has; `turn`: the last fetch of the default branch, one at a time, as they share its ref. It goes with the process.
+ * the heads it has; `turn`: the last fetch of the default branch, one at a time, as they share its ref. It goes with the process, or when that fetch fails.
  */
 function trialStore(remote, base) {
   const kept = trialStores.get(remote);
   if (kept && existsSync(join(kept.dir, "HEAD"))) return kept;
-  if (!trialStores.size) process.once("exit", () => trialStores.forEach((s) => rmSync(s.dir, { recursive: true, force: true })));
+  if (!trialExit) process.once("exit", () => dropTrialStores());
+  trialExit = true;
   const store = { dir: mkdtempSync(join(base, "trial-merge-")), ready: null, fetched: new Set(), turn: Promise.resolve() };
   trialStores.set(remote, store);
   return store;
+}
+
+/** Removes this process's trial-merge mirrors, or `remote`'s alone; the next trial merge makes a new one. */
+export function dropTrialStores(remote = null) {
+  for (const [key, store] of trialStores) {
+    if (remote !== null && key !== remote) continue;
+    trialStores.delete(key);
+    rmSync(store.dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -2958,7 +2969,11 @@ export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
     await must(["config", "remote.origin.url", remote], "the trial-merge mirror could not be made");
   };
   const readMain = async () => {
-    if ((await fetch(["+HEAD:refs/trial/main"])).code !== 0) throw new TrialUnread("the default branch could not be fetched");
+    if ((await fetch(["+HEAD:refs/trial/main"])).code !== 0) {
+      // A mirror broken on disk (a git process killed while it held a lock) would fail so every time.
+      dropTrialStores(remote);
+      throw new TrialUnread("the default branch could not be fetched");
+    }
     return must(["rev-parse", "refs/trial/main"], "the default branch could not be read");
   };
   const open = () =>

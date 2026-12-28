@@ -72,7 +72,7 @@ import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOu
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
-import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
+import { checkHandover, dropTrialStores, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
 import { firstRuns, firstRunsText, landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
@@ -5473,6 +5473,8 @@ export class Local {
     // The new release's skills and agents, from beside its own scripts.
     delete env.PENDULUM_PLUGIN_ROOT;
     try {
+      // An execve runs no exit handler: what this process keeps on disk goes first.
+      dropTrialStores();
       (this.execve ?? process.execve)(process.execPath, [process.execPath, ...process.execArgv, script, ...process.argv.slice(2)], env);
     } catch (e) {
       r.state = "manual";
@@ -5499,7 +5501,7 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its pace of starts (cpuRoom) is from the snapshots every loop here leaves (cpuWindow); `fits`
+   * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
    * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
    * next admits a start (paceOpens), else null.
    */
@@ -5524,7 +5526,7 @@ export class Local {
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
-    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders, win.cpu.from) : null };
+    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */

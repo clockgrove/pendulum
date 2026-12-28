@@ -71,7 +71,7 @@ test("the CPU room: a reading starts from the newest snapshot a whole window old
   assert.deepEqual([win.cpu.busy, win.cpu.idle, win.cpu.from, win.shots.map((s) => s.at)], [12, 12, now - 70_000, [now - 70_000, now - 30_000, now]]);
 });
 
-test("#1623, #1776: a CPU reading admits as many starts as it saw stages run, fewer when their average use would fill the CPU, and none on a full one", () => {
+test("#1623: one stage starts per CPU reading, whatever the stages running were read to use; none beside one started since, and none on a full CPU", () => {
   // Six slots held all through a reading of 24 threads, and a loop holding them whose stages used `used` threads each.
   const homeDir = home(24);
   const dir = slotsDir(homeDir);
@@ -85,14 +85,13 @@ test("#1623, #1776: a CPU reading admits as many starts as it saw stages run, fe
     const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir, proc: root }, stagePeaks: { "1:1": used / 24 } });
     return loop.machineBox(6);
   };
-  assert.equal(box({ busy: 9, used: 16 }).room, 6, "a heavy stage holds nothing on a half-idle machine");
-  assert.equal(box({ busy: 15, used: 2.5 }).room, 1, "two more at 2.5 threads each would fill it");
+  assert.equal(box({ busy: 9, used: 16 }).room, 1, "a heavy stage holds nothing on a half-idle machine");
   const light = box({ busy: 7.8, used: 0.47 });
-  assert.equal(light.room, 6, "light stages admit no more than ran");
+  assert.equal(light.room, 1, "light stages admit no burst");
   assert.equal(box({ busy: 20, used: 0.47 }).room, 0, "a full CPU");
-  // Loops that read the machine together: six stages between them, and none at the next look.
-  const got = Array.from({ length: 7 }, () => takeSlot({ dir, budget: 24, fits: light.fits }));
-  assert.deepEqual([got.filter(Boolean).length, box({ busy: 7.8, used: 0.47 }).room], [6, 0]);
+  // Two loops that read the machine together: one stage between them, and none at the next look.
+  const got = [1, 2].map(() => takeSlot({ dir, budget: 24, fits: light.fits }));
+  assert.deepEqual([got.map(Boolean), box({ busy: 7.8, used: 0.47 }).room], [[true, false], 0]);
   for (const s of [...held, ...got]) s?.release();
 });
 
