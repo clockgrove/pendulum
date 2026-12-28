@@ -8,6 +8,7 @@ import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, branchMoved, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry, unjudgedEntries } from "../scripts/lib/handoff.mjs";
 import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
+import { exitRecord as recordOfExit } from "../scripts/lib/reconcile.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
 import { planJsonFiles } from "../scripts/lib/ledger.mjs";
@@ -128,6 +129,13 @@ test("blocked: each reason in the worker contract, in priority order", () => {
   assert.equal(decideExit({ harness: { ok: false, budgetExceeded: true }, pr: pr(), commits: 1, validation: green }).reason, "dollar cap reached");
   assert.match(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, protectedHits: [".github/workflows/ci.yml"] }).reason, /touched protected path \.github\/workflows\/ci\.yml/);
   assert.equal(decideExit({ harness: ok, pr: null, commits: 0 }).reason, "worker ended without commits or a PR");
+  // A project's parent with nothing left to build asks whether the project is done (#1780); only when its worker says it delivered.
+  const whole = (exit, parent = true, more = {}) => decideExit({ harness: ok, pr: null, commits: 0, record: { exit, reason: "", ...more }, parent });
+  assert.deepEqual([whole("delivered"), whole("delivered", false), whole("blocked")].map((d) => [d.exit, d.whole]), [["question", true], ["blocked", undefined], ["blocked", undefined]]);
+  assert.deepEqual(whole("delivered", true, { unproven: [{ entry: "3", command: "npm run e2e", error: "denied", why: "sandbox" }] }).unprovenEntries, ["3"], "an entry it could not prove holds the project");
+  const waits = decideExit({ harness: ok, pr: null, commits: 0, record: { exit: "delivered", reason: "", unproven: [{ entry: "3", command: "npm run e2e", error: "denied", why: "sandbox", check: "e2e" }] }, ciChecks: ["e2e"], parent: true });
+  assert.deepEqual([waits.whole, waits.reason.includes('"3"'), waits.reason.includes("`e2e`")], [true, true, true], "one only a required check runs is named to whoever closes the project");
+  assert.deepEqual([recordOfExit({ kind: "question", stage: "work", whole: true }).whole, recordOfExit({ kind: "blocked", stage: "work", whole: true }).whole], [true, undefined]);
   assert.equal(decideExit({ harness: { ok: false, error: "boom" }, pr: null, commits: 0 }).reason, "worker ended without commits: boom");
   assert.equal(decideExit({ harness: ok, pr: null, commits: 2 }).reason, "no PR could be opened for the branch");
   assert.equal(decideExit({ harness: ok, pr: pr(), commits: 2, validation: { passes: 2, green: false } }).reason, "validation red after Pendulum's second pass");

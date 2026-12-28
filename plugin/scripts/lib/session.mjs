@@ -4128,13 +4128,13 @@ export async function noticePost({ notice, token, what, post }) {
  * after the first, under their own marker (`question-part`), each part in a code block so every character reads as
  * written; the first says how many.
  */
-export function questionComments({ issue, runId, at = "", stage = "work", reason, question = "", pr = null, askOnIssue = false }) {
+export function questionComments({ issue, runId, at = "", stage = "work", reason, question = "", pr = null, askOnIssue = false, whole: done = false }) {
   const form = questionForm({ pr, askOnIssue });
   const strip = (t) => String(t || "").replace(/^question:\s*/i, "");
   const whole = strip(sanitize(question || reason, { max: Infinity }));
   const how = questionAnswer({ pr, askOnIssue });
   // Its record last: the stage and the short form, which `pendulum status` reads (status.mjs questionOf) beside the comment's link.
-  const record = `\n${recordLine("question", { stage, text: strip(reason) })}`;
+  const record = `\n${recordLine("question", { stage, text: strip(reason), ...(done === true ? { whole: true } : {}) })}`;
   const tail = `${how ? `\n\n${how}` : ""}${record}`;
   const first = questionMarker(issue, { stage, runId, form });
   const fits = (mark, body) => mark.length + 1 + body.length <= GITHUB_COMMENT_MAX;
@@ -4185,11 +4185,11 @@ export function questionAnswer({ pr = null, askOnIssue = false }) {
  * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (reconcile.mjs
  * WAIT_EVENTS), for the card's action line.
  */
-export function endStep({ issue, exit, reason = "", applied = null, resetAt = null, rebase = null, event = null }) {
+export function endStep({ issue, exit, reason = "", whole = false, applied = null, resetAt = null, rebase = null, event = null }) {
   const a = applied && applied.exit === exit ? applied : null;
-  const out = { step: "exit", exit, reason: reason || "", issue, ...(rebase ? { rebase } : {}) };
+  const out = { step: "exit", exit, reason: reason || "", issue, ...(rebase ? { rebase } : {}), ...(whole ? { whole } : {}) };
   if (a && exit === "blocked") out.next = a.next || nextOf(a.cause ?? "pendulum");
-  if (a && exit === "question") Object.assign(out, { form: questionForm({ pr: a.pr ?? null, askOnIssue: !!a.askOnIssue }), pr: a.pr?.number ?? null });
+  if (a && exit === "question") Object.assign(out, { form: questionForm({ pr: a.pr ?? null, askOnIssue: !!a.askOnIssue }), pr: a.pr?.number ?? null, ...(a.whole === true ? { whole: true } : {}) });
   if (resetAt && Number.isFinite(Date.parse(resetAt))) out.resetAt = Date.parse(resetAt);
   if ((exit === "waiting" || exit === "paused") && event) out.event = event;
   return out;
@@ -4312,11 +4312,11 @@ export async function sayQuestion(repo, issue, notify, { token, notice = null })
   const r = questionUnsaid(await listComments(repo, issue, { token, fresh: true }), issue, { writersKnown });
   if (!r) return false;
   for (const { mark, body } of lateQuestion(issue, r, notify)) await noticePost({ notice, token, what: "Question notice", post: (o) => upsertComment(repo, issue, mark, body, o) });
-  await stateCard(repo, issue, { exit: "question", reason: r.reason, form: r.form }, { token });
+  await stateCard(repo, issue, { exit: "question", reason: r.reason, form: r.form, whole: r.whole === true }, { token });
   return true;
 }
 /** The notice (questionComments) of the Question record `r`, one per record whichever pass posts it. */
-export const lateQuestion = (issue, r, notify) => questionComments({ issue, runId: String(Date.parse(r.at)), at: mention(notify), stage: r.stage, reason: r.reason, question: r.question, pr: r.pr ? { number: r.pr } : null, askOnIssue: !!r.pr });
+export const lateQuestion = (issue, r, notify) => questionComments({ issue, runId: String(Date.parse(r.at)), at: mention(notify), stage: r.stage, reason: r.reason, question: r.question, pr: r.pr ? { number: r.pr } : null, askOnIssue: !!r.pr || r.whole === true, whole: r.whole === true });
 
 /** How long a Blocked or Question end waits on its finish card (stateCard) before it goes on without it. */
 export const STATE_CARD_MS = 20_000;
@@ -4326,9 +4326,9 @@ export const STATE_CARD_MS = 20_000;
  * which may not reach GitHub, and bounded (STATE_CARD_MS) so it never holds the end's own outputs. Never throws. A stage
  * writes it after its exit line (`card: false` to applyExit), so the card reads the stage's final spend line.
  */
-export async function stateCard(repo, issue, { exit, reason, form = null, next = null, cause = null }, { token }) {
+export async function stateCard(repo, issue, { exit, reason, form = null, next = null, whole = false, cause = null }, { token }) {
   if (cause === "outage") return;
-  await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
+  await endCard(repo, issue, { token }, { exit, reason, form, next, whole, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
 /**
@@ -4374,7 +4374,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4428,7 +4428,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
-    await questionWrites({ pr, record: () => record({ form, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await questionWrites({ pr, record: () => record({ form, whole, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));
@@ -4437,7 +4437,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // mode: then the App's comment says it.
     if (form === "issue" || (notice && notify && pr.user?.login?.toLowerCase() === notify.toLowerCase())) {
       // In order: a question past one comment goes on in the comments after the first.
-      for (const { mark, body } of questionComments({ issue, runId, at, stage, reason, question, pr, askOnIssue })) {
+      for (const { mark, body } of questionComments({ issue, runId, at, stage, reason, question, pr, askOnIssue, whole })) {
         const posted = await postNotice("Question notice", (o) => upsertComment(repo, issue, mark, body, o)).then(
           () => true,
           (e) => log(`Question notice: ${e.message.slice(0, 120)}`),
@@ -4445,7 +4445,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
         if (!posted) break;
       }
     }
-    if (card) await stateCard(repo, issue, { exit, reason, form, cause: null }, { token });
+    if (card) await stateCard(repo, issue, { exit, reason, form, whole, cause: null }, { token });
     return { exit, reason };
   }
   if (exit === "delivered") {

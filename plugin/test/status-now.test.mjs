@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { blockedCommand, blockedReasonOf, nowOf, nowText, progressNowOf, questionOf, sendBackOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { orderNote, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { blockMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
-import { questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
+import { WHOLE_ANSWER, blockMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
+import { endStep, questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
+import { cardEnd } from "../scripts/lib/finish-card.mjs";
 import { heldOf, holdBody, holdRecord } from "../scripts/lib/cap-hold.mjs";
 
 /** Issue 7's Question comment as applyExit posts it: its marker line, then its body. */
@@ -86,6 +87,14 @@ test("question: the newest notice of Pendulum's own, its words after the operato
   const comments = [{ user: ME, html_url: "q1", created_at: "2026-12-10T07:00:00Z", body }];
   const q = nowOf({ state: "Question", question: questionOf(comments, 7, own, "2026-12-10T06:59:00Z") });
   assert.deepEqual([q.kind, q.stage, q.text.startsWith("which locale is the default?"), q.form, q.url], ["question", "work", true, "pr", "q1"]);
+});
+
+test("#1780: whether a project is done is answered by closing its issue, in the status line as on both cards", () => {
+  const body = questionComment({ runId: "r9", stage: "work", reason: "Is this project done?", askOnIssue: true, whole: true });
+  const now = nowOf({ state: "Question", question: questionOf([{ user: ME, html_url: "q1", created_at: "2026-12-10T07:00:00Z", body }], 7, own, "2026-12-10T06:59:00Z") });
+  assert.deepEqual([now.whole, nowText({ number: 7, now }).includes(WHOLE_ANSWER)], [true, true]);
+  const step = endStep({ issue: 7, exit: "question", reason: "Is this project done?", applied: { exit: "question", pr: null, askOnIssue: true, whole: true } });
+  assert.deepEqual([step.whole, cardEnd({ exit: "question", form: "issue", whole: true }).whole, cardEnd({ exit: "question", form: "issue" }).whole], [true, true, undefined]);
 });
 
 test("question: an earlier Question's notice, from before the label went on again, never stands in for the current one", () => {

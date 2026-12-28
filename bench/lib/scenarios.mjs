@@ -20,7 +20,7 @@ import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
-import { lineKey } from "../../plugin/scripts/lib/project.mjs";
+import { closedMark, lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -699,6 +699,8 @@ async function projectRecord(c, n, kind, name = kind) {
 }
 
 /** A digit function's entry in a project plan: one small Objective. */
+/** project-done's one line: values its sub-issue's tests assert, and no more, so the parent's own run finds nothing to add. */
+const doneLine = (fn) => `\`${fn}(0)\` returns 0, \`${fn}(1223)\` returns 2 and \`${fn}(-52)\` returns 1, each asserted in \`test/${fn}.test.mjs\`. No other input is part of this project.`;
 const planFn = (fn, goal, cases, more = {}) => ({ title: `Add ${fn}(n) in its own module`, goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/${fn}.mjs\`.`, acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${fn}.test.mjs\` under \`node:test\`.`, "The repository's test command (`npm test`) passes."], priority: "P1", ...more });
 
 /**
@@ -1026,6 +1028,57 @@ export const SCENARIOS = [
       if (asked !== 1) return c.fail(`#${n} was labelled with a Question ${asked} times; one was expected`);
       if (!waited) return c.fail(`#${n} never showed Waiting while its sub-issues were open`);
       return c.pass(`#${n} compared first, asked once about line 3, waited for #${filed.a} and #${filed.b}, then built src/${z}.mjs itself and closed`);
+    },
+  },
+  {
+    name: "project-done",
+    issues: "#1780",
+    minutes: 120,
+    proves: "a project's parent whose sub-issues built every line asks whether the project is done, asks it again as the same Question after a comment that decides nothing, and ends with no note of unproven lines once a person closes its issue",
+    cost: "two small Objectives (the parent's compare and end stage, one sub-issue) and one comment judged",
+    changes: "none (comments on the parent and closes it, as the operator)",
+    covers: ["plugin/scripts/lib/project.mjs", "plugin/scripts/lib/project-review.mjs", "plugin/scripts/lib/answer-check.mjs"],
+    bases: ["digitTurnsOf"],
+    steps: ["file a plan: a parent Objective whose one line its one sub-issue builds; release it", "wait for the sub-issue to close and for the parent's Question; assert its record says it asks whether the project is done", "comment that you look at it tomorrow; assert the parent's newest Question still asks that", "close the parent as completed; assert no note of unproven lines once Pendulum has taken its label off"],
+    objectives: ([a]) => [{ title: "One digit function for every caller (project-done drill)", body: objectiveBody({ goal: `Callers get \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [doneLine(a)] }) }],
+    async run(c) {
+      const [a] = c.names;
+      const [whole] = this.objectives(c.names);
+      const types = await ghApi(`orgs/${c.repo.split("/")[0]}/issue-types`).then((l) => (l || []).filter((t) => t.is_enabled !== false).map((t) => t.name), () => []);
+      const type = types.includes("Feature") ? "Feature" : types[0];
+      const filed = await fileProject(c, {
+        plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
+        objectives: [
+          { key: "whole", title: whole.title, goal: `Callers get \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [doneLine(a)], priority: "P1", type },
+          { key: "a", ...planFn(a, "how often an integer's decimal digits change from one to the next", `\`${a}(0)\` returns 0, \`${a}(1223)\` returns 2 and \`${a}(-52)\` returns 1 (the sign is ignored)`, { parent: "whole", type }) },
+        ],
+      });
+      const n = filed.whole;
+      c.evidence.issue = n;
+      // The question records on the issue, oldest first: each notice that asks holds one.
+      const asked = async () => (await c.issueComments(n)).map((x) => ({ url: x.html_url, ...lastRecord(x.body, "question") })).filter((x) => x.stage);
+      const end = await c.ended(filed.a);
+      if (end !== "closed") return c.fail(`the sub-issue ended ${end}`);
+      const stateOf = async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" ? "closed" : v.labels.includes(QUESTION) ? "question" : v.labels.includes(BLOCKED) ? "blocked" : null;
+      };
+      const first = await c.waitFor(`#${n}'s Question once #${filed.a} closed`, stateOf, { every: 20_000 });
+      if (first === "closed") return c.notExercised(`#${n} found something to add and merged it`);
+      if (first !== "question") return c.fail(`#${n} ended ${first} with nothing left to build`);
+      const before = await asked();
+      if (before.at(-1)?.whole !== true) return c.fail(`#${n}'s Question does not say it asks whether the project is done: ${JSON.stringify(before.at(-1) ?? null)}`);
+      await c.gh("issue", "comment", String(n), "-R", c.repo, "--body", "Thanks, I'll look at this tomorrow.");
+      const again = await c.waitFor(`#${n}'s Question asked again`, async () => {
+        const now = await asked();
+        return now.length > before.length && (await stateOf()) === "question" ? now.at(-1) : null;
+      }, { every: 20_000 });
+      if (again.whole !== true) return c.fail(`the Question asked again no longer asks whether the project is done: ${again.url}`);
+      await c.gh("issue", "close", String(n), "-R", c.repo, "--reason", "completed");
+      // Its label goes last: by then the note, had one been due, is written.
+      const ended = await c.waitFor(`#${n} tidied after its close`, async () => ((await c.issue(n)).labels.includes(QUESTION) ? null : c.issueComments(n)), { every: 20_000 });
+      if (ended.some((x) => x.body.startsWith(closedMark(n)))) return c.fail(`#${n} was closed as its Question says, and still got the note of unproven lines`);
+      return c.pass(`#${n} asked whether the project is done, asked it again after a comment that decided nothing, and ended quietly once closed`);
     },
   },
   {

@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { DONE_WINDOW_HOURS, REVIEW_LABEL, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { closedIn, compareIn, lineKey, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
@@ -255,7 +255,7 @@ export function questionOf(comments, number, own, since) {
   const asked = newestOwn(current, own, (b) => marker.test(b) && !!questionRecord(b));
   const q = asked ? questionRecord(asked.body) : null;
   const str = (x, max) => (typeof x === "string" && x ? plain(x, max) : null);
-  return { stage: str(q?.stage, 40), text: str(q?.text, 300), form: marker.exec(latest.body)[1], url: (asked ?? latest).html_url ?? null };
+  return { stage: str(q?.stage, 40), text: str(q?.text, 300), form: marker.exec(latest.body)[1], ...(asked === latest && q?.whole === true ? { whole: true } : {}), url: (asked ?? latest).html_url ?? null };
 }
 
 /** The required check names of a branch's active rules (`rules/branches/{branch}`) and, with none there, its protection. */
@@ -913,7 +913,7 @@ function nowWords(o) {
     case "blocked":
       return blockedText(o);
     case "question":
-      return `Question${n.stage ? ` (${n.stage})` : ""}: ${n.text ? codeSpan(n.text) : "its text is in the notice"}; answer ${n.form === "pr" ? "on the issue or the PR, then mark the PR ready" : "in a comment on the issue"} (${n.url})`;
+      return `Question${n.stage ? ` (${n.stage})` : ""}: ${n.text ? codeSpan(n.text) : "its text is in the notice"}; ${n.whole ? WHOLE_ANSWER : `answer ${n.form === "pr" ? "on the issue or the PR, then mark the PR ready" : "in a comment on the issue"}`} (${n.url})`;
     case "draft":
       return "held by pendulum:draft until it is removed";
     case "queued": {

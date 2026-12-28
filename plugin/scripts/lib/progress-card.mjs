@@ -18,7 +18,7 @@ import { resumeHow } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
-import { quietRef, resumeReason, recordLine, waitingText } from "./logic.mjs";
+import { quietRef, resumeReason, recordLine, waitingText, WHOLE_ANSWER } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -755,7 +755,7 @@ function actionLines(d, atZ) {
     return [`> **What to do:** ${todo}`, ">", `> **Why:** ${why(s?.reason)}`];
   }
   if (d.exit === "question") {
-    const todo = s?.form === "pr" && s.pr ? `answer in a comment on this issue or PR #${s.pr}, then mark PR #${s.pr} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
+    const todo = s?.whole ? `${WHOLE_ANSWER}.` : s?.form === "pr" && s.pr ? `answer in a comment on this issue or PR #${s.pr}, then mark PR #${s.pr} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
     // A short form (#1225): it says where the Question is whole, the PR it is asked on or the Question comment.
     const whole = s?.form === "pr" && s.pr ? `on PR #${s.pr}` : "in the Question comment on this issue";
     return [`> **What to do:** ${todo}`, ">", `> **Question:** ${plainText(clip((clean(s?.reason, 2000) ?? "").replace(/^question:\s*/i, ""), 300))} (whole ${whole})`];

@@ -17,7 +17,8 @@ import { localSpendOf } from "../scripts/lib/github.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions, questionFormOf, questionMarker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { startsOf } from "../scripts/lib/objective-trust.mjs";
-import { decisionWriter, partPrs } from "../scripts/lib/session.mjs";
+import { decisionWriter, endStep, partPrs, questionComments } from "../scripts/lib/session.mjs";
+import { questionOf } from "../scripts/lib/status.mjs";
 import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -135,6 +136,24 @@ function deciding(verdicts) {
   });
   return { calls, check };
 }
+
+test("#1780: whether a project is done is asked again as such after a comment that decides nothing", async () => {
+  repo();
+  setSelf(BOT.login);
+  try {
+    const { check } = deciding({ "back tomorrow": NO });
+    const [first] = questionComments({ issue: 7, runId: "r1", reason: "Is this project done?", askOnIssue: true, whole: true });
+    const comments = [comment(BOT, `${first.mark}\n${first.body}`, 0), comment(PERSON, "back tomorrow", 60)];
+    const { open } = await judgeAnswer({ check, repo: REPO, issue: 7, comments, decisions: decisionsOf(comments), since: at(0) });
+    // Only the new notice is dated after the label the Question took again.
+    const again = comment(BOT, `${unansweredMarker(7, open)}\n${unansweredNotice(open)}`, 61);
+    const now = questionOf([...comments, again], 7, (c) => c.user.login === BOT.login, at(61));
+    const step = endStep({ issue: 7, exit: "question", whole: true });
+    assert.deepEqual([open.whole, unansweredNotice(open).includes("lose this issue as completed"), now.whole, step.whole], [true, true, true, true]);
+  } finally {
+    setSelf(null);
+  }
+});
 
 test("dispatcher with a Vercel AI Gateway key: a comment that gives no decision keeps the Question open, said once; a decision requeues it and is recorded", async () => {
   repo();

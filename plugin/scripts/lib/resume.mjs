@@ -13,6 +13,7 @@ import { noServeOf } from "./attention.mjs";
 import { waitingLabels } from "./issue-meta.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
+import { clockText } from "./clock.mjs";
 import { addLabels, blockedByRelations, getIssue, inMergeQueue, permissionRefused, removeLabel, rest } from "./github.mjs";
 import { BLOCK_NEXT, noBlockersCounted, openBlockersOf, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { GO_AFTER, exitedUnder, readFacts, reconcile, shownState, stateSettings } from "./reconcile.mjs";
@@ -171,9 +172,12 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
  * when GitHub refused the command's token that read (github.mjs permissionRefused), which no second try fixes (#1492),
  * with `from` where the token came from (`tokenFrom`, local.mjs sessionTokenFrom: `{repo, file}` the saved token,
  * "file"; `{repo, env}` PENDULUM_LOCAL_TOKEN, "env"; `{repo}` the gh login, "gh") and the fix in its reason; else
- * `unread`, a read that failed for now.
+ * `unread`, a read that failed for now, with the time where GitHub's request limit is why.
  */
 export function unreadRefusal(what, e, tokenFrom = null) {
+  // GitHub's request limit, used up: it says when it resets, so nobody tries again before (#1782).
+  const until = e?.resetAt ?? (e?.waitMs > 0 ? Date.now() + e.waitMs : null);
+  if (e?.rateLimited) return { code: "unread", reason: `${what} could not be read: this login's GitHub request limit is used up${until ? ` until ${clockText(until)}` : " for now"}` };
   if (!permissionRefused(e)) return { code: "unread", reason: `${what} could not be read for now` };
   const repo = tokenFrom?.repo ?? "this repository";
   const grant = `grant it access to ${repo} (https://github.com/settings/personal-access-tokens, the token's Repository access)`;

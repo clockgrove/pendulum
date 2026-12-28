@@ -496,10 +496,10 @@ const listed = (byNumber) => new Map(Object.entries(byNumber).map(([n, labels]) 
 
 /**
  * One tick of a loop on a machine with `room` slots: `pending` reviews, `paused` stages and the listing's `issues`.
- * Without `picks` it stops before its dispatch; with them, its localTake is asked for them once `during(machine, loop)` ran. `limited`: those whose account's usage limit is spent.
+ * Without `picks` it stops before its dispatch; with them, its localTake is asked for them once `during(machine, loop)` ran, and `after(machine)` runs behind it. `limited`: those whose account's usage limit is spent.
  * What it starts, in order, and what localTake answered.
  */
-async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], ranks = null, picks = null, limited = [], during = () => {} }) {
+async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = [], ranks = null, picks = null, limited = [], during = () => {}, after = () => {} }) {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const started = [];
   let got = null;
@@ -541,6 +541,7 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
       await during(machine, loop);
       const asked = picks.map((p) => ({ kind: "work", ...p }));
       got = asked.length ? localTake(asked, new Map()).got : 0;
+      after(machine);
       return { ready: asked.slice(0, got).filter((p) => !p.refused).map((p) => p.issue), noRoom: asked.slice(got), spentToday: 0 };
     },
   });
@@ -600,6 +601,19 @@ test("#1717 serve: a slot kept for a rebase that is not ready goes to a review t
   assert.deepEqual(started, ["review 1"]);
   const line = lines.find((l) => l.includes("tick: "));
   assert.deepEqual([line.includes("PR #11"), /PR #12\b[^;]*its rebase/.test(line)], [true, true]);
+});
+
+test("#1788 serve: an Objective the dispatch picks is due nothing else that tick, with a slot for its rebase or without", async (t) => {
+  t.after(stopWaiting);
+  // Its review found no slot; the dispatch then sent its conflicting PR back for the rebase, and slots came free.
+  const given = { pending: [P(9, 1)], picks: [{ issue: 9, kind: "rebase", priority: 1 }] };
+  const free = (room) => (machine) => (machine.room = room);
+  const { started, got } = await oneTick({ ...given, room: 0, during: free(2) });
+  assert.deepEqual([got, started], [1, ["work 9"]], "its rebase starts, and no review beside it");
+  const late = await oneTick({ ...given, picks: [{ issue: 8, priority: 0 }, ...given.picks], room: 0, during: free(1) });
+  assert.deepEqual([late.got, late.started], [1, ["work 8"]]);
+  const freed = await oneTick({ ...given, room: 0, after: free(1) });
+  assert.deepEqual([freed.got, freed.started], [0, []], "a slot that frees after it keeps the rebase's turn");
 });
 
 /** What a dispatch's GitHub reads take of a mocked clock: 2 s. */

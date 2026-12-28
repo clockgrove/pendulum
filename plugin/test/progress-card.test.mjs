@@ -13,7 +13,7 @@ import { commentEditRoute, commentPosted, editedComment, repoOf } from "../scrip
 import { processRecord } from "../scripts/lib/proc.mjs";
 import { STAGE_RECORD, localStageStatus } from "../scripts/local.mjs";
 import { commandWords } from "../scripts/lib/shell.mjs";
-import { RESUME_REASONS, decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { RESUME_REASONS, WHOLE_ANSWER, decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -316,6 +316,8 @@ test("harness and person text is sanitised and on one line: no live mention, no 
   assert.match(body, /last tool Bash: pnpm add @\u200btypes\/node/);
   const q = SHORT_STAGE("question", endStep({ issue: 512, exit: "question", reason, applied: { exit: "question", pr: null, askOnIssue: true } }));
   const b = SHORT_STAGE("blocked", endStep({ issue: 512, exit: "blocked", reason, applied: { exit: "blocked", cause: "work" } }));
+  const done = SHORT_STAGE("question", endStep({ issue: 512, exit: "question", reason, applied: { exit: "question", pr: null, askOnIssue: true, whole: true } }));
+  assert.deepEqual([done, q].map((c) => `${c.card}`.includes(WHOLE_ANSWER)), [true, false], "#1780: a project that is done is closed, not answered");
   for (const c of [q, b]) {
     const card = `${c.card}\n${c.details}`;
     assert.doesNotMatch(card, /@octocat/, "no live mention");

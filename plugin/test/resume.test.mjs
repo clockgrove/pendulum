@@ -5,6 +5,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LEASE_MS, exitRecord, exitsBody, factsOf, leaseBody, reconcile } from "../scripts/lib/reconcile.mjs";
+import { clockText } from "../scripts/lib/clock.mjs";
 import { READ_BACK, resumeCounted, resumeIO, resumeNext, resumeObjective, resumeSteps, resumeVerdict, unreadRefusal } from "../scripts/lib/resume.mjs";
 import { blockMarker, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
 import { pickEnds } from "../scripts/lib/act.mjs";
@@ -323,4 +324,13 @@ test("#1492 a read GitHub refuses the command's token (403) is a token refusal, 
   const saved = { repo: "o/r", file: "/home/u/.config/pendulum/tokens/o/r" };
   assert.equal(unreadRefusal("writers", { status: 403 }, saved).code, "token");
   assert.equal(unreadRefusal("writers", { status: 403, rateLimited: true }, saved).code, "unread");
+  // A used-up limit says when it resets (#1782).
+  const now = Date.now;
+  Date.now = () => Date.parse("2026-01-05T17:50:00Z");
+  try {
+    const { reason } = unreadRefusal("writers", { status: 403, rateLimited: true, waitMs: 5 * 60_000 }, saved);
+    assert.ok(reason.includes(clockText(Date.parse("2026-01-05T17:55:00Z"))));
+  } finally {
+    Date.now = now;
+  }
 });

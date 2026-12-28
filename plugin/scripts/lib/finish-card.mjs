@@ -24,7 +24,7 @@ import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunA
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -653,6 +653,8 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     ended: endAt,
     reason: other?.reason ? String(other.reason) : null,
     form: other?.form === "pr" || other?.form === "issue" ? other.form : null,
+    // The Question whether a project is done (logic.mjs WHOLE_ANSWER).
+    ...(other?.whole === true ? { whole: true } : {}),
     // A Block's way on (session.mjs nextStep's code: resume, work, restart, replan, none), when the caller knows it.
     next: BLOCK_NEXT.includes(other?.next) ? other.next : null,
     closer: login(closer),
@@ -833,7 +835,7 @@ function actionLines(d) {
   }
   if (d.end === "question") {
     const pr = d.prs.findLast((p) => !p.merged);
-    const todo = d.form === "pr" && pr ? `answer in a comment on this issue or PR #${pr.number}, then mark PR #${pr.number} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
+    const todo = d.whole ? `${WHOLE_ANSWER}.` : d.form === "pr" && pr ? `answer in a comment on this issue or PR #${pr.number}, then mark PR #${pr.number} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
     // A short form (#1225): it says where the Question is whole, the PR it is asked on or the Question comment.
     const whole = d.form === "pr" && pr ? `on PR #${pr.number}` : "in the Question comment on this issue";
     return [`> **What to do:** ${todo}`, ">", `> **Question:** ${oneLine(reason)} (whole ${whole})`];
@@ -1979,7 +1981,7 @@ export async function lateThreadCard(repo, n, prNumbers, opts, { appId = null } 
 }
 
 /** The end a card is written for at an `exit` (endCard): a Block's or a Question's, at `now`; null for any other exit. */
-export const cardEnd = ({ exit, reason = "", form = null, next = null, now = Date.now() }) => (exit === "blocked" || exit === "question" ? { kind: exit, at: new Date(now).toISOString(), reason, form, next } : null);
+export const cardEnd = ({ exit, reason = "", form = null, next = null, whole = false, now = Date.now() }) => (exit === "blocked" || exit === "question" ? { kind: exit, at: new Date(now).toISOString(), reason, form, next, ...(whole === true ? { whole: true } : {}) } : null);
 
 /** How long a Block's or a Question's card may take before its caller goes on without it (endCard). */
 export const END_CARD_MS = 20_000;
@@ -1992,8 +1994,8 @@ export const END_CARD_MS = 20_000;
  * is logged, and the Blocked or Question notice stands alone. Returns postFinishCard's answer, "timed out", "no end" (an
  * exit that gets no card here), or the error.
  */
-export async function endCard(repo, issue, opts, { exit, reason = "", form = null, next = null, appId = null, log = () => {}, timeoutMs = END_CARD_MS, now = Date.now() } = {}) {
-  const end = cardEnd({ exit, reason, form, next, now });
+export async function endCard(repo, issue, opts, { exit, reason = "", form = null, next = null, whole = false, appId = null, log = () => {}, timeoutMs = END_CARD_MS, now = Date.now() } = {}) {
+  const end = cardEnd({ exit, reason, form, next, whole, now });
   if (!end) return "no end";
   const number = typeof issue === "object" && issue ? issue.number : Number(issue);
   const fail = (e) => {

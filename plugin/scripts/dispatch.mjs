@@ -21,7 +21,7 @@ import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
-import { closedParentLines } from "./lib/project-review.mjs";
+import { closedParentLines, wholeStands } from "./lib/project-review.mjs";
 import { sanitize } from "./lib/handoff.mjs";
 import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
@@ -2950,9 +2950,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
                   // Its newest pull request; when that merged, the merges its records name as followed and its reopenings.
                   closing: async () => {
                     const [pr = null] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${number}`)}&sort=created&direction=desc&per_page=20`, opts));
-                    if (!pr?.merged_at) return { pr };
+                    const exits = exitsOf(comments, number).records;
+                    const whole = wholeStands(exits);
+                    if (whole || !pr?.merged_at) return { pr, whole };
                     const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
-                    return { pr, followed: followedOf(exitsOf(comments, number).records), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
+                    return { pr, followed: followedOf(exits), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
                   },
                 },
               }).then((open) => (open ? upsertComment(repo, number, closedMark(number), closedNote(open, { closed: issue.closed_at, plain: sanitize }), opts) : null));

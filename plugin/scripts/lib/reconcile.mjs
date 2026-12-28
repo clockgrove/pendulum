@@ -622,8 +622,9 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * `unjudged`: true on a Block made because a fix pass's progress got no judgement (session.mjs validationLoop,
  * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume). `rebase`: true on a
  * record a send-back's rebase stage wrote (worker.mjs rebase mode): that stage applied no answer (questionReady).
+ * `whole`: true on the Question a project's parent asks when nothing is left to build (logic.mjs decideExit, #1780).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, question = null, event = null, until = null, on = null, delivers = null, followed = null, commands = null, launch = null, unjudged = null, rebase = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, question = null, event = null, until = null, on = null, delivers = null, followed = null, commands = null, launch = null, unjudged = null, rebase = false, whole = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   return {
     kind,
@@ -645,6 +646,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...((kind === "blocked" && launch === true) || (kind === "resumed" && typeof launch === "string" && launch) ? { launch } : {}),
     ...((kind === "blocked" && unjudged === true) || (kind === "resumed" && typeof unjudged === "string" && unjudged) ? { unjudged } : {}),
     ...(rebase === true ? { rebase: true } : {}),
+    ...(kind === "question" && whole === true ? { whole: true } : {}),
   };
 }
 

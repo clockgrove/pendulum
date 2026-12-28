@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobsAt, childProject, childState, closedParentLines, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, childState, closedParentLines, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf, wholeStands } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { findingInput } from "../scripts/lib/finding-check.mjs";
 import { readerPick } from "../scripts/lib/choice.mjs";
@@ -532,6 +532,8 @@ test("#1750: a parent closed with lines not proved is told which, once a close; 
   assert.equal((await ask([compared], { ...merged, followed: [70] })).length, 2);
   assert.equal((await ask([compared], { ...merged, reopened: ["2026-12-27T01:30:00Z"] })).length, 2);
   assert.equal(await ask([compared], { ...merged, reopened: ["2026-12-27T00:30:00Z"] }), null);
+  // Closed as its own Question asked (#1780): the person said the project is done.
+  assert.equal(await ask([compared], { pr: null, whole: true }), null);
   assert.equal(await ask([]), null);
   // The comment names this close: said once for it, and anew for a later close. Its record holds no line's text, and
   // the text it shows went through the caller's `plain`.
@@ -558,4 +560,11 @@ test("#1773: a comparison's comment keeps its record and GitHub's size limit, ho
   const note = `${compareMark(7)}\n${compareNote(outcome, { sha: "s", at: "2026-01-01T00:00:00Z", total: 3 })}`;
   assert.equal(Buffer.byteLength(note) <= 65_536, true);
   assert.equal(compareIn([{ body: note }], 7, () => true)?.missing.length, 400);
+});
+
+test("#1780: closing a project answers whether it is done, until it has more to build", () => {
+  const after = (...since) => wholeStands([{ kind: "question", whole: true }, ...since]);
+  const quiet = [[], [{ kind: "answered" }, { kind: "stopped" }], [{ kind: "paused" }], [{ kind: "waiting", event: "account" }], [{ kind: "question", whole: true }]];
+  const more = [[{ kind: "waiting", event: "sub-issues" }], [{ kind: "delivered" }, { kind: "stopped" }], [{ kind: "blocked" }], [{ kind: "question" }]];
+  assert.deepEqual([quiet.map((s) => after(...s)), more.map((s) => after(...s)), wholeStands(null)], [quiet.map(() => true), more.map(() => false), false]);
 });
