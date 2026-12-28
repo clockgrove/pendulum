@@ -251,10 +251,12 @@ test("#1738: the finding check is told what alone resolves Pendulum's project fi
   const line = `${findingLine({ project: K1 })}\nPendulum: project #7 counts on this Objective`;
   const rule = (body, facts) => projectRule(body, facts);
   // Each kind has its rule, what Pendulum read changes what the check is told, and any other finding has none.
-  assert.equal(new Set([rule(deletion), rule(deletion, { stands: true }), rule(deletion, { stands: false }), rule(line), rule(line, { listed: true }), rule(line, { listed: false }), rule("an ordinary finding")]).size, 7);
+  assert.equal(new Set([rule(deletion), rule(deletion, { stands: true }), rule(deletion, { stands: false }), rule(line), rule(line, { listed: true }), rule(line, { listed: false }), rule("an ordinary finding"), rule(line, { listed: true, later: true })]).size, 8);
+  // On a part before the last the line is not judged yet, whatever the list says (#1777); a deletion is held on any part.
+  assert.deepEqual([rule(line, { listed: true, later: true }) === rule(line, { later: true }), rule(deletion, { later: true }) === rule(deletion)], [true, true]);
   assert.equal(rule("an ordinary finding"), "");
   const input = (finding) => findingInput({ repo: HERE, prNumber: 5, finding, reply: "kept", diff: "" }, "t");
-  assert.deepEqual([input({ id: 1, body: deletion, stands: true }).includes(rule(deletion, { stands: true })), input({ id: 1, body: line, listed: false }).includes(rule(line, { listed: false }))], [true, true]);
+  assert.deepEqual([input({ id: 1, body: deletion, stands: true }).includes(rule(deletion, { stands: true })), input({ id: 1, body: line, listed: false }).includes(rule(line, { listed: false })), input({ id: 1, body: line, later: true }).includes(rule(line, { later: true }))], [true, true, true]);
 });
 
 test("#1738: git says which files a branch deletes and which it only moved", async () => {

@@ -3387,7 +3387,7 @@ async function main() {
     if (findings.some((f) => lineOfFinding(f.body))) {
       const parent = await projectParent({ issue, read: projectReads, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
       const keys = parent ? acceptanceEntries(parent.body).map((e) => lineKey(e.text)) : null;
-      findings = findings.map((f) => (lineOfFinding(f.body) && keys ? { ...f, listed: keys.includes(lineOfFinding(f.body)) } : f));
+      findings = findings.map((f) => (lineOfFinding(f.body) ? { ...f, later: splitPart, ...(keys ? { listed: keys.includes(lineOfFinding(f.body)) } : {}) } : f));
     }
     return findings;
   };
@@ -3405,8 +3405,10 @@ async function main() {
   };
   // A project line's finding (project.mjs lineFindings) the check settled as fixed or answered, which it does only when
   // the code at the head delivers the whole line or the line is out of the project's list (project.mjs projectRule):
-  // this Objective's lines record says so, as the review that judged it would have. Deferred or unresolved, it is not.
+  // this Objective's lines record says so, as the review that judged it would have. Deferred or unresolved, it is not,
+  // nor on a part before the last, where the finding settles with the line still to be judged (#1777).
   const lineFixes = async (findings, r) => {
+    if (splitPart) return;
     const fixed = (r.verdicts || []).filter((v) => (v.verdict === "fixed" || v.verdict === "answered") && (r.resolved || []).some((id) => String(id) === String(v.id)));
     const keys = fixed.map((v) => lineOfFinding(findings.find((f) => String(f.id) === String(v.id))?.body)).filter(Boolean);
     if (!keys.length) return;

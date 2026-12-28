@@ -587,10 +587,12 @@ export const deletedOfFinding = (body) => String(body ?? "").split("\n").map((l)
  * What the finding check is told of one of Pendulum's own project findings, by its record, or "": when alone it is
  * resolved. `stands`, for a deletion's finding: Pendulum's own read on the head being checked of whether the hold
  * still stands; `listed`, for a line's finding: its read of whether the line is still in the project's list (each
- * true or false; anything else: not read).
+ * true or false; anything else: not read). `later`, for a line's finding: parts of the Objective are still to come after
+ * this pull request, so an earlier review's finding holds nothing here (#1777).
  */
-export function projectRule(body, { stands = null, listed = null } = {}) {
+export function projectRule(body, { stands = null, listed = null, later = false } = {}) {
   if (deletedOfFinding(body)) return ` It is Pendulum's own finding on a file a project's line still needs. It is resolved only when the head keeps the file, the line is no longer in the project's Acceptance list, or the line reads delivered; nothing else settles it.${stands === true ? " Pendulum read all three on this head: none holds, so it is unresolved." : stands === false ? " Pendulum read all three on this head: one of them holds now." : ""}`;
+  if (lineOfFinding(body) && later) return " It is Pendulum's own finding on a line of a project's list that counts on this Objective. More parts of this Objective come after this pull request, and the review of the last one judges the line: here the finding is answered.";
   if (lineOfFinding(body)) return ` It is Pendulum's own finding on a line of a project's list that counts on this Objective. It is resolved only when the code at the head delivers everything the line's words ask, or the line was taken out of the project's list; a decision in a comment takes no line out. An entry of this Objective that asks for less, or the work being assigned elsewhere, leaves it unresolved.${listed === true ? " Pendulum read the project's list now: the line is still in it." : listed === false ? " Pendulum read the project's list now: the line is no longer in it." : ""}`;
   return "";
 }
