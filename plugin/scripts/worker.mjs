@@ -1334,7 +1334,11 @@ async function main() {
       const children = [];
       // One of another repository is left out: its number means nothing here.
       for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
+      // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues.
+      const others = [];
+      const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
+      for (const o of (open || []).filter((x) => !x.pull_request && x.number !== issue && x.sub_issues_summary?.total > 0 && !children.some((c) => c.number === x.number))) await vouched(o.number).then((v) => v && others.push({ number: o.number, title: v.title, entries: acceptanceEntries(v.body) }));
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, call, tag: randomBytes(8).toString("hex") });
       if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
