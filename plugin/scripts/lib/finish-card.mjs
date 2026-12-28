@@ -1931,15 +1931,21 @@ export const ownCard = (comments, n, mine) => (comments || []).filter((c) => min
  * whichever event started the tick: of `pulls` (repository `repo`'s closed PRs, as GitHub lists them), each on the
  * Objective's branch (`pendulum/<n>`, never a fork's), merged, and changed since the card's threads were last read for
  * it (`updated_at`, which an App's review or thread moves, after its unanswered marker's `through`; a card that records
- * none was not read again since it was written). None for a card (`body`) that is no merged one (finishEndOf) or has no
- * unanswered marker. Returns their numbers.
+ * none was not read again since it was written). None for a card (`body`) with no unanswered marker; null for one that is
+ * no merged card (finishEndOf), which says nothing of them yet. Returns their numbers.
  */
 export function lateThreadPrs(body, n, repo, pulls) {
-  if (finishEndOf(body, n)?.end !== "merged") return [];
+  if (finishEndOf(body, n)?.end !== "merged") return null;
   const mark = unansweredMark(body, n);
   if (!mark) return [];
   const read = mark.through ? ms(mark.through) : -Infinity;
   return (pulls || []).filter((p) => p?.merged_at && p.head?.ref === `pendulum/${n}` && p.head?.repo?.full_name === repo && Number.isInteger(p.number) && ms(p.updated_at) > read).map((p) => p.number);
+}
+
+/** Of `pulls`, by head branch, every pull request with its last change, as one text: the same only while none of them changed (#1796). */
+export function changesByBranch(pulls) {
+  const by = Map.groupBy(pulls || [], (p) => p.head?.ref);
+  return new Map([...by].map(([ref, list]) => [ref, list.map((p) => `${p.number} ${p.updated_at}`).sort().join("\n")]));
 }
 
 /**
