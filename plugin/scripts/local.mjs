@@ -4306,11 +4306,15 @@ export class Local {
     } catch {
       return;
     }
+    // Those the last tick's listing showed open are left unread; the rest are read a few at a time.
+    const closed = new Set();
+    await pooled(names.map(Number).filter((n) => !running.has(n) && !this.listing?.issues.has(n)), RELATION_READS, async (n) => {
+      const data = await getIssue(this.repo, n, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }).catch(() => null);
+      if (data?.state === "closed") closed.add(n);
+    });
     for (const name of names) {
       const issue = Number(name);
-      if (running.has(issue)) continue;
-      const data = await getIssue(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }).catch(() => null);
-      if (data?.state !== "closed") continue;
+      if (!closed.has(issue)) continue;
       // A harness a dead stage left goes first: its record is in the directory removed below. A stage still running is left.
       this.reapHere(issue);
       const live = liveStage(join(root, name));

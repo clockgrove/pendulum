@@ -651,11 +651,13 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
   const by = new Map(wanted.map((i) => [i.number, i]));
   const parents = [];
   const held = {};
-  for (const issue of wanted) {
+  const comparing = wanted.filter((i) => openChildrenOf(i).open && Array.isArray(recon[i.number]?.facts.read?.comments));
+  const lists = new Map();
+  await pooled(comparing, RELATION_READS, async (i) => lists.set(i.number, await rest(`repos/${repo.full}/issues/${i.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || [], () => null)));
+  for (const issue of comparing) {
     const kids = openChildrenOf(issue);
-    const comments = recon[issue.number]?.facts.read?.comments;
-    if (!kids.open || !Array.isArray(comments)) continue;
-    const listed = await rest(`repos/${repo.full}/issues/${issue.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || [], () => null);
+    const comments = recon[issue.number].facts.read.comments;
+    const listed = lists.get(issue.number);
     // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
     if (!listed) continue;
     const children = listed.filter((i) => String(issueRepo(i)).toLowerCase() === repo.full.toLowerCase()).map((i) => i.number);
@@ -3136,12 +3138,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // event, or, for one a loop's last tick read, by one read of it once no listing has it.
     const gone = [...recent, ...byState.filter((i) => stopped.includes(i.number))];
     if (event?.name === "issues" && event.payload?.action === "unlabeled" && event.payload.label?.name === inputs.objectiveLabel) gone.push(event.payload.issue);
-    for (const n of [...keptReadsOf.keys()].filter((k) => !listed.some((i) => i.number === k))) {
-      const issue = gone.some((i) => i.number === n) ? null : await getIssue(repo, n, opts).catch(() => undefined);
-      if (issue === undefined) continue;
+    const known = new Set(gone.map((i) => i.number));
+    await pooled([...keptReadsOf.keys()].filter((k) => !listed.some((i) => i.number === k)), RELATION_READS, async (n) => {
+      const issue = known.has(n) ? null : await getIssue(repo, n, opts).catch(() => undefined);
+      if (issue === undefined) return;
       keptReadsOf.delete(n);
       if (issue) gone.push(issue);
-    }
+    });
     for (const i of gone) if (!listed.some((x) => x.number === i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: "" });
     // At most WAITING_DRAWS a tick, a few at a time: a plan released at once is dozens of them.
     await pooled(shows.filter(statusOwed).slice(0, WAITING_DRAWS), RELATION_READS, (x) => showStatus(repo, x, opts));
