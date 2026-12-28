@@ -5710,7 +5710,7 @@ export class Local {
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), cpus: pressure.cpus, holders, memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
-    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
+    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
   }
 
   /**
@@ -5721,7 +5721,7 @@ export class Local {
   sayUrgent(stages = [], slots = null) {
     const able = this.stopping ? [] : stages.filter((x) => x.kind === "resume" || !this.limitHold(x.labels, x.issue, x.updatedAt ?? null));
     const box = able.length ? slots.look() : null;
-    this.writeUrgent({ issues: able.slice(0, box?.capLeft).map((x) => x.issue), own: box?.cpu?.own ?? null });
+    this.writeUrgent({ issues: able.slice(0, box?.capLeft).map((x) => x.issue), own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null });
   }
 
   /** What sayUrgent says, written for the other loops (machine.mjs noteUrgent). */
