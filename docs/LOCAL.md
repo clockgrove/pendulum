@@ -64,7 +64,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
 ## Run it
 
 ```sh
-pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
+pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
 pendulum start <issue> [--check] [--sha SHA] [--json]   # (/pendulum:pendulum-file)
 pendulum resume <issue> [--json]                  # let a stopped one go on (/pendulum:pendulum-resume)
@@ -282,6 +282,7 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
+While nothing changes, `serve` reads little; it spaces ticks, never starts, so the login's quota lasts.
 On a spent quota a stage waits up to 15 minutes, else ends `paused` until the reset.
 `serve` starts nothing until a quota its reads spent resets.
 When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.

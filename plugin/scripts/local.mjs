@@ -51,7 +51,9 @@ import { HALT_SCHEMA, discardsText, haltCommand, haltObjective, haltText } from 
 import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, olderKeptRef } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { LastReads } from "./lib/quiet.mjs";
+import { TickReads, pacedRound, quotasOf } from "./lib/tick-reads.mjs";
+import { JSON_ACCEPT, ReadCache, readKey, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
@@ -191,9 +193,6 @@ export const beatDue = (lease, now, everyMs = PAUSED_BEAT_MS) => stageRuns(lease
 
 /** How often `run --wait` asks whether a stage paused on an outage may resume (waitPaused): serve's default tick. */
 export const RESUME_POLL_MS = 30_000;
-
-/** serve's tick with nothing in flight, in review, paused or due on its box: this many intervals (#715). */
-export const IDLE_TICKS = 4;
 
 /**
  * `pendulum run`'s exit status when its Objective is left paused, resumable (runToEnd): EX_TEMPFAIL of sysexits.h, a
@@ -3955,8 +3954,7 @@ export class Local {
    * end of the hold resumes it at the next tick, on that account. Said once, as it resumes.
    */
   heldNoMore(issue, off, now) {
-    const stores = [this.holdStore(), this.ownHolds].filter(Boolean);
-    if (stores.some((st) => st.avoidUntil(off.hold, now) !== null)) return false;
+    if (this.stillHeld(off, now)) return false;
     const at = this.holdStore().releasedAt?.(off.hold, now) ?? null;
     const probe = this.holdStore().probe?.(off.hold, now) ?? null;
     // A release a probe made (probeHold) is said as one: a serve's, not a person's.
@@ -3964,6 +3962,11 @@ export class Local {
     const how = at !== null && at > off.since ? `${by} at ${whenText(at)}` : "is no longer held on this machine";
     log(`#${issue}: ${limitName(off.harness, off.account)} ${how}; resuming it now, before the reset it paused for`);
     return true;
+  }
+
+  /** Whether the hold an Objective paused on (`off`) still stands on this machine or in this loop. */
+  stillHeld(off, now) {
+    return [this.holdStore(), this.ownHolds].filter(Boolean).some((st) => st.avoidUntil(off.hold, now) !== null);
   }
 
   /**
@@ -4287,6 +4290,74 @@ export class Local {
     const due = off.pinWait || (off.harness && Number.isFinite(off.reset) ? now >= off.reset || (!!off.hold && (this.heldNoMore(issue, off, now) || (await this.movesEarly(issue, off, names, at)))) : await this.outageDue(off, now));
     if (!due && off.harness && off.hold) this.wantHold(off.harness, off.hold);
     return due;
+  }
+
+  /** Whether automatic choice has a free account for an Objective paused on another's usage limit, with no account label (movesEarly). */
+  freeElsewhere(issue, off) {
+    if (!this.auto || off.pinned) return false;
+    try {
+      const to = this.autoAccount(off.harness, { prefer: this.pausedOn(issue) }).account;
+      const hold = to && this.holdOf(to);
+      return !!hold && hold.key !== off.hold && this.limitUntil(hold, { guess: true }) === null;
+    } catch {
+      // A declaration that cannot be used: movesEarly's case, which waits for the reset.
+      return false;
+    }
+  }
+
+  /** A page a tick read (tick-reads.mjs) as GitHub has it now, `{etag, text}`, through the cache the ticks read with. */
+  async askAgain({ url, accept, token }) {
+    const raw = accept === JSON_ACCEPT ? false : accept;
+    await rest(url, { token, raw, cache: (this.timelines ??= new ReadCache()), noRateWait: true });
+    return this.keptPage({ url, accept, token });
+  }
+
+  /** That page as the ticks' cache has it, or undefined. */
+  keptPage({ url, accept, token }) {
+    return this.timelines?.get(readKey(url, { raw: accept === JSON_ACCEPT ? null : accept, token }));
+  }
+
+  /**
+   * What serve's last whole tick leaves to the rounds after it (tickOwed): `reads`, what it read (tick-reads.mjs), kept to
+   * be asked again (`last`, quiet.mjs); when it began (`at`) and what it took; the Objectives in flight after it
+   * (`own`); whether a start waits for a slot (`forRoom`) and those an account's usage limit holds (`limited`); the failed
+   * starts in their backoff (`backoffs`); the first moment only time changes something (`until`), and whether something else than a
+   * change on GitHub is waited for (`unsettled`: a read to make again, a fault of this machine, a review not due yet).
+   */
+  wholeTick({ reads, began, running, ...left }) {
+    reads.keepTexts((p) => this.keptPage(p));
+    const last = new LastReads(reads.pages, { repo: this.repoFull, label: this.objectiveLabel(), size: RELATION_READS });
+    return { ...left, last, quotas: reads, at: began, took: Date.now() - began, own: new Set(running.keys()), backoffs: Object.keys(this.startHolds()).length, settingsAt: this.settingsReadAt };
+  }
+
+  /** Whether this loop itself, with no read of GitHub, now has a stage's end or a start that `was` (wholeTick) had not. */
+  async startsHere(was, { running, slots, now }) {
+    if (running.size !== was.own.size || [...running.keys()].some((n) => !was.own.has(n))) return true;
+    if (was.forRoom && slots.left() > 0) return true;
+    if (was.limited.some((x) => !this.limitHold(x.labels, x.issue, x.updatedAt))) return true;
+    if (Object.keys(this.startHolds()).length < was.backoffs) return true;
+    // An Objective paused here, as pausedDue decides it; its account labels, which may resume it too, its listing shows.
+    for (const [issue, off] of this.offline ?? []) {
+      if (off.pinWait) continue;
+      if (off.memory ? !this.stillBeside(off).length : off.harness && Number.isFinite(off.reset) ? now >= off.reset || (!!off.hold && (!this.stillHeld(off, now) || this.freeElsewhere(issue, off))) : await this.outageDue(off, now)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * What serve does now, `was` its last whole tick (wholeTick) and `intervalMs` its interval: "tick" (a whole one), or
+   * `{quiet: true}`, nothing it decided on having changed, or `{until, quota}`, a tick owed and put off so that the login's
+   * requests last until GitHub's reset (tick-reads.mjs pacedRound). A stage's end or a start that may be ready is never
+   * put off: this loop's own, and one the listings show.
+   */
+  async tickOwed(was, { running, slots, intervalMs }) {
+    const now = Date.now();
+    if (await this.startsHere(was, { running, slots, now })) return "tick";
+    const ask = (page) => this.askAgain(page);
+    const round = pacedRound(quotasOf(was.quotas), { roundMs: was.took + intervalMs, now });
+    if (round.quota && now < was.at + round.ms) return (await was.last.startReady(ask, was.own)) ? "tick" : { until: was.at + round.ms, quota: round.quota };
+    const due = was.unsettled || now >= was.until || now - was.at >= (this.settingsEveryMs ?? SETTINGS_EVERY_MS) || was.settingsAt !== this.settingsReadAt || was.backoffs > 0 || this.pinReading?.size > 0;
+    return due || (await was.last.changed(ask, was.own)) ? "tick" : { quiet: true };
   }
 
   /** serve's dispatch, or a test's own. */
@@ -5984,6 +6055,10 @@ export class Local {
     this.wake = null;
     let ticks = 0;
     let ended = false;
+    // Whether a stage ended in the tick that started it: it may be tried again with nothing changed on GitHub.
+    let atOnce = false;
+    // What the last whole tick leaves to the rounds after it (wholeTick), or null: the next one is whole.
+    let was = null;
     const track = (n, p) => {
       const startedIn = ticks;
       return p.then((r) => {
@@ -5991,6 +6066,7 @@ export class Local {
         if (why) stopped.set(n, { why });
       }).finally(() => {
         if (startedIn !== ticks) ended = true;
+        else atOnce = true;
         this.wake?.();
       });
     };
@@ -6042,6 +6118,7 @@ export class Local {
       const steps = stopwatch();
       ticks += 1;
       ended = false;
+      atOnce = false;
       if (refused !== null) {
         const now = this.tokenNow();
         const check = () =>
@@ -6071,6 +6148,10 @@ export class Local {
         this.opts.token = now;
         refused = null;
       }
+      const pauseFor = async (ms) => {
+        if (!ended) await tickPause(ms, (w) => (this.wake = w));
+        this.wake = null;
+      };
       // The workflow as the default branch has it now: its settings, and its Pendulum pin, taken at this stage boundary.
       await this.refreshSettings().catch((e) => log(`settings: ${e.message.slice(0, 160)}`));
       this.applyLocalLimits();
@@ -6109,6 +6190,19 @@ export class Local {
       slots.take(left.length, { force: true });
       // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
       for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
+      // Nothing changed since the last whole tick, or this one is put off for the login's requests: the interval again.
+      const turn = was ? await this.tickOwed(was, { running, slots, intervalMs }) : "tick";
+      const inFlight = () => `${running.size} in flight here${running.size ? ` (${[...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ")})` : ""}`;
+      if (turn !== "tick" && !this.stopping) {
+        slots.spare();
+        // The usage-limit holds its starts still wait on, re-checked when due as after a whole tick.
+        void this.probeHolds();
+        log(turn.quiet ? `tick: nothing changed; ${inFlight()}; the tick took ${Math.round((Date.now() - began) / 1000)} s` : `tick: put off until about ${whenText(turn.until)}, so that the login's GitHub requests last until they are reset at ${whenText(turn.quota.resetAt)} (${turn.quota.remaining} left); ${inFlight()}`);
+        await pauseFor(intervalMs);
+        continue;
+      }
+      was = null;
+      const reads = new TickReads();
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
@@ -6127,10 +6221,12 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       steps.mark("setup");
-      const paused = holdAll ? [] : await this.pausedHere(busy);
+      const paused = holdAll ? [] : await reads.during(() => this.pausedHere(busy));
+      reads.keepTexts((p) => this.keptPage(p));
       steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
-      const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue))).map((r) => ({ ...r, waits: this.besideText(r.issue) ?? r.waits }));
+      const pending = (await reads.during(() => this.pendingReviews(busy))).filter((r) => !liveStage(this.ws(r.issue))).map((r) => ({ ...r, waits: this.besideText(r.issue) ?? r.waits }));
+      reads.keepTexts((p) => this.keptPage(p));
       steps.mark("reviews due");
       const starts = this.startHolds();
       // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
@@ -6164,7 +6260,7 @@ export class Local {
         for (const x of turns.slice(0, slots.take(turns.length))) begin(x);
       };
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
-      const adopt = this.stopping ? false : (await this.actionState().catch(() => null)) === "none";
+      const adopt = this.stopping ? false : (await reads.during(() => this.actionState()).catch(() => null)) === "none";
       // What the dispatch may start, as far as is known before it: the picks the last one had no room for, and the
       // listing's Queued Objectives. One whose turn comes first keeps its slot through the dispatch, which says whether it starts.
       const queued = [...(this.listing?.issues.values() ?? [])].filter((i) => !stopCause(i, this.objectiveLabel()) && !(i.labels || []).some((l) => STATE_LABELS[typeof l === "string" ? l : l.name]) && (adopt || BACKENDS.local.trigger.routes(i, this.baseEnv())) && !this.limitHold(i.labels, i.number, i.updated_at ?? null));
@@ -6186,9 +6282,9 @@ export class Local {
       // localMarked: each pick the dispatch marks Running, named before its write, so a stop puts back even those of a
       // dispatch that threw midway.
       const marked = [];
-      // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
-      // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
-      let waiting = false;
+      // The starts an account's usage limit holds this tick, and whether its dispatch failed (wholeTick).
+      const limited = new Map();
+      let failedTick = false;
       // The Objectives due here whose stage the dispatch picked anew.
       const replaced = new Set();
       // When the CPU's pace is all that holds a pick or a due stage: the moment it next admits a start (takeSlots `opens`).
@@ -6199,14 +6295,11 @@ export class Local {
           // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
           const order = stageOrder([...able(), ...(waitLine ? [] : picks)]);
           const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
-          if (got < picks.length) {
-            waiting = true;
-            if (!waitLine) opens = slots.opens();
-          }
+          if (got < picks.length && !waitLine) opens = slots.opens();
           return { got, why: waitLine || startsHeld(slots.box()) };
         }, localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
-          if (held) waiting = true;
+          if (held) limited.set(issue.number, { issue: issue.number, labels: issue.labels, updatedAt: issue.updated_at ?? null });
           return held;
         }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), localSince: (n) => this.runs?.get(n) ?? null, thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
@@ -6228,10 +6321,10 @@ export class Local {
           return tick(true).catch(failed(false));
         }
         log(`dispatch failed: ${e.message.slice(0, 200)}`);
-        waiting = true;
+        failedTick = true;
         return { ready: [] };
       };
-      this.dispatching = tick().catch(failed(true)).then(async (r) => {
+      this.dispatching = reads.during(() => tick().catch(failed(true))).then(async (r) => {
         // The tick's decision calls outside a stage that no record carried: this loop's decisions comment (decision-spend.mjs).
         await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
         // A stop that came while it ran: the picks it marked Running start nothing and go back to Queued, before the exit,
@@ -6296,9 +6389,8 @@ export class Local {
       const hold = room.why && !said.includes(startsHeld(room)) && !said.includes(room.why) ? `; holding new starts: ${room.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const memoryLine = this.memoryLine();
-      const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
       const longest = longestSteps({ ...steps.ms, ...result.ms });
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s${longest ? ` (${longest})` : ""}`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${inFlight()}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s${longest ? ` (${longest})` : ""}`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
@@ -6311,11 +6403,6 @@ export class Local {
         await Promise.all(running.values());
         return;
       }
-      // Nothing in flight, in review, paused, due or waiting here (a full machine, a usage-limit hold, a failed dispatch):
-      // the next tick waits IDLE_TICKS intervals (#715). An idle tick
-      // still lists the queue, the merge-queue rules and today's spend (on a repository whose CI uploads an artifact every
-      // half minute, every page of its artifact list each tick), about half of serve's GitHub quota when nothing runs; a
-      // newly queued Objective is picked within two minutes instead of thirty seconds.
       // A tick that changed what the next one would start (tickAgain) runs the next at once, so a blocker's close and
       // its Waiting Objective's start, or a review label put back and its review, are one tick apart, not a pause (#1526).
       const again = this.stopping ? [] : tickAgain(result, (this.closesSeen ??= new Set()));
@@ -6323,17 +6410,21 @@ export class Local {
         log(`next tick at once: ${again.map((n) => `#${n}`).join(", ")} changed this tick`);
         continue;
       }
-      const active = new Set(["Running", "In review", "Question"]);
-      const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
+      // What this tick leaves to the rounds after it, until something it decided on changes (tickOwed).
+      for (const x of due.values()) if (this.limitHold(x.labels, x.issue, x.updatedAt ?? null)) limited.set(x.issue, x);
+      const times = (result.deadlines ?? []).map((d) => Date.parse(d.at));
+      const unsettled = failedTick || atOnce || !!waitLine || unstarted.some((r) => r.waits) || (result.deadlines ?? []).some((d) => READ_AGAIN.has(d.kind));
+      was = this.wholeTick({ reads, began, running, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled });
       // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
       // found them, so a loop another one beat to it reads a later one from the winner's slot.
-      const next = Math.min(idle ? intervalMs * IDLE_TICKS : intervalMs, Math.max(0, (opens ?? Infinity) - Date.now()));
-      if (!ended) await tickPause(next, (w) => (this.wake = w));
-      this.wake = null;
+      await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
     }
     clearInterval(memory);
   }
 }
+
+/** The deadlines (logic.mjs WAKE_KINDS) of a tick GitHub's rate limit or a failed read cut short: what it did not read is read again. */
+const READ_AGAIN = new Set(["rate-limit", "retry"]);
 
 /**
  * The Objectives a dispatch tick's `result` (dispatch.mjs) changed after its starts were read, in a way the next tick
@@ -6345,7 +6436,7 @@ export class Local {
  * Sorted, once each.
  */
 export function tickAgain(result, seen = new Set()) {
-  if ((result?.deadlines || []).some((d) => d?.kind === "rate-limit" || d?.kind === "retry")) return [];
+  if ((result?.deadlines || []).some((d) => READ_AGAIN.has(d?.kind))) return [];
   const closes = (result?.closed || []).filter((n) => !seen.has(n));
   for (const n of closes) seen.add(n);
   const keys = ["landed", "checksResumed", "thirdPartyResumed", "accountResumed", "reviewResumed"];

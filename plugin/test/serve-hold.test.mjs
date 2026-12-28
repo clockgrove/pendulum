@@ -13,6 +13,7 @@ import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
+import { noteAnswer } from "../scripts/lib/tick-reads.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 
@@ -625,10 +626,10 @@ const reads = async (loop) => {
 
 /**
  * Loops (`loops`, each what it overrides) serving side by side for `forS` seconds of a mocked clock, on one machine under
- * `load` (fakeProc's) and at an interval of 300 s. Each dispatch takes 2 s and then wants two starts, whose stages never
+ * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes 2 s and then wants two starts, whose stages never
  * end. Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
  */
-async function served(t, loops, { forS, load = {} }) {
+async function served(t, loops, { forS, load = {}, everyS = 300 }) {
   t.after(stopWaiting);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const t0 = Date.now();
@@ -671,7 +672,7 @@ async function served(t, loops, { forS, load = {} }) {
     return loop;
   });
   const lines = await logged(async () => {
-    const ends = all.map((loop) => loop.serve({ intervalMs: 300_000 }));
+    const ends = all.map((loop) => loop.serve({ intervalMs: everyS * 1000 }));
     // A second passes once every loop pauses or waits for its dispatch.
     const settle = async () => {
       do await new Promise(setImmediate);
@@ -737,6 +738,24 @@ test("serve: a stage that ends while a tick runs starts the next tick right afte
   };
   await served(t, [loop], { forS: 700 });
   assert.deepEqual([seen.ticks.map((x) => (x - seen.ticks[0]) / 1000), seen.resumed], [[0, 302, 304, 606], 4]);
+});
+
+test("#1755 serve: while nothing it read has changed, its rounds make no whole tick until the settings interval; a change makes one at the next round", async (t) => {
+  let etag = "e1";
+  const lists = ["issues?labels=pendulum%3Aobjective&state=open", "pulls?state=open"].map((x) => `https://api.github.com/repos/o/r/${x}`);
+  const ticks = [];
+  const loop = {
+    async dispatchTick() {
+      ticks.push(Date.now());
+      if (ticks.length === 1) setTimeout(() => (etag = "e2"), 80_000);
+      for (const url of lists) noteAnswer({ url, status: 200, headers: new Headers({ etag }) });
+      await reads(this);
+      return { spentToday: 0, ready: [], noRoom: [] };
+    },
+    askAgain: async () => ({ etag, text: "[]" }),
+  };
+  await served(t, [loop], { forS: 300, everyS: 30 });
+  assert.deepEqual(ticks.map((x) => (x - ticks[0]) / 1000), [0, 92, 274]);
 });
 
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));

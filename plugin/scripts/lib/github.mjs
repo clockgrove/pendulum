@@ -14,6 +14,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
 import { issueTypesOf } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
+import { noteAnswer } from "./tick-reads.mjs";
 import { drive } from "./steps.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
 import { whenText } from "./clock.mjs";
@@ -97,7 +98,10 @@ function env(token) {
   return e;
 }
 
-async function call(url, { method = "GET", body, token, accept = "application/vnd.github+json", maxBytes = 0, etag = null, signal = null }) {
+/** What a GitHub read asks for unless it says another. */
+export const JSON_ACCEPT = "application/vnd.github+json";
+
+async function call(url, { method = "GET", body, token, accept = JSON_ACCEPT, maxBytes = 0, etag = null, signal = null }) {
   const t = tokenOf(token);
   const r = await fetch(url, {
     method,
@@ -114,6 +118,7 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
     ...(signal ? { signal } : {}),
   });
   countCall(url, method, r, t);
+  noteAnswer({ url, method, accept, cut: !!maxBytes, sent: etag, status: r.status, headers: r.headers, token: t });
   if (!maxBytes || !r.ok || !r.body) return { r, text: await r.text() };
   return { r, ...(await tailOf(r.body, maxBytes)) };
 }
@@ -1048,7 +1053,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     return editByGraphql(edited, body.body, { token, deadlineAt, signal: ended });
   };
   let url = /^https?:/.test(path) ? path : `${API()}/${path.replace(/^\//, "")}`;
-  const accept = raw ? raw.replace(/^Accept:\s*/i, "") : "application/vnd.github+json";
+  const accept = raw ? raw.replace(/^Accept:\s*/i, "") : JSON_ACCEPT;
   const again = againFor(method, path, url, body, landed, { token, signal, deadlineAt });
   const quota = quotaKey(url, tokenOf(token));
   const gate = createsContent(method, path) ? contentGate(`${method} ${String(path).split("?")[0]}`, url, token, quota, holdWait && !noRateWait) : null;
