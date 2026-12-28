@@ -174,16 +174,25 @@ import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
 
+/** Why the answer gate left its files to a pass (sinceBrief `scoped`), true of each file; the ones held for a new mechanism (#1828) come with what to look for in it. */
+const doubtBrief = ({ doubted, mechanism = [] }) => {
+  const others = doubted.filter((p) => !mechanism.includes(p));
+  const other = others.length ? `${mechanism.length ? "each of these" : "each"} resolves a merge's conflicts, or could not be read as only what the review's findings and the failing checks asked (${listed(others, 20)}).` : "";
+  if (!mechanism.length) return other;
+  return `${other ? `${other} The gate also found that ` : ""}what the findings and failing checks asked is done by a new mechanism that no review has read (${listed(mechanism, 20)}). Look for how that mechanism can fail by itself: the process dying at each point, two of it at once, a wait that never ends, a step done twice, a clean-up of something still in use.`;
+};
+
 /**
  * What a pass on the commits since the reviewed head is told (#350): the rest of the PR was reviewed at `since`, the diff
  * holds only what changed after it, and the acceptance entries are still judged on the PR as it now stands. `scoped`
- * (reviewRead, #1120): `{doubted, rest}`, the files the answer gate doubted, whose changes alone the diff holds, and the
- * other files written since, named so a defect that crosses into them can be read in the checkout. `conflicts` (#1315,
+ * (reviewRead, #1120): `{doubted, rest, mechanism?}`, the files the answer gate doubted, whose changes alone the diff
+ * holds, the other files written since, named so a defect that crosses into them can be read in the checkout, and the
+ * doubted files held for a new mechanism (doubtBrief). `conflicts` (#1315,
  * session.mjs reviewScope): the files whose conflicts the commits since resolved, whose diff is each resolution against
  * git's conflict markers; `conflictOnly`: a send-back's conflict stage wrote those commits, and nothing else did.
  */
 export const sinceBrief = (since, { judge = true, scoped = null, conflicts = null, conflictOnly = false } = {}) =>
-  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since ${conflictOnly ? "are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green" : "merge the default branch with those conflicts resolved, and may hold other work"}: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the file as it now stands (a file git writes no markers for is shown against the side it differs from). Check that each resolution keeps what both the reviewed change and the default branch's change do${conflictOnly ? ", and that nothing else changed" : ""}.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate left to this pass: each resolves a merge's conflicts, or could not be read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
+  `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${conflicts?.length ? ` That replay conflicted in ${listed(conflicts, 20)}, and the commits since ${conflictOnly ? "are Pendulum's merge of the default branch with those conflicts resolved, then any fix passes that made validation green" : "merge the default branch with those conflicts resolved, and may hold other work"}: in those files the diff's old side holds git's conflict markers with both sides' lines, and its new side the file as it now stands (a file git writes no markers for is shown against the side it differs from). Check that each resolution keeps what both the reviewed change and the default branch's change do${conflictOnly ? ", and that nothing else changed" : ""}.` : ""}${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate left to this pass: ${doubtBrief(scoped)}${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
 
 /**
  * #1595: what the review of a conflict's resolution is told beside sinceBrief, for the default branch's merges among the
@@ -922,7 +931,7 @@ export const questionStands = ({ decision = null, answers = [] }) => !!decision?
  * (`wholeDiff`), which the review's comments are fitted to; `reviewDiff`: what the reviewer reads, the changes since the
  * covered head (`since`) when that is all that is new, else the whole diff. When the covered record names the files the
  * answer gate doubted and the head is the one it judged or a rebase of it (session.mjs reviewScope `doubted`, #1120), the
- * changes since are those files' alone (`scoped`: `{doubted, rest}`, the other files written since named beside them);
+ * changes since are those files' alone (`scoped`: `{doubted, rest, mechanism?}`, sinceBrief's);
  * null otherwise, or when the diff lacks any of them (all new is read). `conflicts`: the scope's (session.mjs
  * reviewScope, #1315) when the changes since are read, else null; `merges`: the scope's (#1595), whatever is read.
  */
@@ -937,7 +946,7 @@ export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const merges = now.merges ?? null;
   if (!kept.length || kept.length !== named.size) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, scoped: null, conflicts, merges };
   const others = diffFiles(now.diff).filter((f) => !named.has(f.path)).map((f) => f.path ?? "(text before any file)");
-  return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, scoped: { doubted: kept.map((f) => f.path), rest: others }, conflicts, merges };
+  return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, scoped: { doubted: kept.map((f) => f.path), rest: others, ...(now.mechanism ? { mechanism: now.mechanism } : {}) }, conflicts, merges };
 }
 
 /**
@@ -1245,8 +1254,8 @@ export const PART_OUTCOMES = Object.freeze(["covered", "undecided", "more", "unj
  * names the regenerated files (answerGenerated), so the review pass lists them as it lists generated files.
  * `generated(paths)`: the Set of those paths the default branch declares generated (outbox.mjs generated); each is
  * named as regenerated output, never shown, and its hunks count toward no part (answerGenerated, #709). None read, or a
- * failed read, leaves every file shown. `{review, why, verdict, confidence, error, doubted, off?, parts?, tally?,
- * again?, notJudged?}`: `verdict` and `confidence` are the first doubted part's deciding answer (the second opinion's
+ * failed read, leaves every file shown. `{review, why, verdict, confidence, error, doubted, mechanism?, off?, parts?,
+ * tally?, again?, notJudged?}`: `mechanism` is the files of the parts surely read as `new_mechanism`, beside `doubted`; `verdict` and `confidence` are the first doubted part's deciding answer (the second opinion's
  * when it was sure; none doubted: `only_asked` at the lowest confidence); with parts, `tally` counts the parts by
  * outcome; `again`, `{model, parts}`: the second opinion and how many parts it was asked about; `notJudged` names the
  * parts too large or left unasked.
@@ -1346,8 +1355,9 @@ export async function answerGate({ diff: written, why = "", comments = [], check
     ...(unasked.length ? [`not judged: ${listed(unasked)} of what the answer and fix passes wrote: ${stopped}`] : []),
   ];
   const paths = doubtedAt.flatMap((i) => parts[i].paths);
+  const mechanism = [...new Set(held.filter((i) => got[i].sure && got[i].verdict === "new_mechanism").flatMap((i) => parts[i].paths))];
   const notJudged = [...over, ...unasked];
-  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) || !paths.length ? null : [...new Set([...paths, ...regenerated.map((g) => g.path)])], ...counted, ...again, ...(notJudged.length ? { notJudged } : {}) };
+  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) || !paths.length ? null : [...new Set([...paths, ...regenerated.map((g) => g.path)])], ...(mechanism.length ? { mechanism } : {}), ...counted, ...again, ...(notJudged.length ? { notJudged } : {}) };
 }
 
 /**
@@ -1575,8 +1585,8 @@ export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(an
  * held only how a merge was resolved (`gate.merge`, answerCovered) is no held answer (#1588): its review pass leaves the
  * count as it was and never Blocks; `merge` says so. `record`:
  * the head to record (session.mjs recordCovered) when the review's own commit_id does not already say it, else null.
- * `doubted` (#1120), with the gate's review: `{to, paths}`, the head the gate judged and the files it doubted
- * (answerGate `doubted`), which alone that pass reads while the PR's head is `to` or a rebase of it; null when it
+ * `doubted` (#1120), with the gate's review: `{to, paths, mechanism?}`, the head the gate judged and the files it doubted
+ * (answerGate `doubted`, `mechanism`), which alone that pass reads while the PR's head is `to` or a rebase of it; null when it
  * doubted all of it, or decisions were applied after.
  */
 export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate = null, held = 0, taken = null }) {
@@ -1590,7 +1600,7 @@ export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewe
     return { review: true, answer: false, record: answerFrom !== reviewedAt ? answerFrom : null };
   }
   if (head && head !== reviewedAt && gate?.review) {
-    const doubted = gate.doubted ? { to: head, paths: gate.doubted } : null;
+    const doubted = gate.doubted ? { to: head, paths: gate.doubted, ...(gate.mechanism ? { mechanism: gate.mechanism } : {}) } : null;
     if (gate.merge) return { review: true, answer: true, merge: true, held, record: reviewedAt, why: gate.why, doubted };
     if (held >= HELD_PASSES) return { review: false, block: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why };
     return { review: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why, doubted };
