@@ -5412,9 +5412,10 @@ export function stopwatch(now = Date.now) {
   return view("");
 }
 
-/** The three longest sub-steps of a stopwatch's `ms`, longest first, in whole seconds: what a slow tick waited on. */
+/** The three longest sub-steps of a stopwatch's `ms`, longest first, in whole seconds, none under one: what a tick waited on. */
 export const longestSteps = (ms) =>
   Object.entries(ms || {})
+    .filter(([, v]) => Math.round(v / 1000) > 0)
     .sort(([, a], [, b]) => b - a)
     .slice(0, 3)
     .map(([k, v]) => `${k} ${Math.round(v / 1000)} s`)

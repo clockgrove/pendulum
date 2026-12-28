@@ -2902,11 +2902,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       // newest is not `finished`), one conditional read each; one that cannot be read waits for the next tick.
       // One whose `finished` record this process has read or written (finishedSeen, by this close) is read no more.
       const ran = {};
-      for (const c of recent) {
-        if (!tends(c)) continue;
+      // A few at a time (RELATION_READS): a busy repository closes some two hundred in the window (#1794).
+      await pooled(recent.filter(tends), RELATION_READS, async (c) => {
         if (finishedSeen.has(closeKey(repo, c))) {
           ran[c.number] = { ran: true, finished: true };
-          continue;
+          return;
         }
         const exits = await listComments(repo, c.number, cached).then(
           (list) => {
@@ -2920,7 +2920,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
           if (ran[c.number].finished) finishedSeen.add(closeKey(repo, c));
         }
-      }
+      });
       for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends, ran })) {
         // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
         const issue = recent.find((i) => i.number === number) ?? null;
@@ -3000,9 +3000,17 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const since = cardsHere.map((c) => c.closed_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       const changed = await closedPrsUpdatedSince(repo, since, opts);
       const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
-      for (const c of cardsHere) {
-        if (!changed.some((p) => p.head?.ref === `pendulum/${c.number}`)) continue;
-        const comments = closedComments.get(c.number) ?? (await listComments(repo, c.number, cached));
+      const moved = new Set(changed.map((p) => p.head?.ref));
+      const late = cardsHere.filter((c) => moved.has(`pendulum/${c.number}`));
+      await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, (c) =>
+        listComments(repo, c.number, cached).then(
+          (list) => closedComments.set(c.number, list),
+          () => retry(`#${c.number}'s comments`),
+        ),
+      );
+      for (const c of late) {
+        const comments = closedComments.get(c.number);
+        if (!comments) continue;
         const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
         if (!prs.length) continue;
         const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
