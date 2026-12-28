@@ -122,7 +122,7 @@ async function call(url, { method = "GET", body, token, accept = JSON_ACCEPT, ma
     ...(signal ? { signal } : {}),
   });
   countCall(url, method, r, t);
-  noteAnswer({ url, method, accept, cut: !!maxBytes, sent: etag, status: r.status, headers: r.headers, token: t });
+  noteAnswer({ url, method, accept, cut: !!maxBytes, sent: etag, status: r.status, headers: r.headers, token: t, spare: !!appReader()?.mine(t) });
   if (!maxBytes || !r.ok || !r.body) return { r, text: await r.text() };
   return { r, ...(await tailOf(r.body, maxBytes)) };
 }

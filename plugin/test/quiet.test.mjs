@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { Local, SETTINGS_EVERY_MS } from "../scripts/local.mjs";
 import { JSON_ACCEPT, ReadCache, readKey, waitFacts, waitsQuery } from "../scripts/lib/github.mjs";
 import { LastReads } from "../scripts/lib/quiet.mjs";
-import { RATE_WINDOW_MS, TickReads, noteAnswer, noteMoment, noteWait, pacedRound } from "../scripts/lib/tick-reads.mjs";
+import { RATE_WINDOW_MS, TickReads, noteAnswer, noteMoment, noteWait, pacedRound, quotasOf } from "../scripts/lib/tick-reads.mjs";
 
 const API = "https://api.github.com/";
 const OBJECTIVES = "repos/o/r/issues?state=open&labels=pendulum%3Aobjective&per_page=100";
@@ -97,6 +97,13 @@ test("#1755 a stage's edits of its own Objective are no change; anyone's of anot
   assert.equal(await changed([item(1), item(2, { updated_at: "b" })]), true);
   assert.equal(await changed([item(1, { updated_at: "b", comments: 2 }), item(2)]), true);
   assert.equal(await changed([item(1, { updated_at: "b", labels: [] }), item(2)]), true);
+});
+
+test("#1755 the App's quota paces no tick: the login reads once it is used up", () => {
+  const reads = new TickReads();
+  const headers = new Headers(Object.entries({ used: 1, remaining: 0, reset: 9 }).map(([k, v]) => [`x-ratelimit-${k}`, String(v)]));
+  reads.during(() => [true, false].forEach((spare) => noteAnswer({ url: "a", status: 200, headers, token: spare ? "app" : "login", spare })));
+  assert.deepEqual(quotasOf(reads), [{ used: 1, remaining: 0, resetAt: 9000 }]);
 });
 
 test("#1755 a round grows only while the login's requests would run out before their reset, and never past it", () => {

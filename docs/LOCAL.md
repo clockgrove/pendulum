@@ -282,7 +282,7 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
-While nothing changes, `serve` reads little; it spaces ticks, never starts, so the login's quota lasts.
+A low quota slows ticks.
 On a spent quota a stage waits up to 15 minutes, else ends `paused` until the reset.
 `serve` starts nothing until a quota its reads spent resets.
 When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.

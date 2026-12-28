@@ -4322,11 +4322,16 @@ export class Local {
     }
   }
 
-  /** A page a tick read (tick-reads.mjs) as GitHub has it now, `{etag, text}`, through the cache the ticks read with. */
+  /**
+   * A page a tick read (tick-reads.mjs) as GitHub has it now, `{etag, text}`, through the cache the ticks read with. One
+   * the login or the App's reader answered (app-reads.mjs) is asked as any read of the login's is, whichever answers now.
+   */
   async askAgain({ url, accept, token }) {
     const raw = accept === JSON_ACCEPT ? false : accept;
-    await rest(url, { token, raw, cache: (this.timelines ??= new ReadCache()), noRateWait: true });
-    return this.keptPage({ url, accept, token });
+    const again = new TickReads();
+    await again.during(() => rest(url, { token: this.reader?.mine(token) ? this.token : token, raw, cache: (this.timelines ??= new ReadCache()), noRateWait: true }));
+    again.keepTexts((p) => this.keptPage(p));
+    return [...again.pages.values()][0];
   }
 
   /** That page as the ticks' cache has it, or undefined. */

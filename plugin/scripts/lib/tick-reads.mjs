@@ -41,11 +41,12 @@ export class TickReads {
  * One answer of GitHub's to `method url`, sent with `token`, `accept` and the ETag `sent`. A page is noted with the ETag
  * it had at the tick's first read of it: a change between two reads of one tick is a change since the first. An answer
  * with no page to compare (a refusal, GraphQL, a log cut to its end: `cut`) is not noted: the next whole tick reads it.
+ * Nor is the quota of a `spare` token (app-reads.mjs), whose reads the login makes once it is used up.
  */
-export function noteAnswer({ url, method = "GET", accept = null, cut = false, sent = null, status, headers, token = null }) {
+export function noteAnswer({ url, method = "GET", accept = null, cut = false, sent = null, status, headers, token = null, spare = false }) {
   const reads = READING.getStore();
   const [used, remaining, reset] = ["used", "remaining", "reset"].map((k) => Number.parseInt(headers.get(`x-ratelimit-${k}`) ?? "", 10));
-  if ([used, remaining, reset].every(Number.isFinite)) {
+  if (!spare && [used, remaining, reset].every(Number.isFinite)) {
     const quota = `${headers.get("x-ratelimit-resource")} ${token}`;
     QUOTAS.set(quota, { used, remaining, resetAt: reset * 1000 });
     reads?.quotas.add(quota);
