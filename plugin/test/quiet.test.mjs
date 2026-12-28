@@ -110,7 +110,8 @@ test("#1755 a round grows only while the login's requests would run out before t
   const [roundMs, now] = [30_000, RATE_WINDOW_MS];
   const at = (used, remaining, leftMs) => pacedRound([{ used, remaining, resetAt: now + leftMs }], { roundMs, now }).ms;
   const half = RATE_WINDOW_MS / 2;
-  assert.deepEqual([at(2500, 2500, half), at(4000, 1000, half), at(5000, 0, half), at(5000, 0, -1)], [roundMs, 4 * roundMs, half, roundMs]);
+  assert.deepEqual([at(2500, 2500, half), at(4000, 1000, half), at(5000, 0, half), at(5000, 0, -1)], [roundMs, 3 * roundMs, half, roundMs]);
+  assert.ok(at(300, 4700, RATE_WINDOW_MS - 20_000) < 1.2 * roundMs, "a burst just after the reset is no pace");
 });
 
 test("#1755 with ticks put off, any change to an Objective that waits for a person, or to its pull request, may be its answer", async () => {

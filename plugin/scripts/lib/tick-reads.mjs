@@ -89,9 +89,11 @@ export const RATE_WINDOW_MS = 60 * 60_000;
 
 /**
  * How long one round of a loop (a tick and its pause, `roundMs` at its interval) takes at `now` so that the login's
- * requests last until GitHub's reset: `{ms, quota}`, `quota` the one that asks for the longest, null for none. A quota's
- * use since its window began, by everything on that login, is taken to go on; where that is more than what is left, the
- * round grows by as much, and never past the reset. Every loop of the login does the same, so together they fit.
+ * requests last until GitHub's reset: `{ms, quota}`, `quota` the one that asks for the longest, null for none. The pace is
+ * that of everything on that login, taken to go on: its use since the window began, with the hour before counted as one
+ * that used the whole limit, evenly. So an even use slows nothing, and a burst just after a reset (every loop that waited
+ * for it goes at once) is no pace of its own. Where that pace needs more than what is left, the round grows by as much,
+ * and never past the reset. Every loop of the login does the same, so together they fit.
  */
 export function pacedRound(quotas, { roundMs, now }) {
   let out = { ms: roundMs, quota: null };
@@ -99,7 +101,7 @@ export function pacedRound(quotas, { roundMs, now }) {
     const left = q.resetAt - now;
     const gone = RATE_WINDOW_MS - left;
     if (left <= 0 || gone <= 0) continue;
-    const need = (q.used / gone) * left;
+    const need = ((q.used + q.remaining + q.used) / (RATE_WINDOW_MS + gone)) * left;
     if (need <= q.remaining) continue;
     const ms = q.remaining > 0 ? Math.min(left, (roundMs * need) / q.remaining) : left;
     if (ms > out.ms) out = { ms, quota: q };
