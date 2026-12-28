@@ -31,7 +31,7 @@ import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, wa
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
+import { FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
@@ -214,6 +214,9 @@ export const reviewLeased = ({ facts }) => !!facts.lease && !facts.lease.unread 
 
 /** The closed Objectives whose `finished` record this process has read or written, by repository, issue and close: the Done pass reads those no more. */
 const finishedSeen = new Set();
+
+/** The closed Objectives (closeKey) whose finish card this process found nothing late on, by when their pull requests had last changed then. */
+const lateChecked = new Map();
 const closeKey = (repo, c) => `${repo.full}#${c.number}@${c.closed_at}`;
 
 export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
@@ -648,11 +651,13 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
   const by = new Map(wanted.map((i) => [i.number, i]));
   const parents = [];
   const held = {};
-  for (const issue of wanted) {
+  const comparing = wanted.filter((i) => openChildrenOf(i).open && Array.isArray(recon[i.number]?.facts.read?.comments));
+  const lists = new Map();
+  await pooled(comparing, RELATION_READS, async (i) => lists.set(i.number, await rest(`repos/${repo.full}/issues/${i.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || [], () => null)));
+  for (const issue of comparing) {
     const kids = openChildrenOf(issue);
-    const comments = recon[issue.number]?.facts.read?.comments;
-    if (!kids.open || !Array.isArray(comments)) continue;
-    const listed = await rest(`repos/${repo.full}/issues/${issue.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => r || [], () => null);
+    const comments = recon[issue.number].facts.read.comments;
+    const listed = lists.get(issue.number);
     // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
     if (!listed) continue;
     const children = listed.filter((i) => String(issueRepo(i)).toLowerCase() === repo.full.toLowerCase()).map((i) => i.number);
@@ -3000,8 +3005,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const since = cardsHere.map((c) => c.closed_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       const changed = await closedPrsUpdatedSince(repo, since, opts);
       const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
-      const moved = new Set(changed.map((p) => p.head?.ref));
-      const late = cardsHere.filter((c) => moved.has(`pendulum/${c.number}`));
+      // One whose pull requests changed no further since this process found nothing late on its card is not read again (#1796).
+      const moved = changesByBranch(changed);
+      const movedAt = (c) => moved.get(`pendulum/${c.number}`);
+      const late = cardsHere.filter((c) => movedAt(c) && lateChecked.get(closeKey(repo, c)) !== movedAt(c));
       await pooled(late.filter((c) => !closedComments.has(c.number)), RELATION_READS, (c) =>
         listComments(repo, c.number, cached).then(
           (list) => closedComments.set(c.number, list),
@@ -3012,7 +3019,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const comments = closedComments.get(c.number);
         if (!comments) continue;
         const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
-        if (!prs.length) continue;
+        // Only a merged card's answer stands: these comments may be from before the Done pass wrote it, over a Question's or a Block's.
+        if (!prs?.length) {
+          if (prs) lateChecked.set(closeKey(repo, c), movedAt(c));
+          continue;
+        }
         const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
         if (said !== "same" && said !== "checked") log(`  #${c.number}: merged PR ${prs.map((p) => `#${p}`).join(", ")} changed; its finish card's unanswered threads: ${said}`);
       }
@@ -3126,12 +3137,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // event, or, for one a loop's last tick read, by one read of it once no listing has it.
     const gone = [...recent, ...byState.filter((i) => stopped.includes(i.number))];
     if (event?.name === "issues" && event.payload?.action === "unlabeled" && event.payload.label?.name === inputs.objectiveLabel) gone.push(event.payload.issue);
-    for (const n of [...keptReadsOf.keys()].filter((k) => !listed.some((i) => i.number === k))) {
-      const issue = gone.some((i) => i.number === n) ? null : await getIssue(repo, n, opts).catch(() => undefined);
-      if (issue === undefined) continue;
+    const known = new Set(gone.map((i) => i.number));
+    await pooled([...keptReadsOf.keys()].filter((k) => !listed.some((i) => i.number === k)), RELATION_READS, async (n) => {
+      const issue = known.has(n) ? null : await getIssue(repo, n, opts).catch(() => undefined);
+      if (issue === undefined) return;
       keptReadsOf.delete(n);
       if (issue) gone.push(issue);
-    }
+    });
     for (const i of gone) if (!listed.some((x) => x.number === i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: "" });
     // At most WAITING_DRAWS a tick, a few at a time: a plan released at once is dozens of them.
     await pooled(shows.filter(statusOwed).slice(0, WAITING_DRAWS), RELATION_READS, (x) => showStatus(repo, x, opts));
