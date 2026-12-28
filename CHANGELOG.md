@@ -2,6 +2,25 @@
 
 Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
 
+## 1.6
+
+### [1.6.0](https://github.com/clockgrove/pendulum/releases/tag/v1.6.0) · 2026-12-28
+
+A local loop keeps its slots busy and finishes started work first, stages that outgrow the machine's memory no longer stall it, and a red default branch can start its own fix.
+
+####### Added
+- **A red default branch starts its own fix** ([#1751](https://github.com/clockgrove/pendulum/issues/1751)). Name the labels your CI's alerts carry in `red_fix_labels` (`PENDULUM_RED_FIX_LABELS`), and an open issue with one gets a P0 Objective that finds the cause and fixes it. Only alerts from GitHub Actions or somebody who can push count, one fix is open at a time, and each alert gets one try. Off by default.
+- **Filing says whether an Objective is part of a project** ([#1750](https://github.com/clockgrove/pendulum/issues/1750)). `pendulum file-issue` takes `--parent NUMBER` or `--parent none`, and a plan of several Objectives names its parent or says why they are separate. A filing that says neither goes through as before and names the command that links it. A parent closed by hand with open lines gets a comment naming them.
+
+####### Changed
+- **Started work goes first** ([#1758](https://github.com/clockgrove/pendulum/issues/1758)). P0 comes first, then Objectives with an open pull request or a paused stage, then new ones. The merge order is unchanged.
+- **New icon.**
+
+####### Fixed
+- **Stages that outgrow a loop's memory together no longer stall it** ([#1763](https://github.com/clockgrove/pendulum/issues/1763)). When memory keeps a loop's stages waiting for 30 seconds, `serve` pauses the newest one and keeps its branch, session and pull request. It goes on by itself once the stages it stalled with have ended. Linux only.
+- **Free slots are filled on time** ([#1753](https://github.com/clockgrove/pendulum/issues/1753)). A stage that ended during a tick, or a start held back by a busy processor, waited for the next interval. The loop now looks again as soon as a start is possible.
+- **A loop no longer reads back what its own stages write** ([#1754](https://github.com/clockgrove/pendulum/issues/1754)), so each tick costs fewer GitHub requests.
+
 ## 1.5
 
 ### [1.5.0](https://github.com/clockgrove/pendulum/releases/tag/v1.5.0) · 2026-12-27
