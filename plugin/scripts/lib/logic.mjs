@@ -1244,13 +1244,14 @@ const STOPPED = new Set(["Blocked", "Question", "Done"]);
  * the highest of its own and of the Objectives among them that wait for it, directly or through others: blocked by it
  * (`blockedBy`, open, in this `repo`), or waiting for its PR in the merge order (`waits`, {number: the number it waits
  * for}). One in STOPPED lends nothing. `waitedFor`: one of those waits for it. `underWay`: it has an open PR of its own
- * (`openPrs`, {number: the PR's number}) or its stage is paused (`paused`, numbers).
+ * (`openPrs`, {number: the PR's number}) or its stage is paused (`paused`, numbers). `compares`: a project's parent whose
+ * next stage is its compare (project.mjs projectHolds); its sub-issues held for that (`comparing`, the parent) wait for it.
  */
 export function startRanks({ issues, repo = null, statuses = {}, waits = {}, openPrs = {}, paused = [] }) {
-  const ranks = new Map(issues.map((i) => [i.number, { priority: priorityOf(i), waitedFor: false, underWay: Object.hasOwn(openPrs, i.number) || paused.includes(i.number) }]));
+  const ranks = new Map(issues.map((i) => [i.number, { priority: priorityOf(i), waitedFor: false, underWay: Object.hasOwn(openPrs, i.number) || paused.includes(i.number), compares: !!i.compares }]));
   const edges = issues
     .filter((i) => !STOPPED.has(statuses[i.number]))
-    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number]].filter((n) => ranks.has(n)).map((n) => [ranks.get(i.number), ranks.get(n)]));
+    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number], i.comparing?.number].filter((n) => ranks.has(n)).map((n) => [ranks.get(i.number), ranks.get(n)]));
   for (const [, on] of edges) on.waitedFor = true;
   // Until nothing moves: a priority only ever rises, so a cycle ends too.
   for (let moved = true; moved; ) {
@@ -1269,15 +1270,15 @@ const STAGE_KINDS = ["resume", "rebase", "review", "work"];
 
 /**
  * Who starts first, wherever starts compete (`max_concurrent`'s room, a machine's slots): `stages`, each `{issue, kind,
- * priority, waitedFor?, underWay?, since?}` (startRanks, STAGE_KINDS), in order. A P0 goes first, whatever it needs;
+ * priority, waitedFor?, underWay?, compares?, since?}` (startRanks, STAGE_KINDS), in order. A P0 goes first, whatever it needs;
  * then work under way before work that has not started, whatever their priorities, since every wait brings an open PR
  * more conflicts. Work under way goes by priority, then those another Objective waits for, then by kind, then by
- * `since`, when it became due; new work by priority. Those equal in all keep the order they came in.
+ * `since`, when it became due; new work by priority, then a project's compare, which holds its sub-issues. Those equal in all keep the order they came in.
  */
 export function stageOrder(stages) {
-  const place = ({ kind, priority, waitedFor, underWay }) => {
+  const place = ({ kind, priority, waitedFor, underWay, compares }) => {
     const begun = underWay || kind !== "work";
-    return [priority === 0 ? 0 : 1, begun ? 0 : 1, priority, begun && waitedFor ? 0 : 1, STAGE_KINDS.indexOf(kind)];
+    return [priority === 0 ? 0 : 1, begun ? 0 : 1, priority, (begun ? waitedFor : compares) ? 0 : 1, STAGE_KINDS.indexOf(kind)];
   };
   const placed = stages.map((stage) => ({ stage, at: place(stage) }));
   const compare = (a, b) => a.at.map((x, i) => x - b.at[i]).find((d) => d !== 0) ?? String(a.stage.since ?? "").localeCompare(String(b.stage.since ?? ""));
