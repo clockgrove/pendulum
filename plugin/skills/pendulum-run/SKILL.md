@@ -23,7 +23,7 @@ Show the issue's number, title and state (`gh issue view <issue> --json number,t
 
 ### Run
 
-On a yes, run `pendulum run <issue> --wait` from the repository's clone. If it refuses, local mode is not set up: relay its message, which names the fix, and offer pendulum-setup. Run it in the background. From its `[#<issue> …]` lines, give the user few, full updates (done, going on, next, problems), not a line for each step; at the end, the exit and the PR link. Exit 0 is merged; 75 is paused, and the last line names the command that resumes it; any other exit stopped: relay its last lines. Without background commands, the user runs it in a terminal and pastes the output. Stopping it pauses the Objective; the same command, or `pendulum serve`, takes it up again.
+On a yes, run `pendulum run <issue> --wait` in the clone. If it refuses, local mode is not set up: relay its message and offer pendulum-setup. Run it in the background. From its `[#<issue> …]` lines, give the user few, full updates (done, going on, next, problems), not a line for each step; at the end, the exit and the PR link. Exit 0 is merged; 75 is paused, and the last line names the command that resumes it; any other exit stopped: relay its last lines. Without background commands, the user runs it and pastes the output. Stopping it pauses the Objective; the same command or `pendulum serve` resumes it.
 
 ## In this session (--here)
 
