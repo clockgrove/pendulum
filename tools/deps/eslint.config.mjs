@@ -1,7 +1,7 @@
 // ESLint over plugin/, bench/ and tools/: no style and no formatting. A rule catches code that throws or misbehaves at
-// run time while unit tests stay green (they stub what they call), or, where its comment says so, code nobody uses. Run it with
-// `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
-import { readFileSync } from "node:fs";
+// run time while unit tests stay green (they stub what they call), or, where its comment says so, code nobody uses or can
+// review. Run it with `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import globals from "globals";
 
@@ -313,6 +313,91 @@ const noReadPerItem = {
   },
 };
 
+// A function longer than a reviewer can hold: its branches and what it sets far above are read apart, so a wrong one passes
+// review, and a test can only drive the whole. Counted are a function's own lines: no blank line, no comment-only line and
+// no line only of a function nested in it, so a comment costs nothing, a table of small functions or a describe() is not
+// long, and what is split out is measured apart. 60 is where the code's own tail begins: when the rule came in, half of
+// the functions had one own line, 95% at most 18, 99% under 50, and one in 140 of the product's was over 60. Tests count
+// as any code does: a test() is measured apart from its describe().
+// function-size-baseline.json holds, by file and by name, the size of each function over the limit when the rule came in
+// (a list, longest first, where several share a name): it may shrink and never grows. A record larger than its function,
+// or of one now gone or within the limit, fails as well, so what was gained is kept; no other change touches the file.
+const FUNCTION_LINES = 60;
+const FUNCTION_SIZE_BASELINE = JSON.parse(readFileSync(new URL("./function-size-baseline.json", import.meta.url), "utf8"));
+// What a function is called where it is made: its own name, or the variable, key or call it is handed to.
+const calledAs = (f, source) => {
+  const p = f.parent;
+  if (f.id) return f.id.name;
+  if (p.type === "VariableDeclarator") return source.getText(p.id);
+  if (["Property", "MethodDefinition", "PropertyDefinition"].includes(p.type)) return source.getText(p.key);
+  if (p.type === "AssignmentExpression") return source.getText(p.left);
+  const called = (p.type === "CallExpression" || p.type === "NewExpression") && p.callee !== f && (p.callee.property ?? p.callee);
+  if (called?.type === "Identifier") return `${called.name}()`;
+  return "(anonymous)";
+};
+// Its name in the baseline: every class and function it sits in, outermost first (`Local > serve`), never its place.
+const pathOf = (f, source) => {
+  const names = [];
+  for (let n = f; n; n = n.parent) if (/Function/.test(n.type)) names.unshift(calledAs(n, source));
+    else if (n.type === "ClassDeclaration" && n.id) names.unshift(n.id.name);
+  return names.join(" > ");
+};
+const maxOwnLines = {
+  meta: {
+    type: "suggestion",
+    schema: [{ type: "object", properties: { limit: { type: "integer" }, baseline: { type: "object" } } }],
+    messages: {
+      long: "{{name}} has {{size}} lines of its own, over the {{limit}} a function may have: too long to review or test one decision at a time. Move a part that decides or does one thing into a function of its own; comments, blank lines and nested functions do not count.",
+      grew: "{{name}} has {{size}} lines of its own and may hold {{held}} (tools/deps/function-size-baseline.json): it was over the limit of {{limit}} already, so it may only shrink. Put what you add in a function of its own.",
+      shrank: "{{name}} is down to {{size}} lines of its own from {{held}}: lower its record in tools/deps/function-size-baseline.json, so it cannot grow back.",
+      gone: "tools/deps/function-size-baseline.json records {{name}} at {{held}} lines, and {{file}} has no such function over {{limit}} lines: delete the record (or, when the function was renamed, rename it).",
+      goneFile: "tools/deps/function-size-baseline.json records functions of {{file}}, which does not exist: delete its records (or, when the file was renamed, rename it).",
+    },
+  },
+  create(context) {
+    const limit = context.options[0]?.limit ?? FUNCTION_LINES;
+    const baseline = context.options[0]?.baseline ?? FUNCTION_SIZE_BASELINE;
+    const file = relative(REPO, context.filename);
+    const source = context.sourceCode;
+    const functions = [];
+    return {
+      ":function"(node) {
+        functions.push(node);
+      },
+      "Program:exit"(program) {
+        // Each token is of the innermost function around it; a function's own lines are the ones its tokens are on.
+        const own = new Map(functions.map((f) => [f, new Set()]));
+        const ahead = functions.toSorted((a, b) => b.range[0] - a.range[0] || a.range[1] - b.range[1]);
+        const around = [];
+        for (const t of source.ast.tokens) {
+          while (around.length && around.at(-1).range[1] <= t.range[0]) around.pop();
+          while (ahead.length && ahead.at(-1).range[0] <= t.range[0]) around.push(ahead.pop());
+          if (around.length) for (let l = t.loc.start.line; l <= t.loc.end.line; l += 1) if (source.lines[l - 1].trim()) own.get(around.at(-1)).add(l);
+        }
+        const over = new Map();
+        for (const [node, lines] of own) {
+          if (lines.size <= limit) continue;
+          const name = pathOf(node, source);
+          over.set(name, [...(over.get(name) ?? []), { node, size: lines.size }]);
+        }
+        const records = baseline[file] ?? {};
+        for (const name of new Set([...over.keys(), ...Object.keys(records)])) {
+          const now = (over.get(name) ?? []).sort((a, b) => b.size - a.size);
+          const held = [records[name] ?? []].flat();
+          now.forEach(({ node, size }, i) => {
+            if (size === held[i]) return;
+            const messageId = held[i] === undefined ? "long" : size > held[i] ? "grew" : "shrank";
+            context.report({ loc: source.getFirstToken(node).loc, messageId, data: { name, size, limit, held: held[i] } });
+          });
+          for (const h of held.slice(now.length)) context.report({ node: program, messageId: "gone", data: { name, held: h, file, limit } });
+        }
+        // A file no longer there is never linted: this one answers for it.
+        if (context.filename === import.meta.filename) for (const f of Object.keys(baseline)) if (!existsSync(resolve(REPO, f))) context.report({ node: program, messageId: "goneFile", data: { file: f } });
+      },
+    };
+  },
+};
+
 const isRegex = (context, n) => {
   if (!n) return false;
   if (n.type === "Literal" && n.regex) return true;
@@ -471,10 +556,11 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
     // Directives name rules this config leaves off on purpose; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch, "no-read-per-item": noReadPerItem } } },
+    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch, "no-read-per-item": noReadPerItem, "max-own-lines": maxOwnLines } } },
     rules: {
       "pendulum/no-shadowed-import": "error",
       "pendulum/no-hidden-collection": "error",
+      "pendulum/max-own-lines": "error",
       "no-undef": "error",
       // variables: false still reports a read in the binding's own scope before it is set, a parameter default that
       // names itself among them; it skips closures that read a module constant declared further down, which run later.
