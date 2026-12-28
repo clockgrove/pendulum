@@ -960,8 +960,8 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
 
 /** What an earlier stage left (finding-check.mjs owedSteps), finished on PR 12 as `w` holds it; `after`, its comments then. */
 const owed = async (w, { fail = {} } = {}) => {
-  const open = await list(w);
-  const r = await runSteps(owedSteps({ issue: 7, open }), { answers: () => answersOf(w), threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }), ...fail });
+  const { result: open, threads } = await openOf(w, SELF, { reviewIds: new Set([1]), thirdParty: answeredReviewers([]) });
+  const r = await runSteps(owedSteps({ issue: 7, open, answers: answersOf(w), threads }), fail);
   return { ...r, done: r.result.map((f) => f.id), after: afterAnswers(w.comments, r.steps, app) };
 };
 
@@ -983,7 +983,10 @@ test("a stage that dies between any two writes of the settling leaves the next o
       const left = pr({ lineComments, comments: r.after, resolved: resolvedBy(r.steps).length || n > 1 ? [100] : [] });
       if (n) assert.deepEqual([(await list(left)).length, answersOf(left).get("100").settled, left.comments.length], [0, true, 1], `after ${n} write(s)`);
     }
-    assert.deepEqual(ends, [["judge", ["answers"]], ["settle", ["answers", "threads", "resolve", "answers"]], ["nothing", ["answers", "answers"]], ["nothing", ["answers"]]]);
+    assert.deepEqual(ends, [["judge", []], ["settle", ["resolve", "answers"]], ["nothing", ["answers"]], ["nothing", []]]);
+    // The PR's comments are read once at most: not with its answers known, nor with nothing there to have one.
+    const reads = async (x, o) => (await openOf(x, SELF, { reviewIds: new Set([1]), ...o })).names;
+    assert.deepEqual([await reads(w, { answers: answersOf(w) }), await reads(pr({ lineComments, resolved: [100] }))], [["lineComments", "reviews", "threads"], ["lineComments", "reviews", "threads"]]);
   }));
 
 test("a thread a maintainer reopens gets a new answer, and is not resolved on the old verdict; so does one they replied in before it was resolved", () =>
@@ -995,13 +998,13 @@ test("a thread a maintainer reopens gets a new answer, and is not resolved on th
       const args = { findings: await list(w), repliesText: replies, check: sure("fixed").check, diffOf };
       const reopened = pr({ lineComments, comments: (await checked(w, args)).after });
       assert.deepEqual((await list(reopened)).map((c) => [c.earlier, answerDue(c)]), [["Fixed in abc1234.", "answer"]]);
-      assert.deepEqual((await owed(reopened)).names, ["answers"]);
+      assert.deepEqual((await owed(reopened)).names, []);
       // GitHub refused the resolve: open, its verdict kept. With a person's reply since, the next stage does not resolve it.
       const refused = await checked(w, args, { fail: { resolve: refusal(403) } });
       assert.deepEqual([refused.result.resolved, refused.result.outcomes], [[], [{ id: 100, outcome: "open" }]]);
       assert.deepEqual((await owed(pr({ lineComments, comments: refused.after }))).done, [100]);
       const reply = { id: 151, in_reply_to_id: 100, user: { login: "kirk", type: "User" }, author_association: "MEMBER", created_at: "2026-11-17T10:30:00Z", body: "Not so." };
-      assert.deepEqual((await owed(pr({ lineComments: [...lineComments, reply], comments: refused.after }))).names, ["answers"]);
+      assert.deepEqual((await owed(pr({ lineComments: [...lineComments, reply], comments: refused.after }))).names, []);
       // Verdicts that cannot be written leave the finding open with nothing resolved; a thread already resolved is only marked.
       const unwritten = await checked(w, args, { fail: { answers: refusal(403) } });
       assert.deepEqual([unwritten.result.open, unwritten.names], [[100], ["threads", "answers"]]);
@@ -1317,19 +1320,30 @@ test("#752 #780: a finding in a thread a writer started gets its answer and verd
       const posted = told.map((s, i) => ({ id: 70_000 + i, in_reply_to_id: s.id, user: app, author_association: "NONE", body: s.body }));
       const died = pr({ lineComments: [...lineComments, ...posted], comments: afterAnswers(w.comments, r.steps.slice(0, -1), app), reviews, resolved: [100] });
       assert.deepEqual(await listed(died), []);
-      const next = await runSteps(owedSteps({ issue: 7, open: [] }), { answers: () => answersOf(died) });
-      assert.deepEqual([next.names, wrote(next.steps)[0].map((a) => a[2])], [["answers", "answers"], [true, true, true]]);
+      const told400 = threadsOf(died.threads, { issue: 7, unlisted: true });
+      const next = await runSteps(owedSteps({ issue: 7, open: [], answers: answersOf(died), threads: told400 }));
+      assert.deepEqual([next.names, wrote(next.steps)[0].map((a) => a[2])], [["answers"], [true, true, true]]);
+      // A thread not known to be finished keeps its answer owed: kirk's push access unread, so 400 is not listed open.
+      const untold = threadsOf(w.threads, { issue: 7, unlisted: true });
+      const unread = [{ ...untold.find((t) => t.rootId === 400), by: null, writer: false, unverified: true }, ...told400.filter((t) => t.rootId === 100)];
+      const wait = await runSteps(owedSteps({ issue: 7, open: [], answers: answersOf(died), threads: unread }));
+      assert.deepEqual([wait.names, wait.steps[0].answers.map((a) => a.id)], [["answers"], [100]]);
       // Died before the reply: the next stage posts it. Its old-style reply there already is not said again.
       const before = await listed(pr({ lineComments, comments: afterAnswers(w.comments, r.steps.slice(0, 2), app), reviews }));
-      const late = await runSteps(owedSteps({ issue: 7, open: before }), { answers: () => new Map(before.map((f) => [String(f.id), f.answer])), threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }) });
-      assert.deepEqual(late.names, ["answers", "threads", "resolve", "reply", "reply", "answers"]);
+      const held = new Map(before.map((f) => [String(f.id), f.answer]));
+      const late = await runSteps(owedSteps({ issue: 7, open: before, answers: held, threads: untold }));
+      assert.deepEqual(late.names, ["resolve", "reply", "reply", "answers"]);
       // The reply seen only once the threads are read: not posted again.
-      const seen = await runSteps(owedSteps({ issue: 7, open: before }), { answers: () => new Map(before.map((f) => [String(f.id), f.answer])), threads: () => threadsOf(died.threads, { issue: 7, unlisted: true }) });
-      assert.deepEqual(seen.names, ["answers", "threads", "answers"]);
+      const seen = await runSteps(owedSteps({ issue: 7, open: before, answers: held, threads: told400 }));
+      assert.deepEqual(seen.names, ["answers"]);
       const old = [{ id: 71_000, in_reply_to_id: 500, user: app, author_association: "NONE", created_at: "2026-11-17T09:00:00Z", body: `${marker(7, "reply", "500")}\nRenamed.` }];
       const [f] = (await listed(pr({ lineComments: [...lineComments, ...old], reviews }))).filter((x) => x.id === 500);
       const judged = await runSteps(checkSteps({ issue: 7, prNumber: 12, repoFull: REPO.full, ...args, findings: [f], repliesText: repliesOf([f]) }), { threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }) });
       assert.deepEqual(judged.steps.filter((s) => s.write === "reply").map((s) => [s.id, s.body.includes("Renamed.")]), [[500, false]]);
+      // The same when that stage died after the verdict and the next one posts the reply.
+      const migrated = afterAnswers([], judged.steps.slice(0, 2), app);
+      const owes = await runSteps(owedSteps({ issue: 7, open: [{ ...f, answer: answersOf({ comments: migrated }).get("500") }], answers: answersOf({ comments: migrated }), threads: untold }));
+      assert.deepEqual(owes.steps.filter((s) => s.write === "reply").map((s) => [s.id, s.body.includes("Renamed.")]), [[500, false]]);
     },
     { writers: ["kirk"] },
   ));

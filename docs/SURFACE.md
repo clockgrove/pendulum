@@ -2,7 +2,7 @@
 
 Every name an adopter or a user depends on, as the code has it.
 `node tools/surface.mjs --write` writes this file, and `plugin/test/surface.test.mjs` fails while it differs from the code.
-Within 1.x a name here is only added, never renamed or removed; a change that would break one waits for 2.0. Every addition is in its release's notes.
+Within 1.x a name here is only added; a change that would break one waits for 2.0. Every addition is in its release's notes.
 
 ## Action inputs and settings
 
@@ -212,10 +212,10 @@ pendulum --version
 
 ## Comment markers
 
-Pendulum writes hidden HTML comments into issue and PR comments and reads them back.
+Pendulum writes hidden HTML comments into issue and PR comments and reads them back, older versions' too.
 
 - **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `ahead`, `answer`, `asked-again`, `block`, `compare`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `finished`, `group`, `harness`, `held`, `image`, `lease`, `ledger`, `lines`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `red-fix`, `relaunch`, `release`, `relist`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `unproved`, `updated`, `waited`, `waiting`.
-- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `ahead`, `answer-rounds`, `answer-rounds-record`, `answered`, `answers`, `base-check`, `base-wait`, `blocked`, `built-on-line`, `closed-lines`, `compare`, `covered`, `decisions`, `deferred`, `deletion`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `group`, `handed-off`, `handover`, `handover-line`, `image`, `judged`, `lease`, `lines`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `own-blocker`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `red-alert`, `red-fix-closed`, `relabel-refused`, `relaunch`, `relist`, `requeue`, `requeue-drop`, `resolution`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
+- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `ahead`, `answer-rounds`, `answer-rounds-record`, `answered`, `answers`, `base-check`, `base-wait`, `blocked`, `built-on-line`, `closed-lines`, `compare`, `covered`, `decisions`, `deferred`, `deletion`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `group`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `lines`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `own-blocker`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `red-alert`, `red-fix-closed`, `relabel-refused`, `relaunch`, `relist`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
 
 ## Block causes
 

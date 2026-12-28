@@ -1,5 +1,5 @@
-// stage-env.mjs: the env a bench job runs its harness on, sandboxed as a local review stage is (finding-replay.mjs's
-// judges, review-replay.mjs's reviewer).
+// stage-env.mjs: the env a bench job runs its harness on, sandboxed as a local review stage is (review-replay.mjs's
+// reviewer).
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";

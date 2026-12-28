@@ -45,7 +45,7 @@ import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, truste
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { answerDue, answersOf, postAnswers, repliesOf } from "./lib/answers.mjs";
+import { answerDue, answersOf, postAnswers, readAnswers, repliesOf } from "./lib/answers.mjs";
 import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
@@ -116,6 +116,7 @@ import {
   answerLanded,
   ownReviewIds,
   ownReviewIdsOf,
+  readOpenFindings,
   unaddressedReviewComments,
   answerDiff,
   bodyChanges,
@@ -1637,6 +1638,9 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
   ].join("\n");
 }
 
+/** What a review stage starts from on its PR, off one list of its comments (moment.mjs): the maintainers' word (session.mjs unreadNow) and Pendulum's `answers`, null when they could not be read. */
+const foundAtStart = (repo, at, token) => sameMoment(async () => ({ ...(await unreadNow(repo, at, token)), answers: await readAnswers(repo, at.prNumber, token).catch(() => null) }));
+
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
 // already being applied ends nothing (stop.mjs commitExit); a state label that exit put back is the dispatcher's to tidy.
@@ -2425,11 +2429,13 @@ async function main() {
   // The maintainers' word since the issue was filed: a Question's answer, a decision recorded in a comment. Read whole
   // or not at all: a partial read could hide the one comment that says "do not merge this".
   let decisions;
-  let unread;
+  // `answersFound`: Pendulum's answers on the PR as this stage found them. The first look at the open findings takes them
+  // (openNow); one after this stage may have answered reads its own.
+  let unread, answersFound;
   // A decision posted or edited after this read, with a person's ready mark, answers a Question this job raises.
   const readAt = Date.now();
   try {
-    ({ decisions, unread } = await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token));
+    ({ decisions, unread, answers: answersFound } = await foundAtStart(repo, { issue, prNumber: pr.number, self: await progress.self() }, token));
   } catch (e) {
     // Unread because of an outage (network.mjs outageMet): the stage ends on it, its label kept (outageExit).
     if (outageMet(e)) throw e;
@@ -3241,7 +3247,7 @@ async function main() {
   // back (owedAnswer).
   const openFindings =
     !alreadyReviewed && !scope.first && (reviewOf(answer).acceptance || []).some((a) => !a.met)
-      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds() }).then(
+      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
           (open) => owedAnswer(open.filter((c) => !c.from && !c.writer)),
           (e) => {
             // Unread because of an outage (network.mjs outageMet): the stage ends on it, as on any read.
@@ -3258,7 +3264,7 @@ async function main() {
   // A held deletion whose finding from an earlier pass is still open gets no second one.
   const raised =
     heldDeleted.length && (alreadyReviewed || !scope.first)
-      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds() }).then(
+      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
           (open) => open.map((c) => deletedOfFinding(c.body)).filter(Boolean),
           (e) => {
             if (outageMet(e)) throw e;
@@ -3469,17 +3475,20 @@ async function main() {
     checkVerdicts.push(...(r.verdicts || []));
     await lineFixed(findings, r);
   };
-  // The findings open on the PR now, its reviews and line comments read together (moment.mjs).
+  // The findings open on the PR now, its reviews and line comments read together (moment.mjs), with its answers and
+  // threads (session.mjs openFindings).
   const openNow = () =>
     sameMoment(async () => {
       askAhead([() => listReviews(repo, pr.number, token), () => listReviewComments(repo, pr.number, token)]);
-      return unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided });
+      const answers = answersFound;
+      answersFound = null;
+      return readOpenFindings(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided, answers });
     });
   // The findings open now, less those an earlier stage had judged settled and died before finishing: finished here first,
   // with no model (finding-check.mjs settleOwed). One that cannot be finished stays open for the next stage to finish.
   const openAfterOwed = async () => {
-    const open = await openNow();
-    const r = await settleOwed({ repo, issue, prNumber: pr.number, open, thirdParty, opts: token }).catch((e) => (log(`finding check: what an earlier stage left to settle: ${String(e?.message || e).slice(0, 160)}`), null));
+    const { open, answers, threads } = await openNow();
+    const r = await settleOwed({ repo, issue, prNumber: pr.number, open, answers, threads, opts: token }).catch((e) => (log(`finding check: what an earlier stage left to settle: ${String(e?.message || e).slice(0, 160)}`), null));
     if (!r?.resolved.length) return open;
     checkVerdicts.push(...r.verdicts);
     await progress.findings({ items: r.outcomes });
@@ -3510,7 +3519,7 @@ async function main() {
       await judgeAnswers(again, repliesOf(again));
     }
     const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
-    const toAnswer = answerList(again.length ? await openNow() : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)) && answerDue(c) !== "settle");
+    const toAnswer = answerList(again.length ? (await openNow()).open : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)) && answerDue(c) !== "settle");
     if (again.length) await progress.findings({ items: listedFindings(toAnswer), listed: true });
     // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
     const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;

@@ -33,15 +33,17 @@ export async function runSteps(steps, answers = {}) {
  * The open findings on a PR (session.mjs openFindings) for `reviewerLogin` with options `o` ({reviewIds, thirdParty,
  * decided}), from `w`: `lineComments`, `reviews` and `comments` as REST gives them, `threads` as GraphQL does (classified
  * by github.mjs threadsOf, as reviewThreads gives them to the reader), `unlisted` (whether the base's rules require
- * resolved conversations), `fail` (by step name, the refusal thrown in). Returns {result, steps, names}.
+ * resolved conversations), `fail` (by step name, the refusal thrown in). Returns {result, steps, names}, and the
+ * `answers` and `threads` it gave beside the findings.
  */
-export function findingsOf(w, reviewerLogin, o = {}) {
-  return runSteps(openFindings(reviewerLogin, o), {
+export async function findingsOf(w, reviewerLogin, o = {}) {
+  const { result, ...took } = await runSteps(openFindings(reviewerLogin, o), {
     lineComments: w.fail?.lineComments ?? w.lineComments ?? [],
     reviews: w.fail?.reviews ?? w.reviews ?? [],
     threads: () => threadsOf(w.threads ?? [], { issue: 0, thirdParty: o.thirdParty ?? [], unlisted: true }),
     comments: w.comments ?? [],
   });
+  return { ...took, ...result, result: result.open };
 }
 
 /**

@@ -110,6 +110,8 @@ test("answers past one comment's size go on in a second, no write leaves one in 
     // Every line one character: quoting doubles it.
     const [cut] = put([], [answer(1, { body: "x\n".repeat(29_000) })]);
     assert.ok(cut.body.length <= 65_536 && answersIn(cut)[0].body.length > 10_000);
+    const [marked] = put([], [answer(1, { evidence: "<".repeat(10_000) })]);
+    assert.ok(marked.body.length <= 65_536 && answersIn(marked)[0].evidence.length > 1_000);
   }));
 
 test("a pull request answered in one reply each goes on: a reply is an answer with no verdict, evidence after it settles it", () =>

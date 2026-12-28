@@ -44,6 +44,7 @@ function answerFrom(r, head) {
     verdict: FINDING_OUTCOMES.includes(r.verdict) ? r.verdict : null,
     evidence: typeof r.evidence === "string" ? r.evidence : "",
     settled: r.settled === true,
+    ...(r.inThread === true ? { inThread: true } : {}),
   };
 }
 
@@ -68,7 +69,8 @@ const OLD_REPLY = /^<!-- pendulum:\d+:reply:(\d+|r\d+-\d+)(?::(pr_body)|:later:(
 const OLD_RESOLVED = /^<!-- pendulum:\d+:resolved:(\d+|r\d+-\d+) -->/;
 /**
  * The answers a PR carries as one reply each (`comments`: its line comments and its own, oldest first): a reply is an
- * answer with no verdict, and the finding check's evidence after it (`resolved`) settles it.
+ * answer with no verdict, and the finding check's evidence after it (`resolved`) settles it. `inThread`: its text is in
+ * the finding's thread already, which its record goes on saying once it is in a summary.
  */
 function repliedAnswers(comments) {
   const byId = new Map();
@@ -76,7 +78,7 @@ function repliedAnswers(comments) {
     const body = String(c.body ?? "");
     const said = OLD_REPLY.exec(body);
     const settled = OLD_RESOLVED.exec(body)?.[1];
-    if (said) byId.set(said[1], { id: isBodyFindingId(said[1]) ? said[1] : Number(said[1]), at: c.created_at ?? null, head: null, path: null, line: null, ...(said[2] ? { fixed: true, prBody: true } : {}), ...(said[3] ? { later: said[3] } : {}), verdict: null, evidence: "", settled: false, body: body.slice(said[0].length).trim(), ...(c.html_url ? { url: c.html_url } : {}) });
+    if (said) byId.set(said[1], { id: isBodyFindingId(said[1]) ? said[1] : Number(said[1]), at: c.created_at ?? null, head: null, path: null, line: null, ...(said[2] ? { fixed: true, prBody: true } : {}), ...(said[3] ? { later: said[3] } : {}), verdict: null, evidence: "", settled: false, inThread: true, body: body.slice(said[0].length).trim(), ...(c.html_url ? { url: c.html_url } : {}) });
     else if (byId.has(settled)) byId.set(settled, { ...byId.get(settled), settled: true });
   }
   return [...byId.values()];
@@ -138,18 +140,21 @@ function answerBlock({ body, url, head, ...record }, pullUrl) {
   return `${recordLine("answer", record)}\n**[${place}](${pullUrl}#${anchor})**: ${SAID[record.verdict] ?? "answered, still to be checked"}.${record.evidence ? ` ${oneLine(record.evidence)}` : ""}\n\n${quote(body)}`;
 }
 
-/** `a`'s block within one comment: past its room the test it names goes first (the reviewer judges it then), then the end of its text. */
+/**
+ * `a`'s block within one comment: past its room the test it names goes first (the reviewer judges it then), then the end
+ * of its text, of its evidence and of its path, each only as far as it must. A cut always leaves less, so it ends.
+ */
 function fittedBlock(a, pullUrl) {
-  let now = a;
-  let block = answerBlock(now, pullUrl);
-  if (block.length > PAGE_ROOM && now.test) {
-    const { test, ...rest } = now;
-    now = rest;
-    block = answerBlock(now, pullUrl);
-  }
-  while (block.length > PAGE_ROOM && now.body.length > 1) {
-    now = { ...now, body: `${now.body.slice(0, Math.floor((now.body.length * PAGE_ROOM) / block.length) - 40)}\n\n(cut to fit)` };
-    block = answerBlock(now, pullUrl);
+  let block = answerBlock(a, pullUrl);
+  if (block.length <= PAGE_ROOM) return block;
+  const { test, ...now } = a;
+  block = answerBlock(now, pullUrl);
+  for (const part of ["body", "evidence", "path"]) {
+    const whole = now[part] ?? "";
+    for (let keep = whole.length; keep > 0 && block.length > PAGE_ROOM; block = answerBlock(now, pullUrl)) {
+      keep = Math.max(0, Math.floor((keep * PAGE_ROOM) / block.length) - 40);
+      now[part] = `${whole.slice(0, keep)}\n\n(cut to fit)`;
+    }
   }
   return block;
 }

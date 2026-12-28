@@ -227,16 +227,6 @@ Both tools take the flags in their headers.
 
 A grader command (such as `node bench/grade-auto.mjs --evidence DIR`) runs in the checkout with `BENCH_TREE`, `BENCH_COMMIT`, `BENCH_DEFINITION` and `BENCH_OUT`. It writes `{graderVersion, criteria: [{id, text, verdict, method, evidence}], metrics}`, each verdict `pass`, `fail` or `unknown`.
 
-## Finding-check replay
-
-`node bench/finding-replay.mjs --set DIR` replays settled review findings from adopter repositories against a blind gold panel, in three arms:
-
-- **A:** the finding check as Pendulum ships it (`openFindingCheck`, `judgeAnswers`), sandboxed like a local review stage, plus the verdict the decision model gave at the time (`A0`).
-- **B:** the reviewer re-checking its own finding through the bench's prompt, in the same sandbox.
-- **C:** trusting the worker's answer.
-
-Steps: `collect` rebuilds each record as the check saw it; `stratify` samples at a fixed seed; the arms and the gold panel judge blind on a tree that stops at the check's head; `bench/finding-replay-scan.mjs` voids any record whose judge made a network call or read outside its tree; `bench/lib/finding-score.mjs` applies decision rules 1 to 3 in order, then rule 4 only when none holds. Spot-check verdicts in `<set>/spotcheck.json` override the gold panel.
-
 ## Public scorecard
 
 `.github/workflows/scorecard.yml` builds the public scorecard page every hour and by hand, and deploys it to GitHub Pages: `bench/score.mjs --streak --since v0.10.0 --reuse --reuse-rules` scores the adopters the workflow lists, keeping each earlier row whose Objective has not changed since it was read under the same scorer code (`bench/lib/reuse.mjs`), and `bench/scorecard-page.mjs` writes `index.html` and `scorecard.json` from its JSON: per adopter and harness the walk-aways, merged share, input share and cost per merged Objective, the current and best pooled streak, and one row per Objective.

@@ -45,8 +45,8 @@ async function pluginModules(sha) {
 async function stage({ p, repo, issue, pr, opts, did }) {
   const at = { repo, issue, prNumber: pr.number, opts };
   const reviewIds = await p.session.ownReviewIds(repo, pr.number, issue, opts);
-  const listed = await p.session.unaddressedReviewComments(repo, pr.number, null, { ...opts, reviewIds });
-  const { resolved } = await p.check.settleOwed({ ...at, open: listed });
+  const { open: listed, answers, threads } = await p.session.readOpenFindings(repo, pr.number, null, { ...opts, reviewIds, answers: await p.answers.readAnswers(repo, pr.number, opts) });
+  const { resolved } = await p.check.settleOwed({ ...at, open: listed, answers, threads });
   const open = listed.filter((f) => !resolved.includes(f.id));
   const judge = async (findings) => {
     if (!findings.length) return;

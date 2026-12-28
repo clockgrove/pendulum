@@ -54,6 +54,9 @@ const SCHEMA_NOTES = {
   "pendulum-file-plan": "`pendulum file-plan --json`",
 };
 
+/** The markers of an Objective that only older versions wrote, still known for its own on the pull requests that carry them. */
+const OLD_KINDS = ["handled", "reply", "resolved"];
+
 const tick = (s) => `\`${s}\``;
 const ticks = (list) => list.map(tick).join(", ");
 const noted = (what, name, notes) => {
@@ -61,10 +64,10 @@ const noted = (what, name, notes) => {
   return notes[name];
 };
 
-/** Every match of each of `patterns` (its first group) in plugin/scripts, comment lines left out, sorted and unique. */
-function written(patterns) {
+/** Every match of each of `patterns` (its first group) in plugin/scripts, comment lines left out, sorted and unique, with the names `also`. */
+function written(patterns, also = []) {
   const dir = join(ROOT, "plugin", "scripts");
-  const found = new Set();
+  const found = new Set(also);
   for (const f of readdirSync(dir, { recursive: true }).filter((n) => n.endsWith(".mjs"))) {
     for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
@@ -124,7 +127,7 @@ export function surface() {
   if (strays.length) throw new Error(`tools/surface.mjs: ${strays.join(", ")} is a workflow setting that is neither an input of action.yml nor local mode's`);
   const shell = [...new Set([...MACHINE_SETTINGS, ...LOCAL_WORKFLOW_SETTINGS.filter((s) => s.startsWith("PENDULUM_LOCAL_"))])];
   const records = written([/<!-- pendulum:([a-z][a-z-]*)(?= |-->)/g, /\b(?:recordLine\(|(?:markerRecord|lastRecord)\([^,()]*(?:\([^()]*\))?[^,()]*, )"([a-z][a-z-]*)"/g]);
-  const kinds = written([/\bmarker\([^,()]+, *"([a-z][a-z-]*)"/g, /pendulum:\$\{[^}]+\}:([a-z][a-z-]*)/g, /pendulum:<n>:([a-z][a-z-]*)/g]);
+  const kinds = written([/\bmarker\([^,()]+, *"([a-z][a-z-]*)"/g, /pendulum:\$\{[^}]+\}:([a-z][a-z-]*)/g, /pendulum:<n>:([a-z][a-z-]*)/g], OLD_KINDS);
   const commands = usage().split("\n").filter((l) => l.startsWith("  pendulum "));
   const setupFlags = [...new Set([...SETUP_USAGE.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)].map((m) => m[0]))].sort();
   if (commands.length !== Object.keys(COMMANDS).length + 1) throw new Error("tools/surface.mjs: the usage text no longer has one line per command");
@@ -133,7 +136,7 @@ export function surface() {
 
 Every name an adopter or a user depends on, as the code has it.
 \`node tools/surface.mjs --write\` writes this file, and \`plugin/test/surface.test.mjs\` fails while it differs from the code.
-Within 1.x a name here is only added, never renamed or removed; a change that would break one waits for 2.0. Every addition is in its release's notes.
+Within 1.x a name here is only added; a change that would break one waits for 2.0. Every addition is in its release's notes.
 
 ## Action inputs and settings
 
@@ -191,7 +194,7 @@ ${commands.map((l) => l.trim()).join("\n")}
 
 ## Comment markers
 
-Pendulum writes hidden HTML comments into issue and PR comments and reads them back.
+Pendulum writes hidden HTML comments into issue and PR comments and reads them back, older versions' too.
 
 - **Record lines,** \`<!-- pendulum:NAME {…} -->\`: ${ticks(records)}.
 - **An Objective's markers,** \`<!-- pendulum:<issue>:KIND[:<id>] -->\`: ${ticks(kinds)}.

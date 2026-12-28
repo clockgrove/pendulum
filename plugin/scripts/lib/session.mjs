@@ -938,9 +938,12 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * `earlier`, that answer's text for the next answer pass, and each carries `raisedOn`, the commit it was
  * raised on, and `raisedAt`, when, as far as GitHub gives them.
  */
-export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], decided = new Set() }) {
+export const unaddressedReviewComments = async (...args) => (await readOpenFindings(...args)).open;
+
+/** unaddressedReviewComments with what was read to tell (openFindings): `{open, answers, threads}`. `answers`: the PR's, when the caller has them. */
+export async function readOpenFindings(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], decided = new Set(), answers = null }) {
   const opts = { token };
-  return drive(openFindings(reviewerLogin, { reviewIds, thirdParty, decided }), (s) =>
+  return drive(openFindings(reviewerLogin, { reviewIds, thirdParty, decided, answers }), (s) =>
     s.read === "lineComments" ? listReviewComments(repo, prNumber, opts) : s.read === "reviews" ? listReviews(repo, prNumber, opts) : s.read === "threads" ? reviewThreads(repo, prNumber, 0, opts, { thirdParty, unlisted: true }) : listComments(repo, prNumber, opts),
   );
 }
@@ -950,9 +953,10 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
  * "lineComments"}` and `{read: "reviews"}`, the PR's (their authors' push access verified: trustedAuthor); `{read:
  * "threads"}`, its review threads as github.mjs reviewThreads classifies them (issue 0, `unlisted` true), read only when
  * a root comment is there; `{read: "comments"}`, the PR's comments, read only when a finding is there to have an
- * answer. Returns the open findings, as unaddressedReviewComments says.
+ * answer and the caller gave no `answers` (answers.mjs answersOf). Returns `{open, answers, threads}`: the open
+ * findings, as unaddressedReviewComments says, the PR's answers (null when none were given or read) and its threads.
  */
-export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set() } = {}) {
+export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set(), answers: known = null } = {}) {
   const comments = yield { read: "lineComments" };
   // Pendulum's own reviews (its marker at the start, by Pendulum or someone who can push); a failed read throws.
   const reviews = yield { read: "reviews" };
@@ -998,10 +1002,11 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   // The findings in the bodies of Pendulum's own reviews.
   const own = marked.filter((r) => (ids ? ids.has(r.id) : r.user?.login === reviewerLogin));
   const inBody = own.flatMap((r) => bodyFindings(r.body).map((f) => ({ id: bodyFindingId(r.id, f.n), path: f.path, line: f.line, body: f.body, inBody: true, ...(r.commit_id ? { raisedOn: r.commit_id } : {}), ...(r.submitted_at ? { raisedAt: r.submitted_at } : {}) })));
-  if (!open.length && !inBody.length) return [];
-  const answers = answersOf({ comments: yield { read: "comments" }, lineComments: comments });
-  return [...open, ...inBody.filter((f) => !answers.get(f.id)?.settled)].map((f) => withAnswer(f, answers.get(String(f.id))));
+  const answers = known ?? (open.length || inBody.length ? answersOf({ comments: yield { read: "comments" }, lineComments: comments }) : null);
+  return { open: withAnswers([...open, ...inBody], answers), answers, threads: [...threads.values()] };
 }
+/** `findings` without those in a review's body whose answer among `answers` is settled, each other one with its answer. */
+const withAnswers = (findings, answers) => findings.filter((f) => !(f.inBody && answers.get(f.id)?.settled)).map((f) => withAnswer(f, answers.get(String(f.id))));
 /** Open finding `f` with Pendulum's newest `answer` to it (answers.mjs), and its text as the next answer pass reads it: sanitised and cut. */
 const withAnswer = (f, answer) => (answer ? { ...f, answer, ...(answer.body ? { earlier: sanitize(answer.body, { max: 4000 }) } : {}) } : f);
 /**
