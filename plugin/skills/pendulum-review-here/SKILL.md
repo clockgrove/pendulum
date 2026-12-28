@@ -26,7 +26,7 @@ Either posts a public review as the user (local mode's token, else their `gh` lo
 
 ## Sandboxed
 
-Run it in the background and report its `[#<issue> …]` lines, its exit and the review's link. Where this harness cannot, give the user the command to run in their own terminal, and read its output once they say it ended.
+Run it in the background and tell the user its exit and the review's link, not every line. Where this harness cannot, give the user the command to run in their own terminal, and read its output once they say it ended.
 
 ## Review
 
