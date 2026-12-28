@@ -1,24 +1,24 @@
-// tools/deps/eslint.config.mjs's no-text-match, run through ESLint on code of its own as a file under plugin/scripts:
-// the hits it counts against text-match-baseline.json. Needs tools/deps installed (the Quality job installs it first).
+// tools/deps/eslint.config.mjs's no-text-match and no-read-per-item, run through ESLint on code of its own as a file under
+// plugin/scripts: the places ratchet.mjs counts. Needs tools/deps installed (the Quality job installs it first).
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import config from "../../tools/deps/eslint.config.mjs";
+import { ratchets } from "../../tools/deps/eslint.config.mjs";
 
 const REPO = resolve(import.meta.dirname, "../..");
 const { Linter } = createRequire(join(REPO, "tools/deps/package.json"))("eslint");
 const FILE = join(REPO, "plugin/scripts/lint-fixture.mjs");
 
-/** The lines `rule` reports in `code`, with `baseline` (file: allowed count) standing in for the file's; another rule's are left out. */
-const hits = (code, baseline = {}, rule = "pendulum/no-text-match") =>
+/** The lines `rule` reports in `code`; another rule's are left out. */
+const hits = (code, rule = "pendulum/no-text-match") =>
   new Linter({ cwd: REPO })
-    .verify(code, [...config, { files: ["plugin/scripts/**/*.mjs"], rules: { [rule]: ["error", { baseline }] } }], { filename: FILE })
+    .verify(code, ratchets, { filename: FILE })
     .filter((m) => m.ruleId === rule || m.fatal)
     .map((m) => (m.fatal ? m.message : m.line));
 
-test("no-text-match counts a substring search, an equality and a switch on outside text; a baseline that holds them passes", () => {
+test("no-text-match counts a substring search, an equality and a switch on outside text", () => {
   const code = [
     'export const a = (out) => out.includes("denied");',
     'export const b = (out) => out.indexOf("rate limit") >= 0;',
@@ -30,7 +30,6 @@ test("no-text-match counts a substring search, an equality and a switch on outsi
     'export const h = (m) => { const said = m.finalText.toLowerCase(); switch (said) { case "yes": return 1; default: return 0; } };',
   ].join("\n");
   assert.deepEqual(hits(code), [1, 2, 3, 4, 5, 6, 7, 8]);
-  assert.deepEqual(hits(code, { "plugin/scripts/lint-fixture.mjs": 8 }), []);
 });
 
 test("no-text-match passes membership in a built array, a separator, and Pendulum's own values", () => {
@@ -60,6 +59,5 @@ test("no-read-per-item counts a GitHub read waited for item by item, and passes 
     "export const i = async (xs, wake) => { for (const x of xs) await wake(repoOf(x)); };",
     "export const j = async (xs) => { for (const x of xs) await graphql(\"mutation { a }\", { x }); };",
   ].join("\n");
-  assert.deepEqual(hits(code, {}, "pendulum/no-read-per-item"), [2, 3, 4, 8, 9]);
-  assert.deepEqual(hits(code, { "plugin/scripts/lint-fixture.mjs": 5 }, "pendulum/no-read-per-item"), []);
+  assert.deepEqual(hits(code, "pendulum/no-read-per-item"), [2, 3, 4, 8, 9]);
 });
