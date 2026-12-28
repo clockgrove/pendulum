@@ -74,7 +74,7 @@ import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
-import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { mergeReadyOne, applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, dropTrialStores, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
@@ -4974,7 +4974,7 @@ export class Local {
    * command that resumes it; runExit gives it PAUSED_EXIT. `resumeWith`: that command's flags after `--wait`.
    */
   async runToEnd(issue, { wait = false, resumeWith = "", ...given } = {}) {
-    return this.toEnd(issue, await this.runIssue(issue, { wait, ...given }), { wait, resumeWith, parts: true });
+    return this.toEnd(issue, this.runIssue(issue, { wait, ...given }), { wait, resumeWith, parts: true });
   }
 
   /**
@@ -4986,16 +4986,22 @@ export class Local {
     const issue = await this.reviewIssueOf(prNumber);
     const data = await getIssue(this.repo, issue, this.opts);
     await checkDraftRelease(this.repo, issue, this.objectiveLabel(), this.opts, data, "nothing to review");
-    return this.toEnd(issue, await this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
+    return this.toEnd(issue, this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
   }
 
   /**
-   * The end `r` of a run or review of `issue`, carried on: with `wait`, a pause waited out in place (waitPaused), and
+   * The end `r` of a run or review of `issue` (or its promise), carried on: with `wait`, a pause waited out in place (waitPaused), and
    * with `parts` each next part of a split Objective run once the one before it merged. One that ends paused logs the
    * command that resumes it (`pendulum run <issue> --wait`, then `resumeWith`), and runExit gives it PAUSED_EXIT.
    */
   async toEnd(issue, r, { wait = false, resumeWith = "", parts = true } = {}) {
-    r = await this.carryOn(issue, r, { wait, parts });
+    try {
+      r = await this.carryOn(issue, await r, { wait, parts });
+    } catch (e) {
+      // Its stage threw under a lease this run took: that ends the run too. One refused before any changes nothing.
+      if (this.leased?.has(issue)) await this.settleEnd(issue);
+      throw e;
+    }
     await this.settleEnd(issue);
     // With --wait, delivered is merged: work delivered with its PR conflicting, left to the send-back, is not.
     if (wait && r?.exit === "delivered" && r.unreviewed) {
@@ -5020,12 +5026,24 @@ export class Local {
     }
   }
 
-  /** The Objective's labels as a run or review that ended leaves them, read afresh (objective-labels.mjs settleLabels): no serve may come after it to set them. */
+  /**
+   * The Objective's labels as a run or review that ended leaves them, read afresh (objective-labels.mjs settleLabels): no
+   * serve may come after it to set them. Its own lease, kept by a pause, a lapse or a signal, runs nothing any more. A PR
+   * left to merge is asked of the merge pass (mergeReadyOne) with its lease refused, so it answers and merges nothing; at
+   * most it writes the merge order's note.
+   */
   async settleEnd(issue) {
     try {
       const data = await withBlockers(this.repo, await getIssue(this.repo, issue, this.opts), this.opts);
-      const facts = await readFacts(this.repo, issue, this.opts, { issue: data, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts(), ...stateSettings(stateInputs(resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }))) });
-      await settleLabels(this.repo, data, facts, this.opts);
+      const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
+      const queue = await hasMergeQueue(this.repo, this.opts).catch(() => true);
+      const facts = await readFacts(this.repo, issue, this.opts, { issue: data, label: this.objectiveLabel(), holder: this.holder, queue, maxParts: this.maxParts(), ...stateSettings(stateInputs(inputs)) });
+      const merge = async (prNumber) => {
+        const report = {};
+        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, report, lease: async () => false, checkNames: inputs.ciChecks, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels }, this.opts);
+        return { how, report };
+      };
+      await settleLabels(this.repo, data, facts, this.opts, { merge, over: (holder) => holdsLease(holder, this.holder) || deadHereHolder(holder, { own: this.holder }) });
     } catch (e) {
       log(`#${issue}: its labels could not be settled (${String(e?.message || e).slice(0, 120)}); the next dispatcher round sets them`);
     }
@@ -8011,7 +8029,7 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
   const c = await objectiveCommandContext(flags, env);
   const show = (d) => (flags.json ? log(discardsText(issue, d).trimEnd()) : out(discardsText(issue, d)));
-  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, waiting: flags.waiting === undefined ? null : waitingLabel(flags.waiting), show });
+  const r = await haltObjective(kind, c.repo, issue, { token: c.token }, { ...c.how, over: (holder) => deadHereHolder(holder), serve: c.serve, check: !!flags.check, sha: flags.sha ?? null, waiting: flags.waiting === undefined ? null : waitingLabel(flags.waiting), show });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : haltText(r));
   return r.exit;
 }

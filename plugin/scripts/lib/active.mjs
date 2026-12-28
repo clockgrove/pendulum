@@ -112,8 +112,11 @@ export const draftStatus = (pr) => (!pr ? "" : pr.draft ? "pendulum:paused" : nu
 /** The labels of `answer` (what GitHub shows after an add) that it made itself, bare, because the repository had none of the name. */
 export const bareOf = (answer, added) => (Array.isArray(answer) ? answer : []).filter((l) => added.includes(l?.name) && l.color === "ededed" && !l.description).map((l) => l.name);
 
-/** The GitHub call of each step above. A label its first use made gets its colour and description then. */
-const io = (repo, opts) => async (s) => {
+/** `lease` as one whose stage is paused when `over(holder)` says its holder runs nothing: a live record a stopped or dead loop left. */
+export const restingLease = (lease, over) => (over && lease?.live && !lease.paused && over(lease.holder) ? { ...lease, paused: true } : lease);
+
+/** The GitHub call of each step above; `over`: restingLease's. A label its first use made gets its colour and description then. */
+const io = (repo, opts, over = null) => async (s) => {
   if (s.write === "off") return removeLabel(repo, s.number, s.label ?? ACTIVE_LABEL, once(opts));
   if (s.write) {
     const labels = s.labels ?? [ACTIVE_LABEL];
@@ -124,19 +127,19 @@ const io = (repo, opts) => async (s) => {
   if (s.read === "prs") return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${s.issue}`)}&per_page=100`, once(opts))).filter(showsActive).map((p) => p.number);
   const writersKnown = await primeWriters(repo, once(opts));
   const comments = await listComments(repo, s.issue, { ...once(opts), fresh: true });
-  const lease = leaseOf(comments, s.issue, githubNow(), { writersKnown });
+  const lease = restingLease(leaseOf(comments, s.issue, githubNow(), { writersKnown }), over);
   return s.read === "lease" ? lease : { lease, exits: exitsOf(comments, s.issue, { writersKnown }).records ?? [] };
 };
 
 /** offSteps for a stage of `holder`'s that ended without taking its own label off. Never throws. */
 export const dropActive = (repo, issue, holder, opts) => drive(offSteps(issue, { holder }), io(repo, opts)).catch(failed(issue));
-/** leftSteps for a tick. Never throws. */
-export const tidyActive = (repo, issue, lease, opts) => drive(leftSteps(issue, lease), io(repo, opts)).catch(failed(issue));
+/** leftSteps for a tick (`over`: restingLease's). Never throws. */
+export const tidyActive = (repo, issue, lease, opts, over) => drive(leftSteps(issue, lease), io(repo, opts, over)).catch(failed(issue));
 
 /** Whether tickSteps has anything to do for `shows`, its argument. */
 export const statusOwed = (shows) => !tickSteps(shows).next().done;
-/** tickSteps on GitHub. Never throws: the next tick sees what is left to write. */
-export const showStatus = (repo, shows, opts) => drive(tickSteps(shows), io(repo, opts)).catch(failed(shows.issue));
+/** tickSteps on GitHub (`over`: restingLease's). Never throws: the next tick sees what is left to write. */
+export const showStatus = (repo, shows, opts, over) => drive(tickSteps(shows), io(repo, opts, over)).catch(failed(shows.issue));
 
 /**
  * The label over one stage's life, its writes made by `perform` (offSteps' steps): `add(n, {status, shown})` puts it on

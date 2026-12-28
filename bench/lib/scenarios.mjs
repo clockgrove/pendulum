@@ -31,7 +31,7 @@ import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
-import { PR_STATUS, STATE_LABELS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { PR_STATUS, STATE_LABELS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseBody, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
@@ -2453,7 +2453,7 @@ export const SCENARIOS = [
     changes: "turns its repository's Pendulum workflow off; makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs `pendulum stop`, `pendulum start` and `pendulum run <issue> --wait` there",
     covers: ["plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/objective-labels.mjs"],
     bases: ["digitProductOf"],
-    steps: ["turn the Pendulum workflow off", "file the Objective labelled pendulum:local; put on it the labels a stage that died leaves", "run `pendulum stop`: assert Draft on and no state or status label; run `pendulum start`", "run it on this machine with `pendulum run --wait`", "assert it merged and its issue carries no state or status label", "record how long the required check had been running when the hand-off was written"],
+    steps: ["turn the Pendulum workflow off", "file the Objective labelled pendulum:local; put on it the labels and the unexpired lease a loop that died on this machine leaves", "run `pendulum stop`: assert Draft on and no state or status label; run `pendulum start`", "run it on this machine with `pendulum run --wait`", "assert it merged and its issue carries no state or status label", "record how long the required check had been running when the hand-off was written"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -2463,6 +2463,12 @@ export const SCENARIOS = [
       const f = await c.file(o);
       const shown = async () => (await c.issue(f.number)).labels.filter((l) => STATE_LABELS.includes(l) || l in PR_STATUS);
       await c.api(`repos/${c.repo}/issues/${f.number}/labels`, { method: "POST", body: { labels: ["pendulum:running", "pendulum:building"] } });
+      // Its lease, unexpired, whose holder's process is gone: this machine's loop crashed a moment ago.
+      const { holderId } = await import("../../plugin/scripts/local.mjs");
+      const now = new Date().toISOString();
+      const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+      await new Promise((done) => gone.once("exit", done));
+      await c.api(`repos/${c.repo}/issues/${f.number}/comments`, { method: "POST", body: { body: leaseBody(f.number, { holder: holderId(undefined, gone.pid), route: "local", action: "work", since: now, renewed: now }) } });
       const dir = mkdtempSync(join(tmpdir(), "pendulum-local-checks-"));
       try {
         await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);

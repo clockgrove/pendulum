@@ -293,9 +293,9 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
 /**
  * The GitHub call of each step of haltSteps on Objective `n` of `repo`, as the caller's token (`opts`), as resume.mjs
  * resumeIO makes them (the caller's login set as Pendulum's own, Pendulum's App from `appId` or primePendulumApp);
- * `show` goes to `show(discards)`.
+ * `show` goes to `show(discards)`; `over`: objective-labels.mjs settleLabels'.
  */
-export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, show = () => {} }) {
+export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, over = null, show = () => {} }) {
   const branch = encodeURIComponent(`pendulum/${n}`).replace(/%2F/g, "/");
   return async (s) => {
     if (s.read === "user") {
@@ -327,7 +327,7 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
       }
     }
     if ("show" in s) return show(s.show);
-    if (s.settle) return settleLabels(repo, { number: n, labels: s.settle.labels }, s.settle, opts);
+    if (s.settle) return settleLabels(repo, { number: n, labels: s.settle.labels }, s.settle, opts, { over });
     if (s.write === "label") return ensureLabel(repo, RESTART_LABEL, RESTART_LABEL_SPEC.color, RESTART_LABEL_SPEC.description, opts);
     if (s.write === "apply") return kind === "start" ? removeLabel(repo, n, LABEL[kind], opts) : addLabels(repo, n, s.labels, opts);
     if (s.write === "unwait") return removeLabel(repo, n, s.label, opts);
@@ -341,10 +341,10 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
  * on GitHub (haltIO; `io`, a test's own steps). Its caller's own login (logic.mjs setSelf) is saved before and restored
  * after, as resume.mjs resumeObjective does. Returns haltSteps' result.
  */
-export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, sha = null, waiting = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
+export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, over = null, checkout = null, serve = undefined, check = false, sha = null, waiting = null, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, waiting, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
+    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, sha, waiting, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, over, show }));
   } finally {
     setSelf(self);
   }

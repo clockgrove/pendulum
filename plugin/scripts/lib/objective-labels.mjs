@@ -3,7 +3,7 @@
 // for every Objective from its listings; `pendulum stop` and the end of a `pendulum run` or `review` write them for
 // their one (settleLabels), so they are right with no loop running. Both decide here, so with a loop running they write
 // the same labels, and neither writes over a stage that runs.
-import { ACTIVE_LABEL, draftStatus, showStatus, tidyActive } from "./active.mjs";
+import { ACTIVE_LABEL, draftStatus, restingLease, showStatus, tidyActive } from "./active.mjs";
 import { recordDone } from "./finish-card.mjs";
 import { log } from "./inputs.mjs";
 import { waitingLabels } from "./issue-meta.mjs";
@@ -29,11 +29,24 @@ export async function stopWaiting(repo, issue, opts, { board = undefined } = {})
 }
 
 /**
+ * What a pass that merges would leave of an Objective whose `facts` say merge, in prStatus' `done`, from the merge
+ * pass's answer to a caller that merges nothing (`{how, report}`: "lease" at its first write, so ready but for its turn).
+ * A Block or Question it would come to is the dispatcher's to write: until then the PR waits as on its checks.
+ */
+function mergeLeaves(facts, { how, report }) {
+  if (how === "lease") return { action: "wait", how: "queue-wait" };
+  const d = reconcile({ ...facts, merge: { how, report } });
+  if (d.state !== "In review") return { action: "wait", how: "pending" };
+  return d.action === "update branch" ? { updated: true } : { action: d.action, how };
+}
+
+/**
  * The writes that leave Objective `issue` (number, labels and Blocked-by relations as read) showing what its `facts`
  * (reconcile.mjs readFacts) say, as steps (steps.mjs, answered by settleLabels): `{write: "stop"}` (applyStop,
  * answered with its failures); `{write: "unwait"}` (stopWaiting); `{write: "done-record", labels}`, a closed one's removals said to be
  * Pendulum's before they are made (finish-card.mjs recordDone); `{write: "state", state}`; `{write: "active"}`, the
- * label a dead stage left; and `{write: "status", shows}`. None while a loop or stage holds it or who does is unread,
+ * label a dead stage left; and `{write: "status", shows}`. Where they say merge, `{read: "merge", pr}` first: the merge
+ * pass's answer with nothing merged (mergeLeaves), null for none. None while a loop or stage holds it or who does is unread,
  * since its holder shows its own as it ends, nor while a restart is pending, which is the dispatcher's.
  */
 export function* labelSteps(issue, facts) {
@@ -57,24 +70,34 @@ export function* labelSteps(issue, facts) {
     shows = is.draft ? [draftShows(n, labels, pr)] : [goneShows(n, labels), draftShows(n, null, pr)];
   } else {
     const decision = reconcile(facts);
+    const merge = decision.action === "merge" ? yield { read: "merge", pr: open.number } : null;
+    // A branch behind its base is updated by the next pass, and its checks run again.
+    const done = merge ? mergeLeaves(facts, merge) : decision.action === "update branch" ? { updated: true } : null;
     yield { write: "state", state: shownState(decision, issue, labels) };
-    shows = [standingShows(n, labels, facts, decision)];
+    shows = [standingShows(n, labels, facts, decision, done)];
   }
   if (labels.includes(ACTIVE_LABEL)) yield { write: "active" };
   for (const s of shows) yield { write: "status", shows: s };
 }
 
-/** labelSteps on GitHub. Never throws: a failed write is logged, and the next dispatcher round makes it. */
-export async function settleLabels(repo, issue, facts, opts) {
+/**
+ * labelSteps on GitHub. `over(holder)`: whether the caller knows that lease holder runs nothing (its own, its stage
+ * ended, or a dead loop's of this machine): its lease holds the Objective no more than a paused stage's (active.mjs
+ * restingLease). `merge(pr)`: the merge pass's answer. Never throws: a failed write is logged, and the next dispatcher
+ * round makes it.
+ */
+export async function settleLabels(repo, issue, read, opts, { over = null, merge = () => null } = {}) {
   const n = issue.number;
+  const facts = { ...read, lease: restingLease(read.lease, over) };
   try {
     await drive(labelSteps(issue, facts), async (s) => {
+      if (s.read === "merge") return await merge(s.pr);
       if (s.write === "stop") return applyStop(repo, n, {}, opts);
       if (s.write === "unwait") return stopWaiting(repo, issue, opts);
       if (s.write === "done-record") return recordDone(repo, n, { closed: issue.closed_at ?? null, labels: s.labels }, opts);
       if (s.write === "state") return project(repo, n, s.state, opts, { labels: facts.labels, note: log });
-      if (s.write === "active") return tidyActive(repo, n, facts.lease, opts);
-      if (s.write === "status") return showStatus(repo, s.shows, opts);
+      if (s.write === "active") return tidyActive(repo, n, facts.lease, opts, over);
+      if (s.write === "status") return showStatus(repo, s.shows, opts, over);
       throw new Error(`no such step: ${JSON.stringify(s)}`);
     });
   } catch (e) {

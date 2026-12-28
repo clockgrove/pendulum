@@ -4,6 +4,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { labelSteps } from "../scripts/lib/objective-labels.mjs";
+import { restingLease } from "../scripts/lib/active.mjs";
 import { Local } from "../scripts/local.mjs";
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
@@ -12,10 +13,10 @@ const facts = ({ issue = {}, labels, ...o }) => ({ now: NOW, issue: { number: 7,
 const lease = (o = {}) => ({ holder: "box:work:7", action: "work", live: true, paused: false, since: "2026-12-15T11:50:00Z", ...o });
 
 /** The steps made, a status as what it shows on the issue and on its PR. */
-function steps(f, { failed = [], issue = {} } = {}) {
+function steps(f, { failed = [], issue = {}, merge = null } = {}) {
   const made = [];
   const g = labelSteps({ number: 7, labels: f.labels, ...issue }, f);
-  for (let r = g.next(); !r.done; r = g.next(r.value.write === "stop" ? failed : undefined)) made.push(r.value.shows ? ["status", r.value.shows.want, r.value.shows.pr?.number ?? null] : [r.value.write, ...(r.value.state ? [r.value.state] : [])]);
+  for (let r = g.next(); !r.done; r = g.next(r.value.write === "stop" ? failed : r.value.read === "merge" ? merge : undefined)) made.push(r.value.shows ? ["status", r.value.shows.want, r.value.shows.pr?.number ?? null] : [r.value.write ?? r.value.read, ...(r.value.state ? [r.value.state] : [])]);
   return made;
 }
 
@@ -47,4 +48,30 @@ test("#1824: a run or review sets the labels once, after its last part", async (
   Object.assign(local, { runObjective: async () => (did.push("part"), { exit: "delivered" }), settleEnd: async (n) => did.push(`labels #${n}`) });
   assert.deepEqual(await local.toEnd(7, { exit: "delivered", next: true }, { wait: true }), { exit: "delivered" });
   assert.deepEqual(did, ["part", "labels #7"]);
+});
+
+test("#1824: a lease whose holder runs nothing holds the labels no more than a paused stage's", () => {
+  const over = (holder) => holder === "box:work:7";
+  const at = (f) => steps({ ...f, lease: restingLease(f.lease, over) });
+  const on = { labels: ["pendulum:running", "pendulum:building"] };
+  assert.deepEqual(at(facts({ ...on, issue: { draft: true }, labels: ["pendulum:draft", ...on.labels], lease: lease() })), [["stop"], ["status", "", null]]);
+  assert.deepEqual(at(facts({ ...on, lease: lease() })), [["state", "Running"], ["status", "pendulum:queued", null]], "a run that ended on a usage limit");
+  assert.deepEqual(at(facts({ ...on, lease: lease({ holder: "other:work:7" }) })), [], "another machine's");
+});
+
+test("#1824: a reviewed PR a run leaves unmerged shows what its merge waits for", () => {
+  const reviewed = facts({ autoMerge: true, labels: ["pendulum:in-review", "pendulum:reviewing"], pr: pull({ status: ["pendulum:reviewing"] }), exits: [{ kind: "delivered", stage: "review", pr: 9, at: "2026-12-15T11:40:00Z" }], ledger: { items: [], proofs: [] } });
+  const left = (how) => steps(reviewed, { merge: { how, report: {} } }).at(-1)[1];
+  assert.deepEqual(["pending", "in-queue", "lease", "held", "behind", "red"].map(left), ["pendulum:checks", "pendulum:merging", "pendulum:merging", "pendulum:needs-person", "pendulum:checks", "pendulum:checks"]);
+});
+
+test("#1824: a run whose stage threw under its lease sets the labels too, and one refused before any lease does not", async () => {
+  const ends = async (leased) => {
+    const local = Object.create(Local.prototype);
+    let settled = 0;
+    Object.assign(local, { leased: new Set(leased), settleEnd: async () => (settled += 1) });
+    await assert.rejects(local.toEnd(7, Promise.reject(new Error("threw"))), /threw/);
+    return settled;
+  };
+  assert.deepEqual([await ends([7]), await ends([])], [1, 0]);
 });
