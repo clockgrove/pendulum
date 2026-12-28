@@ -102,7 +102,8 @@ import { versionKey } from "./answer-check.mjs";
 import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
-import { noticeFromParent } from "./app-token.mjs";
+import { noticeFromParent, readerFromParent } from "./app-token.mjs";
+import { AppReader, setAppReader } from "./app-reads.mjs";
 import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
 import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
@@ -172,6 +173,14 @@ export async function openAccess({ inputs, repo, args, given }) {
   // Local mode with a Pendulum App (#2522): the notice token comes from the parent (local.mjs), which alone holds the
   // App's key, over the stage's IPC channel when a notice is posted; into the keeper's list of every token held (masking).
   const notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
+  // And its reads of the repository go through the App where they can (app-reads.mjs), with a read-only token that comes
+  // the same way: this process's alone, never the harness's or a command's.
+  const readerToken = args.reader === "ipc" ? readerFromParent({ issued: keeper.issued }) : null;
+  if (readerToken) {
+    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken });
+    await reader.renew();
+    setAppReader(reader);
+  }
   if (agentError) return { keeper, notice, agent: null, checkout: given, agentError };
   if (!agent) {
     // Pendulum's own git in the local clone (fetch, Git LFS): the token by env config for those processes only;

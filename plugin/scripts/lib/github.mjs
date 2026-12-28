@@ -17,6 +17,7 @@ import { countResponse, hosted } from "./hosted-calls.mjs";
 import { drive } from "./steps.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
 import { whenText } from "./clock.mjs";
+import { appReader } from "./app-reads.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, fetchFailureCode, networkBack, noteLimit, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, resetCode, limitBound, limitText, secondaryKey, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
 /** Run gh and throw on non-zero exit, with stderr on the error. */
@@ -46,8 +47,11 @@ export class GitHubError extends Error {
   }
 }
 
-/** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
-export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
+/**
+ * Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). Not
+ * where the App makes this read and only gave no answer now (rest's `appAway`): the App's next answer decides it.
+ */
+export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited && !e.appAway;
 /**
  * Whether GitHub refused a read because the token lacks `permission` (`checks`, `statuses`, `actions`): such a refusal
  * whose x-accepted-github-permissions header (answerError's `accepts`) names reading it.
@@ -138,10 +142,11 @@ export async function tokenScopes(opts) {
 /**
  * This process's GitHub requests (#715), counted where every one is sent (`call`): by purpose (callPurpose), `n` the
  * answers GitHub's rate limit counts and `free` the 304s (a conditional read of an unchanged page, which it does not),
- * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...) of each token, as `core@<tag>` (tokenTag).
+ * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...) of each token, as `core@<tag>` (tokenTag),
+ * with the counted answers on each (`limits`).
  * takeCalls reads them and starts again.
  */
-const CALLS = { by: new Map(), left: new Map(), all: new Map(), low: new Map(), since: Date.now(), started: Date.now() };
+const CALLS = { by: new Map(), left: new Map(), all: new Map(), low: new Map(), limits: new Map(), since: Date.now(), started: Date.now() };
 /** Path segments a name follows (`*`): one segment (a login, a file), or the rest of the path (a ref or branch, which may hold `/`). Branch names and logins never reach the log. */
 const NAME_NEXT = new Set(["collaborators", "workflows", "variables", "environments", "secrets", "tags", "users", "orgs"]);
 const NAME_REST = new Set(["ref", "refs", "matching-refs", "labels", "contents", "branches", "compare"]);
@@ -175,23 +180,26 @@ export function callPurpose(url, method = "GET") {
   return String(method).toUpperCase() === "GET" ? what : `${String(method).toUpperCase()} ${what}`;
 }
 
-/** A token's tag in the quota figures: the first 6 hex of its SHA-256, never the token; `none` without one. */
-const tokenTag = (t) => (t ? createHash("sha256").update(String(t)).digest("hex").slice(0, 6) : "none");
+/** The tag of the App's reader tokens (app-reads.mjs), one after another an hour each: one viewer, on one limit. */
+const APP_TAG = "app";
+/** A token's tag in the quota figures: the first 6 hex of its SHA-256, never the token; APP_TAG for the App's reader tokens; `none` without one. */
+const tokenTag = (t) => (!t ? "none" : appReader()?.mine(t) ? APP_TAG : createHash("sha256").update(String(t)).digest("hex").slice(0, 6));
 
 /**
  * One answer added to the counts `{by, left}` (CALLS): under its purpose `key`, a 304 as `free` and any other as `n`;
  * GitHub's x-ratelimit-remaining from its `headers`, when given, as the quota left of its resource for `token` (tokenTag).
  */
-export function noteCall({ by, left, all = null, low = null }, key, status, headers, token) {
+export function noteCall({ by, left, all = null, low = null, limits = null }, key, status, headers, token) {
   for (const counts of all ? [by, all] : [by]) {
     const c = counts.get(key) ?? { n: 0, free: 0 };
     countResponse(c, status);
     counts.set(key, c);
   }
+  // Per token: the App's quota is not the account's.
+  const quota = `${headers?.get?.("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`;
+  if (status !== 304) limits?.set(quota, (limits.get(quota) ?? 0) + 1);
   const remaining = Number.parseInt(headers?.get?.("x-ratelimit-remaining") ?? "", 10);
   if (!Number.isFinite(remaining)) return;
-  // Per token: the App's quota is not the account's.
-  const quota = `${headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`;
   left.set(quota, remaining);
   // The process's lowest, which a run at scale is gated on (#896): the last one seen may be just after a reset.
   if (low) low.set(quota, Math.min(low.get(quota) ?? remaining, remaining));
@@ -203,10 +211,11 @@ export function countCall(url, method, r, token) {
   if (hosted && (r.url.startsWith(API() + "/") || r.url === graphqlUrl())) hosted.response(purpose, method, r.status, r.headers, token);
 }
 
-/** The calls counted since the last take (`{by, left, since}`), and the count started again; the quota left stays known. */
+/** The calls counted since the last take (`{by, left, limits, since}`), and the count started again; the quota left stays known. */
 export function takeCalls(now = Date.now()) {
-  const taken = { by: new Map(CALLS.by), left: new Map(CALLS.left), since: CALLS.since };
+  const taken = { by: new Map(CALLS.by), left: new Map(CALLS.left), limits: new Map(CALLS.limits), since: CALLS.since };
   CALLS.by.clear();
+  CALLS.limits.clear();
   CALLS.since = now;
   return taken;
 }
@@ -236,17 +245,22 @@ process.once("exit", () => {
   if (CALLS.all.size) process.stderr.write(`[pendulum] ${callsLine(takeCalls())}\n`);
 });
 
-/** takeCalls' count as one log line: the counted and free (304) totals, each purpose's, most first, and the quota left. */
-export function callsLine({ by, left, since }, now = Date.now()) {
+/**
+ * takeCalls' count as one log line: the counted and free (304) totals, each purpose's, most first, the counted ones on
+ * each limit when the App's is one of them (app-reads.mjs), and the quota left.
+ */
+export function callsLine({ by, left, limits = new Map(), since }, now = Date.now()) {
   const all = [...by].sort((a, b) => b[1].n - a[1].n || b[1].free - a[1].free);
   const counted = all.reduce((s, [, c]) => s + c.n, 0);
   const free = all.reduce((s, [, c]) => s + c.free, 0);
   const shown = all.slice(0, CALLS_SHOWN).map(([k, c]) => `${k} ${c.n}${c.free ? ` (+${c.free} 304)` : ""}`);
   const more = all.length > CALLS_SHOWN ? `, ${all.length - CALLS_SHOWN} more purpose(s) ${all.slice(CALLS_SHOWN).reduce((s, [, c]) => s + c.n, 0)}` : "";
   const quota = [...left].map(([q, n]) => `${q} ${n}`).join(", ");
+  const onApp = [...limits.keys()].some((q) => q.endsWith(`@${APP_TAG}`));
+  const each = onApp ? `; on each limit: ${[...limits].sort((a, b) => b[1] - a[1]).map(([q, n]) => `${q} ${n}`).join(", ")}` : "";
   // GraphQL's points are a budget of their own: the core count is the rest (#1020).
   const graphqlCalls = all.find(([k]) => k === "graphql")?.[1].n ?? 0;
-  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted (${counted - graphqlCalls} core, ${graphqlCalls} GraphQL), ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}; quota left: ${quota || "not seen"}`;
+  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted (${counted - graphqlCalls} core, ${graphqlCalls} GraphQL), ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}${each}; quota left: ${quota || "not seen"}`;
 }
 const CALLS_SHOWN = 12;
 
@@ -955,7 +969,8 @@ export function readGitHubClock(date) {
  * `signal` (an AbortSignal) ends the call: a request in flight, or its wait for the network, and no retry follows.
  * `stopSignal` ends it as `signal` does, but never a write GitHub may already have: a write in flight gets its answer
  * (no retry follows), and one not sent yet is not sent. `onLink(link)` is given each page's Link header (null without
- * one), for a caller that pages itself.
+ * one), for a caller that pages itself. `viaApp`: the call askApp makes with the App's token, which waits for no limit:
+ * the login is asked instead.
  */
 /** Each listener (onQuiet) on this process starting a wait. */
 const quietListeners = new Set();
@@ -1034,10 +1049,31 @@ async function editByGraphql(id, body, { token, deadlineAt, signal }) {
   return c ? { id, node_id: node, body: c.body, updated_at: c.updatedAt } : null;
 }
 
+/**
+ * `{value}`, the App's answer (app-reads.mjs AppReader.ask) to a read of `url` that goes with `token`, `kind` its purpose
+ * or its GraphQL query, by `send(token)`: this same call with the App's token, sent as `viaApp`. Null: the read goes with
+ * `token`, as every read does in a process with no reader.
+ */
+const askApp = (url, kind, token, send) => appReader()?.ask({ url, kind, token: tokenOf(token), limitedUntil: (e) => limitedUntil(e, OUTAGE.now()), settlingMs: PROPAGATION.windowMs }, send) ?? null;
+
 /** Whether `token`'s quota for `path` is spent as this process last met it (#1019: a card waits to move till it is not). */
 export const restSpent = (path, token) => spentUntil(quotaKey(`${API()}/${path}`, tokenOf(token))) !== null;
 
-export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null, holdWait = true } = {}) {
+export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null, holdWait = true, viaApp = false, appAsked = false } = {}) {
+  if (method === "GET" && !viaApp && !appAsked && appReader()) {
+    const at = new URL(path.replace(/^\//, ""), `${API()}/`).href;
+    const purpose = callPurpose(at);
+    if (appReader().answers(at, purpose)) {
+      const got = await askApp(at, purpose, token, (app) => rest(path, { token: app, viaApp: true, paginate, raw, maxBytes, deadlineAt, noRateWait: true, cache, signal, stopSignal, onLink, onCut }));
+      if (got) return got.value;
+      try {
+        return await rest(path, { token, paginate, raw, maxBytes, deadlineAt, noRateWait, cache, signal, stopSignal, onLink, onCut, holdWait, appAsked: true });
+      } catch (e) {
+        if (permissionRefused(e) && appReader()?.makes(at, purpose)) e.appAway = true;
+        throw e;
+      }
+    }
+  }
   const edited = editedComment(method, path);
   const ends = [signal, stopSignal].filter(Boolean);
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
@@ -1104,7 +1140,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const pages = [];
   for (;;) {
     const what = `${method} ${String(path).split("?")[0]}`;
-    const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended, gate, patient: holdWait }));
+    const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal: ended, gate, patient: holdWait }));
     // A create the caller's `landed` found: its value is the answer.
     if (LANDED in res) {
       if (method === "POST") commentPosted(path, res[LANDED]);
@@ -1363,9 +1399,16 @@ export function graphqlError(status, headers, data, text) {
 /**
  * GraphQL call with fetch; `variables` are passed as JSON. A query is retried like a REST read; a mutation like a
  * create (createAgain, with the caller's optional `landed`). `deadlineAt`, `noRateWait` and a 401's refresh as for rest.
+ * `anyViewer`: a query whose answer is the same whoever asks, or whose caller can tell when it is not whole, so the App
+ * may answer it (askApp). A query without it goes with the login: its answer can hold what only the asker sees
+ * (`viewer*` and merge fields, a review not submitted yet), another repository's issues, or an organization's project.
  */
-export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false, signal = null } = {}) {
+export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false, signal = null, anyViewer = false, viaApp = false } = {}) {
   const url = graphqlUrl();
+  if (anyViewer && !viaApp) {
+    const got = await askApp(url, query, token, (app) => graphql(query, variables, { token: app, viaApp: true, deadlineAt, noRateWait: true, signal }));
+    if (got) return got.value;
+  }
   const quota = quotaKey(url, tokenOf(token));
   let sent = { token: null, at: 0 };
   const one = async () => {
@@ -1391,7 +1434,7 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     return { data: data?.data };
   };
   const again = isMutation(query) ? createAgain(landed) : async () => true;
-  const res = await refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal }));
+  const res = await refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal }));
   return LANDED in res ? res[LANDED] : res.data;
 }
 
@@ -1485,9 +1528,10 @@ const BLOCKER_LABELS_QUERY = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on Is
  * NODES_MAX of `issues` (as listed: `number`, `node_id`), then `{read: "labels", ids}` for the blockers they name, each
  * answered with the query's `nodes`. Returns a Map by issue number of the relations as blockedByRelations gives them.
  * An issue GitHub did not answer whole (no node, a blocker or its labels the token may not see, more than one page) is
- * left out, for blockedByRelations to read: unknown here, never none.
+ * left out, for blockedByRelations to read: unknown here, never none. So is one with another number of blockers than its
+ * listing counts, with `counted` (blockedByRelationsAll).
  */
-export function* relationsSteps(issues) {
+export function* relationsSteps(issues, { counted = false } = {}) {
   const chunks = function* (read, ids) {
     const byId = new Map();
     for (let i = 0; i < ids.length; i += NODES_MAX) for (const n of (yield { read, ids: ids.slice(i, i + NODES_MAX) }) ?? []) if (n?.id) byId.set(n.id, n);
@@ -1495,7 +1539,7 @@ export function* relationsSteps(issues) {
   };
   const whole = (c) => Array.isArray(c?.nodes) && c.nodes.length === c.totalCount && c.nodes.every(Boolean);
   const read = yield* chunks("relations", issues.map((i) => i.node_id).filter(Boolean));
-  const answered = issues.map((i) => ({ number: i.number, blockedBy: read.get(i.node_id)?.blockedBy })).filter((i) => whole(i.blockedBy));
+  const answered = issues.filter((i) => !counted || read.get(i.node_id)?.blockedBy?.totalCount === i.issue_dependencies_summary?.total_blocked_by).map((i) => ({ number: i.number, blockedBy: read.get(i.node_id)?.blockedBy })).filter((i) => whole(i.blockedBy));
   const labels = yield* chunks("labels", [...new Set(answered.flatMap((i) => i.blockedBy.nodes.map((b) => b.id)))]);
   return new Map(
     answered
@@ -1507,14 +1551,16 @@ export function* relationsSteps(issues) {
 /**
  * relationsSteps on GitHub: a point of the GraphQL quota for each query, and none of the core quota. An answer with
  * errors on some nodes keeps the rest. A query that fails (a host without the field, a refusal, a spent limit) answers
- * for no issue, with why on `note`: blockedByRelations reads each then.
+ * for no issue, with why on `note`: blockedByRelations reads each then. Where the App may answer (app-reads.mjs), a
+ * blocker in another private repository can be missing from its answer, so the count of each issue's listing, which the
+ * login read, must be the answer's.
  */
 export async function blockedByRelationsAll(issues, opts, { note = log } = {}) {
   if (!issues.length) return new Map();
   const { token, noRateWait } = opts;
   try {
-    return await drive(relationsSteps(issues), ({ read, ids }) =>
-      graphql(read === "relations" ? RELATIONS_QUERY : BLOCKER_LABELS_QUERY, { ids }, { token, noRateWait }).then(
+    return await drive(relationsSteps(issues, { counted: !!appReader() }), ({ read, ids }) =>
+      graphql(read === "relations" ? RELATIONS_QUERY : BLOCKER_LABELS_QUERY, { ids }, { token, noRateWait, anyViewer: true }).then(
         (d) => d.nodes,
         (e) => (Array.isArray(e?.body?.data?.nodes) ? e.body.data.nodes : Promise.reject(e)),
       ),
