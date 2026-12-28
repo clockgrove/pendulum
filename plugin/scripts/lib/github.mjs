@@ -14,7 +14,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
 import { issueTypesOf } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
-import { noteAnswer } from "./tick-reads.mjs";
+import { noteAnswer, notePage, noteWait } from "./tick-reads.mjs";
 import { drive } from "./steps.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
 import { whenText } from "./clock.mjs";
@@ -1518,16 +1518,53 @@ export async function blockedByRelationsAll(issues, opts, { note = log } = {}) {
   if (!issues.length) return new Map();
   const { token, noRateWait } = opts;
   try {
-    return await drive(relationsSteps(issues), ({ read, ids }) =>
+    const all = await drive(relationsSteps(issues), ({ read, ids }) =>
       graphql(read === "relations" ? RELATIONS_QUERY : BLOCKER_LABELS_QUERY, { ids }, { token, noRateWait }).then(
         (d) => d.nodes,
         (e) => (Array.isArray(e?.body?.data?.nodes) ? e.body.data.nodes : Promise.reject(e)),
       ),
     );
+    for (const b of [...all.values()].flat()) noteWait({ kind: "issue", repo: b.repo, number: b.number, facts: { state: b.state, stateReason: b.stateReason, labels: b.labels } });
+    return all;
   } catch (e) {
     note(`blocked-by relations: the one query for all of them failed (${String(e?.message || e).slice(0, 160)}); each issue's are read`);
     return new Map();
   }
+}
+
+/** What waitsNow asks of a wait of each kind (tick-reads.mjs noteWait): the facts of it a tick reads by GraphQL. */
+const WAIT_FIELDS = {
+  pull: "pullRequest(number: $n) { mergeQueueEntry { state enqueuedAt position headCommit { oid } } reviewThreads(first: 100) { totalCount nodes { isResolved } } }",
+  issue: "issue(number: $n) { state stateReason(enableDuplicate: true) labels(first: 100) { nodes { name } } }",
+};
+
+/** The merge queue entry's facts of a wait: `queued`, and the `entry` itself. */
+const queueFacts = (e) => ({ queued: !!e, entry: e ? { state: e.state ?? null, enqueuedAt: e.enqueuedAt ?? null, position: e.position ?? null, head: e.headCommit?.oid ?? null } : null });
+
+/** A wait's facts from WAIT_FIELDS' answer `d`, null when GitHub did not give it. A pull request with more threads than one page has them open `null`: not known. */
+export function waitFacts(kind, d) {
+  if (!d) return null;
+  if (kind === "issue") return { state: d.state.toLowerCase(), stateReason: d.stateReason?.toLowerCase() ?? null, labels: d.labels.nodes.map((l) => l.name) };
+  const { totalCount: total, nodes } = d.reviewThreads;
+  return { ...queueFacts(d.mergeQueueEntry), threads: { total, open: nodes.length === total ? nodes.filter((t) => !t.isResolved).length : null } };
+}
+
+/** One query for all of `waits` (tick-reads.mjs noteWait), `w0` the first one's repository. */
+export function waitsQuery(waits) {
+  const variables = {};
+  const parts = waits.map(({ kind, repo, number }, i) => {
+    const [owner, name] = repo.split("/");
+    Object.assign(variables, { [`o${i}`]: owner, [`r${i}`]: name, [`n${i}`]: number });
+    return `w${i}: repository(owner: $o${i}, name: $r${i}) { of: ${WAIT_FIELDS[kind].replace("$n", `$n${i}`)} }`;
+  });
+  return { query: `query(${waits.map((_, i) => `$o${i}: String!, $r${i}: String!, $n${i}: Int!`).join(", ")}) { ${parts.join(" ")} }`, variables };
+}
+
+/** The facts of `waits` as GitHub has them now, in their order, in one GraphQL request, made once with no retry or wait. */
+export async function waitsNow(waits, { token }) {
+  const { query, variables } = waitsQuery(waits);
+  const d = await graphql(query, variables, { token, noRateWait: true, deadlineAt: Date.now() });
+  return waits.map(({ kind }, i) => waitFacts(kind, d?.[`w${i}`]?.of));
 }
 
 const WATCH_QUERY = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { number state updatedAt comments { totalCount } labels(first: 100) { totalCount nodes { name } } blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } } } } }";
@@ -1805,9 +1842,13 @@ export const prUnchanged = (pr, now) =>
 /** PR `number` as `opts.cache` keeps its last read, when that is how GitHub has it now (prUnchanged); else null. */
 async function keptPr(repo, number, opts, now) {
   if (!now || !opts.cache) return null;
-  const kept = opts.cache.get(readKey(`${API()}/repos/${repo.full}/pulls/${number}`, { token: await currentToken(opts.token) }));
+  const url = `${API()}/repos/${repo.full}/pulls/${number}`;
+  const token = await currentToken(opts.token);
+  const kept = opts.cache.get(readKey(url, { token }));
   const pr = kept ? JSON.parse(kept.text) : null;
-  return prUnchanged(pr, now) ? pr : null;
+  if (!prUnchanged(pr, now)) return null;
+  notePage({ url, accept: JSON_ACCEPT, token, etag: kept.etag });
+  return pr;
 }
 
 /**
@@ -2006,6 +2047,7 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
     if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
     after = got.pageInfo.endCursor;
   }
+  noteWait({ kind: "pull", repo: repo.full, number, facts: { threads: { total: nodes.length, open: nodes.filter((t) => !t.isResolved).length } } });
   // Every author's push access the trust checks in threadsOf read, verified first (verifyAuthors).
   await verifyAuthors(repo, nodes.flatMap((t) => (t.comments?.nodes || []).flatMap((c) => [asRest(c.author, c.authorAssociation), asRest(c.pullRequestReview?.author, c.pullRequestReview?.authorAssociation)])), opts);
   return threadsOf(nodes, { issue, thirdParty, unlisted });
@@ -2707,6 +2749,8 @@ export async function mergeVerified(repo, number, sha, { queue, title, message }
   if (queue) {
     const pr = await getPr(repo, number, opts);
     await graphql(`mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { id } } }`, { id: pr.node_id, oid: sha }, opts);
+    // Its entry is not read here, so the next round of a loop finds it changed and ticks whole.
+    noteWait({ kind: "pull", repo: repo.full, number, facts: { queued: true, entry: null }, wrote: true });
     return "queued";
   }
   await rest(`repos/${repo.full}/pulls/${number}/merge`, { ...opts, method: "PUT", body: { sha, merge_method: "squash", ...(title ? { commit_title: title } : {}), commit_message: message || "" } });
@@ -2716,7 +2760,9 @@ export async function mergeVerified(repo, number, sha, { queue, title, message }
 /** Whether the PR is in the merge queue now. */
 export async function inMergeQueue(repo, number, opts) {
   const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { isInMergeQueue } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
-  return !!d?.repository?.pullRequest?.isInMergeQueue;
+  const queued = !!d?.repository?.pullRequest?.isInMergeQueue;
+  noteWait({ kind: "pull", repo: repo.full, number, facts: { queued } });
+  return queued;
 }
 
 /**
@@ -2737,6 +2783,7 @@ export async function mergeQueueRemovals(repo, number, opts) {
 export async function mergeQueueEntry(repo, number, opts) {
   const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { mergeQueueEntry { state enqueuedAt position headCommit { oid committedDate } } } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
   const e = d?.repository?.pullRequest?.mergeQueueEntry;
+  noteWait({ kind: "pull", repo: repo.full, number, facts: queueFacts(e) });
   return e ? { state: e.state ?? null, enqueuedAt: e.enqueuedAt ?? null, head: e.headCommit?.oid ?? null, headAt: e.headCommit?.committedDate ?? null, position: e.position ?? null } : null;
 }
 

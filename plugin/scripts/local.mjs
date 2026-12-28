@@ -53,7 +53,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { LastReads } from "./lib/quiet.mjs";
 import { TickReads, pacedRound, quotasOf } from "./lib/tick-reads.mjs";
-import { JSON_ACCEPT, ReadCache, readKey, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
@@ -4324,10 +4324,10 @@ export class Local {
    * starts in their backoff (`backoffs`); the first moment only time changes something (`until`), and whether something else than a
    * change on GitHub is waited for (`unsettled`: a read to make again, a fault of this machine, a review not due yet).
    */
-  wholeTick({ reads, began, running, ...left }) {
+  wholeTick({ reads, began, running, until, ...left }) {
     reads.keepTexts((p) => this.keptPage(p));
-    const last = new LastReads(reads.pages, { repo: this.repoFull, label: this.objectiveLabel(), size: RELATION_READS });
-    return { ...left, last, quotas: reads, at: began, took: Date.now() - began, own: new Set(running.keys()), backoffs: Object.keys(this.startHolds()).length, settingsAt: this.settingsReadAt };
+    const last = new LastReads(reads, { repo: this.repoFull, label: this.objectiveLabel(), size: RELATION_READS });
+    return { ...left, until: Math.min(until, reads.until), last, quotas: reads, at: began, took: Date.now() - began, own: new Set(running.keys()), backoffs: Object.keys(this.startHolds()).length, settingsAt: this.settingsReadAt };
   }
 
   /** Whether this loop itself, with no read of GitHub, now has a stage's end or a start that `was` (wholeTick) had not. */
@@ -4353,7 +4353,7 @@ export class Local {
   async tickOwed(was, { running, slots, intervalMs }) {
     const now = Date.now();
     if (await this.startsHere(was, { running, slots, now })) return "tick";
-    const ask = (page) => this.askAgain(page);
+    const ask = { page: (page) => this.askAgain(page), waits: (waits) => waitsNow(waits, this.opts) };
     const round = pacedRound(quotasOf(was.quotas), { roundMs: was.took + intervalMs, now });
     if (round.quota && now < was.at + round.ms) return (await was.last.startReady(ask, was.own)) ? "tick" : { until: was.at + round.ms, quota: round.quota };
     const due = was.unsettled || now >= was.until || now - was.at >= (this.settingsEveryMs ?? SETTINGS_EVERY_MS) || was.settingsAt !== this.settingsReadAt || was.backoffs > 0 || this.pinReading?.size > 0;

@@ -2,9 +2,9 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Local, SETTINGS_EVERY_MS } from "../scripts/local.mjs";
-import { JSON_ACCEPT, ReadCache, readKey } from "../scripts/lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, readKey, waitFacts, waitsQuery } from "../scripts/lib/github.mjs";
 import { LastReads } from "../scripts/lib/quiet.mjs";
-import { RATE_WINDOW_MS, TickReads, noteAnswer, pacedRound } from "../scripts/lib/tick-reads.mjs";
+import { RATE_WINDOW_MS, TickReads, noteAnswer, noteMoment, noteWait, pacedRound } from "../scripts/lib/tick-reads.mjs";
 
 const API = "https://api.github.com/";
 const OBJECTIVES = "repos/o/r/issues?state=open&labels=pendulum%3Aobjective&per_page=100";
@@ -16,19 +16,20 @@ const pulls = [{ number: 11, labels: [], draft: false, updated_at: "a", head: { 
 const answer = (path, etag, more = {}) => noteAnswer({ url: API + path, accept: JSON_ACCEPT, status: 200, headers: new Headers({ etag, ...more }), token: "t" });
 const page = (list) => ({ etag: JSON.stringify(list), text: JSON.stringify(list) });
 
-/** A tick that read the two listings and `paths`, as it is asked again. */
-function lastTick(paths = []) {
+/** A tick that read the two listings, `paths` and `waits` by GraphQL, as it is asked again. */
+function lastTick(paths = [], waits = []) {
   const reads = new TickReads();
   reads.during(() => {
     for (const [path, list] of [[OBJECTIVES, issues], [PULLS, pulls]]) answer(path, page(list).etag);
     for (const path of paths) answer(path, "e1");
+    waits.forEach(noteWait);
   });
   reads.keepTexts(({ url }) => ({ [API + OBJECTIVES]: page(issues), [API + PULLS]: page(pulls) })[url]);
-  return { reads, last: new LastReads(reads.pages, { repo: "o/r", label, size: 6 }) };
+  return { reads, last: new LastReads(reads, { repo: "o/r", label, size: 6 }) };
 }
 
 /** GitHub's answers now: `now` by path, every other page as it was; `asked` gets each path asked. */
-const answers = (now = {}, asked = []) => async ({ url, etag }) => (asked.push(url.slice(API.length)), now[url.slice(API.length)] ?? { etag, text: "[]" });
+const answers = (now = {}, asked = [], waits = async (all) => all.map((w) => w.facts)) => ({ page: async ({ url, etag }) => (asked.push(url.slice(API.length)), now[url.slice(API.length)] ?? { etag, text: "[]" }), waits });
 
 test("a tick's pages: the first answer to each, a 304 as the page it was asked with, no refusal, and nothing read outside the tick", () => {
   const reads = new TickReads();
@@ -44,16 +45,49 @@ test("a tick's pages: the first answer to each, a 304 as the page it was asked w
 
 test("#1755 a quiet round asks the two listings and what they do not show, and a changed listing asks nothing more", async () => {
   const shown = ["repos/o/r/issues/1/comments?per_page=100", "repos/o/r/issues/11/timeline", "repos/o/r/pulls/11/comments", "repos/o/r/pulls?state=open&head=o%3Apendulum%2F1", "repos/o/r/issues/comments?since=x", "repos/o/r/issues?state=open&labels=pendulum%3Arunning"];
-  const own = ["repos/o/r/pulls/11", "repos/o/r/pulls/11/reviews?per_page=100", "repos/o/r/commits/abc/check-runs", "repos/o/r/issues?state=open&labels=ci-red", "repos/o/r/issues/9/comments", "repos/x/y/issues/1/comments"];
+  const own = ["repos/o/r/pulls/11", "repos/o/r/pulls/11/reviews?per_page=100", "repos/o/r/commits/abc/check-runs", "repos/o/r/issues?state=open&labels=ci-red", "repos/o/r/issues/9/comments", "repos/o/r/issues/1/dependencies/blocked_by", "repos/x/y/issues/1/comments"];
   const { last } = lastTick([...shown, ...own]);
   const asked = [];
   assert.equal(await last.changed(answers({}, asked), new Set()), false);
   assert.deepEqual(asked, [OBJECTIVES, PULLS, ...own]);
   assert.equal(await last.changed(answers({ [own[1]]: page([1]) }), new Set()), true, "a review the listings do not show");
-  assert.equal(await last.changed(() => Promise.reject(new Error("unread")), new Set()), true);
+  assert.equal(await last.changed({ page: () => Promise.reject(new Error("unread")) }, new Set()), true);
   const after = [];
   assert.equal(await last.changed(answers({ [PULLS]: page([]) }, after), new Set()), true);
   assert.deepEqual(after, [OBJECTIVES, PULLS]);
+});
+
+const entry = { state: "AWAITING_CHECKS", position: 1, head: "abc" };
+const pull = (number, facts) => ({ kind: "pull", repo: "o/r", number, facts });
+const blocker = (repo, number) => ({ kind: "issue", repo, number, facts: { state: "open" } });
+
+test("#1755 one request asks for the pull requests in the queue or with an open thread and the blockers elsewhere, and none is made without one", async () => {
+  const idle = [pull(11, { queued: false, entry: null }), pull(12, { threads: { total: 2, open: 0 } }), blocker("O/r", 1)];
+  const waits = [pull(13, { queued: true, entry }), pull(14, { threads: { total: 2, open: 1 } }), blocker("x/y", 1)];
+  const requests = [];
+  const ask = (change = {}) => answers({}, [], async (all) => (requests.push(all.map((w) => w.number)), all.map((w) => ({ ...w.facts, ...change[w.number] }))));
+  assert.equal(await lastTick([], idle).last.changed(ask(), new Set()), false);
+  assert.deepEqual(requests, []);
+  const { last } = lastTick([], [...idle, ...waits]);
+  const moved = [];
+  for (const change of [{}, { 13: { queued: false, entry: null } }, { 13: { entry: { ...entry, position: 2 } } }, { 14: { threads: { total: 2, open: 0 } } }, { 1: { state: "closed" } }]) moved.push([await last.changed(ask(change), new Set()), await last.startReady(ask(change), new Set())]);
+  assert.deepEqual(moved, [[false, false], [true, true], [true, false], [true, true], [true, true]]);
+  assert.deepEqual(requests, Array(10).fill([13, 14, 1]));
+  assert.equal(await last.changed(answers({}, [], () => Promise.reject(new Error("unread"))), new Set()), true);
+});
+
+test("#1755 a wait's first answer in a tick stands, but for what the tick wrote; its facts are asked by one query's variables", () => {
+  const { reads } = lastTick([], [pull(13, { queued: false }), pull(13, { queued: true, entry }), { ...pull(14, { queued: false, entry: null }) }, { ...pull(14, { queued: true }), wrote: true }]);
+  assert.deepEqual([...reads.waits.values()].map((w) => w.facts), [{ queued: false, entry }, { queued: true, entry: null }]);
+  assert.deepEqual(waitsQuery([pull(13), blocker("x/y", 1)]).variables, { o0: "o", r0: "r", n0: 13, o1: "x", r1: "y", n1: 1 });
+  const threads = (totalCount) => waitFacts("pull", { mergeQueueEntry: null, reviewThreads: { totalCount, nodes: [{ isResolved: true }, { isResolved: false }] } });
+  assert.deepEqual([threads(2), threads(3).threads.open], [{ queued: false, entry: null, threads: { total: 2, open: 1 } }, null]);
+});
+
+test("#1755 a tick keeps the first moment to come at which time alone changes what it judged", () => {
+  const reads = new TickReads();
+  reads.during(() => [5, 30, 20, NaN, Infinity].forEach((at) => noteMoment(at, 10)));
+  assert.equal(reads.until, 20);
 });
 
 test("#1755 a stage's edits of its own Objective are no change; anyone's of another Objective, or a label or comment on its own, is", async () => {
@@ -72,12 +106,30 @@ test("#1755 a round grows only while the login's requests would run out before t
   assert.deepEqual([at(2500, 2500, half), at(4000, 1000, half), at(5000, 0, half), at(5000, 0, -1)], [roundMs, 4 * roundMs, half, roundMs]);
 });
 
+test("#1755 with ticks put off, any change to an Objective that waits for a person, or to its pull request, may be its answer", async () => {
+  const stopped = (state, more) => [item(1, { labels: [{ name: label }, { name: `pendulum:${state}` }], ...more }), item(2)];
+  const reviews = "repos/o/r/pulls/11/reviews?per_page=100";
+  const ready = async (state, now) => {
+    const reads = new TickReads();
+    const lists = { [OBJECTIVES]: page(stopped(state)), [PULLS]: page(pulls) };
+    reads.during(() => [...Object.entries(lists).map(([path, x]) => [path, x.etag]), [reviews, "e1"]].forEach(([path, etag]) => answer(path, etag)));
+    reads.keepTexts(({ url }) => lists[url.slice(API.length)]);
+    return new LastReads(reads, { repo: "o/r", label, size: 6 }).startReady(answers(now), new Set());
+  };
+  const comment = (state) => ({ [OBJECTIVES]: page(stopped(state, { comments: 2, updated_at: "b" })) });
+  const onPull = { [PULLS]: page([{ ...pulls[0], updated_at: "b" }]) };
+  const review = { [reviews]: page([1]) };
+  const got = [];
+  for (const [state, now] of [["question", comment("question")], ["blocked", comment("blocked")], ["question", onPull], ["question", review], ["question", {}], ["running", comment("running")], ["running", onPull], ["running", review]]) got.push(await ready(state, now));
+  assert.deepEqual(got, [true, true, true, true, false, false, false, false]);
+});
+
 /** One Objective paused here (`off`), on an outage unless it says otherwise. */
 const paused = (off) => ({ offline: new Map([[2, { code: "ECONNRESET", since: Date.now(), origin: "https://lost.example", ...off }]]), outageDue: async () => !!off.over });
 
 /** What a loop does now, `given` what its last whole tick left, `now` GitHub's answers, `room` its free slots. */
 async function turn({ given = {}, now = {}, room = 0, running = [1], quota = {}, ago = 60_000, loop = {} } = {}) {
-  const local = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", timelines: new ReadCache(), objectiveLabel: () => label, startHolds: () => ({}), limitHold: () => null, askAgain: answers(now), ...loop });
+  const local = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", timelines: new ReadCache(), objectiveLabel: () => label, startHolds: () => ({}), limitHold: () => null, askAgain: answers(now).page, ...loop });
   const { reads } = lastTick();
   reads.during(() => answer("x", "e", { "x-ratelimit-resource": "core", "x-ratelimit-used": "1", "x-ratelimit-remaining": "4999", "x-ratelimit-reset": String((Date.now() + RATE_WINDOW_MS / 2) / 1000), ...quota }));
   for (const [path, list] of [[OBJECTIVES, issues], [PULLS, pulls]]) local.timelines.set(readKey(API + path, { token: "t" }), page(list));

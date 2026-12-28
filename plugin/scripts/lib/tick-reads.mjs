@@ -7,11 +7,17 @@ const READING = new AsyncLocalStorage();
 /** Each quota as GitHub's last answer gave it, `{used, remaining, resetAt}`, by its resource and token. In memory only. */
 const QUOTAS = new Map();
 
-/** The pages one tick read (`pages`) and the quotas its calls went against (`quotas`), those made inside `during`. */
+/**
+ * What one tick read, of what is read inside `during`: its pages (`pages`), what GraphQL alone gave it that a round asks
+ * again (`waits`, noteWait), the quotas its calls went against (`quotas`), and the first moment at which time alone
+ * changes what it judged (`until`, noteMoment).
+ */
 export class TickReads {
   constructor() {
     this.pages = new Map();
+    this.waits = new Map();
     this.quotas = new Set();
+    this.until = Infinity;
   }
 
   /**
@@ -46,8 +52,32 @@ export function noteAnswer({ url, method = "GET", accept = null, cut = false, se
   }
   if (!reads || method !== "GET" || cut) return;
   const etag = status === 304 ? sent : status === 200 ? headers.get("etag") : null;
-  const key = `${token} ${accept} ${url}`;
-  if (etag && !reads.pages.has(key)) reads.pages.set(key, { url, accept, token, etag });
+  if (etag) notePage({ url, accept, token, etag });
+}
+
+/** A page the tick decides on, as `etag` names it: one GitHub answered, or one the loop's cache still has as GitHub has it. */
+export function notePage(page) {
+  const pages = READING.getStore()?.pages;
+  const key = `${page.token} ${page.accept} ${page.url}`;
+  if (pages && !pages.has(key)) pages.set(key, page);
+}
+
+/**
+ * What GraphQL gave the tick of a pull request (`kind` "pull") or a blocker ("issue"), `facts` as github.mjs waitFacts has
+ * them. The first answer to each fact stands, as a page's does; `wrote`: the tick changed it itself since, to these.
+ */
+export function noteWait({ kind, repo, number, facts, wrote = false }) {
+  const waits = READING.getStore()?.waits;
+  if (!waits) return;
+  const key = `${kind} ${repo.toLowerCase()}#${number}`;
+  const had = waits.get(key)?.facts;
+  waits.set(key, { key, kind, repo, number: Number(number), facts: wrote ? { ...had, ...facts } : { ...facts, ...had } });
+}
+
+/** That time alone changes, at `at` (ms), what the tick judged at `now`. */
+export function noteMoment(at, now = Date.now()) {
+  const reads = READING.getStore();
+  if (reads && at > now) reads.until = Math.min(reads.until, at);
 }
 
 /** The quotas a tick's calls went against (TickReads `quotas`), as GitHub last gave them. */

@@ -108,6 +108,7 @@ import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
+import { noteMoment } from "./tick-reads.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
 import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
@@ -5452,6 +5453,8 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
     return b;
   };
   for (const t of queueTargets(names, checks).targets) {
+    // The time bound judges a check whose job is not read.
+    for (const from of [t.started_at, headAt]) noteMoment(Date.parse(from) + hungMs, now);
     const kept = cache.read.get(t.id);
     if (!jobReadDue({ target: t, kept, now, soonest, actionsToken })) continue;
     let job = kept?.job && within(kept.at, soonest - 1) && within(kept.job.started_at, hungMs) && within(t.started_at, hungMs) && !jobStall(kept.job, { baselineMs: await baseline(kept.job), fallbackMs: hungMs, now, checkStartedAt: t.started_at, stall }) ? kept.job : null;
@@ -5552,7 +5555,9 @@ export async function queueEntryState(repo, prNumber, opts, now = Date.now(), ga
     const names = (gate || []).map((g) => (typeof g === "string" ? g : g?.name)).filter(Boolean);
     hung = await hangsOn(repo, entry.head, { names, headAt: entry.headAt ?? entry.enqueuedAt, now, hungMs, actionsToken, cache, stall }, opts);
   }
-  return { ...entry, ...queueStall(entry, { started, now, hung, stall }) };
+  const judged = queueStall(entry, { started, now, hung, stall });
+  if (judged.waitMs) noteMoment(now + judged.waitMs, now);
+  return { ...entry, ...judged };
 }
 
 /**
