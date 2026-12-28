@@ -1891,6 +1891,7 @@ async function main() {
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
+      stopOnConflict: !!rec.ok,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
       handoverLeg: handover, scratch,
     }, { cross, paths });

@@ -467,7 +467,7 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
 async function timedSh(checkout, command, opts) {
   const start = Date.now();
   const r = await sh(checkout, command, opts);
-  if (r.started !== false) noteCommandRun(command, start, Date.now(), r.ok);
+  if (r.started !== false && !(opts.signal?.aborted && !r.ok)) noteCommandRun(command, start, Date.now(), r.ok);
   return r;
 }
 
@@ -566,11 +566,14 @@ export async function runValidation(checkout, commands, opts = {}) {
       group.map(async (command) => {
         const ended = await opts.onCommand?.(command);
         const r = await timedSh(checkout, command, { ...shOpts, onCommand: undefined, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false });
+        if (opts.signal?.aborted) r.stopped = true;
         ended?.(r);
         return r;
       }),
     );
     await backend(shOpts.env || process.env).sandbox.reap();
+    // Stopped by its caller (`signal`): what had not ended is no red, and its sandbox no fault.
+    if (opts.signal?.aborted) return { green: false, results, failed: null, failures: [], head, sandboxStart: [] };
     const done = runs.map((r, i) => {
       if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
       // Its sandbox failed before the command started (sh `started`): the stage's sandbox-start fault, never a red.
