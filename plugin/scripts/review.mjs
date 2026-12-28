@@ -610,6 +610,8 @@ export const besideGreen = async ({ end, paths, checks }) => (end ? !!end.green 
  * stage's validation (reviewValidation) with `more` in its args and `earlier`, usage its spend counts that the stage's
  * records do not hold yet. `judge(headGreen)`: the judging on the head as it stands, no settling ({head, handover,
  * judged}); `headGreen()` answers, once the wait has ended, whether it read that head green. `now()`: {head, handover}.
+ * The judging starts at the wait's first reading of the checks (`onRead`): the regeneration check, which runs in the
+ * checkout too, is over by then. A validation that ends with no reading is judged by the caller.
  * The wait holds every red (`holdRed`): no fix pass runs beside the judging, whose named tests share the checkout, and
  * none spends before the judging's spend is counted. A held red, or rounds of commands owed (path checks, a hand-over's
  * validation), are validated once the judging ends, with nothing beside them. Returns {validation, judged}: the
@@ -621,6 +623,8 @@ export const besideGreen = async ({ end, paths, checks }) => (end ? !!end.green 
 export async function judgeBesideValidation({ validate, judge, now }) {
   let ended;
   const waited = new Promise((r) => (ended = r));
+  let reading;
+  const firstRead = new Promise((r) => (reading = () => r(true)));
   // What headGreen answered, when the judging asked: the wait's read, which the validation's end may not bear out.
   let read = null;
   const headGreen = async () => {
@@ -628,15 +632,15 @@ export async function judgeBesideValidation({ validate, judge, now }) {
     read = !!w?.green && !w.owed;
     return read;
   };
-  const judging = Promise.resolve()
-    .then(() => judge(headGreen))
+  const judging = Promise.race([firstRead, waited.then(() => false)])
+    .then((starts) => (starts ? judge(headGreen) : null))
     .catch((e) => {
       log(`finding check beside the validation: ${String(e?.message || e).slice(0, 160)}; judged once the validation ends`);
       return null;
     });
   let wait = null;
   try {
-    wait = await validate({ holdRed: () => "left to the validation after the finding check" }, { beside: true });
+    wait = await validate({ holdRed: () => "left to the validation after the finding check", onRead: reading }, { beside: true });
   } finally {
     ended(wait);
     // A wait that threw ends the stage: the judging beside it ends first, its spend recorded.
@@ -3862,9 +3866,9 @@ async function main() {
     const validateNow = (more = {}, opts = {}, earlier = []) => validate({ ...validationArgs, spentUsd: sumSpend([...records, ...earlier]).usd, ...more }, opts);
     // The finding check's judging runs beside the wait for the required checks on the answered head (#1525,
     // judgeBesideValidation), as the reviewer runs beside the first one: only where that wait is all the validation runs
-    // on the machine (review_validation `checks`, no regeneration check), since the named tests share the checkout. Its
+    // on the machine (review_validation `checks`), since the named tests share the checkout. Its
     // verdicts are settled once the validation ends, or judged again on the head a fix pass's commits left.
-    const besideJudge = validating && !!repliesPosted && !outbox.failed && left.checksAlone && !regeneration;
+    const besideJudge = validating && !!repliesPosted && !outbox.failed && left.checksAlone;
     let validation;
     if (besideJudge) {
       await besideMarker();

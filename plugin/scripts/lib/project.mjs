@@ -76,6 +76,21 @@ export function listPrompt({ issue, title, outside, decisions = [], tag }) {
   ].join("\n");
 }
 
+const hashOf = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
+
+/** What a reader is asked of the maintainers' `decisions` made since its list (`lines`) was kept: the lines they add to it. */
+export function addedPrompt({ issue, title, lines, decisions, tag }) {
+  return [
+    `Issue #${issue} of this repository is a project: ${title}. The list below says what must be true when the whole project is done. The maintainers have made the decisions below since it was written. List only what those decisions add: what must be true on the finished whole that no line of the list says. A decision that adds nothing, or that leaves something out, gives no line; an empty list is a full answer.`,
+    "A line is one sentence a reviewer could check on the finished whole, at the size the decision names it: not a task, a file or a step. `source` names the decision; `paths` names files only for something that exists today.",
+    "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema: `{\"lines\": [{\"text\", \"source\", \"paths\"}]}`.",
+    DATA,
+    "",
+    ...fenced("The list:", lines.map((l) => `- ${l.text}`).join("\n"), tag),
+    ...decisions.flatMap((d) => fenced(`A maintainer's decision (${d.key}):`, d.body, tag)),
+  ].join("\n");
+}
+
 /**
  * The reader's second prompt, once its list is kept: its own `lines`, the parent's `entries` ([{id, text}]), the
  * sub-issues `children` ([{number, title, state, entries}]), the repository's other open projects `others` ([{number,
@@ -187,9 +202,12 @@ export function otherProjects({ issue, open = [], children = [] }) {
  * line with none), and the record Pendulum decides on later (compareIn): `{sha, at, commit, homes, holds, paths,
  * uncovered: [ids], missing: n, asked, settled}`, `asked` whether this compare asked its Question, `settled` whether an earlier one did, `commit` the default branch's commit the reader read, which `paths` name files of.
  */
-export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false, settled = false }) {
+export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false, settled = false, list = null }) {
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const record = recordLine("compare", { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked, settled });
+  const facts = { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked, settled };
+  // The reader's list, for the next compare of the same goal; left out where it would take the room of what is said here.
+  const whole = recordLine("compare", { ...facts, list });
+  const record = list && Buffer.byteLength(whole) <= COMMENT_MAX / 2 ? whole : recordLine("compare", facts);
   // GitHub refuses a comment over its limit, and the record must be in it: a list past the room left ends in a count.
   // The kilobyte is for the headings below and the marker line above.
   let room = COMMENT_MAX - Buffer.byteLength(record) - 1024;
@@ -352,15 +370,29 @@ export const saidAtOf = (comments, person) => (comments || []).filter(person).ma
  * schema's value or null: the reader's own list first, from the goal alone, and only once that is answered the
  * comparison with the parent's `entries`, its `children` and the other open projects (`others`). Returns `{outcome, sha, total}` (compareOutcome,
  * compareSha, the parent's line count; `has(path)`: whether the checkout read has that file), or `{failed}`: which read gave no answer.
+ * `kept`: the list the compare before this one was made with (`list` of its record, and of this one's answer), read
+ * again only when the goal's own text has changed since: a sub-issue filed, a line added or a decision made leaves what
+ * the goal asks as it was. Decisions made since are read for what they add to it.
  */
-export async function compare({ issue, title, outside, entries, children = [], others = [], decisions = [], has, call, tag }) {
+export async function compare({ issue, title, outside, entries, children = [], others = [], decisions = [], has, call, tag, kept = null }) {
   if (!entries.length) return { failed: "its issue has no acceptance entries, so there is no list to compare, and the reader" };
-  const first = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
-  if (!first) return { failed: "the reader's list of what the goal asks" };
-  const lines = [...first, ...(await moreLines(call, "compare-list-more"))];
+  const goal = hashOf([title, outside]);
+  const read = decisions.map((d) => hashOf([d.key, d.body]));
+  const had = kept?.goal === goal ? listOf(kept) : null;
+  let lines = had;
+  if (had) {
+    const fresh = decisions.filter((_, i) => !kept.read?.includes(read[i]));
+    const added = fresh.length ? listOf(await call(addedPrompt({ issue, title, lines: had, decisions: fresh, tag }), LIST_SCHEMA, "compare-list-added")) : [];
+    if (!added) return { failed: "the reader's list of what the decisions since add" };
+    lines = [...had, ...added];
+  } else {
+    const first = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
+    if (!first) return { failed: "the reader's list of what the goal asks" };
+    lines = [...first, ...(await moreLines(call, "compare-list-more"))];
+  }
   const answer = await call(comparePrompt({ issue, title, outside, lines, entries, children, others, decisions, tag }), compareSchema({ entries, children, others, decisions, lines }), "compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that list with the project's" };
-  return { outcome: compareOutcome({ entries, lines, children, others, decisions, answer, has }), sha: compareSha(entries, children), total: entries.length };
+  return { outcome: compareOutcome({ entries, lines, children, others, decisions, answer, has }), sha: compareSha(entries, children), total: entries.length, list: { goal, read, lines } };
 }
 
 /**
