@@ -14,7 +14,7 @@ import { toldOf } from "../scripts/lib/status.mjs";
 import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { closedIn, closedMark, closedNote } from "../scripts/lib/project.mjs";
+import { closedIn, closedMark, closedNote, otherProjects } from "../scripts/lib/project.mjs";
 import { compare, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
@@ -447,6 +447,9 @@ test("#1738: the second comparison lists what is removed without the project's l
   // A sub-issue that asks for the line itself is its home, though the project's list lacks it.
   const asked = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/export.mjs"], states, children: [{ number: 12, title: "Export", state: "open", entries: [] }], call: async (p, sc, label) => (label === "relist-more" ? { lines: [] } : label === "relist" ? { lines: [{ text: "a save can be exported", source: "", paths: [] }] } : { mine: [{ line: 1, entry: "2", issue: 12, decision: null }], entries: [] }), tag: "t" });
   assert.deepEqual(asked.homeless, []);
+  // A limit is nothing to build, but it is there today: its removal is found too.
+  const limit = await secondCompare({ parent: { number: 7, title: "One engine", body: parentBody }, base: "c0", deleted: ["old/lock.mjs"], states, call: async (p, sc, label) => (label === "relist-more" ? null : label === "relist" ? { lines: [{ text: "a second server on one save is refused", source: "", paths: [] }] } : { mine: [{ line: 1, entry: null, issue: null, decision: null, project: null, build: false }], entries: [] }), tag: "t" });
+  assert.deepEqual(limit.homeless.map((h) => h.text), ["a second server on one save is refused"]);
   // One finding a line, each on the deleted file its line names, so each is answered and judged by itself.
   const each = relistFindings(7, [{ text: "a", source: "", paths: ["old/b.mjs", "old/kept.mjs"] }, { text: "b", source: "", paths: [] }], ["old/export.mjs", "old/b.mjs"]);
   assert.deepEqual([each.map((f) => f.path), relistFindings(7, [], ["old/export.mjs"])], [["old/b.mjs", "old/export.mjs"], []]);
@@ -521,4 +524,20 @@ test("#1750: a parent closed with lines not proved is told which, once a close; 
   assert.deepEqual(closedIn([said], 7, own, "2026-12-27T02:00:00Z"), [{ id: "2", key: k2, state: "asked", issue: 12 }, { id: "3", key: k3, state: "none", issue: 13 }]);
   assert.equal(closedIn([said], 7, own, "2026-12-28T02:00:00Z"), null);
   assert.deepEqual([note.includes("@someone"), note.split("two works").length - 1, note.includes("#13")], [false, 1, true]);
+});
+
+test("#1773: a project it is part of is no other project, at any depth, and neither is its own sub-issue", () => {
+  const up = (n) => (n ? `https://api.github.com/repos/o/r/issues/${n}` : null);
+  const project = (number, parent = null) => ({ number, parent_issue_url: up(parent), sub_issues_summary: { total: 2 } });
+  const open = [project(1), project(2, 1), project(3, 2), project(4, 3), project(9), { number: 10, sub_issues_summary: { total: 0 } }];
+  assert.deepEqual(otherProjects({ issue: open[2], open, children: [{ number: 4 }] }).map((i) => i.number), [9]);
+  assert.deepEqual(otherProjects({ issue: open[4], open }).map((i) => i.number), [1, 2, 3, 4]);
+});
+
+test("#1773: a comparison's comment keeps its record and GitHub's size limit, however much it lists", () => {
+  const many = Array.from({ length: 400 }, (_, i) => ({ text: `${i} ${"é".repeat(300)}`, source: "" }));
+  const outcome = { homes: {}, holds: [], paths: {}, uncovered: [], missing: many, unlisted: [], elsewhere: many.map((m) => ({ ...m, project: 5, line: 1 })), rules: [] };
+  const note = `${compareMark(7)}\n${compareNote(outcome, { sha: "s", at: "2026-01-01T00:00:00Z", total: 3 })}`;
+  assert.equal(Buffer.byteLength(note) <= 65_536, true);
+  assert.equal(compareIn([{ body: note }], 7, () => true)?.missing.length, 400);
 });

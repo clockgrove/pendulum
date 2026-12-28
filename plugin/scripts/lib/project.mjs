@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { findingMark, isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { planPath } from "./ledger.mjs";
+import { COMMENT_MAX } from "./finish-card.mjs";
 
 /** The compare's step on the stage's progress card (progress-card.mjs ROW_OF). */
 export const COMPARE_STEP = "compare";
@@ -165,22 +166,48 @@ const clip = (t, n = 240) => (String(t).length > n ? `${String(t).slice(0, n - 1
 const sourceOf = (m) => (m.source ? ` (${m.source})` : "");
 
 /**
+ * The repository's other open projects as its open Objectives (`open`, GitHub's listing) name them, for the compare of
+ * `issue`: not one of its own sub-issues (`children`), nor a project it is itself a part of, at any depth. That one's
+ * list holds what this project must deliver, so a line of it is no home elsewhere.
+ */
+export function otherProjects({ issue, open = [], children = [] }) {
+  const upOf = (i) => Number((i?.parent_issue_url ?? "").split("/").at(-1)) || null;
+  const byNumber = new Map(open.map((i) => [i.number, i]));
+  const own = new Set([issue.number, ...children.map((c) => c.number)]);
+  for (let up = upOf(issue); up && !own.has(up); up = upOf(byNumber.get(up))) own.add(up);
+  return open.filter((i) => !i.pull_request && i.sub_issues_summary?.total > 0 && !own.has(i.number));
+}
+
+/**
  * The compare comment's text below its marker line (compareMark): what a person reads on a phone (how many lines have which home, then each
  * line with none), and the record Pendulum decides on later (compareIn): `{sha, at, commit, homes, holds, paths,
  * uncovered: [ids], missing: n}`, `commit` the default branch's commit the reader read, which `paths` name files of.
  */
 export function compareNote(outcome, { sha, at, total, commit = null, reader = "", asked = false }) {
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const record = recordLine("compare", { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked });
+  // GitHub refuses a comment over its limit, and the record must be in it: a list past the room left ends in a count.
+  // The kilobyte is for the headings below and the marker line above.
+  let room = COMMENT_MAX - Buffer.byteLength(record) - 1024;
+  const fitted = (items) => {
+    const kept = [];
+    for (const item of items) {
+      if (Buffer.byteLength(item) + 1 > room) return [...kept, `- and ${items.length - kept.length} more`];
+      room -= Buffer.byteLength(item) + 1;
+      kept.push(item);
+    }
+    return kept;
+  };
   const lines = [
     `Pendulum compared this project's list with its goal: ${count(total, "line", "lines")}; ${Object.keys(outcome.homes).length} asked for by a sub-issue, ${outcome.holds.length} already true, ${outcome.uncovered.length} planned nowhere.`,
   ];
   if (outcome.unlisted?.length) lines.push(`${count(outcome.unlisted.length, "thing", "things")} the goal asks for ${outcome.unlisted.length === 1 ? "is" : "are"} not in the list, and a sub-issue asks for ${outcome.unlisted.length === 1 ? "it" : "each"}.`);
   if (reader) lines.push(`Read by ${reader}.`);
-  if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...outcome.uncovered.map((u) => `- ${u.entry}: ${u.text}`));
-  if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...outcome.missing.map((m) => `- ${m.text}${sourceOf(m)}`));
+  if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...fitted(outcome.uncovered.map((u) => `- ${u.entry}: ${u.text}`)));
+  if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...fitted(outcome.missing.map((m) => `- ${m.text}${sourceOf(m)}`)));
   const apart = [...(outcome.elsewhere ?? []).map((m) => `- Line ${m.line} of #${m.project}: ${m.text}${sourceOf(m)}`), ...(outcome.rules ?? []).map((m) => `- A rule or limit: ${m.text}${sourceOf(m)}`)];
-  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, or nothing to build</summary>`, "", ...apart, "", "</details>", "");
-  lines.push(recordLine("compare", { sha, at, commit, homes: outcome.homes, holds: outcome.holds, paths: outcome.paths, uncovered: outcome.uncovered.map((u) => u.key), missing: outcome.missing.map((m) => lineKey(m.text)), asked }));
+  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, or nothing to build</summary>`, "", ...fitted(apart), "", "</details>", "");
+  lines.push(record);
   return lines.join("\n");
 }
 

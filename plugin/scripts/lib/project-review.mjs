@@ -196,7 +196,9 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
   const entries = entriesOf(parent.body);
   const answer = await call(comparePrompt({ issue: parent.number, title: parent.title, lines, entries, children, tag }), compareSchema({ entries, children, lines }), "relist-compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that listing with the project's list" };
-  const missing = new Set(compareOutcome({ entries, lines, children, answer }).missing.map((m) => m.text));
+  const out = compareOutcome({ entries, lines, children, answer });
+  // A rule or a limit is nothing to build, but it is there today: its removal is a loss as any other line's is.
+  const missing = new Set([...out.missing, ...out.rules].map((m) => m.text));
   // "Already true" was read while the files this pull request deletes were there: here it is no home.
   const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none" || x.state === "true").map((x) => x.id));
   // A line under an entry with no home is homeless unless a sub-issue asks for the line itself.
