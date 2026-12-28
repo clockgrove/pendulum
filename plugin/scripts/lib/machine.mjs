@@ -14,7 +14,7 @@
 // differs) holds nothing, so a crash, a SIGKILL or a reboot leaves nothing held. The highest generation is never
 // removed (a name removed could be taken again by a loop that read the slot before), only the generations below it.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, cpus as osCpus, homedir, loadavg, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { writeNew } from "./fsafe.mjs";
@@ -27,6 +27,34 @@ const GB = 2 ** 30;
 /** Where the machine's budget setting and its slots live. */
 export const machineFile = (home = homedir()) => join(home, ".cache", "pendulum", "machine.json");
 export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "slots");
+
+/** Where each loop on this machine says that a start of its waits for a slot (slotWanted). */
+const wantedDir = (home) => join(home, ".cache", "pendulum", "wanted");
+
+/** Says whether a start of this process's loop waits for a slot now, for every stage on this machine to read (#1801). */
+export function wantSlot(wanted, home = homedir()) {
+  const file = join(wantedDir(home), `${process.pid}.json`);
+  if (!wanted) return rmSync(file, { force: true });
+  mkdirSync(wantedDir(home), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(selfRecord()), { mode: 0o600 });
+}
+
+/** Whether a start waits for a slot on this machine: one a loop that still runs said (wantSlot). */
+export function slotWanted(home = homedir()) {
+  let names = [];
+  try {
+    names = readdirSync(wantedDir(home));
+  } catch {
+    return false;
+  }
+  return names.some((n) => {
+    try {
+      return !holderGone(JSON.parse(readFileSync(join(wantedDir(home), n), "utf8")));
+    } catch {
+      return false;
+    }
+  });
+}
 
 /**
  * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908). What stops new starts on a

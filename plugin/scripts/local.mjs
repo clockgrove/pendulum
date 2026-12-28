@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, STALL, wantSlot, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -6260,6 +6260,7 @@ export class Local {
       const unstarted = pending.filter((r) => !busy.has(r.issue) && !replaced.has(r.issue) && !picks.includes(r.issue));
       const slotWait = unstarted.length && (slots.left() && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
       const waits = heldLines(unstarted.map((r) => ({ number: r.pr, reason: r.waits || (holdAll ? waitLine : this.limitHold(r.labels, r.issue, r.updatedAt ?? null)) || slotWait })));
+      wantSlot(this.noRoom.length > 0 || waits.some((w) => w.why === slotWait));
       // Every Queued Objective with nothing left to wait for on GitHub that this tick did not start, by what holds it; and
       // what holds new starts on this machine, said once: here, unless one of those says it already.
       const held = heldLines(result.held);

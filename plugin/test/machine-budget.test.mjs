@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotWanted, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, wantSlot, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -572,4 +572,15 @@ test("#1784: the memory left to a loop is its lowest limit's, less what is used 
     return groupMemory({ root, cgroups });
   };
   assert.deepEqual([left("slice/loop"), left("free"), groupMemory({ root: join(root, "none"), cgroups })], [4 * GB, null, null]);
+});
+
+test("#1801: a stage reads that a start waits for a slot, from any loop here that still runs", () => {
+  const home = mkdtempSync(join(tmpdir(), "wanted-"));
+  assert.equal(slotWanted(home), false);
+  wantSlot(true, home);
+  assert.equal(slotWanted(home), true);
+  wantSlot(false, home);
+  assert.equal(slotWanted(home), false);
+  writeFileSync(join(home, ".cache", "pendulum", "wanted", "1.json"), JSON.stringify({ pid: 999_999_999, start: "1", boot: "gone" }));
+  assert.equal(slotWanted(home), false);
 });

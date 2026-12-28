@@ -246,8 +246,28 @@ test("#908: reviewOverlap reads as only waiting once its pass waits for the head
   o.stop();
 });
 
-test("#908: a review stage with something to answer never ends waiting on its checks, whatever its budget: a spent cap is its Block", () => {
-  assert.equal(parkOnChecks({ heldRed: null, answer: true, waiting: true }), false);
+test("#908, #1801: a review stage ends on its checks only when its slot is wanted, and never with something to answer", () => {
+  const parks = (more) => parkOnChecks({ heldRed: null, answer: false, wanted: true, ...more });
+  assert.deepEqual([parks({}), parks({ wanted: false }), parks({ answer: true }), parks({ heldRed: { sha: SHA } })], [true, false, false, false]);
+});
+
+test("#1801: a review waits for its checks in its slot, and leaves once another start wants it", async () => {
+  const at = async (wanted) => {
+    const g = gate();
+    const run = async ({ onRead, onPhase }) => {
+      onRead({ failed: [] }, [going]);
+      await onPhase("waiting for required checks", { step: "ci", sha: SHA, wait: true });
+      await g.ended;
+      return { green: true };
+    };
+    const o = reviewOverlap({ run, progress: async () => {}, head: () => SHA });
+    await o.beside();
+    let asked = 0;
+    const waited = o.reviewerDone({ everyMs: 1, leave: () => (asked += 1) >= wanted });
+    if (!Number.isFinite(wanted)) g.open();
+    return waited;
+  };
+  assert.deepEqual([await at(1), await at(3), await at(Infinity)], [null, null, { green: true }]);
 });
 
 test("#1525: the finding check judges beside the wait for the required checks; a held red's fix pass runs after it, and its commits get the judging again", async () => {

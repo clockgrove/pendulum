@@ -14,6 +14,7 @@
 // red validation after the pass is the blocked exit.
 // First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
 import "./lib/sealed-env.mjs";
+import { slotWanted } from "./lib/machine.mjs";
 import { agentServicePorts, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync } from "node:fs";
@@ -22,6 +23,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
@@ -401,11 +403,13 @@ export class InstallBlocked extends Error {}
 
 
 /**
- * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
- * for them (`waiting`, reviewOverlap), with no red held (`heldRed`) and nothing to answer (`answer`). With something to
- * answer it never does, whatever its budget: a spent cap is the stage's Block, not a wait a fresh stage would end.
+ * Whether a review stage ends on its head's required checks while its checks pass only waits for them (#908): with no red
+ * held (`heldRed`), nothing to answer (`answer`), and its slot of use to another (`wanted`, machine.mjs slotWanted; always
+ * on a runner, which is paid for by the minute): a stage started again for their result costs far more than their last
+ * minutes (#1801). With something to answer it never does, whatever its budget: a spent cap is the stage's Block, not a
+ * wait a fresh stage would end.
  */
-export const parkOnChecks = ({ heldRed, answer, waiting }) => !heldRed && !answer && !!waiting;
+export const parkOnChecks = ({ heldRed, answer, wanted }) => !heldRed && !answer && !!wanted;
 
 /**
  * The review stage's install (#909), run once by `run()` ({ok, reason}): `installed()` waits for it before a step that
@@ -665,7 +669,8 @@ export async function judgeBesideValidation({ validate, judge, now }) {
  * during one is `required checks on <sha> <green|red|settled> while the <who> runs`, and a wait that outlasts the reviewer
  * is `waiting for required checks on <sha> after the reviewer`. `phase(line)` writes another line of the pass's (its
  * triage's) the same way. `settled()`: whether the pass has ended; `sha()`: the head it waits on. `reviewerDone()` returns
- * the pass's result, waited for; `stop()` ends its wait (the stage ended, or the answer pass's head replaced it).
+ * the pass's result, waited for, or null once the pass only waits for those checks and `leave()` says to wait no longer
+ * (asked every `everyMs`); `stop()` ends its wait (the stage ended, or the answer pass's head replaced it).
  * `waiting()`: whether the pass only waits for the required checks on that head now, nothing of its own running (#908).
  */
 export function reviewOverlap({ run, progress, head, conflicted = async () => false }) {
@@ -726,6 +731,7 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     who = settled ? null : next;
     return !settled;
   };
+  const waitsOnly = () => !settled && !!waitingOn && waitingOn === at();
   return {
     done,
     phase,
@@ -745,12 +751,20 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     now,
     besideText: () => (settled ? "" : ` beside the required checks on ${short()}`),
     // Whether the pass only waits for the required checks on the head it reads: nothing of its own runs until they end.
-    waiting: () => !settled && !!waitingOn && waitingOn === at(),
-    reviewerDone: async () => {
+    waiting: waitsOnly,
+    reviewerDone: async ({ leave = () => false, everyMs = 5_000 } = {}) => {
       who = null;
+      const left = () => waitsOnly() && leave();
+      if (left()) return null;
       if (!settled) {
         // The phase log changes when the reviewer ends. Validation owns the actual wait and its timing.
         await progress(`waiting for required checks on ${short()}${reviewed ? " after the reviewer" : ""}`, { step: "ci", logOnly: true });
+      }
+      while (!settled) {
+        const look = new AbortController();
+        await Promise.race([done.catch(() => {}), sleep(everyMs, null, { signal: look.signal }).catch(() => {})]);
+        look.abort();
+        if (left()) return null;
       }
       return done;
     },
@@ -3169,8 +3183,8 @@ async function main() {
   // The reviewer is done. The checks it ran beside, when they have ended, decide before anything is posted (a stage that
   // ends here posts no review, so the next one reviews the head it works on); still going, they are not waited for here:
   // the review goes up now, and the answer pass, when it has comments or decisions to answer, runs beside them (#700).
-  const overlapSettle = async () => {
-    const pre = await overlap.reviewerDone();
+  const overlapSettle = async (waited = null) => {
+    const pre = waited ?? (await overlap.reviewerDone());
     overlap = null;
     stopOverlap = null;
     return preSettled(pre);
@@ -3482,8 +3496,11 @@ async function main() {
     let besideAt = null;
     if (overlap) {
       if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
-      else if (parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() }) && (await endOnChecks())) return;
-      else if (!(await overlapSettle())) return;
+      else {
+        const waited = await overlap.reviewerDone({ leave: () => parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, wanted: !local || slotWanted() }) });
+        if (!waited && (await endOnChecks())) return;
+        if (!(await overlapSettle(waited))) return;
+      }
     }
     // A red required check the stage held (heldRed: the checks the reviewer ran beside, or the merge queue's run) is the
     // answer pass's too, comments or none.
