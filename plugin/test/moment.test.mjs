@@ -3,7 +3,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RETRY, withRetry } from "../scripts/lib/github.mjs";
-import { drawn, inTurn } from "../scripts/lib/reconcile.mjs";
+import { drawn, inTurn, readFacts } from "../scripts/lib/reconcile.mjs";
 import { READS_AT_ONCE, askAhead, askOnce, sameMoment, waitOut } from "../scripts/lib/moment.mjs";
 
 /** A read answered when the test says so, each call kept in `asked`. */
@@ -98,4 +98,25 @@ test("#1810: one drawing of an issue at a time, a failed one included; the facts
   await Promise.all([second, facts]);
   assert.equal(done.at(-1), "facts");
   await drawn(repo, 7);
+});
+
+test("#1810: an Objective's facts ask GitHub as often with a deadline of the caller's as without one", async () => {
+  const real = globalThis.fetch;
+  const repo = { owner: "acme", name: "app", full: "acme/app" };
+  const sent = async (opts) => {
+    const urls = [];
+    globalThis.fetch = async (url) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(/issues\/7$/.test(String(url)) ? { number: 7, state: "open", labels: [], user: { login: "ann" } } : []), { status: 200 });
+    };
+    await readFacts(repo, 7, { token: "t", ...opts }, { maxParts: 3 });
+    return urls.sort();
+  };
+  try {
+    await sent({}); // reads who can write, once
+    const plain = await sent({});
+    assert.deepEqual([plain.length, await sent({ deadlineAt: Date.now() + 60_000 })], [new Set(plain).size, plain]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

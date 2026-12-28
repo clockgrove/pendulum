@@ -10,7 +10,7 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
+import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
 import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, isSelf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { askAhead, sameMoment } from "./moment.mjs";
@@ -1035,8 +1035,9 @@ export async function readFacts(repo, n, opts, { justExited = false, ...given } 
   return sameMoment(async () => {
     const writersKnown = given.writersKnown ?? (await primeWriters(repo, opts));
     const { reads = opts } = given;
+    // Reads with a deadline of their own are shared with nobody, so one made ahead would only be made twice.
     // gather takes what these say in its own order. Most exits' facts take a person's go from the timeline (GO_AFTER).
-    askAhead([
+    if (sharesReads(reads ?? {}) && sharesReads(opts ?? {})) askAhead([
       ...(given.issue ? [] : [() => getIssue(repo, n, reads)]),
       ...(given.comments ? [] : [() => listComments(repo, n, { ...reads, fresh: true })]),
       ...(given.pr === undefined && given.openPr === undefined ? [() => findPr(repo, `pendulum/${n}`, opts)] : []),

@@ -1196,7 +1196,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
 }
 
 /** Whether a read with these bounds takes part in its moment's (moment.mjs askOnce): one with none of its own, since another's may wait longer. */
-const sharesReads = ({ deadlineAt, noRateWait, signal, holdWait = true }) => deadlineAt === Infinity && !noRateWait && !signal && holdWait;
+export const sharesReads = ({ deadlineAt = Infinity, noRateWait = false, signal = null, holdWait = true } = {}) => deadlineAt === Infinity && !noRateWait && !signal && holdWait;
 
 /** Whether a page holds a whole per_page of items (GitHub's default 30): one more may follow it. */
 const fullPage = (data, url) => {
