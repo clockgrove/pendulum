@@ -258,17 +258,26 @@ const ratchet = (context, key, messageId) => {
 // change, ask for the rest in one listing or query, and make what is left through pooled(). A loop whose next read
 // depends on the last one's answer, or that stops at the first hit, says so in the baseline's diff: the counts are what
 // each file held when the rule came in, and only go down.
-const READS = /^(get|list|read|open|find|has|in[A-Z]|latest|unaddressed|closing|graphql|rest$|\w+Of$)/;
+// Everything github.mjs exports is a read, but for its writes and what only computes: a read added there is covered.
+const NOT_READS = new Set(
+  `addLabels removeLabel ensureLabel fileIssue openRecordIssue upsertComment createPr updatePr postReply setDraft markReady
+  requestReviewers postReview resolveThread resolvePendulumThreads updatePrBranch prComment dequeuePr moveCard setCardStatus
+  createProject ensureRuleset repoOf withRetry onQuiet onCommentPosted commentEditRoute landedComment againFor githubLimit
+  rateLimitOf spentMark askedWaitMs transientError restSpent tokenLacks permissionRefused lacksPermission noteIssueRead
+  noteCommentWrite headInRepo ownHeadPrs projectTitle`.split(/\s+/),
+);
 const READ_PER_ITEM_BASELINE = {
-  "plugin/scripts/dispatch.mjs": 10,
+  "plugin/scripts/dispatch.mjs": 23,
   "plugin/scripts/doctor.mjs": 3,
   "plugin/scripts/lib/app-manifest.mjs": 1,
   "plugin/scripts/lib/base-wait.mjs": 1,
-  "plugin/scripts/lib/handoff.mjs": 2,
-  "plugin/scripts/lib/red-fix.mjs": 2,
+  "plugin/scripts/lib/decision-spend.mjs": 1,
+  "plugin/scripts/lib/handoff.mjs": 3,
+  "plugin/scripts/lib/red-fix.mjs": 3,
   "plugin/scripts/lib/red-hold.mjs": 2,
-  "plugin/scripts/lib/session.mjs": 2,
-  "plugin/scripts/local.mjs": 1,
+  "plugin/scripts/lib/reds.mjs": 2,
+  "plugin/scripts/lib/session.mjs": 5,
+  "plugin/scripts/local.mjs": 3,
   "plugin/scripts/review.mjs": 1,
   "plugin/scripts/setup.mjs": 3,
 };
@@ -278,17 +287,21 @@ const noReadPerItem = {
     const allowed = (context.options[0]?.baseline ?? {})[relative(REPO, context.filename)] ?? 0;
     const github = new Set();
     const hits = [];
-    const writes = (call) => call.arguments.some((a) => a.type === "ObjectExpression" && a.properties.some((p) => p.type === "Property" && p.key.name === "method"));
+    const text = (a) => (a.type === "TemplateLiteral" ? a.quasis[0].value.cooked : a.type === "Literal" ? String(a.value) : "");
+    const writes = (call) => call.arguments.some((a) => (a.type === "ObjectExpression" && a.properties.some((p) => p.type === "Property" && p.key.name === "method")) || /^\s*mutation\b/.test(text(a)));
+    const reads = (c) => (c.type === "Identifier" ? github.has(c.name) : c.type === "MemberExpression" && c.object.type === "ThisExpression" && c.property.name === "readLease");
+    // A reader handed to drive() runs as part of the loop's own step.
+    const driven = (f) => f.parent.type === "CallExpression" && f.parent.callee.name === "drive" && f.parent.arguments.includes(f);
     return {
       ImportDeclaration(node) {
-        if (basename(node.source.value) === "github.mjs") for (const s of node.specifiers) if (READS.test(s.imported?.name ?? "")) github.add(s.local.name);
+        if (basename(node.source.value) === "github.mjs") for (const s of node.specifiers) if (s.imported && !NOT_READS.has(s.imported.name)) github.add(s.local.name);
       },
       CallExpression(node) {
-        if (node.callee.type !== "Identifier" || !github.has(node.callee.name) || writes(node)) return;
+        if (!reads(node.callee) || writes(node)) return;
         let awaited = false;
         for (let n = node, p = node.parent; p; n = p, p = p.parent) {
           if (p.type === "AwaitExpression") awaited = true;
-          if (/Function/.test(p.type)) return;
+          if (/Function/.test(p.type) && !driven(p)) return;
           if (p.type === "ForOfStatement" && p.body === n) return void (awaited && hits.push(node));
         }
       },

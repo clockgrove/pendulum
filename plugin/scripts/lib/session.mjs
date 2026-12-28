@@ -85,7 +85,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { splitFinding, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -812,10 +812,8 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
     if (strict) throw new Error(`issue #${issue}'s exit records could not be read`);
     failed.push(`issue #${issue}'s exit records`);
   }
-  const prs = await Promise.all(
-    partPrs(records.unread ? [] : records.records, prNumber).map((n) =>
-      Promise.all([read(`PR #${n} comments`, listComments(repo, n, opts)), read(`PR #${n} reviews`, listReviews(repo, n, opts)), read(`PR #${n} review comments`, listReviewComments(repo, n, opts))]),
-    ),
+  const prs = await pooled(partPrs(records.unread ? [] : records.records, prNumber), 2, (n) =>
+    Promise.all([read(`PR #${n} comments`, listComments(repo, n, opts)), read(`PR #${n} reviews`, listReviews(repo, n, opts)), read(`PR #${n} review comments`, listReviewComments(repo, n, opts))]),
   );
   for (const [comments, reviews, lines] of prs) {
     all.push(...comments.map((c) => ({ ...c, on: "pr" })));

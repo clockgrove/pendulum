@@ -47,14 +47,18 @@ test("no-text-match passes membership in a built array, a separator, and Pendulu
 
 test("no-read-per-item counts a GitHub read waited for item by item, and passes one made through pooled, a write and a fixed read", () => {
   const code = [
-    'import { getIssue as issueOf, listComments, rest } from "./lib/github.mjs"; import { pooled } from "./lib/logic.mjs";',
+    'import { getIssue as issueOf, graphql, listComments, repoOf, rest } from "./lib/github.mjs"; import { drive } from "./lib/steps.mjs"; import { pooled } from "./lib/logic.mjs";',
     "export const a = async (ns) => { for (const n of ns) await issueOf(n); };",
     "export const b = async (ns, out) => { for (const n of ns) { if (n) out.push((await listComments(n)).length); } };",
     "export const c = async (ns) => { for (const n of ns) await rest(`x/${n}`).catch(() => null); };",
     "export const d = async (ns) => { for (const n of ns) await rest(`x/${n}`, { method: \"DELETE\" }); };",
     "export const e = (sets) => { for (const ns of sets) pooled(ns, 6, async (n) => await issueOf(n)); };",
     "export const f = async (r) => { for (const c of await listComments(r)) r.push(c); };",
+    "export const g = async (ns, steps) => { for (const n of ns) await drive(steps, (s) => issueOf(s.n)); };",
+    "export class L { async h(ns) { for (const n of ns) await this.readLease(n); } }",
+    "export const i = async (xs, wake) => { for (const x of xs) await wake(repoOf(x)); };",
+    "export const j = async (xs) => { for (const x of xs) await graphql(\"mutation { a }\", { x }); };",
   ].join("\n");
-  assert.deepEqual(hits(code, {}, "pendulum/no-read-per-item"), [2, 3, 4]);
-  assert.deepEqual(hits(code, { "plugin/scripts/lint-fixture.mjs": 3 }, "pendulum/no-read-per-item"), []);
+  assert.deepEqual(hits(code, {}, "pendulum/no-read-per-item"), [2, 3, 4, 8, 9]);
+  assert.deepEqual(hits(code, { "plugin/scripts/lint-fixture.mjs": 5 }, "pendulum/no-read-per-item"), []);
 });
