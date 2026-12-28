@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -122,4 +122,67 @@ test("ratchet: a base this checkout does not hold fails; a shallow, detached one
   assert.deepEqual(lintIn(clone, "HEAD^1^1"), failed());
   r.git("-C", clone, "remote", "remove", "origin");
   assert.deepEqual(lintIn(clone), failed(), "no origin/main");
+});
+
+/** `inner`, a function of `n` lines, inside a small function `outer`. */
+const inside = (outer, n) => `export function ${outer}() {\n${lines("inner", n).replace("export ", "")}  inner();\n}\n`;
+
+test("ratchet: a nested function moved out, or whose outer one is renamed, passes; one that grew on the way fails", () => {
+  const r = repository({ [A]: inside("outer", 70), [B]: "" });
+  r.write({ [A]: inside("renamed", 70) });
+  assert.deepEqual(r.lint(), PASSED);
+  r.write({ [A]: inside("renamed", 71) });
+  assert.deepEqual(r.lint(), failed(long(`${A}:2`)));
+  r.write({ [A]: "", [B]: lines("inner", 70) });
+  assert.deepEqual(r.lint(), PASSED);
+  r.write({ [B]: lines("inner", 71) });
+  assert.deepEqual(r.lint(), failed(long(`${B}:1`)));
+});
+
+test("ratchet: a function that grew in its place fails, though a longer one of its name shrank or went", () => {
+  const r = repository({ [A]: inside("a", 90) + inside("b", 70) });
+  r.write({ [A]: inside("a", 61) + inside("b", 80) });
+  assert.deepEqual(r.lint(), failed(long(`${A}:66`)));
+  r.write({ [A]: inside("b", 80) });
+  assert.deepEqual(r.lint(), failed(long(`${A}:2`)));
+});
+
+test("ratchet: a file whose old text does not parse may be repaired or deleted; a new text that does not fails", () => {
+  const r = repository({ [A]: `${lines("f", 70)}}`, [B]: "}" });
+  r.write({ [A]: lines("f", 70) });
+  r.git("rm", "-q", B);
+  assert.deepEqual(r.lint(), PASSED);
+  r.write({ [B]: "}}" });
+  assert.deepEqual(r.lint(), failed());
+});
+
+test("ratchet: a link, a nested repository and a U+2028 in a file are no obstacle", () => {
+  const r = repository({ [A]: "" });
+  symlinkSync("lib", join(r.dir, "plugin/scripts/link"));
+  r.git("init", "-q", "plugin/nested");
+  r.git("-C", "plugin/nested", "commit", "-q", "--allow-empty", "-m", "nested");
+  assert.deepEqual(r.lint(), PASSED);
+  r.commit({});
+  r.write({ [A]: `export const s = "\u2028";\n${match("merged")}` });
+  assert.deepEqual(r.lint(), failed(`${A}:3 pendulum/no-text-match`), "ESLint counts U+2028 as a line's end");
+  r.commit({ [A]: "export {};" });
+  assert.deepEqual(r.lint("HEAD^1"), PASSED, "the link and the repository are in both");
+});
+
+test("ratchet: a comment that configures a rule off changes nothing", () => {
+  const r = repository({ [A]: "" });
+  r.write({ [A]: `/* eslint pendulum/max-own-lines: "off", pendulum/no-text-match: "off" -- why */\n${lines("f", 70)}${match("merged")}` });
+  assert.deepEqual(r.lint(), failed(long(`${A}:2`), `${A}:72 pendulum/no-text-match`));
+});
+
+test("ratchet: a size exception counts in the change that writes it or rewrites its reason, not after", () => {
+  const off = (why) => `// eslint-disable-next-line pendulum/max-own-lines -- ${why}\n`;
+  const r = repository({ [A]: off("one table") + lines("f", 70), [B]: `/* eslint-disable pendulum/max-own-lines -- tables */\n${lines("g", 9)}` });
+  assert.deepEqual(r.lint(), PASSED);
+  r.write({ [A]: off("one table") + lines("f", 80) });
+  assert.deepEqual(r.lint(), failed(long(`${A}:2`)));
+  r.write({ [A]: off("a longer table") + lines("f", 80) });
+  assert.deepEqual(r.lint(), PASSED);
+  r.write({ [B]: `/* eslint-disable pendulum/max-own-lines -- tables */\n${lines("g", 9)}${lines("h", 70)}` });
+  assert.deepEqual(r.lint(), failed(long(`${B}:11`)), "a new function under a comment that is not");
 });

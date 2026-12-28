@@ -215,8 +215,8 @@ const noReadPerItem = {
 // long, and what is split out is measured apart. 60 is where the code's own tail begins: when the rule came in, half of
 // the functions had one own line, 95% at most 18, 99% under 50, and one in 140 of the product's was over 60. Tests count
 // as any code does: a test() is measured apart from its describe(). The code holds longer ones, so the rule is a ratchet,
-// which reads what it reports: each function over the limit, by name.
-const FUNCTION_LINES = 60;
+// which reads what it reports: every function's size, and the reason of each comment that disables the rule.
+export const FUNCTION_LINES = 60;
 // What a function is called where it is made: its own name, or the variable, key or call it is handed to.
 const calledAs = (f, source) => {
   const p = f.parent;
@@ -228,17 +228,22 @@ const calledAs = (f, source) => {
   if (called?.type === "Identifier") return `${called.name}()`;
   return "(anonymous)";
 };
-// Its name to the ratchet: every class and function it sits in, outermost first (`Local > serve`), never its place.
+// Where it stands: every class and function it sits in, outermost first (`Local > serve`), a call with its title
+// (`test("...") > map()`), never its line.
+const titled = (f, source) => {
+  const [title] = f.parent.type === "CallExpression" ? f.parent.arguments : [];
+  return calledAs(f, source).replace(/\(\)$/, title?.type === "Literal" ? `(${title.raw})` : "()");
+};
 const pathOf = (f, source) => {
   const names = [];
-  for (let n = f; n; n = n.parent) if (/Function/.test(n.type)) names.unshift(calledAs(n, source));
+  for (let n = f; n; n = n.parent) if (/Function/.test(n.type)) names.unshift(titled(n, source));
     else if (n.type === "ClassDeclaration" && n.id) names.unshift(n.id.name);
   return names.join(" > ");
 };
 const maxOwnLines = {
   meta: {
     type: "suggestion",
-    messages: { long: "{{found}}" },
+    messages: { size: "{{found}}", excuse: "{{found}}" },
   },
   create(context) {
     const source = context.sourceCode;
@@ -258,7 +263,10 @@ const maxOwnLines = {
           if (around.length) for (let l = t.loc.start.line; l <= t.loc.end.line; l += 1) if (source.lines[l - 1].trim()) own.get(around.at(-1)).add(l);
         }
         for (const [node, lines] of own) {
-          if (lines.size > FUNCTION_LINES) context.report({ loc: source.getFirstToken(node).loc, messageId: "long", data: { found: JSON.stringify({ name: pathOf(node, source), size: lines.size }) } });
+          context.report({ loc: source.getFirstToken(node).loc, messageId: "size", data: { found: JSON.stringify({ at: pathOf(node, source), name: calledAs(node, source), size: lines.size }) } });
+        }
+        for (const d of source.getDisableDirectives().directives) {
+          if (d.type !== "enable" && (!d.value || d.value.split(",").some((v) => v.trim() === "pendulum/max-own-lines"))) context.report({ loc: d.node.loc, messageId: "excuse", data: { found: JSON.stringify({ reason: d.justification }) } });
         }
       },
     };
