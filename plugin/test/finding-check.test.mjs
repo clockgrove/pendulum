@@ -1323,6 +1323,9 @@ test("#752 #780: a finding in a thread a writer started gets its answer and verd
       const before = await listed(pr({ lineComments, comments: afterAnswers(w.comments, r.steps.slice(0, 2), app), reviews }));
       const late = await runSteps(owedSteps({ issue: 7, open: before }), { answers: () => new Map(before.map((f) => [String(f.id), f.answer])), threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }) });
       assert.deepEqual(late.names, ["answers", "threads", "resolve", "reply", "reply", "answers"]);
+      // The reply seen only once the threads are read: not posted again.
+      const seen = await runSteps(owedSteps({ issue: 7, open: before }), { answers: () => new Map(before.map((f) => [String(f.id), f.answer])), threads: () => threadsOf(died.threads, { issue: 7, unlisted: true }) });
+      assert.deepEqual(seen.names, ["answers", "threads", "answers"]);
       const old = [{ id: 71_000, in_reply_to_id: 500, user: app, author_association: "NONE", created_at: "2026-11-17T09:00:00Z", body: `${marker(7, "reply", "500")}\nRenamed.` }];
       const [f] = (await listed(pr({ lineComments: [...lineComments, ...old], reviews }))).filter((x) => x.id === 500);
       const judged = await runSteps(checkSteps({ issue: 7, prNumber: 12, repoFull: REPO.full, ...args, findings: [f], repliesText: repliesOf([f]) }), { threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }) });

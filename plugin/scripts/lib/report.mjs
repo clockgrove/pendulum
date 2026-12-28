@@ -19,6 +19,7 @@
 // No reason, Block text, task card, transcript or credential reaches the report, and no account unless asked for; review
 // findings' own text and answers only with `--findings` (findingList).
 
+import { answersOf } from "./answers.mjs";
 import { pendulumBuild } from "./release.mjs";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -921,8 +922,9 @@ function mergedFindings({ issues, pulls, comments, scope, mine, source }) {
 }
 
 /**
- * The reads of `--findings`: per PR with a named finding, its line comments (the findings and the answers in their
- * threads), and, for a finding set out in a review's body, its reviews and its own comments (the answers to those).
+ * The reads of `--findings`: per PR with a named finding, its line comments (the findings), its reviews where a finding
+ * is set out in one's body, and its own comments (Pendulum's answers: answers.mjs answersOf, which finds an older one in
+ * its thread).
  * `into`, by PR: `{lines, reviews, comments, read}`, `read` naming each list read to its end, so a BudgetStop keeps the
  * pages read before it and says which are partial.
  */
@@ -930,7 +932,7 @@ function* findingReads(base, objectives, { budget, into }) {
   const wanted = new Map();
   for (const f of objectives.flatMap((o) => o.items)) if (f.pr !== null) wanted.set(f.pr, wanted.get(f.pr) || isBodyFindingId(f.id));
   if (!wanted.size) return;
-  budget.plan([...wanted.values()].reduce((sum, inBody) => sum + (inBody ? 3 : 1), 0), `the review findings of ${wanted.size} PR(s) (a paged read's first page each, each further page planned as it is reached)`, { atLeast: true });
+  budget.plan([...wanted.values()].reduce((sum, inBody) => sum + (inBody ? 3 : 2), 0), `the review findings of ${wanted.size} PR(s) (a paged read's first page each, each further page planned as it is reached)`, { atLeast: true });
   for (const [pr, inBody] of wanted) {
     const got = { lines: [], reviews: [], comments: [], read: new Set() };
     into.set(pr, got);
@@ -939,9 +941,9 @@ function* findingReads(base, objectives, { budget, into }) {
     if (inBody) {
       yield* pagedReads(`${base}/pulls/${pr}/reviews`, budget, "reviews", { into: got.reviews, read: { read: "reviews", pr } });
       got.read.add("reviews");
-      yield* pagedReads(`${base}/issues/${pr}/comments`, budget, "comments", { into: got.comments, read: { read: "comments", issue: pr } });
-      got.read.add("comments");
     }
+    yield* pagedReads(`${base}/issues/${pr}/comments`, budget, "comments", { into: got.comments, read: { read: "comments", issue: pr } });
+    got.read.add("comments");
   }
 }
 
@@ -2340,13 +2342,13 @@ function findingList({ repo, issues, pulls, comments, scope, source, findingPrs 
   const objectives = mergedFindings({ issues, pulls, comments, scope, mine, source });
   // GitHub names no App on a line comment, so an answer of Pendulum's is known by the logins its own comments are by.
   const logins = new Set(comments.filter(mine).map((c) => c.user?.login).filter(Boolean));
+  const answersOn = new Map([...findingPrs].map(([pr, got]) => [pr, answersOf({ comments: got.comments, lineComments: got.lines, trusted: (c) => logins.has(c.user?.login) })]));
   const items = objectives.flatMap(({ issue, items: found }) =>
     found.map(({ id, outcome, from, pr }) => {
       const got = findingPrs.get(pr);
       const at = got ? findingAt(id, got) : null;
       const stopped = (list) => pr !== null && !got?.read.has(list);
-      const reply = new RegExp(`^<!-- pendulum:${issue}:reply:${id}(?::\\S+)? -->\\n?`);
-      const answer = sorted([...(got?.lines ?? []), ...(got?.comments ?? [])].filter((c) => logins.has(c.user?.login) && reply.test(c.body || ""))).at(-1);
+      const answer = answersOn.get(pr)?.get(String(id));
       return {
         issue,
         pr: pr === null ? null : { number: pr, url: `https://github.com/${repo.full}/pull/${pr}` },
@@ -2359,8 +2361,8 @@ function findingList({ repo, issues, pulls, comments, scope, source, findingPrs 
         entry: at?.entry ?? null,
         text: at?.text ?? null,
         textWhy: at ? null : stopped(isBodyFindingId(id) ? "reviews" : "lines") ? "stopped" : "missing",
-        answer: answer ? { url: answer.html_url ?? null, text: answer.body.replace(reply, "").trim() } : null,
-        answerWhy: stopped(isBodyFindingId(id) ? "comments" : "lines") ? "stopped" : null,
+        answer: answer ? { url: answer.url ?? null, text: answer.body } : null,
+        answerWhy: stopped("comments") ? "stopped" : null,
       };
     }),
   );

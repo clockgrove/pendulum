@@ -66,8 +66,10 @@ test("only a summary by Pendulum or someone who can push counts, and only one wi
     assert.equal(newest([ours]).length, 1);
     assert.deepEqual(newest([by("kirk", `Look:\n${ours.body}`)]), []);
     // Pendulum edits only its own: another writer's summary of the same head stays as it is, and the newer copy counts.
-    const both = put([by("kirk")], [{ ...answer(100), verdict: "answered" }]);
-    assert.deepEqual([both.length, newest(both)[0].verdict], [2, "answered"]);
+    const theirs = by("kirk", put([], [answer(100), answer(200)])[0].body);
+    const both = put([theirs], [{ ...answer(100), verdict: "answered" }]);
+    assert.deepEqual(both.map((c) => answersIn(c).map((a) => [a.id, a.verdict])), [[[100, null], [200, null]], [[100, "answered"]]]);
+    assert.equal(newest(both)[0].verdict, "answered");
   }));
 
 test("the newest answer to a finding counts, and of one answer held twice the state furthest on, in any order", () =>
