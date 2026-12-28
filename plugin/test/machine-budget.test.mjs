@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase, working } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
@@ -607,4 +607,56 @@ test("#1801: a stage that only waits for its checks leaves its slot to another, 
   for (const check of loop.stageChecks) check();
   end();
   assert.equal((await ended).exit, "waiting");
+});
+
+/** Two loops on a machine of `stages` places, `a` and `b`, each running `runs` stages: each one's slots, and its loop. */
+const twoLoops = (stages, runs) => {
+  const homeDir = home(stages);
+  const root = proc({});
+  const [a, b] = ["o/a", "o/b"].map((repoFull) => {
+    const loop = Object.assign(Object.create(Local.prototype), { repoFull, wf: {}, machine: { home: homeDir, proc: root }, limitHold: () => null });
+    const running = new Map();
+    const slots = loop.takeSlots(loop.machineBox(0), running);
+    const ends = [];
+    slots.take(runs[repoFull], { force: true });
+    for (let n = 1; n <= runs[repoFull]; n += 1) slots.start(n, "work", () => new Promise((r) => ends.push(r)));
+    return { loop, slots, end: async () => (ends.shift()(), await new Promise(setImmediate)) };
+  });
+  return { a, b, dir: slotsDir(homeDir) };
+};
+const P0 = { issue: 5, kind: "work", priority: 0 };
+
+test("#1825: the next free place goes to a P0 waiting in another loop, though a loop holding none looks first; a P0 of its own is never held for it", async () => {
+  const { a, b } = twoLoops(2, { "o/a": 1, "o/b": 1 });
+  a.loop.sayUrgent([P0], a.slots);
+  await b.end();
+  assert.deepEqual([b.slots.take(1), b.slots.box().leaves, b.slots.box().why.includes("o/a#5")], [0, true, true]);
+  // Both wait with a P0: whichever looks first has the place.
+  b.loop.sayUrgent([{ ...P0, issue: 8 }], b.slots);
+  assert.deepEqual([b.slots.left(1), a.slots.left(1), a.slots.left()], [1, 1, 0]);
+  assert.equal(a.slots.take(1, { urgent: 1 }), 1);
+  // A loop's own P0 takes a place, and its other work leaves one for the other loop's.
+  const roomy = twoLoops(5, { "o/a": 1, "o/b": 1 });
+  roomy.a.loop.sayUrgent([P0], roomy.a.slots);
+  assert.deepEqual([roomy.b.slots.left(), roomy.b.slots.take(3, { urgent: 1 })], [2, 2]);
+});
+
+test("#1825: a P0 that cannot start keeps no place: its loop gone, stopping, at its own cap or on a spent account", () => {
+  const { a, b, dir } = twoLoops(3, { "o/a": 1, "o/b": 1 });
+  const left = (more, stages = [P0]) => {
+    a.loop.sayUrgent([P0], a.slots);
+    assert.equal(b.slots.left(), 0);
+    const was = { ...a.loop };
+    Object.assign(a.loop, more);
+    a.loop.sayUrgent(stages, a.slots);
+    Object.assign(a.loop, { stopping: false, wf: was.wf, limitHold: was.limitHold });
+    return b.slots.left();
+  };
+  assert.deepEqual([left({}, []), left({ stopping: true }), left({ wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" } }), left({ limitHold: () => "spent" })], [1, 1, 1, 1]);
+  // What a loop said ends with its process: another process has its pid now.
+  noteUrgent({ dir, repo: "o/a", issues: [5] });
+  assert.deepEqual(urgentElsewhere({ dir, repo: "o/b" }), [{ repo: "o/a", issue: 5 }]);
+  const [file] = readdirSync(join(dir, "urgent"));
+  writeFileSync(join(dir, "urgent", file), JSON.stringify({ pid: process.pid, start: "1", boot: bootId(), repo: "o/a", issues: [5] }));
+  assert.deepEqual([b.slots.left(), readdirSync(join(dir, "urgent"))], [1, []]);
 });

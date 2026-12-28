@@ -333,20 +333,21 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every loop on a machine shares one stage budget; each stage doing work holds one slot; a review only waiting for checks holds none.
+Every loop on a machine shares one stage budget: one slot per working stage, none for a review only waiting for checks.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.
-- **Pace:** as many stages start at once as the machine's threads and memory carry, and the loop's own memory limit, at what a stage takes here: the loops measure theirs each minute and keep each ended one's (`~/.cache/pendulum/stage-use.jsonl`). Beyond that, and until as many ended as the budget holds, one starts per CPU reading (a minute or more) across every loop, and none while a stage started since it began holds a slot.
+  A `P0` held only by the machine's room gets its next place: other loops leave it.
+- **Pace:** as many stages start at once as the machine's threads and memory carry, and the loop's own memory limit, at what a stage takes here, which the loops measure (`~/.cache/pendulum/stage-use.jsonl`). Beyond that, and until as many ended as the budget holds, one starts per CPU reading (a minute or more) across every loop, and none while a stage started since it began holds a slot.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 busy of 24; niced work counts as idle);
-  memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). What another loop waits for at a limit of its own (`MemoryMax=`) does not count.
-  A saturated machine starts nothing new, resumes included.
-- **No loop starves:** a loop holding none starts one stage regardless.
+  memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). Another loop's wait at its own limit (`MemoryMax=`) does not count.
+  Saturated, nothing starts, resumes included.
+- **No loop starves:** a loop holding none starts one stage, unless another's `P0` waits.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
-- **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full` avg10) for 30 s, systemd-oomd's defaults, `serve` pauses its newest stage, never its only one, keeping its work.
+- **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full` avg10) for 30 s, `serve` pauses its newest stage, never its only one, keeping its work.
   It resumes once the stages beside it ended and a slot is free.
 - The tick line says what holds each start and pause; `pendulum doctor`, starts.
 

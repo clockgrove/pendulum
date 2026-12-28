@@ -5,7 +5,8 @@
 //                  beside it the machine's limits (machineLimits): when it counts as saturated, and how long a usage
 //                  limit with no reset passes an account over; and the shell variables a stage may receive (machineEnv)
 //   slots/         numbered slots, each a file <slot>.<generation>.json: its holder's process record (pid, start time,
-//                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go
+//                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go; in urgent/,
+//                  <pid>.<repository>.json, the P0s a loop has ready and no place for (noteUrgent)
 //   cpu.json       the machine's CPU counters as its loops read them over the last minute or more (cpuWindow), and
 //                  the last room a loop found (cpuRoom), for doctor
 // A slot's highest generation says who holds it. Taking a slot is creating its next generation, which the file system
@@ -318,6 +319,45 @@ export function placeTaken({ repo, issue, dir = slotsDir(), budget = machineBudg
 let self = null;
 /** This process's record, read once: its pid, start time and boot. */
 const selfRecord = () => (self ??= processRecord(process.pid));
+
+/** Where the loops here say which P0s wait for a place, a file each: this process's for `repo`. */
+const urgentDir = (dir) => join(dir, "urgent");
+const urgentFile = (dir, repo) => join(urgentDir(dir), `${process.pid}.${encodeURIComponent(repo)}.json`);
+
+/**
+ * Say in `dir` (slotsDir), for every loop here, which P0s (`issues`, numbers) `repo`'s loop could start now but for the
+ * machine's room; none removes what it said before.
+ */
+export function noteUrgent({ dir, repo, issues }) {
+  const file = urgentFile(dir, repo);
+  if (!issues.length) return rmSync(file, { force: true });
+  mkdirSync(urgentDir(dir), { recursive: true, mode: 0o700 });
+  writeSlot(file, { ...selfRecord(), repo, issues });
+}
+
+/** The P0s the other loops here wait with (noteUrgent), each `{repo, issue}`. What a process that is gone said counts for nothing, and is removed. */
+export function urgentElsewhere({ dir, repo }) {
+  let files;
+  try {
+    files = readdirSync(urgentDir(dir)).map((n) => join(urgentDir(dir), n)).filter((f) => f !== urgentFile(dir, repo));
+  } catch {
+    return [];
+  }
+  return files.flatMap((file) => {
+    try {
+      const rec = JSON.parse(readFileSync(file, "utf8"));
+      if (holderGone(rec)) rmSync(file, { force: true });
+      // A dot file is one being written (viaDot).
+      else if (basename(file)[0] !== ".") return rec.issues.map((issue) => ({ repo: rec.repo, issue }));
+    } catch {
+      // removed meanwhile, or no loop's: it keeps no place
+    }
+    return [];
+  });
+}
+
+/** How many of `open` places a loop takes, with `urgent` P0s of its own to start and `waiting` ones elsewhere: one is left for each of those, but its own P0s are never held for them. */
+export const placesBeside = (open, { urgent, waiting }) => Math.min(open, Math.max(urgent, open - waiting));
 
 /** A dot file beside slot file `file` to write it whole in: readers skip dot files. */
 const tempFor = (file) => join(dirname(file), `.${basename(file)}.${randomBytes(4).toString("hex")}`);
@@ -948,7 +988,7 @@ export const stageToPause = (stages) => (stages.length < 2 ? null : stages.reduc
 export const stallText = (stall, since, now) => `memory pressure kept every task ${stall.of === "group" ? "of this loop" : "on this machine"} waiting ${pct(stall.full)} of the time (PSI full avg10, over ${STALL.full}% for ${Math.round((now - since) / 1000)} s)`;
 
 /**
- * How many new stages a loop may start now (resumes count as starts): `{room, force, why, limit, budget, held, pressure, cpu}`.
+ * How many new stages a loop may start now (resumes count as starts): `{room, force, why, limit, budget, held, pressure, cpu, capLeft}`.
  * `running`: the stages this loop holds; `cap`: its own cap (loopCap). Room is what the machine's budget and the loop's
  * cap leave, and none while the machine is saturated; but a loop that holds no stage may always start one (`force`),
  * so no loop waits forever behind the others or behind work outside Pendulum. `why` says what holds starts, or null.
@@ -956,7 +996,8 @@ export const stallText = (stall, since, now) => `memory pressure kept every task
  * `cpu`: the machine's pace of starts (cpuRoom), or null where the CPU is not measured, when the room is as above.
  * With it, a full CPU holds starts (cpuFull), and the room is no more than its `starts`: a start is judged on a minute's
  * average and a stage's CPU builds after its start, so the reading alone admits a burst it has not seen (#1361). `limit` says so when that is
- * what bounds this tick's starts short of the budget and the cap; it is `why` when it leaves none.
+ * what bounds this tick's starts short of the budget and the cap; it is `why` when it leaves none. `capLeft`: how many
+ * starts wait for the machine alone: what the cap leaves, none while this loop's own memory group holds them.
  */
 export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null }) {
   const sat = saturation(pressure, limits, cpu);
@@ -972,5 +1013,5 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;
   }
-  return { room, force, why, limit, budget, held, pressure, cpu };
+  return { room, force, why, limit, budget, held, pressure, cpu, capLeft: sat?.own ? 0 : mine };
 }

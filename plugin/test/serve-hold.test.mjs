@@ -10,7 +10,7 @@ import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
 import { startRanks } from "../scripts/lib/logic.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
-import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
+import { OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 import { noteAnswer } from "../scripts/lib/tick-reads.mjs";
@@ -687,7 +687,7 @@ async function served(t, loops, { forS, load = {}, everyS = 300 }) {
     t.mock.timers.tick(300_000);
     void Promise.allSettled(ends);
   });
-  return { loops: out, took: lines.flatMap((l) => /tick: .* (\d+) s\s*$/.exec(l)?.[1] ?? []).map(Number) };
+  return { loops: out, lines, took: lines.flatMap((l) => /tick: .* (\d+) s\s*$/.exec(l)?.[1] ?? []).map(Number) };
 }
 
 test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
@@ -696,6 +696,46 @@ test("serve: a start only the CPU's pace holds comes when a reading next admits 
   assert.deepEqual([a.starts, b.starts], [[2, 64, 126, 188], [2]]);
   assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
   assert.deepEqual(took, Array(8).fill(2));
+});
+
+/**
+ * The second loop's own on a machine it shares: P0s #5 and #6 from its first tick, each until it starts (`begun`, when
+ * each did). With `limited`, GitHub's rate limit is spent for hours from its second tick on.
+ */
+const withP0s = (begun, limited = false) => {
+  let tick = 0;
+  return {
+    repoFull: "o/p0",
+    runObjective: (n) => ((begun[n] = Date.now()), new Promise(() => {})),
+    async dispatchTick(inputs, { localTake }) {
+      tick += 1;
+      // Later than the other loop's, which has looked for a place by then.
+      await reads(this);
+      await reads(this);
+      if (limited && tick > 1) {
+        this.reading = true;
+        await networkBack(githubOrigin(), RATE_LIMIT_SPENT, { resetAt: Date.now() + 600 * MIN, key: "core" });
+      }
+      const picks = [5, 6].filter((n) => !begun[n]).map((issue) => ({ issue, kind: "work", priority: 0 }));
+      const got = picks.length ? localTake(picks).got : 0;
+      return { ready: picks.slice(0, got).map((p) => p.issue), noRoom: picks.slice(got), spentToday: 0 };
+    },
+  };
+};
+
+test("#1825 serve: the start the machine's pace next admits goes to the loop with a P0 waiting, though another looks first, whose tick line says so", async (t) => {
+  const begun = {};
+  const { loops: [first], lines } = await served(t, [{}, withP0s(begun)], { forS: 200, everyS: 30 });
+  assert.equal((begun[6] - begun[5]) / 1000, 64);
+  // Once it started, the first loop's own go on, a reading apart.
+  assert.deepEqual(first.starts, [2, 130, 192]);
+  assert.equal(lines.filter((l) => l.includes("o/p0#6")).length, 1);
+});
+
+test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for its P0", async (t) => {
+  const begun = {};
+  const { loops: [first] } = await served(t, [{}, withP0s(begun, true)], { forS: 100, everyS: 30 });
+  assert.deepEqual([first.starts, begun[6]], [[2, 66], undefined]);
 });
 
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {

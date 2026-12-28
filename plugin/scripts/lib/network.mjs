@@ -302,10 +302,10 @@ let GEN = 0;
  * `until(since)` (ms; Infinity for serve). Called by the stages and serve; every other command keeps the client's bound.
  * `limited`: the same bound for a secondary limit of GitHub's, which a stage waits out to its deadline (#1585): ending on
  * it would run again what the refused write is the result of. Null (serve, which writes again at a later tick): a call's
- * own retry bound.
+ * own retry bound. `onWait`: called each time a request of this process begins to wait.
  */
-export function waitOutages({ until = () => Infinity, limited = null } = {}) {
-  MODE = { until, limited };
+export function waitOutages({ until = () => Infinity, limited = null, onWait = null } = {}) {
+  MODE = { until, limited, onWait };
   STOPPED = false;
 }
 
@@ -604,6 +604,7 @@ export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt
     throw new NetworkDown({ origin, code, since, resetAt, ...(Number.isFinite(resetAt) ? { key } : {}) });
   }
   const ep = episode(origin, code, resetAt, key, check, limit);
+  MODE.onWait?.();
   // The caller's own end of the wait, raced in each wait below; its listener goes once the wait is over.
   let cut = null;
   const done = signal ? Promise.race([ep.done, new Promise((_, no) => signal.addEventListener("abort", (cut = () => no(signal.reason)), { once: true }))]) : ep.done;
