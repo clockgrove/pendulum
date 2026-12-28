@@ -812,10 +812,15 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
     if (strict) throw new Error(`issue #${issue}'s exit records could not be read`);
     failed.push(`issue #${issue}'s exit records`);
   }
-  for (const n of partPrs(records.unread ? [] : records.records, prNumber)) {
-    all.push(...(await read(`PR #${n} comments`, listComments(repo, n, opts))).map((c) => ({ ...c, on: "pr" })));
-    for (const r of (await read(`PR #${n} reviews`, listReviews(repo, n, opts))) || []) all.push({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" });
-    for (const c of await read(`PR #${n} review comments`, listReviewComments(repo, n, opts))) all.push({ ...c, kind: "line", body: `${c.path}:${c.line ?? c.original_line ?? "?"}: ${c.body || ""}`, on: "pr" });
+  const prs = await Promise.all(
+    partPrs(records.unread ? [] : records.records, prNumber).map((n) =>
+      Promise.all([read(`PR #${n} comments`, listComments(repo, n, opts)), read(`PR #${n} reviews`, listReviews(repo, n, opts)), read(`PR #${n} review comments`, listReviewComments(repo, n, opts))]),
+    ),
+  );
+  for (const [comments, reviews, lines] of prs) {
+    all.push(...comments.map((c) => ({ ...c, on: "pr" })));
+    for (const r of reviews || []) all.push({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" });
+    for (const c of lines) all.push({ ...c, kind: "line", body: `${c.path}:${c.line ?? c.original_line ?? "?"}: ${c.body || ""}`, on: "pr" });
   }
   const candidates = maintainerDecisions(all);
   const can = new Map();

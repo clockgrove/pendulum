@@ -2,7 +2,7 @@
 // that throws or misbehaves at run time while unit tests stay green (they stub what they call). Run it with
 // `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
 import { readFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import globals from "globals";
 
 // A local that hides an import: `import { startedAt }` and, inside a function, `const startedAt = Date.now()`, so a
@@ -253,6 +253,53 @@ const ratchet = (context, key, messageId) => {
     },
   };
 };
+// A read of GitHub for each item of a list, one waited for after another (`for (const i of issues) { await getIssue(...) }`):
+// a hundred items cost a hundred round trips while nothing else moves (#1776, #1794). Leave out the items that did not
+// change, ask for the rest in one listing or query, and make what is left through pooled(). A loop whose next read
+// depends on the last one's answer, or that stops at the first hit, says so in the baseline's diff: the counts are what
+// each file held when the rule came in, and only go down.
+const READS = /^(get|list|read|open|find|has|in[A-Z]|latest|unaddressed|closing|graphql|rest$|\w+Of$)/;
+const READ_PER_ITEM_BASELINE = {
+  "plugin/scripts/dispatch.mjs": 10,
+  "plugin/scripts/doctor.mjs": 3,
+  "plugin/scripts/lib/app-manifest.mjs": 1,
+  "plugin/scripts/lib/base-wait.mjs": 1,
+  "plugin/scripts/lib/handoff.mjs": 2,
+  "plugin/scripts/lib/red-fix.mjs": 2,
+  "plugin/scripts/lib/red-hold.mjs": 2,
+  "plugin/scripts/lib/session.mjs": 2,
+  "plugin/scripts/local.mjs": 1,
+  "plugin/scripts/review.mjs": 1,
+  "plugin/scripts/setup.mjs": 3,
+};
+const noReadPerItem = {
+  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { each: "One read of GitHub after another, for each item: leave out what did not change, batch the rest, or read it through pooled().{{over}}" } },
+  create(context) {
+    const allowed = (context.options[0]?.baseline ?? {})[relative(REPO, context.filename)] ?? 0;
+    const github = new Set();
+    const hits = [];
+    const writes = (call) => call.arguments.some((a) => a.type === "ObjectExpression" && a.properties.some((p) => p.type === "Property" && p.key.name === "method"));
+    return {
+      ImportDeclaration(node) {
+        if (basename(node.source.value) === "github.mjs") for (const s of node.specifiers) if (READS.test(s.imported?.name ?? "")) github.add(s.local.name);
+      },
+      CallExpression(node) {
+        if (node.callee.type !== "Identifier" || !github.has(node.callee.name) || writes(node)) return;
+        let awaited = false;
+        for (let n = node, p = node.parent; p; n = p, p = p.parent) {
+          if (p.type === "AwaitExpression") awaited = true;
+          if (/Function/.test(p.type)) return;
+          if (p.type === "ForOfStatement" && p.body === n) return void (awaited && hits.push(node));
+        }
+      },
+      "Program:exit"() {
+        if (hits.length <= allowed) return;
+        for (const node of hits) context.report({ node, messageId: "each", data: { over: allowed ? ` This file may hold ${allowed} (its baseline), and holds ${hits.length}.` : "" } });
+      },
+    };
+  },
+};
+
 const isRegex = (context, n) => {
   if (!n) return false;
   if (n.type === "Literal" && n.regex) return true;
@@ -411,7 +458,7 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
     // Directives name rules this config leaves off on purpose; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch } } },
+    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch, "no-read-per-item": noReadPerItem } } },
     rules: {
       "pendulum/no-shadowed-import": "error",
       "pendulum/no-hidden-collection": "error",
@@ -467,7 +514,7 @@ export default [
     },
   },
   // The product decides on structure; the bench may read a server's words where it proves what GitHub did.
-  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error", "pendulum/no-text-match": "error" } },
+  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error", "pendulum/no-text-match": "error", "pendulum/no-read-per-item": ["error", { baseline: READ_PER_ITEM_BASELINE }] } },
   {
     files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
     plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome, "no-wording-assert": noWordingAssert } } },
