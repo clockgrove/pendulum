@@ -336,7 +336,7 @@ Every loop on a machine shares one stage budget; each stage doing work holds one
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.
-- **Pace:** one stage starts per CPU reading (a minute or more) across every loop, as soon as one admits it; none while a stage started since it began holds a slot.
+- **Pace:** each CPU reading (a minute or more) admits as many starts, across every loop, as it saw stages run (at least one), while the CPU stays short of full.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).

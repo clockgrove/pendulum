@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -158,6 +158,14 @@ test("#365: a sibling conflict is a trial merge of the two heads: many shared fi
     // #8 shares one of #7's ten files and writes the same line of it: they conflict there.
     const one = G.head("eight-one", { ...edits(["src/one.ts", "src/two.ts", "src/three.ts", "src/four.ts"], 0), "README.md": [2] });
     assert.deepEqual(await trials.conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    // The next tick's trials use the copy this process has: no second one is made (#1776).
+    const copies = () => readdirSync(tmpdir()).filter((n) => n.startsWith("trial-merge-")).sort();
+    const had = copies();
+    trials.close();
+    forgetFiles();
+    const next = siblingTrials(repoOf(REPO), { token: "t" });
+    assert.deepEqual(await next.conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    assert.deepEqual([had.length, copies()], [1, had]);
   } finally {
     trials.close();
     G.reset();

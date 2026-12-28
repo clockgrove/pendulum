@@ -5399,6 +5399,14 @@ export function stopwatch(now = Date.now) {
   return view("");
 }
 
+/** The three longest sub-steps of a stopwatch's `ms`, longest first, in whole seconds: what a slow tick waited on. */
+export const longestSteps = (ms) =>
+  Object.entries(ms || {})
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, 3)
+    .map(([k, v]) => `${k} ${Math.round(v / 1000)} s`)
+    .join(", ");
+
 /** The log's line for a stopwatch's `ms`: each sub-step in order, in seconds, then their sum. */
 export function timingLine(ms) {
   const steps = Object.entries(ms || {}).filter(([, v]) => Number.isFinite(v));

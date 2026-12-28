@@ -67,7 +67,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -4224,16 +4224,19 @@ export class Local {
     const listedAt = Date.now();
     issues.push(...(await listIssuesByLabel(this.repo, this.objectiveLabel(), cached).catch(() => [])));
     this.listing = { at: listedAt, issues: new Map(issues.map((i) => [i.number, i])) };
-    for (const issue of issues) {
-      if (running.has(issue.number) || out.includes(issue.number)) continue;
-      if (!BACKENDS.local.trigger.routes(issue, this.baseEnv())) continue;
+    const ours = issues.filter((i) => !running.has(i.number) && BACKENDS.local.trigger.routes(i, this.baseEnv()));
+    // The leases, a few at a time: one after another, a queue of a hundred whose issues had all changed took half a minute (#1776).
+    const leases = new Map();
+    await pooled(ours.filter((i) => !stopCause(i, this.objectiveLabel())), RELATION_READS, async (i) => void leases.set(i.number, await this.readLease(i.number, 1, cached, { listed: i, listedAt }).catch(() => null)));
+    for (const issue of ours) {
+      if (out.includes(issue.number)) continue;
       // A stopped Objective (its label removed: stop.mjs) is not resumed; the dispatcher's stopped pass tidies it. Its
       // outage pause, if it had one, is over with it.
       if (stopCause(issue, this.objectiveLabel())) {
         this.offline?.delete(issue.number);
         continue;
       }
-      const c = await this.readLease(issue.number, 1, cached, { listed: issue, listedAt }).catch(() => null);
+      const c = leases.get(issue.number);
       // Only this machine's leases; not one this loop stepped aside from (cede): another loop's under its name until that
       // loop's next heartbeat.
       if (!leaseHere(c, { holder: this.holder, ceded: !!this.ceded?.has(issue.number) })) continue;
@@ -5496,7 +5499,7 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
+   * Its pace of starts (cpuRoom) is from the snapshots every loop here leaves (cpuWindow); `fits`
    * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
    * next admits a start (paceOpens), else null.
    */
@@ -5521,7 +5524,7 @@ export class Local {
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
-    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
+    return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders, win.cpu.from) : null };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5978,6 +5981,7 @@ export class Local {
     let againAt = Infinity;
     while (!this.stopping) {
       const began = Date.now();
+      const steps = stopwatch();
       ticks += 1;
       ended = false;
       if (refused !== null) {
@@ -6064,9 +6068,12 @@ export class Local {
       // The Objectives a stage of this loop runs on, those taken up above whose take-up failed included: never resumed,
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
+      steps.mark("setup");
       const paused = holdAll ? [] : await this.pausedHere(busy);
+      steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
       const pending = (await this.pendingReviews(busy)).filter((r) => !liveStage(this.ws(r.issue))).map((r) => ({ ...r, waits: this.besideText(r.issue) ?? r.waits }));
+      steps.mark("reviews due");
       const starts = this.startHolds();
       // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
       const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
@@ -6228,7 +6235,7 @@ export class Local {
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const memoryLine = this.memoryLine();
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s${Date.now() - began > intervalMs ? ` (${longestSteps({ ...steps.ms, ...result.ms })})` : ""}`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));

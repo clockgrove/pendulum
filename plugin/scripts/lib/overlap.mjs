@@ -114,7 +114,7 @@ export const gitRemote = (repo) => `${(process.env.GITHUB_SERVER_URL || "https:/
 export class TrialCap extends Error {}
 
 /**
- * Trial merges of PR heads for one dispatcher tick or one merge pass (outbox.mjs trialMerges, one scratch mirror).
+ * Trial merges of PR heads for one dispatcher tick or one merge pass (outbox.mjs trialMerges, in this process's scratch mirror).
  * `scope()` is one PR's judgement: its `conflicts(a, b)` resolves to `{conflict, files}` for the two heads against the
  * default branch's head now, from this process's cache when that pair was merged on that head before; it rejects with
  * TrialUnread when the pair cannot be merged (`missing` the heads the server did not have) and with TrialCap past

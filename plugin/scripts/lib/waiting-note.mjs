@@ -50,7 +50,8 @@ export const phaseOf = (body) => (PHASES.includes(lastRecord(body, "waiting")?.p
 
 /** The comment's body: its marker, the head for `phase`, each blocker, `unseen` the ones counted the token cannot read, and the record of its phase. */
 export function waitingNoteBody(issue, { blockers, unseen = 0, children = null, here, phase, objectiveLabel, zone }) {
-  const lines = blockers.map((b) => `- ${blockerName(b, here)}${b.title ? ` ${b.title}` : ""}: ${blockerState(b, { objectiveLabel, zone })}${b.compares ? "; its project, which compares its list with its goal before this one starts, not when it closes" : ""}`);
+  // A project's own state is left out: every one of its sub-issues shows it, so each change would be an edit of them all (#1776).
+  const lines = blockers.map((b) => `- ${blockerName(b, here)}${b.title ? ` ${b.title}` : ""}: ${b.compares ? "its project, which compares its list with its goal before this one starts, not when it closes" : blockerState(b, { objectiveLabel, zone })}`);
   if (unseen > 0) lines.push(`- ${unseen} more that Pendulum's token cannot read: open`);
   // A project's parent (logic.mjs openChildrenOf): it proves the whole once its sub-issues have closed, so it says how many are left.
   if (children?.total > 0) lines.push(`- its sub-issues: ${children.open} of ${children.total} open${children.open ? "; it starts, to prove the whole, once none is" : ""}`);
