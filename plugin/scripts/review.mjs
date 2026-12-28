@@ -3956,7 +3956,7 @@ async function main() {
       askAhead([...(resolves ? [() => reviewThreads(repo, pr.number, issue, token)] : []), () => getPr(repo, pr.number, token), () => listReviews(repo, pr.number, token), () => listReviewComments(repo, pr.number, token)]);
       if (!asking) await resolveNoFinding();
       const seen = await observe(repo, outbox, { branch, prNumber: pr.number }, token);
-      return { after: seen, left: await openNow() };
+      return { after: seen, left: (await openNow()).open };
     });
     pr = after.pr;
     // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).

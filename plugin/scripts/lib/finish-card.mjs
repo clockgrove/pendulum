@@ -1748,7 +1748,7 @@ export function* recordSteps(n, want) {
  * finds more than one card of Pendulum's, it writes the first and deletes the rest. With `prBody` (not when Pendulum acts
  * under a person's login), a merged card's PR gets the headline block at the top of its body first, read just before it
  * is written; a refusal of that write (not a passing failure) leaves the PR as it is and the card is still written.
- * Returns "posted", "updated", "had", "nothing ran" (no stage and no PR: nothing to show), or "no self" (Pendulum's own
+ * Returns "posted", "updated", "updated, another login's" (the card is another login's, so it does not record `removing`), "had", "nothing ran" (no stage and no PR: nothing to show), or "no self" (Pendulum's own
  * login unknown, so no marker can be trusted). `records(n, want)`: the usage records (objectiveRecords) of its stages
  * with no spend line, for their dollars, and of its stages whose harness line names no model, for their model; read
  * only when there is such a stage. `removing`: the state labels the Done pass takes off next, which the card records
@@ -1896,10 +1896,10 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
     }
     if (owed && !owed.waitsFor) Object.assign(d, { handover: owed, notify: String(notify || "").trim() || null });
   }
-  const body = finishCardBody(d, cardDone(cardsOf(comments)[0], issue, removing));
   // Read again just before the write: a card another writer wrote meanwhile decides as one there from the start.
   const now = cardsOf(yield { read: "comments" });
   if (stands(now[0] && finishEndOf(now[0].body, n))) return "had";
+  const body = finishCardBody(d, cardDone(now[0], issue, removing));
   if (merged && prBody) {
     const pr = yield { read: "pr", number: last.pr.number };
     try {
@@ -1922,11 +1922,15 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
       log(`  #${n}: a second finish card (${extra.id}) was not deleted (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`);
     }
   }
-  return "updated";
+  return removing.length && !isSelf(now[0]) ? "updated, another login's" : "updated";
 }
 
-/** The Done lines a card is written with: those on the card there now (`had`), and one for the labels `removing` after this close. */
-const cardDone = (had, issue, removing) => [...new Set([...doneLines(had?.body, issue.number).map((r) => r.line), ...(removing.length ? [doneLine(issue.number, { closed: issue.closed_at, labels: removing })] : [])])];
+/**
+ * The Done lines a card is written with: those on the card there now (`had`), and one for the labels `removing` after
+ * this close. None on a card another login wrote (the App's): a comment's author never changes, so the line would say
+ * that login takes them off.
+ */
+const cardDone = (had, issue, removing) => [...new Set([...doneLines(had?.body, issue.number).map((r) => r.line), ...(removing.length && (!had || isSelf(had)) ? [doneLine(issue.number, { closed: issue.closed_at, labels: removing })] : [])])];
 
 /**
  * Where a Done pass records the `labels` it is about to remove from Objective `n`, closed at `closed` (null when not

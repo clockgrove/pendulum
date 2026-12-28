@@ -1257,7 +1257,7 @@ export const SCENARIOS = [
       if (Date.parse(fb.merged_at) < Date.parse(fa.merged_at)) return c.fail(`#${b.number}'s PR merged at ${fb.merged_at}, before its blocker's at ${fa.merged_at}`);
       if (says(fb)) return c.fail(`merged PR #${fb.number}'s body still says it is built on #${a.number}'s unmerged pull request`);
       // The restack started by itself: Pendulum's send-back for the blocker is on B's PR, and the scenario ran no tick.
-      const sentBack = (await c.issueComments(fb.number)).map((x) => (app(x) ? lastRecord(x.body, "sendback") : null)).filter((x) => x?.on === "blocker");
+      const sentBack = prNotes((await c.issueComments(fb.number)).filter(app), b.number, "rebase").filter((x) => x.data.on === "blocker");
       if (!sentBack.length) return c.fail(`PR #${fb.number} has no send-back for its blocker: its commits were not put onto the default branch by a rebase stage`);
       const landed = await recordOf();
       c.evidence.landed = landed;

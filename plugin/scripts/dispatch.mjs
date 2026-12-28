@@ -835,7 +835,8 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     yield* stopClosedPrSteps();
     return { done: false, finished: false };
   }
-  let finished = false;
+  // Whether its card was written, and whether that card records the labels coming off.
+  let [finished, recorded] = [false, false];
   // The merge that closed the issue books its claim on the plan ledger first (act.mjs bookClosingMerge): no reconcile
   // pass follows it, so nothing else would. A passing failure, or records it could not read this tick (`retry`), waits
   // for a later tick, as the card's does.
@@ -858,8 +859,8 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     } catch (e) {
       card = e;
     }
-    if (card === "posted" || card === "updated") {
-      finished = true;
+    if (["posted", "updated", "updated, another login's"].includes(card)) {
+      [finished, recorded] = [true, card !== "updated, another login's"];
       note(`  #${number}: closed; its finish card is ${card}`);
     } else if (card === "no self") note(`  #${number}: Pendulum's own login is unknown, so its records cannot be trusted; no finish card`);
     else if (card instanceof Error) {
@@ -873,8 +874,8 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     }
   }
   // Under a person's login, the removal is recorded as Pendulum's before it is made, or waits for the next tick: on the
-  // card just written, else apart.
-  if (labels.length && asPerson && !finished) {
+  // card just written, when this login wrote it, else apart.
+  if (labels.length && asPerson && !recorded) {
     try {
       yield { write: "done-record" };
     } catch (e) {

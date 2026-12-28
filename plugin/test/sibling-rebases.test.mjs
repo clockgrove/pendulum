@@ -124,6 +124,8 @@ test("send-backs and conflicts kept in the one records comment count each by its
   const kept = own(body, at(26));
   const r = await seen(pr("3"), { since: null, comments: [notice("0", at(4)), kept], tip: { head: sha("d") } });
   assert.deepEqual([r.value.effective, r.value.recent, r.value.already, r.value.stuck?.base], [3, 2, true, sha("d")]);
+  const late = await seen(pr("3"), { since: null, comments: [kept, onto("1", "e", ["b.md"], at(5))], tip: { head: sha("d") } });
+  assert.equal(late.value.stuck?.base, sha("d"), "the newest conflict, though the comment that holds it was posted first");
   assert.equal((await seen(pr("3"), { since: at(3.5), comments: [notice("0", at(4)), kept], tip: { head: sha("d") } })).value.effective, 1, "only those since a recovery");
   assert.deepEqual(sendBacksOf([kept], 7, () => true).map((s) => [s.at, s.from]), [["1", 26], ["2", 3], ["3", 1]].map(([h, t]) => [at(t), sha(h)]));
 });

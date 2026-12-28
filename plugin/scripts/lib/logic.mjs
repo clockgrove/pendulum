@@ -3081,7 +3081,7 @@ export function ontoRecord(issue, { from, base, files = [], defaultBranch = "mai
 export const noteLine = (mark, record, text) => `${mark.replace(/ -->$/, "")} ${markerJson(record)} --> Pendulum: ${text}`;
 
 /**
- * Pendulum's notes of `kind` on Objective `issue`'s PR among its own `comments`, in order: `rebase`, a send-back
+ * Pendulum's notes of `kind` on Objective `issue`'s PR among its own `comments`, oldest first: `rebase`, a send-back
  * (session.mjs rebaseNotice), or `onto`, a rebase that conflicted (ontoRecord). Each is a line of the PR's records
  * comment (session.mjs recordOnPr) that carries its own time, or a comment of its own, whose time is its posting.
  * `{key, at, data}`: what its marker names after the kind, when, and its record, `{}` for none.
@@ -3095,10 +3095,11 @@ export function prNotes(comments, issue, kind) {
     const at = posted ?? data.at;
     return Number.isFinite(Date.parse(at)) ? [{ key: m[1], at, data }] : [];
   };
-  return (comments || []).flatMap((c) => {
+  const notes = (comments || []).flatMap((c) => {
     const body = String(c?.body ?? "");
     return body.startsWith(marker(issue, "records")) ? body.split("\n").slice(1).flatMap((l) => read(l, null)) : read(body, c?.created_at);
   });
+  return notes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 /** `json` as an object, or null. */
 function parsedObject(json) {

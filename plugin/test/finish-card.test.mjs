@@ -382,6 +382,11 @@ test("under a person's login the card records which labels Pendulum takes off af
   const bare = written((await by(() => cardSteps(issue, world()))).steps);
   const added = doneWrite([comment(bare)], 8, at);
   assert.deepEqual([added.id, added.body], [101, body]);
+  // A Blocked card the App wrote on the other route: the edit cannot name this login, so the record goes apart.
+  const blocked = { ...comment(bare.replace(/(<!-- pendulum:8:finish-end )[^>]*-->/, '$1{"end":"blocked","at":"2026-01-01T00:00:00Z"} -->')), user: { login: "app[bot]", type: "Bot" }, performed_via_github_app: { id: 77, slug: "app" } };
+  const over = await by(() => cardSteps(issue, world([blocked]), { removing: STATE, appId: 77 }));
+  assert.deepEqual([over.steps.at(-1).write, over.result === "updated", doneLines(written(over.steps), 8)], ["edit", false, []]);
+  assert.deepEqual((await tidy({ number: 8, labels: STATE, due: true, closed: closedIssue(8, LOCAL), local: true, asPerson: true }, { card: over.result })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
   const alone = doneWrite([], 8, at);
   assert.equal(counts([comment(`${alone.mark}\n${alone.body}`)]), true);
 });
