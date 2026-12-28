@@ -530,6 +530,8 @@ test("#1750: a parent closed with lines not proved is told which, once a close; 
   assert.equal((await ask([compared], { ...merged, followed: [70] })).length, 2);
   assert.equal((await ask([compared], { ...merged, reopened: ["2026-12-27T01:30:00Z"] })).length, 2);
   assert.equal(await ask([compared], { ...merged, reopened: ["2026-12-27T00:30:00Z"] }), null);
+  // Closed as its own Question asked (#1780): the person said the project is done.
+  assert.equal(await ask([compared], { pr: null, whole: true }), null);
   assert.equal(await ask([]), null);
   // The comment names this close: said once for it, and anew for a later close. Its record holds no line's text, and
   // the text it shows went through the caller's `plain`.

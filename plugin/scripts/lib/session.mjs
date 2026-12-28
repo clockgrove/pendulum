@@ -4374,7 +4374,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4428,7 +4428,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
-    await questionWrites({ pr, record: () => record({ form, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await questionWrites({ pr, record: () => record({ form, whole, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));

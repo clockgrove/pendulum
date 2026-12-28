@@ -2950,9 +2950,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
                   // Its newest pull request; when that merged, the merges its records name as followed and its reopenings.
                   closing: async () => {
                     const [pr = null] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${number}`)}&sort=created&direction=desc&per_page=20`, opts));
-                    if (!pr?.merged_at) return { pr };
+                    const exits = exitsOf(comments, number).records;
+                    const whole = exits?.at(-1)?.whole === true;
+                    if (whole || !pr?.merged_at) return { pr, whole };
                     const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
-                    return { pr, followed: followedOf(exitsOf(comments, number).records), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
+                    return { pr, followed: followedOf(exits), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
                   },
                 },
               }).then((open) => (open ? upsertComment(repo, number, closedMark(number), closedNote(open, { closed: issue.closed_at, plain: sanitize }), opts) : null));

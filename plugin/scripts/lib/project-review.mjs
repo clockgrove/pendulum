@@ -73,7 +73,8 @@ export const closedByMerge = ({ pr, followed = [], reopened = [] }) => !!pr?.mer
 /**
  * The lines a closed project parent leaves open, for the one comment that names them (project.mjs closedNote, #1750),
  * or null when there is nothing to say: this close was reported already (a later close is reported anew), its list
- * was never compared, its own merge closed it (closedByMerge over `read.closing()`: `{pr, followed, reopened}`), or
+ * was never compared, its own merge closed it (closedByMerge over `read.closing()`: `{pr, followed, reopened}`), a
+ * person closed it as its Question asked them to (`whole`: its newest exit asked whether the project is done, #1780), or
  * every line is proved. `issue`: the parent as GitHub lists it; `comments`: its comments; `read.children(n)`,
  * `read.comments(n)`: as GitHub gives them. Only a parent with a compared list is read, its closing before its
  * sub-issues, and of those only the closed ones a line counts on.
@@ -81,7 +82,9 @@ export const closedByMerge = ({ pr, followed = [], reopened = [] }) => !!pr?.mer
 export async function closedParentLines({ issue, comments, read, own, here }) {
   if (closedIn(comments, issue.number, own, issue.closed_at)) return null;
   const record = compareIn(comments, issue.number, own);
-  if (!record || closedByMerge(await read.closing())) return null;
+  if (!record) return null;
+  const closing = await read.closing();
+  if (closing.whole || closedByMerge(closing)) return null;
   const homes = new Set(Object.values(record.homes ?? {}));
   const children = [];
   for (const c of (await read.children(issue.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" || !homes.has(c.number) ? null : linesIn(await read.comments(c.number), c.number, own)));
