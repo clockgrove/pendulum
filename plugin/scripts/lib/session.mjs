@@ -2391,7 +2391,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         s.check === "classify"
           ? classify(s.x)
           : s.write === "phase"
-            ? onPhase?.(s.text, s.step)
+            ? onPhase?.(s.text, { ...s.step, ...dispatched })
             : s.read === "wait"
               ? wait(s.ignoreIds, s.capMs, s.more)
               : postNoProgress(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }),

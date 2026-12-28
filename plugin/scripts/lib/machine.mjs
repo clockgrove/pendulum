@@ -301,6 +301,20 @@ export function slotHolders(dir = slotsDir(), { reap = true } = {}) {
   return out;
 }
 
+/** The holders that use the machine: a stage that only waits for its checks (`idle`) keeps its file and counts for no room. */
+export const working = (holders) => holders.filter((h) => !h.idle);
+
+/**
+ * Whether the stage of `repo`'s `issue`, done waiting, finds its place taken: the others that work fill the machine's
+ * budget, or its loop's cap (`cap`, on its slot). What little it has left to do it does all the same; a pass it does not start.
+ */
+export function placeTaken({ repo, issue, dir = slotsDir(), budget = machineBudget().stages }) {
+  const all = slotHolders(dir, { reap: false });
+  const mine = all.find((h) => h.repo === repo && h.issue === issue);
+  const others = working(all).filter((h) => h !== mine);
+  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => h.repo === repo).length >= mine.cap);
+}
+
 let self = null;
 /** This process's record, read once: its pid, start time and boot. */
 const selfRecord = () => (self ??= processRecord(process.pid));
@@ -401,13 +415,16 @@ function claimSlot(dir, slot, rec) {
 export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {}, fits = null, afterCount = null }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   let rec = { ...selfRecord(), ...holder, since: new Date().toISOString() };
-  const before = force ? [] : slotHolders(dir);
+  const all = force ? [] : slotHolders(dir);
+  const before = working(all);
+  // The idle ones hold numbered files too: as many more numbers are looked at.
+  const numbers = budget + all.length - before.length;
   if (!force && (before.length >= budget || (fits && !fits(before)))) return null;
   afterCount?.();
   let file = null;
-  for (let slot = 0; !file && (force || slot < budget); slot += 1) file = claimSlot(dir, slot, rec);
+  for (let slot = 0; !file && (force || slot < numbers); slot += 1) file = claimSlot(dir, slot, rec);
   if (!file) return null;
-  const after = force ? [] : slotHolders(dir);
+  const after = force ? [] : working(slotHolders(dir));
   if (!force && (after.length > budget || (fits && !fits(after.filter((h) => h.file !== file))))) {
     try {
       writeSlot(file, { free: true });
