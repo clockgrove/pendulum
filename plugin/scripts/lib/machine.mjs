@@ -1031,7 +1031,7 @@ export const stallText = (stall, since, now) => `memory pressure kept every task
  * what bounds this tick's starts short of the budget and the cap; it is `why` when it leaves none. `capLeft`: how many
  * starts wait for the machine alone: what the cap leaves, none while this loop's own memory group holds them.
  * `places`: the machine's free places now, whoever takes them: this loop's cap and its own memory limits not counted;
- * `saturated`: whether the machine is, for every loop.
+ * `saturated`: whether the machine is, for every loop, or its memory holds no stage more (cpuRoom's `full`).
  */
 export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null }) {
   const sat = saturation(pressure, limits, cpu);
@@ -1049,5 +1049,5 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;
   }
-  return { room, force, why, limit, budget, held, pressure, cpu, capLeft: sat?.own ? 0 : mine, places: full ? 0 : Math.min(free, cpu ? cpu.carried : free), saturated: !!full };
+  return { room, force, why, limit, budget, held, pressure, cpu, capLeft: sat?.own ? 0 : mine, places: full ? 0 : Math.min(free, cpu ? cpu.carried : free), saturated: !!full || cpu?.full === "memory" };
 }

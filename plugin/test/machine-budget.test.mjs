@@ -742,3 +742,20 @@ test("#1825: a loop started again in its process keeps no place while its start 
   await assert.rejects(a.loop.init({ serve: true }));
   assert.equal(left, 1);
 });
+
+test("#1833: with no memory for one more stage, a loop starts none and waits for no CPU reading; one holding none starts its one, whatever P0 waits elsewhere", () => {
+  const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, { availGb: 5 });
+  const { home: homeDir, proc: root } = a.loop.machine;
+  for (let i = 0; i < 4; i++) addUse(homeDir, tally(null, { threads: 1, bytes: 3 * GB }));
+  stat(100, 2300, root);
+  const now = Date.now();
+  saveCpu(homeDir, [{ at: now - CPU_WINDOW_MS - 1000, busy: 0, idle: 0, nice: 0, boot: bootId() }], { starts: 1 }, { from: 0, at: 0 });
+  a.loop.sayUrgent([P0], a.slots);
+  // One of the 5 GB is the stages' own, and one takes 3.
+  assert.deepEqual([a.slots.take(1, { urgent: [P0] }), a.slots.opens(), a.slots.box().cpu.full], [0, null, "memory"]);
+  assert.equal(b.slots.take(1), 1);
+  // 10 GB hold three: the reading paces the third.
+  fakeProc(root, { availGb: 14 });
+  const roomy = a.loop.machineBox(1);
+  assert.deepEqual([roomy.cpu.full, roomy.saturated], [null, false]);
+});
