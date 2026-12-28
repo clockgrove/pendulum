@@ -1871,10 +1871,9 @@ async function main() {
     const paths = pr && (pathSet.checks.length || pathSet.problem)
       ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
       : null;
-    // A head that goes back to the review job is handed to it at its push: its reviewer and its validation, the commands
-    // on this machine among it, run beside each other there. Only a rebase that keeps its review waits here, since it
-    // merges on what this stage finds.
-    const toReview = !!rec.ok && !!pr && (!rebaseMode || !(await keepsReview(pr)));
+    // A rebase that keeps its review waits here for the checks, since it merges on what this stage finds, and so does one
+    // with cross-OS legs, which run on the head this stage leaves and in no review stage.
+    const toReview = !!rec.ok && !!pr && (!rebaseMode || (!cross && !(await keepsReview(pr))));
     validation = await workValidation({
       usageDir,
       regeneration,
@@ -1912,7 +1911,6 @@ async function main() {
       // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A pass
       // whose harness erred waits here (green checks are what outweigh its error).
       handOff: toReview,
-      commandsLater: rebaseMode && toReview,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
       handoverLeg: handover, scratch,
     }, { cross, paths });
@@ -2137,8 +2135,8 @@ async function main() {
     // the review label goes on first, because the App applying it is what fires the review job.
     const head = (await observe(repo, outbox, { branch, prNumber: pr.number }, token)).pr.head.sha;
     // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
-    // postHandedOff, read back by review.mjs). Unmarked while its commands have not run: the review runs those too.
-    if (validation?.handedOff) await (validation.commandsLeft ? null : postHandedOff(repo, pr.number, issue, head, token));
+    // postHandedOff, read back by review.mjs).
+    if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
     // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
     // review stage validates it before its review.
     else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${head.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
