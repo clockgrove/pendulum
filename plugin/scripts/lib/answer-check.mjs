@@ -20,7 +20,7 @@ import { openDecider } from "./decider.mjs";
 import { listComments, primeSelf, upsertComment } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { carryDecisionSpend, decisionSpendBooked, flushDecisionSpend } from "./decision-spend.mjs";
-import { isSelf, marker, questionMarker, selfLogin } from "./logic.mjs";
+import { WHOLE_ANSWER, isSelf, lastRecord, marker, questionMarker, recordLine, selfLogin } from "./logic.mjs";
 import { timelineOf } from "./relaunch.mjs";
 import { goTrust, labelTrust } from "./stop.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
@@ -96,11 +96,15 @@ export function judgedOf(comments, { issue }) {
   return out;
 }
 
+/** Whether a Question notice (`body`) asks if a project is done, as its record says (session.mjs questionComments). */
+const wholeAsked = (body) => lastRecord(body, "question")?.whole === true;
+
 /**
  * The Question asked at `since` (the issue's last pendulum:question label), from Pendulum's notices on the issue
  * (pendulumNotice, `appId` its App): `{text, form, root}`, or null when no notice of it was posted or edited since (a
  * Question its PR asks often has none). The latest one since counts; an unanswered notice points at the Question's
- * first notice (`root`), whose text, its marker line left out, is the Question.
+ * first notice (`root`), whose text, its marker line left out, is the Question; `whole`: it asks whether a project is
+ * done (logic.mjs WHOLE_ANSWER).
  */
 export function questionAsked(comments, { issue, since, appId = null }) {
   const at = Date.parse(since);
@@ -115,7 +119,7 @@ export function questionAsked(comments, { issue, since, appId = null }) {
   const latest = notices.filter((n) => n.t >= at).sort((a, b) => a.t - b.t).at(-1);
   const root = latest && notices.find((n) => n.c.id === latest.root && n.first);
   const text = root ? String(root.c.body).split("\n").slice(1).join("\n").trim() : "";
-  return text ? { text, form: latest.form, root: root.c.id } : null;
+  return text ? { text, form: latest.form, root: root.c.id, ...(wholeAsked(root.c.body) ? { whole: true } : {}) } : null;
 }
 
 /**
@@ -195,7 +199,7 @@ export async function judgeAnswer({ check, repo, issue, comments, decisions, sin
   const v = await check.judge(answerInput({ repo, issue, question: asked.text, comments: fresh }), { issue, repo: repo?.full ?? null });
   const floor = check.floor?.() ?? confidenceFloor();
   log(`answer check (${check.model}, ${floor.text}): #${issue}, ${fresh.length} comment(s) since the Question, the newest by ${newest.author}: ${said(v)}`);
-  const named = { issue, key, author: newest.author, at: newest.at, root: asked.root, form: asked.form, model: check.model, confidence: v.confidence };
+  const named = { issue, key, author: newest.author, at: newest.at, root: asked.root, form: asked.form, model: check.model, confidence: v.confidence, ...(asked.whole ? { whole: true } : {}) };
   if (keepsOpen(v, floor.min)) return { resume: false, open: named };
   if (v.verdict === "decision") return { resume: true, answered: named, why: "the decision model reads the comments as a decision" };
   return { resume: true, why: `the decision model gave ${said(v)}, short of a no decision at the ${floor.text}: a writer's comment resumes the Question` };
@@ -203,10 +207,13 @@ export async function judgeAnswer({ check, repo, issue, comments, decisions, sin
 
 const conf = (c) => (typeof c === "number" ? `, confidence ${c.toFixed(2)}` : "");
 
-/** The unanswered notice's text (judgeAnswer `open`): one per comment version judged, a Question notice of the same form. */
+/**
+ * The unanswered notice's text (judgeAnswer `open`): one per comment version judged, a Question notice of the same form.
+ * One that asks whether a project is done says so in its record too: from now on it is the notice of that Question.
+ */
 export function unansweredNotice(open) {
-  const how = open.form === "pr" ? "Answer it in a comment on the issue or the PR, then mark the PR ready." : `Answer it in a comment on the issue, or, to resume without an answer, ${resumeHow(open.issue)}.`;
-  return `Question still open: the comment by ${open.author} (${open.at}) does not give a decision on the Question above, as the decision model (${open.model}${conf(open.confidence)}) reads it. ${how}`;
+  const how = open.whole ? `Is this project done? ${WHOLE_ANSWER[0].toUpperCase()}${WHOLE_ANSWER.slice(1)}.` : open.form === "pr" ? "Answer it in a comment on the issue or the PR, then mark the PR ready." : `Answer it in a comment on the issue, or, to resume without an answer, ${resumeHow(open.issue)}.`;
+  return `Question still open: the comment by ${open.author} (${open.at}) does not give a decision on the Question above, as the decision model (${open.model}${conf(open.confidence)}) reads it. ${how}${open.whole ? `\n${recordLine("question", { stage: "work", text: "Is this project done?", whole: true })}` : ""}`;
 }
 
 /**
@@ -280,7 +287,7 @@ export async function questionResumedAt(events, { objectiveLabel, trusted, exits
  * The work stage's answer check, first thing once its decider exists (worker.mjs answerGuard): when the stint resumes a
  * Question (questionResumedAt), the writer comments since it (`decisions`, or a function reading them) are judged on the stage's decider (`check`:
  * openAnswerCheck with the stage; `prepare` readies the stage's harness env before a call). A decision is recorded, so
- * a relaunch or a later stage of the stint does not ask again. Returns `{open: reason, notice}` when the Question stays
+ * a relaunch or a later stage of the stint does not ask again. Returns `{open: reason, notice, whole}` when the Question stays
  * open: `notice` is `{open}` (a new unanswered notice to post) or `{again}` (the one kept for that version, said
  * again); else `{open: null}`. With no decider, no writer comment, or a read that fails, nothing is judged and the work
  * goes on, as a writer's comment always resumed it.
@@ -305,8 +312,8 @@ export async function answerAtStart({ repo, issue, check, decisions, label, appI
     if (r.why) log(`answer check: #${issue} resumes: ${r.why}`);
     return { open: null };
   }
-  if (r.judged) return { open: "the newest writer comment since the Question was judged before as no decision on it", notice: { again: r.notice } };
-  return { open: "the decision model reads the writer comments since the Question as no decision on it", notice: { open: r.open } };
+  if (r.judged) return { open: "the newest writer comment since the Question was judged before as no decision on it", notice: { again: r.notice }, whole: wholeAsked(r.notice.comment.body) };
+  return { open: "the decision model reads the writer comments since the Question as no decision on it", notice: { open: r.open }, whole: r.open.whole === true };
 }
 
 /**

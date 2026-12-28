@@ -39,7 +39,7 @@ const OWNERS = {
   "plan-files": ["lib/ledger.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],
   "plan-text": ["lib/handoff.mjs"],
-  question: ["lib/session.mjs", "lib/status.mjs"],
+  question: ["lib/answer-check.mjs", "lib/session.mjs", "lib/status.mjs"],
   "queue-conflict": ["lib/session.mjs"],
   quota: ["lib/route-holds.mjs"],
   "rebase-cost": ["lib/logic.mjs"],

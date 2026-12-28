@@ -139,7 +139,7 @@ export async function answerGuard({ repo, issue, check, decisions, label, appId 
     await finish("blocked", reason);
     return true;
   }
-  await finish("question", answer.open);
+  await finish("question", answer.open, { whole: answer.whole === true });
   return true;
 }
 
@@ -271,13 +271,13 @@ async function main() {
   // then has no decider for its faults, and records any failed command's fault as unjudged.
   let sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
-  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
+  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait, delivers);
+    return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
   };
   const pauseRead = async () => (local && pauseNow ? pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
-  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
+  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     keeper.stop();
     // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
     // now (#910): its lease goes first, so the next stage, which waits for it (act.mjs), starts while this one prices its
@@ -358,7 +358,8 @@ async function main() {
       const passesRan = records.filter((r) => r && !r.noRun && !r.decision).length;
       rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, restack: rebaseStage.restack, passes: passesRan }, read)}`;
     }
-    const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
+    // `whole`: the Question whether a project is done, open again after a comment that decides nothing (answerGuard).
+    const lastStep = endStep({ issue, exit, reason, whole, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
     await progress.settled?.();
@@ -373,7 +374,7 @@ async function main() {
     if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, rebase: rebasing, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, rebase: rebasing, whole, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "work" } : null });
@@ -724,7 +725,7 @@ async function main() {
     }
   };
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
-  if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, maxParts: inputs.maxParts, finish })) return;
+  if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, maxParts: inputs.maxParts, finish: (exit, reason, { whole = false } = {}) => finish(exit, reason, null, null, null, null, whole) })) return;
 
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git

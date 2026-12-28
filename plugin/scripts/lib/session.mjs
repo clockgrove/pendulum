@@ -4185,9 +4185,9 @@ export function questionAnswer({ pr = null, askOnIssue = false }) {
  * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (reconcile.mjs
  * WAIT_EVENTS), for the card's action line.
  */
-export function endStep({ issue, exit, reason = "", applied = null, resetAt = null, rebase = null, event = null }) {
+export function endStep({ issue, exit, reason = "", whole = false, applied = null, resetAt = null, rebase = null, event = null }) {
   const a = applied && applied.exit === exit ? applied : null;
-  const out = { step: "exit", exit, reason: reason || "", issue, ...(rebase ? { rebase } : {}) };
+  const out = { step: "exit", exit, reason: reason || "", issue, ...(rebase ? { rebase } : {}), ...(whole ? { whole } : {}) };
   if (a && exit === "blocked") out.next = a.next || nextOf(a.cause ?? "pendulum");
   if (a && exit === "question") Object.assign(out, { form: questionForm({ pr: a.pr ?? null, askOnIssue: !!a.askOnIssue }), pr: a.pr?.number ?? null, ...(a.whole === true ? { whole: true } : {}) });
   if (resetAt && Number.isFinite(Date.parse(resetAt))) out.resetAt = Date.parse(resetAt);

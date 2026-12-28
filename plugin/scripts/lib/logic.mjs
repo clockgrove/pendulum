@@ -1937,10 +1937,13 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       const own = record && recordBasis !== "none" && recordBasis !== CUT_OFF_BASIS;
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record, ciChecks, answered);
       if (own && record.exit === "question") return openQuestion(record);
-      // Whatever it could not prove holds the project first, as it holds a pull request (#792); a required check excuses
-      // nothing here, with no merge to wait for it.
+      // Whatever it could not prove holds the project first, as it holds a pull request (#792). An entry a required check
+      // runs is named instead: no merge waits for that check here, so whoever closes the project looks at it.
       if (parent && own && harness?.ok && record.exit === "delivered") {
-        return unprovenBlocked(record, [], answered) ?? { exit: "question", whole: true, reason: "Is this project done? Its sub-issues have closed, and its own run found every line of the list true on the default branch, with nothing left to build or test. If you agree, close this issue as completed: that is the whole answer. If something is missing, say what in a comment here: a comment starts another run, which builds it." };
+        const settled = new Set((answered || []).map(entryKey));
+        const unseen = (record.unproven || []).filter((u) => !settled.has(entryKey(u.entry)));
+        const look = unseen.length ? ` It could not run ${unseen.map((u) => `line "${clip(u.entry, UNPROVEN_CLIP)}" here: look at the newest run of the check \`${u.check}\` on the default branch first`).join("; ")}.` : "";
+        return unprovenBlocked(record, ciChecks, answered) ?? { exit: "question", whole: true, reason: `Is this project done? Its sub-issues have closed, and its own run found ${unseen.length ? "the other lines" : "every line"} of the list true on the default branch, with nothing left to build or test.${look} If you agree, close this issue as completed: that is the whole answer. If something is missing, say what in a comment here: a comment starts another run, which builds it.` };
       }
       if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       if (record?.exit === "blocked" && recordBasis === CUT_OFF_BASIS) return { exit: "blocked", reason: `worker ended without commits: ${record.reason}`, cause: "outage" };
