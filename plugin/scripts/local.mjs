@@ -59,7 +59,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -97,6 +97,7 @@ import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
+import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, working } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
@@ -4994,11 +4995,8 @@ export class Local {
    * command that resumes it (`pendulum run <issue> --wait`, then `resumeWith`), and runExit gives it PAUSED_EXIT.
    */
   async toEnd(issue, r, { wait = false, resumeWith = "", parts = true } = {}) {
-    for (;;) {
-      if (wait && r?.exit === "paused") r = await this.waitPaused(issue, r);
-      if (!parts || !r?.next) break;
-      r = await this.runObjective(issue, { wait: true });
-    }
+    r = await this.carryOn(issue, r, { wait, parts });
+    await this.settleEnd(issue);
     // With --wait, delivered is merged: work delivered with its PR conflicting, left to the send-back, is not.
     if (wait && r?.exit === "delivered" && r.unreviewed) {
       log((await this.pendingMergeLine(issue)) || `#${issue}: its PR is not merged`);
@@ -5011,6 +5009,26 @@ export class Local {
       else log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): its lease stays on this machine; ${resume} resumes it here, as does a \`pendulum serve\` of this repository on this machine`);
     }
     return r;
+  }
+
+  /** toEnd's end `r`, its pauses waited out and its next parts run. */
+  async carryOn(issue, r, { wait, parts }) {
+    for (;;) {
+      if (wait && r?.exit === "paused") r = await this.waitPaused(issue, r);
+      if (!parts || !r?.next) return r;
+      r = await this.runObjective(issue, { wait: true });
+    }
+  }
+
+  /** The Objective's labels as a run or review that ended leaves them, read afresh (objective-labels.mjs settleLabels): no serve may come after it to set them. */
+  async settleEnd(issue) {
+    try {
+      const data = await withBlockers(this.repo, await getIssue(this.repo, issue, this.opts), this.opts);
+      const facts = await readFacts(this.repo, issue, this.opts, { issue: data, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts(), ...stateSettings(stateInputs(resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }))) });
+      await settleLabels(this.repo, data, facts, this.opts);
+    } catch (e) {
+      log(`#${issue}: its labels could not be settled (${String(e?.message || e).slice(0, 120)}); the next dispatcher round sets them`);
+    }
   }
 
   /**

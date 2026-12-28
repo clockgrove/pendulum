@@ -20,7 +20,7 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
+import { checkRuns, getPr, listComments, listReviewComments, ownComment, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
@@ -1945,6 +1945,13 @@ export function doneWrite(comments, n, { closed, labels, mine }) {
   if (closed && doneLines(card?.body, n).some((r) => r.line === line)) return null;
   const body = lines.toSpliced(end + 1, 0, line).join("\n");
   return closed && end >= 0 && body.length <= COMMENT_MAX ? { id: card.id, body } : { mark: marker(n, "done"), body: doneRecord(labels) };
+}
+
+/** The record of the labels a Done pass removes next (doneWrite), written on Objective `number`. */
+export async function recordDone(repo, number, { closed, labels }, opts) {
+  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: ownComment });
+  if (w?.id) await rest(`repos/${repo.full}/issues/comments/${w.id}`, { ...opts, method: "PATCH", body: { body: w.body } });
+  else if (w) await upsertComment(repo, number, w.mark, w.body, opts);
 }
 
 /** Pendulum's own finish card of Objective `n` among `comments` (its `finish` marker, by Pendulum: `mine`), the first; undefined with none. */

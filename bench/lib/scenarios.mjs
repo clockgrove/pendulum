@@ -31,7 +31,7 @@ import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
-import { PR_STATUS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { PR_STATUS, STATE_LABELS, checksWaitOf, exitRecord, exitRecordsIn, exitsBody, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
@@ -62,7 +62,7 @@ const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
  * The Objective-state handling (the one loop every pass runs: reconcile and act, and the passes that call them): every
  * scenario that proves how an Objective's state moves selects on all of it.
  */
-const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
+const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/objective-labels.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const RED_DRILL_LABEL = "drill:red"; // red-hold: the label its PENDULUM_RED_LABELS names
 const RED_FIX_DRILL_LABEL = "drill:red-fix"; // red-fix: the label its PENDULUM_RED_FIX_LABELS names
 /**
@@ -2446,23 +2446,33 @@ export const SCENARIOS = [
     // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
     // to its repository (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
     selectable: false,
-    issues: "#907",
+    issues: "#907, #1824",
     minutes: 60,
-    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges",
+    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges; with no loop running and the Action off, `pendulum stop` leaves Draft alone of an Objective's state and status labels, and the single `pendulum run` leaves none after its merge",
     cost: "one small Objective worked on this machine",
-    changes: "makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs `pendulum run <issue> --wait` there",
-    covers: ["plugin/scripts/lib/backend.mjs"],
+    changes: "turns its repository's Pendulum workflow off; makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs `pendulum stop`, `pendulum start` and `pendulum run <issue> --wait` there",
+    covers: ["plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/objective-labels.mjs"],
     bases: ["digitProductOf"],
-    steps: ["file the Objective labelled pendulum:local", "run it on this machine with `pendulum run --wait`", "assert it merged", "record how long the required check had been running when the hand-off was written"],
+    steps: ["turn the Pendulum workflow off", "file the Objective labelled pendulum:local; put on it the labels a stage that died leaves", "run `pendulum stop`: assert Draft on and no state or status label; run `pendulum start`", "run it on this machine with `pendulum run --wait`", "assert it merged and its issue carries no state or status label", "record how long the required check had been running when the hand-off was written"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      // No dispatcher round anywhere: what the labels show is these commands' own doing.
+      await c.api(`repos/${c.repo}/actions/workflows/${WORKFLOW}/disable`, { method: "PUT" });
       const f = await c.file(o);
+      const shown = async () => (await c.issue(f.number)).labels.filter((l) => STATE_LABELS.includes(l) || l in PR_STATUS);
+      await c.api(`repos/${c.repo}/issues/${f.number}/labels`, { method: "POST", body: { labels: ["pendulum:running", "pendulum:building"] } });
       const dir = mkdtempSync(join(tmpdir(), "pendulum-local-checks-"));
       try {
         await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
         const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const cli = (kind) => c.write(`pendulum ${kind} ${f.number}`, () => run(process.execPath, [local, kind, String(f.number), "--repo", c.repo], { cwd: join(dir, "clone"), timeout: 180_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
+        const stop = await cli("stop");
+        c.evidence.afterStop = await shown();
+        if (stop.code !== 0 || c.evidence.afterStop.length || !(await c.issue(f.number)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum stop ${f.number}\` exited ${stop.code} and left ${c.evidence.afterStop.join(", ") || "no state or status label"}, Draft ${(await c.issue(f.number)).labels.includes("pendulum:draft") ? "on" : "off"}`);
+        const start = await cli("start");
+        if (start.code !== 0) return c.fail(`\`pendulum start ${f.number}\` exited ${start.code}: ${String(start.stderr || start.stdout || "").trim().split("\n").at(-1)}`);
         const r = await c.write(`pendulum run ${f.number} --wait`, () => run(process.execPath, [local, "run", String(f.number), "--repo", c.repo, "--checkout", join(dir, "clone"), "--wait"], { timeout: 55 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
         if (r.code) return c.fail(`pendulum run exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
       } finally {
@@ -2471,13 +2481,15 @@ export const SCENARIOS = [
       const pr = await c.prOf(f.number);
       const p = pr && (await c.pull(pr.number));
       if (!p?.merged) return c.fail(`#${f.number}'s PR did not merge`);
+      c.evidence.afterRun = await shown();
+      if (c.evidence.afterRun.length) return c.fail(`\`pendulum run ${f.number}\` merged PR #${pr.number} and left ${c.evidence.afterRun.join(", ")} on the issue`);
       // The hand-off record, and the required check on its head: with the push first, CI was running before it.
       const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.includes(`<!-- pendulum:${f.number}:handed-off:`));
       const sha = hand?.body.match(/handed-off:([0-9a-f]{40})/)?.[1];
       const runs = sha ? ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []) : [];
       const check = runs.find((x) => x.name === "test");
       if (hand && check?.started_at) c.evidence.ciBeforeHandOffSec = Math.round((Date.parse(hand.created_at) - Date.parse(check.started_at)) / 1000);
-      return c.pass(`merged on the local route; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
+      return c.pass(`stopped with Draft alone, then merged on the local route with no state or status label left; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
     },
   },
   {

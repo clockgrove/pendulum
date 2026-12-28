@@ -16,22 +16,22 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
-import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
+import { applyWaitingWrites, endWaitingNote, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { closedParentLines, wholeStands } from "./lib/project-review.mjs";
 import { sanitize } from "./lib/handoff.mjs";
 import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { doneWrite, FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
+import { recordDone, FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
@@ -40,17 +40,17 @@ import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait }
 import { endUpdates } from "./lib/updates.mjs";
 import { recordOnPr, applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { draftStatus, showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
+import { STOPPED_LABELS, draftShows, goneShows, standingShows, stopWaiting } from "./lib/objective-labels.mjs";
+import { showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
 import { BLOCKER_EVENT, builtOnName, writeAhead } from "./lib/ahead.mjs";
 import { aheadStart, blockerUnfinished, builtOnCandidate } from "./lib/ahead-start.mjs";
-import { waitingLabels } from "./lib/issue-meta.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -595,41 +595,8 @@ export const waitingOrder = (draws) => {
   return [...draws.filter(labelWrong), ...draws.filter((d) => !labelWrong(d))];
 };
 
-/** Whose comment is Pendulum's to edit, as upsertComment (github.mjs) has it. */
-const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
-/** The Done pass's record of the labels it removes next (finish-card.mjs doneWrite), written on Objective `number`. */
-async function recordDone(repo, number, { closed, labels }, opts) {
-  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: ownComment });
-  if (w?.id) await rest(`repos/${repo.full}/issues/comments/${w.id}`, { ...opts, method: "PATCH", body: { body: w.body } });
-  else if (w) await upsertComment(repo, number, w.mark, w.body, opts);
-}
 /** An after-label delete that failed, retried by this process's next tick (unusedAfterLabels reads them all again). */
 let afterDeletePending = false;
-
-/**
- * Write what waitingWrites (waiting-note.mjs) decided for Objective `n`: its after-labels, then its comment, each on
- * its own, so a refused label never keeps the comment from being written. A failed write is logged; the next tick
- * tries again. Returns whether any label was taken off.
- */
-async function applyWaitingWrites(repo, n, w, opts) {
-  let removed = false;
-  try {
-    if (w.add.length) await addLabels(repo, n, w.add, opts);
-    for (const l of w.remove) {
-      await removeLabel(repo, n, l, opts);
-      removed = true;
-    }
-  } catch (e) {
-    log(`  #${n}: its after-labels: ${String(e?.message || e).slice(0, 120)}`);
-  }
-  try {
-    if (w.note?.id) await rest(`repos/${repo.full}/issues/comments/${w.note.id}`, { ...opts, method: "PATCH", body: { body: w.note.body } });
-    else if (w.note) await rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body: w.note.body } });
-  } catch (e) {
-    log(`  #${n}: what it waits on: ${String(e?.message || e).slice(0, 120)}`);
-  }
-  return removed;
-}
 
 /**
  * The Objectives a project holds this tick, `{number: reason}`: the sub-issues its compare holds (project.mjs
@@ -739,22 +706,6 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     if (w.note) kept.delete(issue.number);
     issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add).map((name) => ({ name }));
   }
-  return removed;
-}
-
-/**
- * A stopped, drafted, unlabelled or closed Objective's after-labels taken off and its comment ended (waitingWrites'
- * `stopped`). `comments`: its comments as read, else read here, and only for one still carrying an after-label.
- * Returns whether any label was taken off.
- */
-async function endWaitingNote(repo, issue, comments, opts) {
-  if (!comments && !afterLabelsOf(issue.labels).length) return false;
-  comments ??= await listComments(repo, issue.number, opts).catch(() => null);
-  if (!comments) return false;
-  const w = waitingWrites({ number: issue.number, here: repo.full, state: "stopped", labels: labelNames(issue), comments, own: ownComment });
-  if (!w.remove.length && !w.note) return false;
-  const removed = await applyWaitingWrites(repo, issue.number, w, opts);
-  issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).map((name) => ({ name }));
   return removed;
 }
 
@@ -3061,7 +3012,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (!dryRun) {
     try {
       const seen = new Set();
-      for (const label of ["pendulum:in-review", "pendulum:running"]) {
+      for (const label of STOPPED_LABELS) {
         const list = await listIssuesByLabel(repo, label, opts).catch((e) => {
           retry(`the ${label} issues (${String(e.message).slice(0, 80)})`);
           return [];
@@ -3093,10 +3044,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         : listed.filter((i) => labelNames(i).includes(waitingLabel));
       const unwaited = [];
       for (const issue of waitingStops(waiting, inputs.objectiveLabel, tends)) {
-        await project_(repo, issue.number, "Queued", opts, { labels: labelNames(issue), board: project, note: log });
+        // The listing's copy shows the labels left, for the deletes below.
+        afterRemoved = (await stopWaiting(repo, issue, opts, { board: project })) || afterRemoved;
         unwaited.push(issue.number);
-        // Its after-labels and its comment too (#1550); the listing's copy shows what is left, for the deletes below.
-        afterRemoved = (await endWaitingNote(repo, issue, null, opts)) || afterRemoved;
         const mine = listed.find((i) => i.number === issue.number);
         if (mine) mine.labels = issue.labels;
       }
@@ -3118,15 +3068,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const starting = new Set([...picked.ready, ...relaunch]);
     const shows = [];
     for (const issue of issues.filter(tends)) {
-      const n = issue.number;
-      const r = starting.has(n) ? null : recon[n];
-      const pr = r?.facts.pr?.state === "open" ? r.facts.pr : null;
-      shows.push({ issue: n, labels: labelNames(issue), pr, want: r ? prStatus(r.facts, ...(prDone[n] ?? [r.decision])) : null, ran: stageRuns(r?.facts.lease), off: waitingLabels(issue.labels) });
+      const r = starting.has(issue.number) ? null : recon[issue.number];
+      shows.push(standingShows(issue.number, labelNames(issue), r?.facts, ...(prDone[issue.number] ?? [r?.decision])));
     }
     // A stopped Objective is read by no pass: its PR is a draft by then (stop.mjs applyStop), in the same listing.
     const prs = listed.length || stopped.length ? await openPrOf.all().catch(() => null) : [];
-    for (const { issue, pr } of prs ?? []) if (pr.draft && !open.some((i) => i.number === issue)) shows.push({ issue, pr: prFact(pr), want: draftStatus(pr) });
-    if (prs) for (const i of listed) if (drafts.includes(i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: draftStatus(prs.find((p) => p.issue === i.number)?.pr) });
+    for (const { issue, pr } of prs ?? []) if (pr.draft && !open.some((i) => i.number === issue)) shows.push(draftShows(issue, null, prFact(pr)));
+    if (prs) for (const i of listed) if (drafts.includes(i.number) && tends(i)) shows.push({ ...draftShows(i.number, labelNames(i), prs.find((p) => p.issue === i.number)?.pr), pr: null });
     // None on a closed one, or on one whose Objective label a person took off: found as it was stopped, by this tick's
     // event, or, for one a loop's last tick read, by one read of it once no listing has it.
     const gone = [...recent, ...byState.filter((i) => stopped.includes(i.number))];
@@ -3138,7 +3086,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       keptReadsOf.delete(n);
       if (issue) gone.push(issue);
     });
-    for (const i of gone) if (!listed.some((x) => x.number === i.number) && tends(i)) shows.push({ issue: i.number, labels: labelNames(i), want: "" });
+    for (const i of gone) if (!listed.some((x) => x.number === i.number) && tends(i)) shows.push(goneShows(i.number, labelNames(i)));
     // At most WAITING_DRAWS a tick, a few at a time: a plan released at once is dozens of them.
     await pooled(shows.filter(statusOwed).slice(0, WAITING_DRAWS), RELATION_READS, (x) => showStatus(repo, x, opts));
   }
