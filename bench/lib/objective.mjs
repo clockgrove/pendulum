@@ -24,7 +24,7 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds, showsOnly } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { doneLines, prNotes, BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
@@ -147,8 +147,8 @@ export function decisionsOf(actions) {
  *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window: the login's progress
  *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a card posted again below a newer
  *     comment, also at its end, keeps that time in its `posted` record) to its last edit, with two minutes' slack.
- * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) posts its `done` record before
- * it removes a closed Objective's state labels: each label its `removed:` line names, removed by the record's author
+ * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) leaves its `done` record before
+ * it removes a closed Objective's state labels: each label the record names, removed by the record's author
  * after the record while the issue is closed, is Pendulum's (#2668). No upper bound: a removal that failed waits for a
  * later tick, and the record's edit time need not move on a retry that writes the same body.
  * A local loop where no Action runs labels the Objective it picks pendulum:local itself (plugin lib/local.mjs adoptLocal)
@@ -220,9 +220,9 @@ export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}
 }
 
 /**
- * The Done records on the issue (dispatch.mjs, logic.mjs doneRecord) by a person's login: who, which state labels,
- * since when; and `closedAt`, whether the issue was closed at a time (a close at or before it, no reopen between).
- * Only one posted while the issue was closed is a Done record.
+ * The Done records on the issue by a person's login, each a comment of its own (plugin logic.mjs doneRecord) or a line
+ * of the finish card, which names the close it followed (doneLine): who, which state labels, since when; and `closedAt`, whether the issue was closed at a time (a close at or before it, no reopen between).
+ * A comment is one only when posted while the issue was closed.
  */
 function doneRecords(collected) {
   const mark = `<!-- pendulum:${collected.issue?.number}:done -->`;
@@ -235,7 +235,10 @@ function doneRecords(collected) {
       labels: new Set((/^removed: (.*)$/m.exec(c.body)?.[1] ?? "").split(/\s+/).filter((l) => DONE_LABELS.has(l))),
       at: ms(c.created_at),
     }));
-  return { records, closedAt };
+  const onCard = (collected.issueComments || [])
+    .filter((c) => (c.body || "").startsWith(`<!-- pendulum:${collected.issue?.number}:finish -->`) && isHuman(c.user))
+    .flatMap((c) => doneLines(c.body, collected.issue.number).map((r) => ({ login: c.user.login, labels: new Set(r.removed.filter((l) => DONE_LABELS.has(l))), at: ms(r.closed) })));
+  return { records: [...records, ...onCard], closedAt };
 }
 
 /** Pendulum's local-route marks (localPendulumActions): each `<labeled event id> <login that posted it>` pair. */
@@ -768,7 +771,7 @@ export function decisionRecords(collected, { app = null } = {}) {
 
 /**
  * The Objective's send-back rebases (#277): `sentBack`, Pendulum's send-back notices on its PRs (each names the head it
- * saw, `<!-- pendulum:<n>:rebase:<sha> -->`), and from its own work stages' rebase lines (plugin logic.mjs
+ * saw, plugin logic.mjs prNotes), and from its own work stages' rebase lines (plugin logic.mjs
  * rebaseCostMarker, written on every route) `stages` (the rebases that ran), `usd` (their known dollars with their
  * sandboxes', also in the row's cost), `unknown` (the runs of unknown cost in them), `byBilling` (their known dollars by billing, when the lines name it) and `conflicts` (the ones a harness
  * resolved). A stage from before the rebase line is in `sentBack` only.
@@ -780,9 +783,8 @@ export function rebasesOf(collected, { app = null } = {}) {
   const mine = (c) => (self && String(c.user?.login ?? "").toLowerCase() === self) || (local && c.user?.login === local);
   // The stages' own vendor comments ride along: a sandbox rebase's dollars include its sandbox's (rebaseTally).
   const tally = rebaseTally([...pendulumStages(collected, { app }), ...vendorComments(collected, { app })], n, () => true);
-  const notice = `<!-- pendulum:${n}:rebase:`;
   let sentBack = 0;
-  for (const pr of branchPulls(collected)) sentBack += (collected.pullDetails?.[pr.number]?.comments || []).filter((c) => mine(c) && (c.body || "").startsWith(notice)).length;
+  for (const pr of branchPulls(collected)) sentBack += prNotes((collected.pullDetails?.[pr.number]?.comments || []).filter(mine), n, "rebase").length;
   return { sentBack, stages: tally.count, usd: tally.usd, unknown: tally.unknown, conflicts: tally.conflicts, ...(tally.byBilling ? { byBilling: tally.byBilling } : {}) };
 }
 

@@ -1214,9 +1214,15 @@ export function closedCardTidies(closed, { repo, objectiveLabel, now }) {
 }
 
 /**
- * The record a Done pass acting under a person's login posts (marker `done`) before it removes `labels`: the scorer
- * (bench/lib/objective.mjs) reads its `removed:` line, so those removals count as Pendulum's, not that person's.
+ * The record a Done pass acting under a person's login leaves before it removes `labels`, so the scorer
+ * (bench/lib/objective.mjs doneRecords) counts those removals as Pendulum's, not that person's: a line of the
+ * Objective's finish card that names the close it tidies after (`closed`), or with no card to hold it a comment of its
+ * own (marker `done`, doneRecord).
  */
+export const doneLine = (issue, { closed, labels }) => `${marker(issue, "done").replace(/ -->$/, "")} ${markerJson({ closed, removed: labels })} -->`;
+/** The Done lines (doneLine) in finish card `body`, in order, each `{line, closed, removed}`. */
+export const doneLines = (body, issue) =>
+  [...String(body ?? "").matchAll(new RegExp(`^<!-- pendulum:${Number(issue)}:done (\\{[^>\\n]*\\}) -->`, "gm"))].map((m) => ({ line: m[0], ...parsedObject(m[1]) })).filter((r) => typeof r.closed === "string" && Array.isArray(r.removed));
 export const doneRecord = (labels) => `Pendulum: this Objective is closed, so its state label is cleared and its card moves to Done.\nremoved: ${labels.join(" ")}`;
 
 /** The `code` of a pick skipped for want of room to start it: max_concurrent's or a local loop's machine's (dispatch.mjs roomHold). */
@@ -3062,28 +3068,51 @@ export function staleDecision({ pr, rebases = 0, stuck = null, queue = false, re
 const ONTO_FILES = 30;
 
 /**
- * The worker's record of a send-back rebase that conflicted, on the PR: the head it started `from`, the default
- * branch's `base` it rebased onto, and the `files` that conflicted. A record whose `from` is no longer the PR's head
+ * The worker's record of a send-back rebase that conflicted, one line of the PR's records comment, made `at`: the head
+ * it started `from`, the default branch's `base` it rebased onto, and the `files` that conflicted. A record whose `from` is no longer the PR's head
  * belongs to a pass that pushed; the dispatcher compares its base with the default branch now (staleDecision "stuck").
  */
-export function ontoRecord(issue, { from, base, files = [], defaultBranch = "main" }) {
+export function ontoRecord(issue, { from, base, files = [], defaultBranch = "main", at }) {
   const list = [...new Set((files || []).map(String).filter(Boolean))].slice(0, ONTO_FILES);
-  // JSON inside an HTML comment: `>` escaped, so no file name can close it.
-  const data = markerJson({ files: list });
-  return `${marker(issue, "onto", `${from}:${base}`).replace(/ -->$/, "")} ${data} -->\nPendulum: rebasing onto \`${defaultBranch}\` at ${String(base).slice(0, 7)} conflicts in ${conflictFiles(list)}; the worker resolves it.`;
+  return noteLine(marker(issue, "onto", `${from}:${base}`), { at, files: list }, `rebasing onto \`${defaultBranch}\` at ${String(base).slice(0, 7)} conflicts in ${conflictFiles(list.map((f) => f.replace(/[\s<>]+/g, " ")))}; the worker resolves it.`);
 }
 
-/** The record ontoRecord wrote, read from a comment's body, or null: `{from, base, files}`. */
-export function parseOnto(issue, body) {
-  const m = new RegExp(`^<!-- pendulum:${Number(issue)}:onto:([0-9a-f]{40,64}):([0-9a-f]{40,64}) (\\{[^\\n]*\\}) -->`).exec(String(body || ""));
-  if (!m) return null;
+/** One line of the PR's records comment (prNotes): its marker `mark` with `record` in it, as JSON no text of which can close it, then what a person reads. */
+export const noteLine = (mark, record, text) => `${mark.replace(/ -->$/, "")} ${markerJson(record)} --> Pendulum: ${text}`;
+
+/**
+ * Pendulum's notes of `kind` on Objective `issue`'s PR among its own `comments`, in order: `rebase`, a send-back
+ * (session.mjs rebaseNotice), or `onto`, a rebase that conflicted (ontoRecord). Each is a line of the PR's records
+ * comment (session.mjs recordOnPr) that carries its own time, or a comment of its own, whose time is its posting.
+ * `{key, at, data}`: what its marker names after the kind, when, and its record, `{}` for none.
+ */
+export function prNotes(comments, issue, kind) {
+  const note = new RegExp(`^<!-- pendulum:${Number(issue)}:${kind}:([0-9a-f:]+)(?: (\\{[^>\\n]*\\}))? -->`);
+  const read = (text, posted) => {
+    const m = note.exec(text);
+    if (!m) return [];
+    const data = parsedObject(m[2]) ?? lastRecord(text, "sendback") ?? {};
+    const at = posted ?? data.at;
+    return Number.isFinite(Date.parse(at)) ? [{ key: m[1], at, data }] : [];
+  };
+  return (comments || []).flatMap((c) => {
+    const body = String(c?.body ?? "");
+    return body.startsWith(marker(issue, "records")) ? body.split("\n").slice(1).flatMap((l) => read(l, null)) : read(body, c?.created_at);
+  });
+}
+/** `json` as an object, or null. */
+function parsedObject(json) {
   try {
-    const files = JSON.parse(m[3])?.files;
-    return { from: m[1], base: m[2], files: Array.isArray(files) ? files.filter((f) => typeof f === "string" && f).slice(0, ONTO_FILES) : [] };
+    const v = JSON.parse(json ?? "null");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
   } catch {
     return null;
   }
 }
+
+/** The rebases that conflicted, as ontoRecord noted them among `comments` (prNotes): `{from, base, files, at}` each. */
+export const ontoNotes = (comments, issue) =>
+  prNotes(comments, issue, "onto").map(({ key, at, data }) => ({ from: key.split(":")[0], base: key.split(":")[1], files: (Array.isArray(data.files) ? data.files : []).map(String), at }));
 
 /** Files named in a notice: code-quoted, at most ten, then how many more. */
 export function conflictFiles(files = []) {

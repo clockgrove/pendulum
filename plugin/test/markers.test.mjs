@@ -49,7 +49,7 @@ const OWNERS = {
   restart: ["lib/logic.mjs", "lib/stop.mjs"],
   "review-finding": ["lib/logic.mjs"],
   sandbox: ["lib/logic.mjs"],
-  sendback: ["lib/session.mjs", "lib/updates.mjs"],
+  sendback: ["lib/logic.mjs"],
   finished: ["lib/overlap.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   stage: ["lib/progress-card.mjs", "lib/status.mjs"],

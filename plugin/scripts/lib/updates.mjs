@@ -10,7 +10,7 @@
 // and the PR's merge ends it. The count is a fact of Pendulum's own records, never a timer or a threshold. The comment
 // holds nothing and decides nothing; `pendulum report` lists it under faults.
 import { getPr, githubNow, listComments, listReviews, rest } from "./github.mjs";
-import { MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, quietRef, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { prNotes, MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, quietRef, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { recordAuthor } from "./reconcile.mjs";
 import { readyAt, recordMove } from "./overlap.mjs";
 import { noticePost } from "./session.mjs";
@@ -31,25 +31,22 @@ const nowIso = () => new Date(githubNow()).toISOString();
 
 /**
  * The send-back notices of Pendulum's own (`own`) on Objective `issue`'s PR among the PR's `comments` (session.mjs
- * rebaseNotice), oldest first: `{at, n, limit, on, from, after, overtaken}` from each one's `sendback` record, `at` the notice's posting.
+ * rebaseNotice, logic.mjs prNotes), oldest first: `{at, n, limit, on, from, after, overtaken}`.
  */
 export function sendBacksOf(comments, issue, own = ownDefault) {
-  const prefix = marker(issue, "rebase").replace(" -->", ":");
-  return (comments || [])
-    .filter((c) => own(c) && startsWith(c, prefix) && isoOk(c.created_at))
-    .map((c) => ({ c, r: lastRecord(c.body, "sendback") }))
-    .filter(({ r }) => Number.isInteger(r?.n) && Number.isInteger(r?.limit))
-    .map(({ c, r }) => ({ at: c.created_at, n: r.n, limit: r.limit, on: MOVE_ON.includes(r.on) ? r.on : null, from: typeof r.from === "string" ? r.from : null, after: afterOf(r.after), overtaken: r.overtaken === true }))
+  return prNotes((comments || []).filter(own), issue, "rebase")
+    .filter(({ data: r }) => Number.isInteger(r.n) && Number.isInteger(r.limit))
+    .map(({ key, at, data: r }) => ({ at, n: r.n, limit: r.limit, on: MOVE_ON.includes(r.on) ? r.on : null, from: key, after: afterOf(r.after), overtaken: r.overtaken === true }))
     .sort(byAt);
 }
 
 /**
  * #1321: whether Objective `issue`'s PR is on a send-back now: one of Pendulum's own (`own`) send-back notices among its
- * `comments` names the PR's head `head` (session.mjs rebaseNotice's marker), the notice the dispatcher reads as not yet
+ * `comments` names the PR's head `head`, the notice the dispatcher reads as not yet
  * answered (session.mjs rebaseSeen `already`). One naming an older head was answered by the push its stage made, so a
  * later resume of the Objective (after a Block or a Question) is no send-back.
  */
-export const sentBackAt = (comments, issue, head, own = ownDefault) => !!head && (comments || []).some((c) => own(c) && String(c?.body || "").includes(marker(issue, "rebase", head)));
+export const sentBackAt = (comments, issue, head, own = ownDefault) => !!head && prNotes((comments || []).filter(own), issue, "rebase").some((x) => x.key === head);
 
 /**
  * Every move of Objective `issue`'s PRs' branches onto the default branch that Pendulum recorded (logic.mjs movedIn),

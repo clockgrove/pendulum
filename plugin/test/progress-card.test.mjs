@@ -660,6 +660,11 @@ test("#1018: the running card is posted again below each newer comment of Pendul
   assert.equal(firstPostedAt({ body: posts.at(-1), created_at: "2026-12-11T03:12:00Z" }), "2026-12-11T03:11:00Z", "every reader's stage start is the first post");
   commentPosted("repos/acme/app/issues/1018/comments", { body: `${marker(1018, "progress", "work:1")}\nits own` });
   commentPosted("repos/acme/app/issues/7/comments", { body: "another issue's" });
+  // Comments that hold records only: the exits, the merge-order note, the answer rounds.
+  for (const mark of [marker(1018, "exits"), marker(1018, "overlap", "merging-1018-1-2-3"), marker(1018, "answer-rounds")]) commentPosted("repos/acme/app/issues/1018/comments", { body: `${mark}\nkept` });
+  await p("the next line", { step: "work" });
+  await p.settled();
+  assert.deepEqual(ops, ["write", "post", "remove 101"]);
   await p("exit: delivered", { step: "exit", exit: "delivered" });
   commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:note -->\nafter the end" });
   await p.settled();

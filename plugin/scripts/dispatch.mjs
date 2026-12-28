@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, prComment, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
@@ -27,18 +27,18 @@ import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused,
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
+import { doneWrite, FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
 import { closeRedFix, isRedFix, redFixBegun, redFixMoot, tendRedFixes } from "./lib/red-fix.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
-import { applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
+import { recordOnPr, applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { draftStatus, showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
 import { BLOCKER_EVENT, builtOnName, writeAhead } from "./lib/ahead.mjs";
@@ -597,6 +597,12 @@ export const waitingOrder = (draws) => {
 
 /** Whose comment is Pendulum's to edit, as upsertComment (github.mjs) has it. */
 const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+/** The Done pass's record of the labels it removes next (finish-card.mjs doneWrite), written on Objective `number`. */
+async function recordDone(repo, number, { closed, labels }, opts) {
+  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: ownComment });
+  if (w?.id) await rest(`repos/${repo.full}/issues/comments/${w.id}`, { ...opts, method: "PATCH", body: { body: w.body } });
+  else if (w) await upsertComment(repo, number, w.mark, w.body, opts);
+}
 /** An after-label delete that failed, retried by this process's next tick (unusedAfterLabels reads them all again). */
 let afterDeletePending = false;
 
@@ -801,7 +807,8 @@ function* stopClosedPrSteps() {
  * The Done pass's tidy of one closed Objective (`number`, its state `labels`, its issue `closed` as listed, null when not
  * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), book (the
  * closing merge's claim on the plan ledger, act.mjs bookClosingMerge, whenever its finish is due), card (its
- * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
+ * finish card: postFinishCard's answer, or its failure thrown in; under a person's login with the Done record of the labels
+ * it is `removing`), done-record (that record, finish-card.mjs doneWrite, when no card was written with it),
  * open-lines (a project's parent, one with sub-issues as its issue is listed, closed with lines of its list not
  * proved: one comment that names them, project-review.mjs closedParentLines; no other closed Objective is read for it),
  * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
@@ -847,7 +854,7 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
   if (due && closed && ours) {
     let card;
     try {
-      card = yield { write: "card" };
+      card = yield { write: "card", removing: asPerson ? labels : [] };
     } catch (e) {
       card = e;
     }
@@ -865,8 +872,9 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
       }
     }
   }
-  // Under a person's login, the removal is recorded as Pendulum's before it is made, or waits for the next tick.
-  if (labels.length && asPerson) {
+  // Under a person's login, the removal is recorded as Pendulum's before it is made, or waits for the next tick: on the
+  // card just written, else apart.
+  if (labels.length && asPerson && !finished) {
     try {
       yield { write: "done-record" };
     } catch (e) {
@@ -2792,7 +2800,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       // starts nothing, and the next tick sends the PR back again.
       if (notices[n]) {
         try {
-          await prComment(repo, notices[n].pr, notices[n].body, opts);
+          await recordOnPr(repo, notices[n].pr, n, notices[n].line, opts);
         } catch (e) {
           log(`#${n}: its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)}); not started this tick`);
           retry(`#${n}'s send back`);
@@ -2924,9 +2932,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             case "book":
               return bookClosingMerge(repo, number, opts);
             case "card":
-              return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+              return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, removing: s.removing, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
-              return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
+              return recordDone(repo, number, { closed: issue?.closed_at ?? null, labels }, opts);
             case "open-lines": {
               const comments = closedComments.get(number) ?? (await listComments(repo, number, opts));
               return closedParentLines({

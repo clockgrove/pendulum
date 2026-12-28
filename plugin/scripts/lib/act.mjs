@@ -2,7 +2,7 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { addLabels, checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { addLabels, checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { beginActive, endActive } from "./active.mjs";
 import { draftedOf } from "./attention.mjs";
@@ -10,7 +10,7 @@ import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, heldText } from "./stop.mjs";
 import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
-import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
+import { recordOnPr, applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT, REVIEW_LABEL, evaluateChecks } from "./logic.mjs";
 import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
@@ -205,7 +205,7 @@ export const leasesItself = (action) => action === "merge" || ORDERED.has(action
  *  - "send back": the rebase notice on the PR (the work stage it starts is the pass's own to start), unless a sibling
  *    ahead in the merge order conflicts with it (ordered); with `ctx.deferSendBack` nothing is decided or written (a
  *    review stage's end: the dispatcher's next pass sends it back). With `ctx.deferNotice` the notice is not posted but
- *    returned (`notice`, `{pr, body}`): the dispatcher posts it as the stage starts, which may be a later tick (#1642).
+ *    returned (`notice`, `{pr, line}`): the dispatcher posts it as the stage starts, which may be a later tick (#1642).
  * A hold by the merge order is a wait: `{action: "wait", held}`, `held` the hold (overlap.mjs orderSteps).
  *  - "block": the Block, with its exit record (session.mjs applyExit).
  *  - "ask": the merge pass's Question on the PR (session.mjs conversationSteps "ask"): the PR drafted, its exit record
@@ -281,8 +281,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       // So does the move of an Objective built ahead onto the default branch (`restack`, #1729).
       const overtaken = decision.restack === true || (!!read && !finishedAt(read, issue, facts.pr.head));
       // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
-      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, body: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken, decision.restack === true) } : null;
-      if (notice && !ctx.deferNotice) await prComment(repo, notice.pr, notice.body, opts);
+      const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, line: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken, decision.restack === true) } : null;
+      if (notice && !ctx.deferNotice) await recordOnPr(repo, notice.pr, issue, notice.line, opts);
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
       return { ...out, sentBack: true, ...(notice && ctx.deferNotice ? { notice } : {}), ...(overtaken ? {} : { sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } }) };
     }

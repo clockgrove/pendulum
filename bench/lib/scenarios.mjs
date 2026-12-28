@@ -21,7 +21,7 @@ import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { prNotes, HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { closedMark, lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
@@ -1944,7 +1944,7 @@ export const SCENARIOS = [
       c.evidence.prs = prs.map((p) => p?.number ?? null);
       const pulls = await Promise.all(prs.map((p) => (p ? c.pull(p.number) : null)));
       const sendBacks = [];
-      for (const [i, p] of prs.entries()) if (p) sendBacks.push((await c.issueComments(p.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${filed[i].number}:rebase:`)).length);
+      for (const [i, p] of prs.entries()) if (p) sendBacks.push(prNotes(await c.issueComments(p.number), filed[i].number, "rebase").length);
       c.evidence.sendBacks = sendBacks;
       const main = JSON.parse(await c.raw(PENDING));
       c.evidence.pending = main.pending;
@@ -2350,7 +2350,7 @@ export const SCENARIOS = [
         if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first, so main never moved under its review`);
         throw e;
       }
-      const sendBackMarks = async () => (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      const sendBackMarks = async () => prNotes(await c.issueComments(pr.number), n, "rebase").length;
       // The review stage took the skill file onto the branch (its answer pass's update) before any send-back: a send-back's
       // marker goes up before its conflict pass pushes, so it is read first.
       const took = await c.waitFor(`PR #${pr.number}'s head to take ${skill} from main, a send-back, or #${n}'s end`, async () => ((await sendBackMarks()) ? "send-back" : (await hasSkill((await c.pull(pr.number)).head.sha)) ? "review" : (await over()) ? "ended" : null), { every: 20_000 });
@@ -3048,7 +3048,7 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
-      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      const sendBacks = prNotes(await c.issueComments(pr.number), n, "rebase").length;
       c.evidence.sendBacks = sendBacks;
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
