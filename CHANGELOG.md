@@ -4,6 +4,10 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.7](https://github.com/clockgrove/pendulum/releases/tag/v1.6.7) · 2026-12-28
+
+- **New machinery in an answer gets read** ([#1828](https://github.com/clockgrove/pendulum/issues/1828)). When the coding agent answers a review finding with a new lock, saved state, a retry or the like, those files get a review pass of their own before the merge.
+
 ### [1.6.6](https://github.com/clockgrove/pendulum/releases/tag/v1.6.6) · 2026-12-28
 
 - **A waiting P0 goes first on the whole machine** ([#1825](https://github.com/clockgrove/pendulum/issues/1825)). When every place is taken, it gets the next one that comes free, whichever repository's loop it belongs to.
