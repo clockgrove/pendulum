@@ -120,7 +120,7 @@ test("a required check queued with no runner keeps the not-started bound, never 
 });
 
 test("a required check run GitHub lists in_progress with its conclusion set ends the wait with that conclusion; it is no check still running", async () => {
-  // demo-beach PR #13's head 917925a: CI run 49702936103 completed, its wgsl check run still listed in_progress.
+  // As GitHub gave it once: the CI run completed, its check run still listed in_progress.
   const wgsl = { id: 501, name: "wgsl", status: "in_progress", conclusion: "success", check_suite: { id: 9 }, started_at: "2026-12-16T02:36:05Z", completed_at: "2026-12-16T02:36:12Z", app: { id: ACTIONS_APP_ID } };
   const green = await waitOn(["wgsl"], { progress: true, idleMs: CHECKS_WAIT_MS, timeoutMs: 300 * min }, { checkRuns: [[wgsl]], progress: { running: true, hung: [] } });
   assert.deepEqual([green.value.green, green.value.timedOut, green.reads, green.value.runs.map((r) => r.status)], [true, false, 1, ["completed"]]);

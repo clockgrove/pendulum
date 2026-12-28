@@ -465,7 +465,7 @@ test("evaluateChecks: required checks from a head's check-runs, latest run per n
 
 test("evaluateChecks: a check run GitHub lists in_progress with its conclusion set is finished with that conclusion; the newest run decides in any order", async () => {
   const { evaluateChecks, latestByName, latestRuns } = await import("../scripts/lib/logic.mjs");
-  // demo-beach PR #13's head: CI run 49702936103's wgsl check run, as GitHub's check-runs list gave it.
+  // A real CI run's check run, as GitHub's check-runs list gave it.
   const stale = { id: 501, name: "wgsl", status: "in_progress", conclusion: "success", started_at: "2026-12-16T02:36:05Z", completed_at: "2026-12-16T02:36:12Z" };
   assert.deepEqual(evaluateChecks(["wgsl"], [stale]), { done: true, green: true, missing: [], failed: [], pending: [] });
   assert.deepEqual(evaluateChecks(["wgsl"], [{ ...stale, conclusion: "failure" }]).failed, [{ name: "wgsl", conclusion: "failure", id: 501 }]);

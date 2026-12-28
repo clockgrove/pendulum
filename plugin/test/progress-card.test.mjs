@@ -485,7 +485,7 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
   const [before, after] = src.split("\n      rebaseStage = { conflict: rebaseConflict };\n");
   assert.match(after, /^ {6}\/\/[^\n]*\n {6}progress\.rebaseStage\(\);\n/);
-  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) progress\.kindPending\(\);\n {2}const preparing = await checkoutStep\(progress\);\n(?![^]*await progress\()/, "no write names the stage before it knows");
+  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(progress\), [^\n]*\]\);\n(?![^]*await progress\()/, "no write names the stage before it knows");
   assert.ok(before.includes("\n  async function run() {\n"));
   assert.match(before, /\n {2}if \(acct\.note\) progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
   assert.match(before, /\n {2}const planned = await planGate\(\{[^\n]*, check: editCheck, progress: progress\.note \}\);\n/);

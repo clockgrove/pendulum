@@ -197,21 +197,35 @@ export const NOTICE_PERMISSIONS = { issues: "write" };
  * token that came back for any other repository, or with more than issues write, is refused. `stale`: the token GitHub
  * refused (401) to a caller; while it is still the current one, a new one is minted (#405).
  */
-export function noticeMinter({ appId, privateKey, owner, repo }) {
-  let cur = null;
-  let pending = null;
-  const mint = async () => {
-    const minted = await mintInstallationToken({ appId, privateKey, owner, repo, permissions: NOTICE_PERMISSIONS });
-    const repos = minted.repositories || [];
-    if (repos.length !== 1 || repos[0].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Error(`the notice token came back for ${repos.join(", ") || "no listed repository"}, not ${owner}/${repo}; refusing it`);
+export const noticeMinter = (app) =>
+  keptMinter(app, async () => {
+    const minted = await mintInstallationToken({ ...app, permissions: NOTICE_PERMISSIONS });
     const wider = Object.entries(minted.permissions || {}).filter(([k, v]) => k !== "metadata" && !(k === "issues" && v === "write"));
     if (wider.length) throw new Error(`the notice token came back with ${wider.map(([k, v]) => `${k}:${v}`).join(", ")}; refusing it`);
     return minted;
+  });
+
+/** How long before its expiry a kept installation token is replaced, and how long after a mint that failed one is asked for again. */
+export const RENEW_BEFORE_MS = 5 * 60_000;
+
+/**
+ * `mint`'s token for the App `app` ({owner, repo, ...}), kept in memory: `({stale}) => minted`, minted on first use, near
+ * expiry, and in place of the one GitHub refused (`stale`). `held`: a token minted before, kept while it lasts. One for
+ * any repository but the App's one here is refused.
+ */
+function keptMinter({ owner, repo }, mint, held = null) {
+  let cur = held;
+  let pending = null;
+  const checked = async () => {
+    const minted = await mint();
+    const repos = minted.repositories || [];
+    if (repos.length !== 1 || repos[0].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Error(`the App's token came back for ${repos.join(", ") || "no listed repository"}, not ${owner}/${repo}; refusing it`);
+    return minted;
   };
   return async ({ stale = null } = {}) => {
-    if (cur && cur.token !== stale && Date.parse(cur.expiresAt) - Date.now() > 5 * 60_000) return cur;
+    if (cur && cur.token !== stale && Date.parse(cur.expiresAt) - Date.now() > RENEW_BEFORE_MS) return cur;
     // One mint in flight, shared by every stage asking at once.
-    pending ??= mint()
+    pending ??= checked()
       .then((m) => (cur = { ...m, mintedAt: Date.now() }))
       .finally(() => {
         pending = null;
@@ -219,6 +233,30 @@ export function noticeMinter({ appId, privateKey, owner, repo }) {
     return pending;
   };
 }
+
+/** What local mode's reads of the repository need of the App (app-reads.mjs), each at read. */
+export const READER_PERMISSIONS = Object.freeze({ contents: "read", issues: "read", pull_requests: "read", checks: "read", statuses: "read", actions: "read", metadata: "read" });
+
+/**
+ * Local mode's reader token (app-reads.mjs): an installation token for the one repository, narrowed to those of
+ * READER_PERMISSIONS the installation has, kept as the notice token is, by the same holders of the App's key: the loop,
+ * and each stage's host (`held`: the loop's current one, so every stage reads with the same). One that came back with a
+ * write is refused.
+ */
+export const readerMinter = (app, held = null) =>
+  keptMinter(
+    app,
+    async () => {
+      const minted = await mintInstallationToken({ ...app, narrowTo: READER_PERMISSIONS });
+      const wrote = Object.entries(minted.permissions).filter(([, v]) => v !== "read");
+      if (wrote.length) throw new Error(`the reader token came back with ${wrote.map(([k, v]) => `${k}:${v}`).join(", ")}; refusing it`);
+      return minted;
+    },
+    held,
+  );
+
+/** The READER_PERMISSIONS a reader token (`permissions`) lacks: what the App's installation does not grant. */
+export const readerLacks = (permissions = {}) => Object.keys(READER_PERMISSIONS).filter((k) => !permissions[k]);
 
 /**
  * What the App's key on this box can do beyond notices: its installation's grants other than issues write and metadata
@@ -234,6 +272,7 @@ export const noticeAppExtra = (installationPermissions = {}) =>
 // stage and drops NODE_CHANNEL_FD from its env, so nothing the stage starts (the harness, the repository's commands)
 // inherits it (plugin/test/backend.test.mjs).
 const NOTICE_MESSAGE = "pendulum-notice-token";
+const READER_MESSAGE = "pendulum-reader-token";
 
 /**
  * Parent side: answer `type` requests from `child` with `answer(message)`'s fields, or {error, status, reason,
@@ -259,9 +298,10 @@ function serve(child, type, answer) {
  * Parent side: answer a stage's notice-token requests with `mint` (noticeMinter), passing on the token GitHub refused
  * the stage (`stale`), which it had from here. The token goes back, and when it was minted (this machine's clock).
  */
-export function serveNotices(child, mint) {
-  serve(child, NOTICE_MESSAGE, (m) => mint(typeof m.stale === "string" && m.stale ? { stale: m.stale } : {}).then((t) => ({ token: t.token, mintedAt: t.mintedAt ?? null })));
-}
+export const serveNotices = (child, mint) => serveTokens(child, NOTICE_MESSAGE, mint);
+/** Parent side: answer a stage's reader-token requests with `mint` (readerMinter), as serveNotices does its notice token's. */
+export const serveReader = (child, mint) => serveTokens(child, READER_MESSAGE, mint);
+const serveTokens = (child, type, mint) => serve(child, type, (m) => mint(typeof m.stale === "string" && m.stale ? { stale: m.stale } : {}).then((t) => ({ token: t.token, mintedAt: t.mintedAt ?? null, expiresAt: t.expiresAt ?? null })));
 
 /** Stage side: `(payload) => reply` from the parent for `type`, or null without an IPC channel. Every token received is pushed onto `issued`. */
 function askParent(type, { proc = process, issued = [], timeoutMs = 60_000, what }) {
@@ -302,7 +342,10 @@ function askParent(type, { proc = process, issued = [], timeoutMs = 60_000, what
  * token GitHub refused. The channel does not keep the stage alive between requests. Every token received is pushed onto
  * `issued` (masking).
  */
-export function noticeFromParent({ proc = process, issued = [], timeoutMs = 60_000 } = {}) {
-  const ask = askParent(NOTICE_MESSAGE, { proc, issued, timeoutMs, what: "notice token" });
-  return ask && (({ stale = null } = {}) => ask(typeof stale === "string" && stale ? { stale } : {}).then((m) => ({ token: m.token, mintedAt: Number.isFinite(m.mintedAt) ? m.mintedAt : null })));
+export const noticeFromParent = (o = {}) => tokenFromParent(NOTICE_MESSAGE, "notice token", o);
+/** Stage side: the reader token (app-reads.mjs) from the parent, as noticeFromParent gives the notice token. */
+export const readerFromParent = (o = {}) => tokenFromParent(READER_MESSAGE, "reader token", o);
+function tokenFromParent(type, what, { proc = process, issued = [], timeoutMs = 60_000 }) {
+  const ask = askParent(type, { proc, issued, timeoutMs, what });
+  return ask && (({ stale = null } = {}) => ask(typeof stale === "string" && stale ? { stale } : {}).then((m) => ({ token: m.token, mintedAt: Number.isFinite(m.mintedAt) ? m.mintedAt : null, expiresAt: typeof m.expiresAt === "string" ? m.expiresAt : null })));
 }

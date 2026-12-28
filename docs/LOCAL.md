@@ -64,7 +64,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
 ## Run it
 
 ```sh
-pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
+pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
 pendulum start <issue> [--check] [--sha SHA] [--json]   # (/pendulum:pendulum-file)
 pendulum resume <issue> [--json]                  # let a stopped one go on (/pendulum:pendulum-resume)
@@ -282,6 +282,7 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
+A low quota slows ticks.
 On a spent quota a stage waits up to 15 minutes, else ends `paused` until the reset.
 `serve` starts nothing until a quota its reads spent resets.
 When GitHub refuses new content, the account's posts here wait together, a stage's to its deadline.
@@ -424,10 +425,12 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
   Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY`, even you.
+  Reads of the repository that answer anyone alike go through the App too, on its own rate limit, one for all the repositories of its installation.
+  Your token makes the other reads, every write, and any read the App is refused or has no limit left for.
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move, not copy, the `.pem` there.
-  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only token over IPC.
+  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only and a read-only token over IPC, its agent neither.
   The App must be installed on the repository.
-  The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, narrows it.
+  The key can mint whatever the App's installations grant; an App with only Issues read and write and Contents, Pull requests, Checks, Commit statuses and Actions read, installed only on the repositories you run locally, narrows it.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
   Off by default; only your shell sets it, per `serve`.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a stage waits in place for the network or a usage-limit reset; 15, above 0, at most 60.

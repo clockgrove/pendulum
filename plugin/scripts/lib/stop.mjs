@@ -409,6 +409,8 @@ export const holdIfStopped = () => (stopping() ? parked() : Promise.resolve());
  */
 export async function confirmRunning({ read, label, onStop, commit = false }) {
   await holdIfStopped();
+  // Committed to its exit already: no answer would change what follows, so none is read.
+  if (STOP.committed) return true;
   const cause = stageCause(await read().catch(() => null), label);
   // `commit`: the caller's exit begins now (commitExit), with no await between the read and the commit, so a stop after
   // the read ends nothing (the dispatcher's stopped pass tidies what the exit leaves) and one before it parks the caller.

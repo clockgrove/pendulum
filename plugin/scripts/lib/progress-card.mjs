@@ -403,7 +403,7 @@ function rowDetail(r, { at, max, data }) {
       const n = last((e) => e.commands)?.commands;
       if (n) w.push(many(n, "command"));
       const outcome = last((e) => e.command)?.outcome;
-      if (outcome) w.push({ passed: "passed", failed: "failed", "timed-out": "timed out" }[outcome] ?? "");
+      if (outcome) w.push({ passed: "passed", failed: "failed", "timed-out": "timed out", stopped: "stopped" }[outcome] ?? "");
       // The red's end when the default branch shares it (#1103), in the CI row's words.
       const red = last((e) => e.red);
       if (red?.red === "base") w.push(BASE_RED(red));

@@ -136,7 +136,7 @@ test("#405: rest and graphql send each try with currentToken, read GitHub's cloc
   const body = (name) => src.slice(src.indexOf(`export async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`export async function ${name}(`)));
   for (const name of ["rest", "graphql"]) {
     assert.match(body(name), /sent = \{ token: await currentToken\(token\), at: Date\.now\(\) \}/, name);
-    assert.match(body(name), /await refreshedOn401\([^,]+, token, \(\) => sent, /, name);
+    assert.match(body(name), /refreshedOn401\([^,]+, token, \(\) => sent, /, name);
   }
   assert.match(body("rest"), /readGitHubClock\(r\.headers\.get\("date"\)\)/);
 });

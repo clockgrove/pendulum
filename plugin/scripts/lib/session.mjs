@@ -97,17 +97,20 @@ import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, wai
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
-import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
+import { EDITED_REASON, editedSincePlan, objectiveNode } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
-import { noticeFromParent } from "./app-token.mjs";
+import { noticeFromParent, readerFromParent } from "./app-token.mjs";
+import { AppReader, setAppReader } from "./app-reads.mjs";
 import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
 import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
+import { noteMoment } from "./tick-reads.mjs";
+import { askAhead, sameMoment, waitOut } from "./moment.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
 import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
@@ -172,6 +175,14 @@ export async function openAccess({ inputs, repo, args, given }) {
   // Local mode with a Pendulum App (#2522): the notice token comes from the parent (local.mjs), which alone holds the
   // App's key, over the stage's IPC channel when a notice is posted; into the keeper's list of every token held (masking).
   const notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
+  // And its reads of the repository go through the App where they can (app-reads.mjs), with a read-only token that comes
+  // the same way: this process's alone, never the harness's or a command's.
+  const readerToken = args.reader === "ipc" ? readerFromParent({ issued: keeper.issued }) : null;
+  if (readerToken) {
+    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken });
+    await reader.renew();
+    setAppReader(reader);
+  }
   if (agentError) return { keeper, notice, agent: null, checkout: given, agentError };
   if (!agent) {
     // Pendulum's own git in the local clone (fetch, Git LFS): the token by env config for those processes only;
@@ -1979,10 +1990,11 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
 /**
  * Pendulum's validation of the branch (the commands, or the required checks on the head it pushed), each red handed to a
  * fix pass until green or a fix pass makes no progress (fix-progress.mjs) or max_usd or the wall clock runs out; a green result's `given` is each red a fix pass was handed (its `tail`).
- * Three options let a stage take the checks' wait apart from the fix passes:
+ * These options let a stage take the checks' wait apart from the fix passes:
  * - `handOff`: with required checks, the first head whose local part is green (the commands first on the local route)
  *   is pushed and not waited for: the result is `{handedOff: sha}` (worker.mjs hands it to the review stage, which waits
  *   for its checks beside the reviewer).
+ * - `stopOnConflict`: the commands on the machine end once GitHub says the pushed head conflicts with its base.
  * - `holdRed()`: asked at a red that would get a fix pass (after triage's rerun and the base-failure check); an answer
  *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command, shape}) instead, for the caller's
  *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments). It is not among the stage's seen reds
@@ -2035,7 +2047,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2169,9 +2181,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
   // `part`: the commands after the regeneration check, with `before`, the run of those before it (its results first).
   // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
-  const runCommands = async (part = commands, before = null) => {
+  const runCommands = async (part = commands, before = null, signal = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
   // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
@@ -2181,7 +2193,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (onPhase) await onPhase(`${label} pass ${passes}: ${regen ? "regeneration check" : "running"} \`${command}\` on this machine`, step);
     return (r) => {
       step.end = Date.now();
-      step.outcome = r?.ok || r?.green ? "passed" : r?.timedOut ? "timed-out" : "failed";
+      step.outcome = r?.ok || r?.green ? "passed" : r?.stopped ? "stopped" : r?.timedOut ? "timed-out" : "failed";
     };
   };
   // The flaky red's rerun owed on the next pass (flakyRerun, #1221): its head and the commands that passed on it; and
@@ -2262,7 +2274,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The commands listed before the regeneration check, where this pass runs the commands; the rest run after it.
     const first = (!byChecks || commandsNow) && beforeRegeneration.length ? await runCommands(beforeRegeneration) : null;
     if (first && !first.green) return first;
-    const afterRegeneration = () => (first ? runCommands(commands.slice(beforeRegeneration.length), first) : runCommands());
+    const afterRegeneration = (signal = null) => (first ? runCommands(commands.slice(beforeRegeneration.length), first, signal) : runCommands(commands, null, signal));
     // The regeneration check (checkout.mjs openRegeneration): on a head whose change touches a declared generated path
     // and that it has not passed yet; null when it has nothing to check.
     if (regeneration) {
@@ -2282,7 +2294,17 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
     const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
-      const local = await afterRegeneration();
+      // GitHub starts no checks for a head that conflicts with the default branch, and its rebase validates another one:
+      // the commands end as soon as GitHub says so (#1802).
+      const stop = new AbortController();
+      const over = { done: false };
+      // Not where the commands' own result is needed: a hand-over still to validate, or a harness that erred, whose
+      // error only they outweigh (`stopOnConflict`).
+      const owed = stopOnConflict && checks.prNumber ? await Promise.resolve(handoverLeg?.toValidate()).catch(() => true) : true;
+      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
+      const local = await afterRegeneration(stop.signal);
+      over.done = true;
+      if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
       if (!local.green) return local;
     }
     // The hand-over with its change applied, before the head is handed off or its checks awaited: not on a first pass
@@ -3174,6 +3196,13 @@ export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your
 export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone), and the whole change is that hand-over: fix it there alone, and change no file in the checkout (nothing else goes out, so such a change Blocks the stage). Pendulum posts the hand-over only once the repository's validation passes with it applied.";
 /** A fix pass's word on a red of the hand-over's validation (#1105): where the change is fixed, and where never. */
 export const HANDOVER_RED = "These commands passed on the branch and failed only with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone): fix the hand-over there, or the branch's code if it is the branch's to change. Never commit a protected path: Pendulum posts the hand-over only once the repository's validation passes with it applied.";
+
+/**
+ * Whether a work stage hands its pushed head to its review while the checks run: with a harness that ended well and a pull
+ * request. A send-back's rebase does as a work stage does, unless its review still covers the head (`keeps`): it merges on
+ * what this stage finds. So does one with cross-OS legs (`cross`), which run in no review stage.
+ */
+export const handsToReview = async ({ ok, pr, rebase, cross, keeps }) => !!ok && !!pr && (!rebase || (!cross && !(await keeps(pr))));
 
 /**
  * The work stage's validation (worker.mjs), and the review stage's on each head it validates (review.mjs, path checks
@@ -4345,7 +4374,7 @@ export const refusedOutright = (e) => notDone(e) || (Number.isInteger(e?.status)
  * A Block's writes to its PR (applyExit): its exit record (`record()`), then the PR back to draft (`draft(true)`, a
  * failure logged). The record first: a Block whose record never reached GitHub (its writes refused) leaves its PR as it
  * was, so the next pass reads the stage as lost and resumes it. A PR drafted with no record behind it reads as a
- * person's hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach). Last its notice (`say()`),
+ * person's hold (reconcile.mjs inReview), which nothing ends. Last its notice (`say()`),
  * a failure logged: the Block is on record by then, so the exit is applied, and a later pass posts the notice from the
  * record (reconcile.mjs blockUnsaid, sayBlock). Thrown, it would read to the stage as an exit that failed, whose second
  * Block would take the record's place.
@@ -4377,7 +4406,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4453,7 +4482,8 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   }
   if (exit === "delivered") {
     await record({});
-    await draw();
+    // `drawn` false: the caller reads the facts next and draws the state from them (act.mjs endStage).
+    if (drawn) await draw();
     return { exit, reason };
   }
   throw new Error(`unknown exit ${exit}`);
@@ -5094,7 +5124,7 @@ const RESOLUTION = (issue) => `<!-- pendulum:${issue}:resolution:`;
 /**
  * Record on the PR the head a send-back's conflict stage delivered (#1315): Pendulum merged the default branch into
  * `from`, the PR's head when the stage started, its conflict pass resolved the files that conflicted and its fix passes
- * made validation green, as `to`. Only the worker's rebase stage writes it (that stage runs no other pass), and one
+ * fixed what the stage's own validation found, as `to`. Only the worker's rebase stage writes it (that stage runs no other pass), and one
  * stands at a time. Its review reads what the resolution wrote when `from` is the head Pendulum's review covers and
  * `to` the head it reviews (reviewScope, conflictOnly).
  */
@@ -5103,7 +5133,7 @@ export function recordResolution(repo, prNumber, issue, { from, to }, opts) {
 }
 
 /** The resolution record's line in Pendulum's records comment (recordResolution, resolutionOf). */
-export const resolutionLine = (issue, { from, to }) => `${RESOLUTION(issue)}${from}:${to} --> Pendulum: ${to.slice(0, 7)} merges the default branch into ${from.slice(0, 7)}, its conflicts resolved and validation made green; its review reads what the resolution wrote.`;
+export const resolutionLine = (issue, { from, to }) => `${RESOLUTION(issue)}${from}:${to} --> Pendulum: ${to.slice(0, 7)} merges the default branch into ${from.slice(0, 7)}, its conflicts resolved; its review reads what the resolution wrote.`;
 
 /** The resolution record (recordResolution) from the PR's `comments` as read: Pendulum's own records comment only; `{from, to}` or null. */
 export function resolutionOf(comments, issue) {
@@ -5452,6 +5482,8 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
     return b;
   };
   for (const t of queueTargets(names, checks).targets) {
+    // The time bound judges a check whose job is not read.
+    for (const from of [t.started_at, headAt]) noteMoment(Date.parse(from) + hungMs, now);
     const kept = cache.read.get(t.id);
     if (!jobReadDue({ target: t, kept, now, soonest, actionsToken })) continue;
     let job = kept?.job && within(kept.at, soonest - 1) && within(kept.job.started_at, hungMs) && within(t.started_at, hungMs) && !jobStall(kept.job, { baselineMs: await baseline(kept.job), fallbackMs: hungMs, now, checkStartedAt: t.started_at, stall }) ? kept.job : null;
@@ -5552,7 +5584,9 @@ export async function queueEntryState(repo, prNumber, opts, now = Date.now(), ga
     const names = (gate || []).map((g) => (typeof g === "string" ? g : g?.name)).filter(Boolean);
     hung = await hangsOn(repo, entry.head, { names, headAt: entry.headAt ?? entry.enqueuedAt, now, hungMs, actionsToken, cache, stall }, opts);
   }
-  return { ...entry, ...queueStall(entry, { started, now, hung, stall }) };
+  const judged = queueStall(entry, { started, now, hung, stall });
+  if (judged.waitMs) noteMoment(now + judged.waitMs, now);
+  return { ...entry, ...judged };
 }
 
 /**
@@ -6937,9 +6971,16 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * conversations are read before each merge or enqueue (conversationSteps), never while it waits in the queue: a PR
  * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
+ * The call is one moment (moment.mjs sameMoment) of its own: what it decides on is read in it, each thing once unless a
+ * write, a wait, a trial merge or a model's answer came between. `expects`: the head the caller expects it to merge (a
+ * review stage's end); the reads a merge of that head takes are then made together, before the steps that decide on them.
  */
 export async function mergeReadyOne(repo, ctx, opts) {
-  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
+  return sameMoment(() => mergeMoment(repo, ctx, opts));
+}
+
+async function mergeMoment(repo, ctx, opts) {
+  const { expects = null, issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
   // Who may lift a hold (holdLabelSteps): each login's permission read once per call.
@@ -6951,7 +6992,11 @@ export async function mergeReadyOne(repo, ctx, opts) {
   const learnApp = () => (learned ??= pendulumAppId() !== null && !pendulumAppBotKnown() ? listComments(repo, issue, opts).then(learnPendulumApp, () => {}) : Promise.resolve());
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
   const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), memo: ctx.memo ?? {}, log });
-  const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
+  // The PR's node id, which the enqueue names it by, as read with the PR.
+  let node = null;
+  const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message, node }, opts);
+  // The issue's own read cache for this call ("issue"): never a page kept from before it.
+  const unkept = new Map();
   const perform = async (s) => {
     // The Objective's lease, taken at the first step that writes (mergeStepWrites) when the caller does not hold it
     // yet (`lease`): a PR that only waits is read under no lease. Another holder's lease ends the call ("lease").
@@ -6959,14 +7004,14 @@ export async function mergeReadyOne(repo, ctx, opts) {
     return step(s);
   };
   const step = (s) => {
-    if ("wait" in s) return RETRY.sleep(s.wait);
+    if ("wait" in s) return waitOut(() => RETRY.sleep(s.wait));
     switch (s.read ?? s.write) {
       case "pr":
-        return getPr(repo, prNumber, opts);
+        return getPr(repo, prNumber, opts).then((pr) => ((node = pr.node_id ?? null), pr));
       case "issue":
         // With its Blocked-by relations where GitHub counts any: an open blocker merges nothing (mergeGate, #1467).
-        // Both read unconditionally (a cache of this read's own), so no kept page answers for a dependency added since.
-        return getIssue(repo, issue, { ...opts, cache: new Map() }).then((data) => withBlockers(repo, data, { ...opts, cache: new Map() }));
+        // Both read unconditionally (a cache of this call's own), so no kept page answers for a dependency added since.
+        return getIssue(repo, issue, { ...opts, cache: unkept }).then((data) => withBlockers(repo, data, { ...opts, cache: unkept }));
       case "timeline":
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
@@ -7005,7 +7050,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "on-default":
         return onDefaultBranch(repo, s.sha, opts);
       case "tree":
-        return mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: s.ours, theirs: s.theirs });
+        return waitOut(() => mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: s.ours, theirs: s.theirs }));
       case "mergeable":
         return recordMergeable(repo, prNumber, issue, s.sha, opts);
       case "required":
@@ -7078,6 +7123,27 @@ export async function mergeReadyOne(repo, ctx, opts) {
         throw new Error(`no such merge step: ${JSON.stringify(s)}`);
     }
   };
+  if (expects) {
+    const { queue, thirdParty, strict } = ctx;
+    // In the order the steps take them. The timeline's own next read (who lifted a Draft hold) goes with it.
+    askAhead([
+      () => step({ read: "pr" }),
+      () => step({ read: "issue" }),
+      () => step({ read: "timeline" }).then((events) => step({ read: "draft-hold", events })),
+      () => step({ read: "recorded" }),
+      ...(queue ? [() => step({ read: "in-queue" })] : []),
+      () => step({ read: "reviews" }),
+      async () => step({ read: "checks", sha: expects, names: checkNames?.length ? checkNames : await step({ read: "required" }) }),
+      () => listComments(repo, issue, { ...opts, fresh: true }),
+      () => listReviewComments(repo, prNumber, opts),
+      () => objectiveNode(repo, issue, opts),
+      ...(queue ? [() => step({ read: "removals" })] : []),
+      () => step({ read: "threads", thirdParty: answeredReviewers(thirdParty) }),
+      () => step({ read: "pr-timeline" }),
+      ...(!queue && strict === undefined ? [() => step({ read: "strict" })] : []),
+      () => step({ read: "open-prs" }),
+    ]);
+  }
   try {
     return await drive(mergeSteps({ ...ctx, checkNames, report, stall, objectiveLabel }), perform);
   } catch (e) {

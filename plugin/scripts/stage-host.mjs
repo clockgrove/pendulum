@@ -3,10 +3,10 @@
 // under, apart from the loop that started it, so a stage outlives that loop's process when serve starts again on a new
 // pinned release (#1125). The loop starts this script once ("launch"), which starts it again in a session of its own
 // ("host") and exits, so the host is no child of the loop's process, whatever image that process runs next. The host
-// takes what the loop hands it on fd 3 (the token, the Pendulum App's notice credentials, the secrets to redact, the
+// takes what the loop hands it on fd 3 (the token, the Pendulum App's credentials and the loop's reader token, the secrets to redact, the
 // stage's card), writes the stage's record (STAGE_RECORD: its own process and the card) and its temp directory's owner
-// (its own pid, so no sweep takes the directory while it runs), then starts the stage, gives it the token on its own fd 3, answers its notice-token requests over its IPC channel (app-token.mjs
-// serveNotices), relays its output to its log file and the loop's terminal with every held secret redacted, passes a
+// (its own pid, so no sweep takes the directory while it runs), then starts the stage, gives it the token on its own fd 3, answers its requests for a notice token and a reader token over its IPC channel (app-token.mjs
+// serveNotices, serveReader), relays its output to its log file and the loop's terminal with every held secret redacted, passes a
 // stop signal on to it, and once it has ended writes its exit code and signal (STAGE_EXIT) in its usage directory,
 // where any loop of this checkout collects it. fd 3 stays open in the host until it exits: the loop that started it
 // hears the end there, and a loop that took the stage up after a switch watches for the exit record.
@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { closeSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
+import { noticeMinter, readerMinter, serveNotices, serveReader } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
 import { PAUSE_SIGNAL, processRecord, sameProcess } from "./lib/proc.mjs";
@@ -77,7 +77,7 @@ export function stageExitOf(usageDir) {
 
 /**
  * The loop's side: start `script` (`args`, `env`) under its host, its output relayed under `prefix` into `usageDir`'s
- * stage.log and this process's stdout and stderr, `payload` ({token, notice, secrets, card}) handed to the host alone.
+ * stage.log and this process's stdout and stderr, `payload` ({token, notice, reader, secrets, card}) handed to the host alone.
  * Resolves `{pid, gone}` once the host has written the stage's record (its process and `card`) and started the stage:
  * `pid`, the host's (a signal to it reaches the stage); `gone`, a promise that settles when the host has ended (its exit
  * record written, or it was killed). Rejects when no host started.
@@ -185,7 +185,7 @@ function host([usageDir, prefix, script, ...args]) {
   } catch {
     // none: the stage reads no token and asks for no notice token
   }
-  holdSecrets([...(Array.isArray(payload.secrets) ? payload.secrets : []), payload.token]);
+  holdSecrets([...(Array.isArray(payload.secrets) ? payload.secrets : []), payload.token, payload.reader?.token]);
   const card = payload.card ?? {};
   // Named before the stage starts, so no start on this machine runs a second stage beside it (local.mjs liveStage) and
   // a loop of this checkout collects its end; its temp directory is this process's while it runs (fsafe.mjs sweepOwned).
@@ -248,7 +248,10 @@ function host([usageDir, prefix, script, ...args]) {
   if (!child.pid) return;
   child.stdio[3].on("error", () => {});
   child.stdio[3].end(typeof payload.token === "string" ? payload.token : "");
-  if (notice) serveNotices(child, noticeMinter(notice));
+  if (notice) {
+    serveNotices(child, noticeMinter(notice));
+    serveReader(child, readerMinter(notice, payload.reader ?? null));
+  }
   child.on("close", (code, signal) => end({ code, signal }));
 }
 

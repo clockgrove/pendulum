@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { unwrapMarkdown } from "../scripts/lib/unwrap.mjs";
 import { acceptanceEntries } from "../scripts/lib/logic.mjs";
 
-// The plan comment of pendulum-demo-beach#13 rendered each 120-column line break as a break on GitHub.
+// A plan comment rendered each 120-column line break as a break on GitHub.
 test("unwrap: a paragraph's and a list item's wrapped lines join; fences, tables, headings and hard breaks keep theirs", () => {
   const plan = [
     "## Goal",

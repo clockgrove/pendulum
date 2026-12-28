@@ -20,6 +20,7 @@ import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { drive } from "./steps.mjs";
+import { waitOut } from "./moment.mjs";
 
 /** At most this many paths are kept per Objective: a plan or a PR past it is read as its first ones. */
 export const FILES_MAX = 200;
@@ -830,9 +831,12 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
         return (await listed)?.get(s.n) ?? getIssue(repo, s.n, opts);
       case "trial": {
         const box = trials();
-        if (heads) await box.heads?.(heads).catch(() => {});
+        const fetched = heads;
         heads = null;
-        return box.conflicts(s.head, s.other);
+        return waitOut(async () => {
+          if (fetched) await box.heads?.(fetched).catch(() => {});
+          return box.conflicts(s.head, s.other);
+        });
       }
       case "sibling-queued":
         return inMergeQueue(repo, s.pr, opts);

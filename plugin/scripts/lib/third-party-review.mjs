@@ -16,6 +16,7 @@ import { THIRD_PARTY_WAIT_MAX_MINUTES, log } from "./inputs.mjs";
 import { clockText } from "./clock.mjs";
 import { outageMet } from "./network.mjs";
 import { drive } from "./steps.mjs";
+import { noteMoment } from "./tick-reads.mjs";
 import { CODE_SCANNING, REVIEW_LABEL, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
 
 /**
@@ -304,7 +305,10 @@ export function* waitSteps({ pr, wait, now = Date.now(), reads = null }) {
   if (!resume) {
     const key = `${pr.number}:${wait.sha}`;
     const last = reads?.get(key);
-    if (Number.isFinite(last) && now - last < THIRD_PARTY_POLL_MS) return { waiting: true, until };
+    if (Number.isFinite(last) && now - last < THIRD_PARTY_POLL_MS) {
+      noteMoment(last + THIRD_PARTY_POLL_MS, now);
+      return { waiting: true, until };
+    }
     reads?.set(key, now);
     const reviews = yield { read: "reviews" };
     if (reviews && !reviewedHead(reviews, wait.sha, wait.logins).missing.length) resume = "reviewed";

@@ -5,7 +5,7 @@ description: "Start and watch Pendulum's local loop (pendulum serve), which work
 
 # Run the local loop
 
-`pendulum serve` checks the repository every 30 seconds, two minutes when idle, sooner when stages end. It takes up this machine's paused Objectives first, then reviews, then new work, within the machine's capacity and `PENDULUM_LOCAL_MAX_CONCURRENT`.
+`pendulum serve` checks the repository every 30 seconds, sooner when stages end. It takes up this machine's paused Objectives first, then reviews, then new work, within the machine's capacity and `PENDULUM_LOCAL_MAX_CONCURRENT`.
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 

@@ -1371,16 +1371,16 @@ test("#519 checkWaitSteps: a required check cancelled because a newer run of its
   assert.deepEqual(latestRuns([older, later, { id: 3, name: "lint", started_at: at("00") }]).map((x) => x.id), [2, 3]);
 });
 
-test("#910 checkWaitSteps: the first read comes 15 s after the push, each pause doubling to the steady 60 s", async () => {
+test("#910 checkWaitSteps: the checks are read at one steady pause, which doubles only past the back-off's start", async () => {
   let t = 0;
   const pending = { id: 1, name: "quality", status: "in_progress", conclusion: null, check_suite: { id: 1 } };
   const sleeps = [];
   const key = (s) => s.read ?? (s.sleep !== undefined ? "sleep" : JSON.stringify(s));
   await stepsOf(
-    checkWaitSteps(["quality"], { timeoutMs: 4 * 60_000, now: () => t }),
+    checkWaitSteps(["quality"], { timeoutMs: 4 * 60_000, maxPollMs: 60_000, backoffAfterMs: 45_000, now: () => t }),
     inOrder({ checkRuns: () => [pending], sleep: (s) => (sleeps.push(s.sleep), (t += s.sleep), undefined) }, key),
   );
-  assert.deepEqual(sleeps.slice(0, 5), [15_000, 30_000, 60_000, 60_000, 60_000]);
+  assert.deepEqual(sleeps.slice(0, 6), [15_000, 15_000, 15_000, 15_000, 30_000, 60_000]);
 });
 
 test("#1515: the base probe picks only the head's push and merge-queue runs: a newer dispatched run of the job is never rerun or read", () => {

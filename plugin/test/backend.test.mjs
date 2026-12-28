@@ -212,23 +212,24 @@ test("local notices: the App's key only from under ~/.config/pendulum (its real 
   }
 });
 
-test("local notices: a stage gets the notice token from its parent over IPC, and nothing the stage starts inherits the channel", { skip: process.platform !== "linux" && "reads /proc" }, async () => {
+test("a stage gets the App's notice and reader tokens from its parent over IPC, each its own, and nothing the stage starts inherits the channel", { skip: process.platform !== "linux" && "reads /proc" }, async () => {
   const { spawn } = await import("node:child_process");
   const { pathToFileURL } = await import("node:url");
   const { join } = await import("node:path");
-  const { serveNotices, noticeFromParent } = await import("../scripts/lib/app-token.mjs");
+  const { serveNotices, serveReader, noticeFromParent } = await import("../scripts/lib/app-token.mjs");
   assert.equal(noticeFromParent({ proc: {} }), null, "no channel (Actions, deliver): no notice token");
   const lib = pathToFileURL(join(import.meta.dirname, "..", "scripts", "lib", "app-token.mjs")).href;
   // The stage: asks twice (one answer, one refusal), then starts a shell that lists its own fds and env.
   const stage = `
     import { spawnSync } from "node:child_process";
-    const { noticeFromParent } = await import(${JSON.stringify(lib)});
+    const { noticeFromParent, readerFromParent } = await import(${JSON.stringify(lib)});
     const issued = [];
     const ask = noticeFromParent({ issued });
     const first = await ask();
     const second = await ask().then(() => "no error", (e) => e.message);
+    const reader = await readerFromParent({ issued })();
     const sh = spawnSync("sh", ["-c", "ls -l /proc/$$/fd; env"], { encoding: "utf8" });
-    console.log(JSON.stringify({ first, second, issued, sh: sh.stdout }));`;
+    console.log(JSON.stringify({ first, second, reader, issued, sh: sh.stdout }));`;
   let calls = 0;
   const mint = async () => {
     calls += 1;
@@ -237,14 +238,16 @@ test("local notices: a stage gets the notice token from its parent over IPC, and
   };
   const child = spawn(process.execPath, ["--input-type=module", "-e", stage], { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   serveNotices(child, mint);
+  serveReader(child, async () => ({ token: "ghs_reader", mintedAt: 5, expiresAt: "2099-01-01T00:00:00Z" }));
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   const code = await new Promise((r) => child.on("close", r));
   assert.equal(code, 0, "the channel does not keep the stage alive");
   const r = JSON.parse(out);
-  assert.deepEqual(r.first, { token: "ghs_notice", mintedAt: null }, "a mint that says no time: none");
+  assert.deepEqual(r.first, { token: "ghs_notice", mintedAt: null, expiresAt: "2099-01-01T00:00:00Z" }, "a mint that says no time: none");
+  assert.deepEqual(r.reader, { token: "ghs_reader", mintedAt: 5, expiresAt: "2099-01-01T00:00:00Z" });
   assert.match(r.second, /mint refused/);
-  assert.deepEqual(r.issued, ["ghs_notice"]);
+  assert.deepEqual(r.issued, ["ghs_notice", "ghs_reader"], "both are masked");
   const fdsOf = (text) => text.split("\n").map((l) => / (\d+) -> /.exec(l)?.[1]).filter(Boolean).sort();
   const lines = r.sh.split("\n");
   // The same shell started from this process: the fds any child here inherits anyway (a CI runner leaves some open).
