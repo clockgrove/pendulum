@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";

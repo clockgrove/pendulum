@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -19,7 +19,6 @@ import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } fr
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen, prUnchanged } from "../scripts/lib/github.mjs";
-import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum[bot]");

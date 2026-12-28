@@ -317,7 +317,7 @@ test("a Claude agent file becomes an --agents entry with only its description, p
 });
 
 test("a local harness's git: .git/commondir read-only everywhere, each .gitmodules name ignored, the git guard first", async () => {
-  const { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, srtSettings, harnessGitEnv, gitGuardScript } = await import("../scripts/lib/local.mjs");
+  const { claudeLocalSettings, copilotLocalSettings, srtSettings, harnessGitEnv, gitGuardScript } = await import("../scripts/lib/local.mjs");
   const cd = "/c/.git/commondir";
   assert.ok(claudeLocalSettings({ clone: "/c", home: "/h" }).sandbox.filesystem.denyWrite.includes(cd));
   assert.ok(copilotLocalSettings({ clone: "/c", home: "/h", platform: "linux" }).sandbox.userPolicy.filesystem.readonlyPaths.includes(cd));

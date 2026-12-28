@@ -35,7 +35,6 @@ async function waitOn(required, opts, answers) {
 
 const ciRun = (over = {}) => ({ id: 77, name: "CI", status: "queued", conclusion: null, check_suite_id: 9, workflow_id: 5, path: ".github/workflows/ci.yml", created_at: ago(47), updated_at: ago(47), ...over });
 const ci = { id: 5, path: ".github/workflows/ci.yml", state: "active" };
-const CI = "jobs:\n  quality:\n    name: quality\n    runs-on: ubuntu-latest\n";
 const ciFiltered = (on) => `on:\n${on}\njobs:\n  quality:\n    runs-on: x\n`;
 /** A wait that ended with nothing failed and something unfinished (awaitChecks' answer). */
 const unfinished = (over = {}) => ({ green: false, timedOut: true, failedRuns: [], runs: [], ...over });

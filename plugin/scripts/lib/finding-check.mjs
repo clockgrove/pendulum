@@ -681,7 +681,7 @@ const settleStep = ({ repo, issue, prNumber, thirdParty, opts, progress = null }
  * carries the finding check's own verdict (`judged`, #752), or is itself among the findings judged now (`answered`).
  * One reply per writer comment: the first finding that carries it out answers it.
  */
-export function handledDue({ issue, repoFull, prNumber, findings = [], answered = [], threads = new Map(), yes = new Map(), decisions = [], head = null }) {
+export function handledDue({ repoFull, prNumber, findings = [], answered = [], threads = new Map(), yes = new Map(), decisions = [], head = null }) {
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const own = new Set(answered.map((f) => String(f.id)));
   const due = new Map();
@@ -985,7 +985,7 @@ export function* settleSteps({ issue, prNumber, repoFull, answered, yes, how, un
     }
   }
   const done = new Set(resolved.map(String));
-  yield* handledSteps({ issue, due: handledDue({ issue, repoFull, prNumber, findings: answered.filter((f) => done.has(String(f.id))), answered, threads, yes, decisions, head }), note });
+  yield* handledSteps({ issue, due: handledDue({ repoFull, prNumber, findings: answered.filter((f) => done.has(String(f.id))), answered, threads, yes, decisions, head }), note });
   const settled = new Set([...done, ...judgedIds.map(String)]);
   // A finding left open: what the check found on it (a failed test or a no is not fixed; no verdict, not checkable), or
   // open when its resolution could not be posted.

@@ -49,8 +49,6 @@ export function pluginDigest(root = PLUGIN_ROOT) {
   walk(root);
   return hash.digest("hex");
 }
-/** Kept for callers that name the scripts' home; it is the plugin now. */
-export const ACTION_ROOT = PLUGIN_ROOT;
 
 /** Where each harness reads skills and agents from, relative to the checkout. */
 export const SKILL_DIRS = [".agents/skills", ".claude/skills"];

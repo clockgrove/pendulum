@@ -16,8 +16,6 @@ import { WAKE_SLACK_MS, dependencyFile, guardCovers, isSelf, marker, toolchainFi
 /** The label on Pendulum's image issue (a hint to find it; anyone with triage can remove it) and its exact title. */
 export const IMAGE_LABEL = "pendulum:image";
 export const IMAGE_TITLE = "Pendulum: sandbox image";
-/** The refresh settings: `merge` builds on every push to the default branch until today's builds pass the daily minutes, then the nightly build takes over; `nightly` builds on the nightly schedule only. */
-export const REFRESH = Object.freeze(["merge", "nightly"]);
 /** The nightly build's cron (UTC): the workflow template's second schedule, matched by the image job's `if:`. */
 export const NIGHTLY_CRON = "41 10 * * *";
 const NIGHTLY_UTC = { h: 10, m: 41 };

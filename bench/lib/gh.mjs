@@ -2,7 +2,7 @@
 // GraphQL, so the scorecard is REST only. Every read goes through `api(path)`, which score.mjs swaps for a snapshot
 // reader offline, so nothing here is needed to run a test.
 import { execFile } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -102,8 +102,6 @@ export function findFile(dir, name) {
   }
   return null;
 }
-
-export const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 
 /** The REST requests the token has left this hour (`rate_limit`, which itself counts against nothing). */
 export async function restQuotaLeft({ token } = {}) {

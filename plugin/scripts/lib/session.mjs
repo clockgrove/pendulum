@@ -4214,8 +4214,8 @@ export function questionAnswer({ pr = null, askOnIssue = false }) {
  * The exit line's step (progress-card.mjs, `exit`): the stage's exit and reason and, from the exit the stage applied
  * (`applied`: applyExit's arguments and the exit it applied), how a person goes on: a Block's way on (`next`: nextStep's
  * code), a Question's form (logic.mjs questionForm) and its PR; `resetAt`, a pause's usage limit reset (ISO); `rebase`,
- * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (reconcile.mjs
- * WAIT_EVENTS), for the card's action line.
+ * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (a reconcile.mjs
+ * exit record's), for the card's action line.
  */
 export function endStep({ issue, exit, reason = "", whole = false, applied = null, resetAt = null, rebase = null, event = null }) {
   const a = applied && applied.exit === exit ? applied : null;
@@ -4406,7 +4406,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as

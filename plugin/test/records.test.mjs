@@ -119,7 +119,7 @@ test("vendor booking: one booker writes the stage's vendor comment, keyed by its
   assert.deepEqual(one.asked.map(kind), ["comments", "commit", "create", "comment"]);
   assert.equal(one.asked[1].body.message.split("\n")[0], `refs/pendulum-launch/${N}/work-book-${claim}`);
   assert.deepEqual([one.asked[3].id, one.asked[3].body], [null, keyed.body]);
-  const second = await book({ comments: [[progress]], commit: { sha: "c2" }, create: refusal(422), ref: (s) => ({ ref: s.ref, object: { sha: "c1", type: "commit" } }), object: (s) => ({ message: `refs/pendulum-launch/${N}/work-book-${claim}`, author: { name: "Pendulum", email: "pendulum@users.noreply.github.com", date: new Date().toISOString() } }) });
+  const second = await book({ comments: [[progress]], commit: { sha: "c2" }, create: refusal(422), ref: (s) => ({ ref: s.ref, object: { sha: "c1", type: "commit" } }), object: () => ({ message: `refs/pendulum-launch/${N}/work-book-${claim}`, author: { name: "Pendulum", email: "pendulum@users.noreply.github.com", date: new Date().toISOString() } }) });
   assert.ok(!second.asked.some((s) => s.write), "a second booker writes nothing");
   assert.deepEqual((await stepsOf(vendorSteps({ ...args, record: { ...rec, claim: "c1" } }), (s) => {
     throw noAnswer(s);

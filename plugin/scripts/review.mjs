@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -135,7 +135,6 @@ import {
   reviewScope,
   coveredHead,
   writtenSince,
-  mergeReadyOne,
   stopStage,
   stoppedEnd,
   unreadNow,

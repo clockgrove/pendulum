@@ -17,14 +17,14 @@
 import { pendulumBuild } from "./release.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent, resumeHow } from "./activation.mjs";
 import { DEFAULTS } from "./inputs.mjs";
-import { clockText, objectiveZone, timeZone, zoneDay, zoneOffsetMs } from "./clock.mjs";
+import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -36,7 +36,7 @@ import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
 export { COLORS, centsOf, costText, durationText, modelName };
-import { BILLING, BILLING_WORDS, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
+import { BILLING, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
 const OBJECTIVE = DEFAULTS.objective_label;
 const ms = (at) => (typeof at === "number" ? at : at ? Date.parse(at) : NaN);

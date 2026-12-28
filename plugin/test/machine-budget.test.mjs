@@ -84,8 +84,6 @@ test("#1790: a group at its own memory limit holds its own loop's starts and no 
 const calm = { memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
 /** A /proc of a 24-thread machine whose counters stand at `user` busy and `idle` idle ticks. */
 const stat = (user, idle, dir = mkdtempSync(join(tmpdir(), "stat-"))) => (writeFileSync(join(dir, "stat"), `cpu  ${user} 0 0 ${idle} 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\n`), dir);
-/** A reading with `busy` of 24 threads busy, from two /proc/stat files a window apart as readCpu reads them. */
-const reading = (busy, from = 1_000_000) => cpuReading(readCpu({ root: stat(5000, 9000), now: from }), readCpu({ root: stat(5000 + busy * 100, 9000 + (24 - busy) * 100), now: from + CPU_WINDOW_MS }), 24);
 
 test("#1653: the CPU holds starts only with fewer threads idle than the square root of those busy, whatever waits beside idle ones", () => {
   const room = (busy, { running = 1, load = 1, threads = 24 } = {}) => {

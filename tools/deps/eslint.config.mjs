@@ -1,5 +1,5 @@
-// ESLint over plugin/, bench/ and tools/: correctness rules only, no style and no formatting. Each rule catches code
-// that throws or misbehaves at run time while unit tests stay green (they stub what they call). Run it with
+// ESLint over plugin/, bench/ and tools/: no style and no formatting. A rule catches code that throws or misbehaves at
+// run time while unit tests stay green (they stub what they call), or, where its comment says so, code nobody uses. Run it with
 // `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
 import { readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -524,6 +524,10 @@ export default [
       "require-yield": "error",
       "use-isnan": "error",
       "valid-typeof": "error",
+      // Unused code: an import, a variable or a function nothing reads misleads the next reader and is searched, reviewed
+      // and kept working for nothing. Three uses pass: a field named to leave it out of a copy (`{ id, ...rest }`), `_`,
+      // and a parameter before one that is read. An export nothing uses is knip's to find (knip.jsonc).
+      "no-unused-vars": ["error", { args: "after-used", caughtErrors: "none", ignoreRestSiblings: true, varsIgnorePattern: "^_$" }],
     },
   },
   // The product decides on structure; the bench may read a server's words where it proves what GitHub did.

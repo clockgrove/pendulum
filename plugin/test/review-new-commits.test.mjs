@@ -421,7 +421,7 @@ test("#1120: with every answer re-checked fixed and one part undecided under the
     const comments = [1, 2, 3, 4, 5].map((id) => ({ id, path: id < 4 ? "lib/d.ts" : "lib/e.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
     // The reviewer's re-check judged all five answers fixed: the gate reads its typed verdicts with every part.
     const verdicts = comments.map((c) => ({ id: c.id, verdict: "fixed" }));
-    const { ask, asked } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
+    const { ask } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
     const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, verdicts, ask }));
     assert.deepEqual([g.review, g.parts, g.tally, g.doubted], [true, 3, { covered: 2, undecided: 1, more: 0, unjudged: 0 }, tests]);
     // The stage records the doubt; the next stage's reviewer reads those three files' changes alone, as their review.

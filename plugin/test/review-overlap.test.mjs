@@ -269,7 +269,6 @@ test("#1801: a review done but for its checks says so until they end, and leaves
     o.stop();
     return [beside, said, pre];
   };
-  const wait = { step: "ci", sha: SHA, wait: true };
   assert.deepEqual(await at(({ end }) => end()), [0, [true, false], { green: true }]);
   assert.deepEqual(await at(({ leave }) => leave()), [0, [true, false], null]);
   assert.deepEqual(await at(({ say }) => say({ step: "ci", sha: SHA, red: "late-start" })), [0, [true, false], null], "checks that never start are the dispatcher's to wait for");

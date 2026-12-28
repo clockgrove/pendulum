@@ -15,7 +15,7 @@ import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf } from "../scripts/lib/logic.mjs";
 import { marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
 import { closedIn, closedMark, closedNote, otherProjects } from "../scripts/lib/project.mjs";
-import { compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionMark, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
 

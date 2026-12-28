@@ -1464,7 +1464,7 @@ export const BLOCK_NEXT = Object.freeze(["resume", "work", "restart", "replan", 
 
 /**
  * The Blocked notice's cause line; a code outside BLOCK_CAUSES is written as `pendulum`. `pr`: the PR the Block is about,
- * when it has one (blockPrOf). `stage` and `reason`: the stage that Blocked and why, as the notice's text says them
+ * when it has one. `stage` and `reason`: the stage that Blocked and why, as the notice's text says them
  * (blockReasonOf). `next`: its way on (session.mjs nextStep's code, BLOCK_NEXT), which `pendulum resume` reads.
  */
 export const blockMarker = (cause, pr = null, { stage = null, reason = null, next = null } = {}) =>
@@ -1487,11 +1487,6 @@ export function blockNextOf(body) {
 export function blockCauseOf(body) {
   const cause = blockRecordOf(body)?.cause;
   return typeof cause === "string" && Object.hasOwn(BLOCK_CAUSES, cause) ? cause : null;
-}
-/** The PR a Blocked notice records it is about (blockMarker), or null. */
-export function blockPrOf(body) {
-  const pr = blockRecordOf(body)?.pr;
-  return Number.isInteger(pr) && pr > 0 ? pr : null;
 }
 
 /**
@@ -3620,14 +3615,14 @@ export const MEMBER_ASSOCIATIONS = new Set(["MEMBER", "COLLABORATOR"]);
  * AUTHOR_READS_MAX. The window then starts over, so a permission revoked meanwhile stops counting.
  */
 const freshChecks = () => ({ since: Date.now(), verified: new Map(), failed: new Map(), reads: 0, over: new Set() });
-const freshWriters = (repo) => ({ repo, listed: false, logins: new Set(), maintainers: new Set(), unpinned: [], checks: freshChecks() });
+const freshWriters = (repo) => ({ repo, listed: false, logins: new Set(), maintainers: new Set(), checks: freshChecks() });
 let WRITERS = freshWriters(null);
 // GitHub logins are unique ignoring case, so they are compared lowercased; a leading @ is dropped.
 export const loginKey = (l) => String(l ?? "").trim().replace(/^@/, "").toLowerCase();
 const loginSet = (logins) => new Set((logins || []).map(loginKey).filter(Boolean));
 export const setWriters = (repoFull, logins) => {
   const same = WRITERS.repo === repoFull;
-  WRITERS = { ...freshWriters(repoFull), listed: true, logins: loginSet(logins), ...(same ? { maintainers: WRITERS.maintainers, unpinned: WRITERS.unpinned, checks: WRITERS.checks } : {}) };
+  WRITERS = { ...freshWriters(repoFull), listed: true, logins: loginSet(logins), ...(same ? { maintainers: WRITERS.maintainers, checks: WRITERS.checks } : {}) };
 };
 /** A maintainers entry as `{login, id}`: `login#id` pins the account by its numeric id; a bare login has id null. */
 export function parseMaintainer(entry) {
@@ -3645,10 +3640,7 @@ export const setMaintainers = (repoFull, entries) => {
   if (WRITERS.repo !== repoFull) WRITERS = freshWriters(repoFull);
   const parsed = (entries || []).map(parseMaintainer).filter(Boolean);
   WRITERS.maintainers = new Set(parsed.filter((m) => m.id).map((m) => m.id));
-  WRITERS.unpinned = parsed.filter((m) => !m.id).map((m) => m.login);
 };
-/** The maintainers named without an id, so trusted for nothing. */
-export const unpinnedMaintainers = () => [...(WRITERS.unpinned || [])];
 /** The repository the writer list is for: a process that serves another repository reads it again for that one. */
 export const writersRepo = () => WRITERS.repo;
 /** Whether a writer list read is in memory for writersRepo (setWriters), not only maintainers or permission reads. */

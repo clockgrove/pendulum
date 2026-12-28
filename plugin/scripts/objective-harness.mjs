@@ -27,14 +27,9 @@ import { CLI } from "./lib/harness.mjs";
 import { harnessMinAgeDays, input, log, logTo, parseArgs, setOutput } from "./lib/inputs.mjs";
 
 /**
- * The harness the Objective's labels name, or "" for the repository's default: its issue (`issue`, or the one a
- * pendulum/<issue> `branch` is for) through choice.mjs choiceOf. `read` (issue) is a test's own.
+ * The harnesses the Objective's labels name, {harness, reviewerHarness}, each "" for the repository's default: its issue
+ * (`issue`, or the one a pendulum/<issue> `branch` is for) through choice.mjs choiceOf. `read` (issue) is a test's own.
  */
-export async function labelHarness({ repo, issue = null, branch = "", opts, read = {} }) {
-  return (await labelHarnesses({ repo, issue, branch, opts, read })).harness;
-}
-
-/** The harnesses the Objective's labels name, {harness, reviewerHarness}, each "" for the repository's default (labelHarness). */
 export async function labelHarnesses({ repo, issue = null, branch = "", opts, read = {} }) {
   const n = Number(issue) || Number(/^pendulum\/(\d+)$/.exec(String(branch || ""))?.[1]) || null;
   if (!n) return { harness: "", reviewerHarness: "" };

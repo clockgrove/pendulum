@@ -6,6 +6,7 @@
 //   node --test ... --test-reporter=spec --test-reporter-destination=stdout \
 //     --test-reporter=./tools/test-files-reported.mjs --test-reporter-destination=stderr <files>
 // With --test-shard, the runner starts only its slice's files, so those are the ones checked.
+/** @public Node loads it by its path (--test-reporter); no file imports it. */
 export default async function* testFilesReported(source) {
   const started = new Set();
   const reported = new Set();

@@ -5,7 +5,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,8 +14,6 @@ import { STOP_GRACE_MS, claimExit, holdIfStopped, reopenExit, requestStageStop, 
 import { REVIEW_LABEL, setPendulumApp, setSelf, sumSpend } from "../scripts/lib/logic.mjs";
 import { stopDue } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
-
-const issue = (labels, state = "open", number = 7) => ({ number, state, labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" } });
 
 test("the stage's stop: asked once, its exit claimed once, and the main flow parked after it", async () => {
   resetStageStop();

@@ -5,10 +5,10 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { sandboxDeferral, waitBlock } from "../scripts/dispatch.mjs";
+import { waitBlock } from "../scripts/dispatch.mjs";
 import { blockCauseOf, marker, selectReady, setSelf } from "../scripts/lib/logic.mjs";
 import { DRAFT_ACTIVATION_REFUSED, DRAFT_REMOVAL_UNREAD, draftActivationHold, stopCause } from "../scripts/lib/stop.mjs";
-import { JOB_GRACE_MS, RELAUNCH_MAX, blockKey, endedNotLost, jobEndedInStint, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchBody, relaunchCapped, relaunchDecision, relaunchRecordOf, relaunchSlot, relaunchUsedBlock, relaunchedNote, stintKey, triesSince } from "../scripts/lib/relaunch.mjs";
+import { RELAUNCH_MAX, blockKey, endedNotLost, jobEndedInStint, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchBody, relaunchCapped, relaunchDecision, relaunchRecordOf, relaunchSlot, relaunchUsedBlock, relaunchedNote, stintKey, triesSince } from "../scripts/lib/relaunch.mjs";
 
 const SELF = { login: "pendulum-app[bot]", type: "Bot" };
 const PERSON = { login: "maintainer", type: "User" };

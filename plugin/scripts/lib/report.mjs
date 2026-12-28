@@ -20,7 +20,7 @@
 // findings' own text and answers only with `--findings` (findingList).
 
 import { pendulumBuild } from "./release.mjs";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -32,7 +32,7 @@ import { codeSpan, durationText, many } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
 import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
-import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
+import { BILLING, BILLING_WORDS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
 import { labelsVouched } from "./objective-trust.mjs";
 import { spread } from "./spread.mjs";
@@ -73,7 +73,7 @@ const HARNESSES = new Set(["claude", "codex", "copilot"]);
 const modelKey = (v) => (typeof v === "string" && MODEL.test(v) ? v : null);
 
 /** One name per model (usage.mjs modelName, through claude-models.json), kept here for the report's readers. */
-export { CLAUDE_MODELS, modelName };
+export { modelName };
 
 /** Adds a breakdown row's money (`{usd, unknownRuns}`, and `stages` where it has them) into `map` under `key`. */
 const addRow = (map, key, r) => {
@@ -391,13 +391,6 @@ export const writerBy = (authors) => (c) => c?.author_association === "OWNER" ||
  * stopped the report first; `unverifiable`, the token may not read it (403).
  */
 export const UNVERIFIED = Object.freeze(["unchecked", "unverifiable"]);
-/**
- * Why a login `--self` names is not trusted (`source.trusted.refused`): `cannot-push`, its permission on the repository
- * is below write, or none, or its comments are by neither the owner, a member nor a collaborator; why its permission
- * was not read (UNVERIFIED: `unchecked` also when the report stopped before reading a comment of theirs); `no-record`,
- * a complete report read no comment of theirs with a marker in scope, so nothing decided it.
- */
-export const SELF_REFUSED = Object.freeze(["cannot-push", ...UNVERIFIED, "no-record"]);
 /** Whether a comment is by a MEMBER or COLLABORATOR author whose permission was not read (UNVERIFIED). */
 export const unverifiedBy = (authors) => (c) => MEMBER_ASSOCIATIONS.has(c?.author_association) && UNVERIFIED.includes(authors?.get(loginKey(c?.user?.login)));
 /**
@@ -2514,9 +2507,9 @@ function sourceOf(source, trust, missing, read, summaries = 0) {
   if (source.artifacts.expired) out.push({ code: "artifact-expired", count: source.artifacts.expired, counts: none, issues: [], text: "usage artifacts past GitHub's retention, not cached here" });
   if (source.artifacts.failed) out.push({ code: "artifact-failed", count: source.artifacts.failed, counts: none, issues: [], text: "usage artifacts that could not be downloaded" });
   if (source.artifacts.unreadable) out.push({ code: "artifacts-unreadable", count: source.artifacts.unreadable, counts: none, issues: [], text: "artifact lists the token may not read (it needs actions: read), or artifacts that name no workflow run" });
-  // The logins --self names, each trusted only on a positive answer (SELF_REFUSED says why not): a comment of theirs with
+  // The logins --self names, each trusted only on a positive answer: a comment of theirs with
   // a marker, in scope, that is the repository owner's by association, or a permission read that found a writer. A
-  // read's other answers refuse it by name; with no answer, a comment of theirs by any other association is by someone
+  // read's other answers refuse it by name (`cannot-push`, below write or none, or UNVERIFIED's); with no answer, a comment of theirs by any other association is by someone
   // who cannot push, a stopped report had not decided it (`unchecked`), and a complete one read no record of theirs
   // (`no-record`). The token's own login is Pendulum's whatever it names.
   const inSet = !!read.scope && setScope(read.scope);

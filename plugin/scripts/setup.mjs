@@ -113,15 +113,9 @@ async function applyLabels(repo, opts) {
  * setup's board step: `{note, id}`, `id` the board's node id (made now, or found with every column), which setup writes
  * into the workflow as PENDULUM_PROJECT; null on a repository a user owns, which gets no board. The board is the one
  * `project` names (the id the workflow records) when it is linked to this repository, else the one titled
- * "Pendulum: <repo>" (findProject), else a new one.
- */
-export async function applyProjectStep(repo, opts, { project = "" } = {}) {
-  return drive(projectSteps(repo, { project }), setupRead(repo, opts));
-}
-
-/**
- * applyProjectStep as steps (steps.mjs): `{read: "repo"}`, findProjectSteps' by the recorded id then by title, then
- * `{write: "columns", field, options}` (the board's status options, GraphQL literal) or `{write: "project"}` (a new board).
+ * "Pendulum: <repo>" (findProject), else a new one. As steps (steps.mjs): `{read: "repo"}`, findProjectSteps' by the
+ * recorded id then by title, then `{write: "columns", field, options}` (the board's status options, GraphQL literal) or
+ * `{write: "project"}` (a new board).
  */
 export function* projectSteps(repo, { project = "" } = {}) {
   // A personal account's board is out of every GitHub App's reach (Projects is an organization permission, #199).
@@ -1009,7 +1003,7 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
 }
 
 /**
- * setup's project step as main runs it: the board (applyProjectStep, by the id the workflow records first), its id put in
+ * setup's project step as main runs it: the board (projectSteps, by the id the workflow records first), its id put in
  * `args.project` for the workflow step to write as PENDULUM_PROJECT (a --project flag wins). Only the workflow step
  * writes the file: run without it, a board id the file does not record yet is named in the note with how to record it.
  * Returns the step's note.

@@ -14,7 +14,6 @@ import { Local, STAGE_RECORD, holderId, liveStage, machineIdentity, reapLeftRuns
 import { GROUP_RECORD, bootId, groupRecordName, processRecord, sameProcess, startTime } from "../scripts/lib/proc.mjs";
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts");
-const bin = join(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 
 /** Resolves to `value` after `ms`, without holding the test process open. */
 const after = (ms, value) => new Promise((r) => setTimeout(() => r(value), ms).unref());

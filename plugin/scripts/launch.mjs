@@ -37,7 +37,7 @@ import { mintInstallationToken } from "./lib/app-token.mjs";
 import { harnessBudgetUsd, openSandbox, sessionCeilingUsd, stageVendorCost, storedUsd } from "./lib/adapters/sandbox.mjs";
 import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
-import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
+import { checksOn, findPr, findProject, getIssue, getPr, getRepo, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
@@ -54,7 +54,6 @@ import { chatgptLogin, routeInputs, routeSecretSuffix } from "./lib/accounts.mjs
 import { waitOnAccounts } from "./lib/account-wait.mjs";
 import { CHOSEN_FIELDS, resolveHarnessVersion, stageAccountName } from "./lib/choice.mjs";
 import { READ_PERMISSIONS } from "./lib/token-keeper.mjs";
-import { backend } from "./lib/backend.mjs";
 import { unknownOf } from "./lib/usage.mjs";
 import { sealCollected, sealKey, sealKeyProblem, usageSeal } from "./lib/seal.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, draftActivationHold, goTrust, labelTrust, requeuedIn, stopCause } from "./lib/stop.mjs";
@@ -347,7 +346,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   // Routing is a person's (the pendulum:local label): a local loop runs those. Who holds any other is its lease's to
   // say, read by the stage as it begins (act.mjs beginStage).
   if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
-  const [{ project, card }, comments, events, review, headSha, at] = await reads;
+  const [{ project }, comments, events, review, headSha, at] = await reads;
   // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
   const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder, maxParts: inputs.maxParts });
   const state = reconcile(facts).state;

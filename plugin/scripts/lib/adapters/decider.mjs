@@ -51,7 +51,7 @@ export const errorOf = (status) => (status === 401 || status === 403 ? "auth" : 
 
 /**
  * The gateway adapter: the one the decision route's `gateway`, and `auto` with its key, open (lib/decider.mjs) when
- * Pendulum has a key for it. `{kind, label, keyInput, keyFile, models}`: its kind (DECIDER_VENDORS), the name a line
+ * Pendulum has a key for it. `{kind, label, keyInput, keyFile, models}`: its kind (openVendor's `vendor`), the name a line
  * gives it, the resolved input and the ~/.config/pendulum file Pendulum's own key for it comes from, and its default
  * model for each model setting (`triage`, `drift`). Callers read these, never a vendor's own names.
  */
@@ -72,10 +72,7 @@ export const hostedName = (h) => {
   return p === VERCEL_AI_GATEWAY ? `the ${p.label}` : (p?.label ?? "");
 };
 
-/** The vendors: each hosted provider's decision model (HOSTED), and the stage's own harness on its own login. */
-export const DECIDER_VENDORS = Object.freeze([...HOSTED.map((h) => h.kind), "harness"]);
-
-/** The adapter for `vendor` (DECIDER_VENDORS). The vendor module loads only here. */
+/** The adapter for `vendor`: a hosted provider's kind (HOSTED), or `harness`, the stage's own on its own login. The vendor module loads only here. */
 export async function openVendor({ vendor = GATEWAY.kind, ...options }) {
   if (vendor === VERCEL_AI_GATEWAY.kind) {
     const { gatewayDecider } = await import("./decider-vercel-ai-gateway.mjs");

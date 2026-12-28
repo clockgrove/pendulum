@@ -7,14 +7,12 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reconcile } from "../scripts/lib/reconcile.mjs";
-import { join } from "node:path";
 import { RESTART_LABEL, STOP_GRACE_MS, labelVouches, restartMarker, restartRecord, restartSteps, stopCause, stopText } from "../scripts/lib/stop.mjs";
-import { maintainerDecisions, restartedAt, selectReady, setSelf } from "../scripts/lib/logic.mjs";
+import { maintainerDecisions, restartedAt, setSelf } from "../scripts/lib/logic.mjs";
 import { planOf } from "../scripts/lib/handoff.mjs";
 import { restartRefusedNote, restartStuckNote, restartWaits } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
-const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const BOT = { login: "pendulum-app[bot]", type: "Bot" };
 const issue = (labels, state = "open", number = 7) => ({ number, state, labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" } });
 const AT = "2031-03-02T02:00:00Z";

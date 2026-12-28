@@ -288,7 +288,7 @@ export function* thirdPartySteps({ issue, sha, names, own = [], skip = false, se
  * `reads` (serve's memory, `${pr}:${sha}` to ms) keeps the reviews read to one per THIRD_PARTY_POLL_MS per head; the
  * Action's dispatcher reads on its own ticks. `unread` is set when the review label's history could not be read.
  */
-export async function waitState({ repo, issue, pr, wait, opts, now = Date.now(), reads = null }) {
+export async function waitState({ repo, pr, wait, opts, now = Date.now(), reads = null }) {
   return drive(waitSteps({ pr, wait, now, reads }), (s) => (s.read === "reviews" ? readReviews(repo, pr.number, opts) : objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts)));
 }
 

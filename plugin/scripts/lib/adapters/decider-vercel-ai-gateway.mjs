@@ -11,7 +11,7 @@ import { hostedDecider } from "./decider-hosted.mjs";
 import { VERCEL_AI_GATEWAY } from "./vercel-ai-gateway.mjs";
 import { GATEWAY_ORIGIN, GEN_ID, LOOKUP_DELAYS_MS, LOOKUP_MAX_MS, PRE_MODEL_ERRORS, UNAVAILABLE_ERRORS, UNBILLED, costOf, errorGenerationId, errorTypeOf, gatewayRefusalOf, generationCost } from "../gateway-relay.mjs";
 
-export { DECIDE_RETRY, DECISION_UNKNOWN, LOOKUP_NONE_TRIES, NEVER_SENT } from "./decider-hosted.mjs";
+export { DECIDE_RETRY, NEVER_SENT } from "./decider-hosted.mjs";
 
 export const GATEWAY_DECISIONS = `${GATEWAY_ORIGIN}/v1/decisions`;
 

@@ -122,7 +122,7 @@ const ACTIONS = {
      * the same notes as local mode's, the ports of setup's services Claude Code reaches (`services`, claude-runner.mjs
      * agentServicePorts), and for Codex and Copilot that those services are out of their commands' reach.
      */
-    cardNotes: (env = process.env, harness = null, services = []) => (harness === "claude" ? SCRATCH_NOTE + DENIED_NOTE + servicesNote(services) : harness === "codex" || harness === "copilot" ? SCRATCH_NOTE + DENIED_NOTE + SERVICES_OUT_NOTE : ""),
+    cardNotes: (env, harness = null, services = []) => (harness === "claude" ? SCRATCH_NOTE + DENIED_NOTE + servicesNote(services) : harness === "codex" || harness === "copilot" ? SCRATCH_NOTE + DENIED_NOTE + SERVICES_OUT_NOTE : ""),
     /** Each harness's sandbox keeps a host list here: a host one denied is allowed in the `allowed_domains` input. */
     deniedFix: (hosts, env = process.env, harness = null) => (["claude", "codex", "copilot"].includes(harness) ? deniedHostsFix(hosts, runnerDomains(input("allowed_domains", { env }), openedStageHosts()), "runner") : null),
   },

@@ -27,9 +27,6 @@ export const EDIT_QUESTION = {
   ],
 };
 
-/** The verdicts a plan's record stores by the new text's hash (objective-trust.mjs): only `wording` keeps the plan. */
-export const EDIT_VERDICTS = Object.freeze(["wording", "requirement"]);
-
 /** The most characters of each text one question shows: a longer text is never asked about cut, so it is not asked about. */
 export const EDIT_TEXT_CAP = 24_000;
 

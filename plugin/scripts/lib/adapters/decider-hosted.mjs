@@ -98,12 +98,8 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
       let code = "";
       let refused = null;
       let waits = 0;
-      // A send again after a transient limit is the same call: counted once, by the caller and in `spend.calls`.
-      let resend = false;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         if (signal?.aborted) break;
-        const again = resend;
-        resend = false;
         try {
           const res = await fetchImpl(endpoint, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body, redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
           const text = await res.text().catch(() => null);
@@ -119,7 +115,6 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
           if (transient !== null && waits < waitTries - 1) {
             waits += 1;
             attempt -= 1;
-            resend = true;
             await sleep(transient, null, signal ? { signal } : {}).catch(() => {});
             continue;
           }

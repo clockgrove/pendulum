@@ -5,7 +5,7 @@
 // gateway relay and through it inputs.mjs.
 
 export const VERCEL_AI_GATEWAY = Object.freeze({
-  /** The decider kind (decider.mjs DECIDER_VENDORS), as an answer's `name` and a usage record's `decider` carry it. */
+  /** The decider kind (decider.mjs openVendor's `vendor`), as an answer's `name` and a usage record's `decider` carry it. */
   kind: "vercel-ai-gateway",
   /** How a log line, a progress line or a doctor row names it. */
   label: "Vercel AI Gateway",

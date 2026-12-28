@@ -1488,16 +1488,7 @@ export function unreadableRunners(labels) {
   return [...new Set(labels.filter((l) => l && !runnerLabels(l)))];
 }
 
-/** A workflow's jobs: `check` (the job's name, else its id), `runner` (runnerLabel) and the text of its `run` steps. */
-export function workflowJobs(text) {
-  try {
-    return jobsOf(parseYaml(text));
-  } catch {
-    return [];
-  }
-}
-
-/** workflowJobs of a parsed workflow. */
+/** A parsed workflow's jobs: `check` (the job's name, else its id), `runner` (runnerLabel) and the text of its `run` steps. */
 function jobsOf(doc) {
   return Object.entries(doc?.jobs || {}).map(([id, job]) => ({
     check: typeof job?.name === "string" && !job.name.includes("${{") ? job.name : id,

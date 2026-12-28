@@ -1,6 +1,5 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { REBASE_LIMIT, marker, ontoRecord, setSelf, staleDecision } from "../scripts/lib/logic.mjs";
 import { rebaseBlock, rebaseSeen } from "../scripts/lib/session.mjs";

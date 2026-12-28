@@ -297,7 +297,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
  *   workflow run going there;
- * - `paused`: {stage, event (reconcile.mjs WAIT_EVENTS), why, since, url} (pausedNowOf);
+ * - `paused`: {stage, event (a reconcile.mjs exit record's), why, since, url} (pausedNowOf);
  * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
  * - `blocked`, `question` ({stage, text, form, url}), `draft`;
  * - `queued`: {holds ("daily_usd", "max_concurrent" or null), running, max}, and with daily_usd `held` ({since, until,
