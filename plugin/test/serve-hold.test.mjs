@@ -739,6 +739,16 @@ test("#1704 dispatch: a ready P0 starts before a P1's rebase, and a rebase befor
   assert.deepEqual(order({ 6: 5 }), [5, 1, 4, 2, 3], "a P0 held this tick lends its priority to the rebase it waits for");
 });
 
+test("dispatch: a project's compare starts before other new work of its priority, and takes the priority of a sub-issue it holds", () => {
+  const order = (p) => {
+    const issues = ranked({ 1: 0, 2: 1, 3: 1, 8: 2, 9: p });
+    const parent = Object.assign(issues.find((i) => i.number === 9), { compares: true });
+    issues.find((i) => i.number === 3).comparing = parent;
+    return startOrder({ sentBack: [8], ready: [1, 2, 9], ranks: startRanks({ issues }) }).map((s) => s.issue);
+  };
+  assert.deepEqual([order(1), order(2)], [[1, 8, 9, 2], [1, 8, 9, 2]]);
+});
+
 test("#1685 dispatch: every Queued Objective a tick could start and did not is held with its reason, one a full machine cut included; one with an open blocker is not", () => {
   const picked = { ready: [4, 1, 2], skipped: [{ number: 3, reason: "backoff" }, { number: 5, reason: "blocked by #1" }, { number: 6, reason: "In review" }], reason: "" };
   roomHold(picked, 1, "full");

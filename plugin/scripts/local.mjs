@@ -57,7 +57,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -183,8 +183,11 @@ export function pauseNoticeBody({ stage = "work", harness, account, reset, windo
  */
 export const PAUSED_BEAT_MS = 60 * 60_000;
 
-/** Whether a paused Objective's lease (`lease`, reconcile.mjs leaseOf: `renewed` is GitHub's update time) is renewed at `now`: once that is `everyMs` old (beatPaused). */
-export const beatDue = (lease, now, everyMs = PAUSED_BEAT_MS) => !!lease?.renewed && now - lease.renewed >= everyMs;
+/**
+ * Whether a paused Objective's lease (`lease`, reconcile.mjs leaseOf: `renewed` is GitHub's update time) is written at
+ * `now` (beatPaused): at once while it still reads as a running stage's, then once that is `everyMs` old.
+ */
+export const beatDue = (lease, now, everyMs = PAUSED_BEAT_MS) => stageRuns(lease) || (!!lease?.renewed && now - lease.renewed >= everyMs);
 
 /** How often `run --wait` asks whether a stage paused on an outage may resume (waitPaused): serve's default tick. */
 export const RESUME_POLL_MS = 30_000;
@@ -3815,15 +3818,19 @@ export class Local {
 
   /**
    * A lease this loop holds on an Objective it keeps paused (a usage limit's reset, its account labels: pausedHere),
-   * written again once its comment is PAUSED_BEAT_MS old (`everyMs`: `run --wait` beats as a stage does, waitPaused;
+   * written as a paused stage's (reconcile.mjs leaseBody `paused`) at the first look after the pause began, so the issue
+   * shows a waiting status, and again once its comment is PAUSED_BEAT_MS old (`everyMs`: `run --wait` beats as a stage does, waitPaused;
    * `lease`, the lease as read: `renewed` is GitHub's update time). No stage runs to heartbeat it, and a lease a day old is a loop gone away, which the dispatcher Blocks. A
-   * write that fails is logged; the next tick tries again. Returns true when written, "early" when not due, false when it did not land.
+   * write that fails is logged; the next tick tries again. One that lands drops the kept read, so this tick's dispatch reads it. Returns true when written, "early" when not due, false when it did not land.
    */
   async beatPaused(issue, claim, everyMs = PAUSED_BEAT_MS) {
     // GitHub's clock, as the lease's `renewed` stamp is: an off machine clock never moves a beat.
     if (!beatDue(claim, (this.clock ?? githubNow)(), everyMs)) return "early";
-    return renewLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts).then(
-      (r) => !!r.ok,
+    return renewLease(this.repo, issue, { holder: this.holder, route: "local", paused: true }, this.opts).then(
+      (r) => {
+        if (r.ok) this.kept?.delete(issue);
+        return !!r.ok;
+      },
       (e) => {
         log(`#${issue}: the paused lease's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
         return false;
@@ -4239,8 +4246,9 @@ export class Local {
         const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
         const due = await this.pausedDue(issue.number, off, names, issue.updated_at ?? null, (this.clock ?? Date.now)());
         if (due) out.push(issue.number);
+        // Whatever paused it, and also when it is due and may still wait for a slot: its lease says so, written once.
         // Waiting on a usage limit's reset, on its account labels, for memory or on GitHub's 5xx: its lease kept alive while this loop is.
-        else if (off.pinWait || off.harness || off.memory || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
+        if (stageRuns(c) || (!due && (off.pinWait || off.harness || off.memory || (serverDown(off.code) && off.server)))) await this.beatPaused(issue.number, c);
         continue;
       }
       // A lease of this loop's that this process never took: its process held it before it started again (restartOn).

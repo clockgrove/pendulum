@@ -307,6 +307,13 @@ test("#265: a paused Objective's lease stays alive while its loop is, so a usage
   });
 });
 
+test("#1766: a paused Objective's lease is written at once while it reads as a running stage's, then not before its beat", async () => {
+  const { beatDue } = await import("../scripts/local.mjs");
+  const now = Date.now();
+  const claim = { action: "review", renewed: now, live: true };
+  assert.deepEqual([beatDue(claim, now), beatDue({ ...claim, paused: true }, now)], [true, false]);
+});
+
 test("#266: the choice: a free account, the one the Objective paused on first, then the least recently limited, then in turn, then the first declared; with all held, the one that resets first", () => {
   const list = ["a", "b", "c"].map((name) => ({ name }));
   const pick = (o) => chooseAccount(list, { until: () => null, ...o }).name;

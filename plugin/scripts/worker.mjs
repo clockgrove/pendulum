@@ -46,7 +46,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { compareReader, readerPick, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
+import { GitRefusal, openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
@@ -1301,7 +1301,10 @@ async function main() {
     if (reader.cred) {
       readerCred = reader.cred;
       for (const v of Object.values(reader.cred)) mask(v);
-      reader.env = { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reader.cred, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
+      const readerBase = scrubbedEnv(reviewerStageEnv(childBase, process.env));
+      // What that harness is launched with (its agents, skills and instructions), as a review stage sets its reviewer up.
+      await installPlugin(checkout, PLUGIN_ROOT, { harness: reader.harness, models: { reviewer: reader.model }, env: readerBase });
+      reader.env = { ...readerBase, ...reader.cred, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
     }
     if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
     // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no
@@ -1331,8 +1334,8 @@ async function main() {
       end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
       if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
-      // A usage limit or an outage ends the stage as it ends any other; neither is a compare that failed.
-      if (e instanceof UsageLimitReached || outageMet(e)) throw e;
+      // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
+      if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;
       end = { failed: `its read or write on GitHub (${String(e?.message || e).slice(0, 160)})` };
     }
     if (end.failed) {

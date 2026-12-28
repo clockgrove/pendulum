@@ -20,6 +20,8 @@ A local loop keeps its slots busy and finishes started work first, stages that o
 - **Stages that outgrow a loop's memory together no longer stall it** ([#1763](https://github.com/clockgrove/pendulum/issues/1763)). When memory keeps a loop's stages waiting for 30 seconds, `serve` pauses the newest one and keeps its branch, session and pull request. It goes on by itself once the stages it stalled with have ended. Linux only.
 - **Free slots are filled on time** ([#1753](https://github.com/clockgrove/pendulum/issues/1753)). A stage that ended during a tick, or a start held back by a busy processor, waited for the next interval. The loop now looks again as soon as a start is possible.
 - **A loop no longer reads back what its own stages write** ([#1754](https://github.com/clockgrove/pendulum/issues/1754)), so each tick costs fewer GitHub requests.
+- **A project's comparison can run on another harness than its work** ([#1769](https://github.com/clockgrove/pendulum/issues/1769)). On the local route a parent Blocked when, for example, Codex did the work and Claude Code read the list. The comparison now also starts before other new work of its priority.
+- **A paused stage shows that it waits** ([#1766](https://github.com/clockgrove/pendulum/issues/1766)). Its issue and pull request kept the label of a running one, such as `pendulum:reviewing`.
 
 ## 1.5
 
