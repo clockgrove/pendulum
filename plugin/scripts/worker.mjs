@@ -1313,7 +1313,7 @@ async function main() {
     const call = async (prompt, schema, label, { same = false } = {}) => {
       if (same && !readerSession) return null;
       const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
-      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, fallback: true, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
       records.push(pass);
       passes += 1;
       readerSession = pass.sessionId ?? null;

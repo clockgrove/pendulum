@@ -274,6 +274,14 @@ test("a limit the model has to itself (usageScopes.claimed at its limit) moves r
       assert.equal(modelOf(calls()[3]), MODEL_DEFAULTS.claude.reviewer_fallback);
       assert.equal(decided.model, MODEL_DEFAULTS.claude.reviewer_fallback);
     });
+    // A project's comparison, no reviewer call, moves as one does (`fallback`), its follow-up in the same session too.
+    stageLimits({});
+    const cmp = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    await inStage(cmp.bin, MODEL_RESET_S * 1000 - 4 * 24 * 3_600_000, async ({ waits }) => {
+      const read = await runHarness(pass(cmp.bin, { label: "compare", fallback: true }));
+      await runHarness(pass(cmp.bin, { label: "compare", fallback: true, resume: read.sessionId ?? "s" }));
+      assert.deepEqual([waits.length, cmp.calls().map(modelOf)], [0, ["claude-fable-5-2", MODEL_DEFAULTS.claude.reviewer_fallback, MODEL_DEFAULTS.claude.reviewer_fallback]]);
+    });
     // A decision call refused on the model's own limit asks the fallback, keeping the refused call as `earlier`.
     stageLimits({});
     const dec = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });

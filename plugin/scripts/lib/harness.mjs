@@ -1112,7 +1112,7 @@ export const passesRunning = () => RUNNING;
  * one JSON value (one surrounding code fence allowed), as it has no such option. Null when the pass gave none.
  * A pass that ended on its subscription's usage limit (usage.mjs usageLimited) is no death, and no other model runs it,
  * since every model of the subscription draws on the same limit. A limit the model has to itself (usage.mjs
- * modelLimited) is not the subscription's: a reviewer call (`reviewer`) whose harness has a stand-in for the model
+ * modelLimited) is not the subscription's: a reviewer call (`reviewer`), or one with `fallback` set, whose harness has a stand-in for the model
  * (standIn: its fallback reviewer) runs again at once, fresh, on the stand-in, and every later reviewer call of the
  * process on that model goes to the stand-in straight away; the refused run stays in the pass's record. Any other pass
  * meets it as any usage limit. In a stage (a process that waits outages out) whose
@@ -1194,13 +1194,15 @@ async function runLimited(opts) {
   const limited = [];
   // Runs refused on their model's own limit before the pass moved to the stand-in: kept in its record.
   const stood = [];
-  // A reviewer call on a model whose own limit refused an earlier one of this process: its stand-in straight away.
-  const known = opts.reviewer && limitedModels.has(opts.model) ? standIn(opts.harness, opts.model) : null;
+  // A reviewer call, or another that may move as one does (`fallback`: a project's comparison), on a model whose own limit
+  // refused an earlier one of this process: its stand-in straight away.
+  const moves = opts.reviewer || opts.fallback;
+  const known = moves && limitedModels.has(opts.model) ? standIn(opts.harness, opts.model) : null;
   if (known) opts = { ...opts, model: known.model, ...(known.effort ? { effort: known.effort } : {}) };
   let rec = await runBusy(opts);
   for (;;) {
     const r = rec.refusal;
-    const stand = opts.reviewer && modelLimited(r) ? standIn(opts.harness, opts.model) : null;
+    const stand = moves && modelLimited(r) ? standIn(opts.harness, opts.model) : null;
     if (stand) {
       limitedModels.add(opts.model);
       const spent = Number.isFinite(rec.usd) ? Math.max(0, rec.usd) : 0;
