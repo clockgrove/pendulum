@@ -10,7 +10,7 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
@@ -20,6 +20,7 @@ import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { drive } from "./steps.mjs";
+import { waitOut } from "./moment.mjs";
 
 /** At most this many paths are kept per Objective: a plan or a PR past it is read as its first ones. */
 export const FILES_MAX = 200;
@@ -127,6 +128,8 @@ export function siblingTrials(repo, opts, { max = TRIALS.max } = {}) {
   const scope = () => {
     let left = max;
     return {
+      /** Fetches these heads together, before the merges that need them. */
+      heads: (shas) => box.fetch(shas),
       async conflicts(a, b) {
         const [x, y] = [a, b].sort();
         const key = `${repo.full}|${await box.main()}|${x}|${y}`;
@@ -585,9 +588,9 @@ function* finishedFromSteps(old, head) {
 
 /**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
- * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
- * issue, pr}` (placeAt of that PR; its own unless `ready` is given) and `{read: "sibling", n}` (issue n as GitHub has it,
- * once each, for its priority and its state; its own unless its `labels` are given). The siblings ahead of it (ahead) are
+ * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "sibling",
+ * n}` (issue n as GitHub has it, for its priority and its state; its own unless its `labels` are given) and `{read:
+ * "ready", issue, pr}` (placeAt of that PR; its own unless `ready` is given), each kind for every sibling together. The siblings ahead of it (ahead) are
  * taken in that order: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
  * the pair of heads), and only for one that conflicts, `{read:
  * "sibling-comments", n, issue}` (its comments; with a drive note on an older head, updateOfSteps' reads of whether its
@@ -604,17 +607,12 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, priority: priorityOf(labels ? { labels } : yield { read: "sibling", n: issue }), ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
-  const placed = [];
-  for (const s of others) {
-    try {
-      const r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
-      if (r === null) continue;
-      const data = yield { read: "sibling", n: s.issue };
-      if (data) placed.push({ ...s, ready: r, data, priority: priorityOf(data) });
-    } catch {
-      // its place or its priority is unread: ahead of nothing
-    }
-  }
+  // Its place or its priority unread: a sibling is ahead of nothing. One of lower priority is ahead of no merge whenever
+  // it was ready, so its place is not read; a rebase weighs those too.
+  const issues = yield { all: others.map((s) => ({ read: "sibling", n: s.issue, label: objectiveLabel })) };
+  const known = others.map((s, i) => ({ ...s, data: issues[i].value, priority: issues[i].value ? priorityOf(issues[i].value) : null })).filter((s) => s.data && (kind === "rebase" || s.priority <= me.priority));
+  const places = yield { all: known.map((s) => ({ read: "ready", issue: s.issue, pr: s.pr.number })) };
+  const placed = known.map((s, i) => ({ ...s, ready: places[i].value ?? null })).filter((s) => s.ready !== null);
   placed.sort((a, b) => (ahead(a, b) ? -1 : 1));
   // `says` (driving, finished) of sibling `s`: at its head, or at the one Pendulum's note names where GitHub's update of
   // the branch made its head since (act.mjs, a base wait's resume). `asker`: this Objective, for one ahead of it. A read that fails is no.
@@ -808,11 +806,17 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
     learnPendulumApp(comments);
     return comments;
   };
+  // The open PRs' heads, fetched together before the first trial merge; and the open Objectives, from one listing.
+  let heads = null;
+  let listed = null;
   return async (s) => {
     if (s.write === "overlap") return say(repo, s.issue, s.old, s.kind, s.text, opts, log);
     switch (s.read) {
-      case "open-prs":
-        return memo.openPrs ? memo.openPrs() : openPrsOf(repo, opts);
+      case "open-prs": {
+        const open = await (memo.openPrs ? memo.openPrs() : openPrsOf(repo, opts));
+        heads = open.map((x) => x.pr?.head?.sha).filter(Boolean);
+        return open;
+      }
       case "ready": {
         const key = `${repo.full}#${s.pr}`;
         if (readyCache.has(key)) return readyCache.get(key);
@@ -822,9 +826,18 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
         return r;
       }
       case "sibling":
-        return memo.issue ? ((await memo.issue(s.n)) ?? null) : getIssue(repo, s.n, opts);
-      case "trial":
-        return trials().conflicts(s.head, s.other);
+        if (memo.issue) return (await memo.issue(s.n)) ?? null;
+        if (s.label) listed ??= listIssuesByLabel(repo, s.label, opts).then((all) => new Map(all.map((i) => [i.number, i])), () => new Map());
+        return (await listed)?.get(s.n) ?? getIssue(repo, s.n, opts);
+      case "trial": {
+        const box = trials();
+        const fetched = heads;
+        heads = null;
+        return waitOut(async () => {
+          if (fetched) await box.heads?.(fetched).catch(() => {});
+          return box.conflicts(s.head, s.other);
+        });
+      }
       case "sibling-queued":
         return inMergeQueue(repo, s.pr, opts);
       case "sibling-commit":

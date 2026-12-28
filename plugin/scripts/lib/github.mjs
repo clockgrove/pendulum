@@ -2484,16 +2484,14 @@ export async function jobLogTail(repo, jobId, opts, chars = 4000) {
   }
 }
 
-/** `ms` of sleep, cut short when `signal` aborts. */
 /**
- * The checks wait's first pause and its steady one (#910): a check that ends soon after the push is read within 15 s,
- * then each pause doubles to 60 s, the cadence the wait kept before. Its reads are conditional (rest's ETag cache:
- * an unchanged page answers 304, outside the rate limit) and its job reads are timed by the stall floor (hangsOn
- * jobReadDue), so the faster start costs at most one more counted read a wait.
+ * The checks wait's pause, for as long as it does not back off (#910): a stage goes on within it of the checks' end. Its
+ * reads are conditional (rest's ETag cache: an unchanged page answers 304, outside the rate limit) and its job reads are
+ * timed by the stall floor (hangsOn jobReadDue), so only what changed on the head is counted.
  */
-export const CHECKS_FIRST_POLL_MS = 15_000;
-export const CHECKS_STEADY_POLL_MS = 60_000;
+export const CHECKS_POLL_MS = 15_000;
 
+/** `ms` of sleep, cut short when `signal` aborts. */
 const pause = (ms, signal = null) =>
   new Promise((r) => {
     if (signal?.aborted) return r();
@@ -2563,10 +2561,10 @@ export const CHECKS_APPEAR_MS = 15 * 60_000;
  * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
  * unfinished, at its next pause.
  */
-export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, unseen = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
+export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_POLL_MS, maxPollMs = pollMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, unseen = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
   // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
   const etags = new Map();
-  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, steadyMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, unseen: !!unseen, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
+  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, unseen: !!unseen, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
   return drive(steps, (s) =>
     s.read === "checkRuns"
       ? checkRuns(repo, sha, { token, actionsToken, cache: etags }).then((rs) => (select ? select(rs) : rs))
@@ -2598,14 +2596,14 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
  * (progress: as running); `{sleep: ms}`, the pause before the next read; `{read: "logTail", id}`, each failed check
  * run's log tail (none for a commit status) once the wait ends. `now()` is the clock. Returns what awaitChecks says.
  */
-export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, unseen = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
+export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS_APPEAR_MS, pollMs = CHECKS_POLL_MS, maxPollMs = pollMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, unseen = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
   const started = now();
   // When a required check was last seen running (progress), from the wait's start.
   let ranAt = started;
   // The head's commit statuses as check runs, read while a required name has no check run.
   let statuses = [];
-  // The pause between reads: `pollMs`, doubling after each read up to `steadyMs`, and past `backoffAfterMs` up to
-  // `maxPollMs` (a backoff), never past the timeout.
+  // The pause between reads: `pollMs`, and past `backoffAfterMs` doubling after each read up to `maxPollMs` (a backoff),
+  // never past the timeout.
   let pause = pollMs;
   let runs = [];
   let state = null;
@@ -2688,7 +2686,7 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
     if (elapsed > timeoutMs) break;
     if (onPoll) yield { await: onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape)) };
     yield { sleep: Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)) };
-    pause = Math.min(pause * 2, Math.max(pollMs, elapsed >= backoffAfterMs ? maxPollMs : Math.min(steadyMs, maxPollMs)));
+    if (elapsed >= backoffAfterMs) pause = Math.min(pause * 2, Math.max(pollMs, maxPollMs));
   }
   const timedOut = !state.done && !conflict;
   // The latest run of each name only (evaluateChecks): a run a re-run or a newer run on this head superseded is no red.

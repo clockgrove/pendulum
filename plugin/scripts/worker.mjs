@@ -27,7 +27,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -87,6 +87,9 @@ import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
+
+/** How many issues a project's compare reads at a time. */
+const ISSUE_READS = 6;
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -1332,15 +1335,14 @@ async function main() {
       prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
-      const children = [];
       // One of another repository is left out: its number means nothing here.
-      for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
+      const own = (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase());
+      const children = await pooled(own, ISSUE_READS, async (c) => ({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) }));
       // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
-      const others = [];
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
-      for (const o of otherProjects({ issue: issueData, open: open || [], children })) await vouched(o.number).then((v) => v && others.push({ number: o.number, title: v.title, entries: acceptanceEntries(v.body) }));
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, kept: prior?.list ?? null, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, list: end.list, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
       if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;
@@ -1827,6 +1829,24 @@ async function main() {
   if (pr) io.set({ prNumber: pr.number });
   if (pr?.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
 
+  /**
+   * Whether this stage's rebase keeps the PR's review, asked once. Only Pendulum's own clean one of the head that review
+   * covers does (#350): one whose conflict the harness resolved, or of commits written after the review (a Question's
+   * answer the work stage wrote before this send-back), goes to the review job, whose reviewer reads them. So does one
+   * of a foundation Objective whose review came before the label (handoff.mjs reviewsCover: that job runs the foundation
+   * pass alone), and one of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
+   */
+  let keeps = null;
+  const keepsReview = (on) =>
+    (keeps ??= (async () => {
+      if (!rebaseMode || !rebasedTo || begun.decision.answers) return false;
+      const reviews = await listReviews(repo, on.number, token).catch(() => []);
+      const cover = reviewsCover(reviews, issue);
+      if (!cover.reviewed || (foundation && !cover.foundation)) return false;
+      const scope = await reviewScope(outbox.git, { reviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
+      if (!scope.covered) log(`PR #${on.number}: commits since the head Pendulum's review covers (${String(scope.since || "").slice(0, 7) || "none"}) are more than this rebase; the review job reviews them`);
+      return !!scope.covered;
+    })());
 
   // 7. Pendulum's own validation passes, failures back to the harness while its fix passes make progress (validationLoop).
   let validation = null;
@@ -1853,6 +1873,9 @@ async function main() {
     const paths = pr && (pathSet.checks.length || pathSet.problem)
       ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
       : null;
+    // A rebase that keeps its review waits here for the checks, since it merges on what this stage finds, and so does one
+    // with cross-OS legs, which run on the head this stage leaves and in no review stage.
+    const toReview = !!rec.ok && !!pr && (!rebaseMode || (!cross && !(await keepsReview(pr))));
     validation = await workValidation({
       usageDir,
       regeneration,
@@ -1887,10 +1910,10 @@ async function main() {
       // lib/shared-reds.mjs): kept on the PR, so only with one.
       sharedReds: pr ? openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
-      // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A
-      // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
-      // (green checks are what outweigh its error).
-      handOff: !!rec.ok && !rebaseMode && !!pr,
+      // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A pass
+      // whose harness erred waits here (green checks are what outweigh its error).
+      handOff: toReview,
+      stopOnConflict: !!rec.ok,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
       handoverLeg: handover, scratch,
     }, { cross, paths });
@@ -2132,23 +2155,8 @@ async function main() {
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and
     // it merges once its required checks are green (the dispatcher's next tick). Not yet reviewed: relabel (remove,
     // then add) so the review job fires now.
-    // Only Pendulum's own clean rebase keeps the review: a head the harness made (a conflict resolved, a validation fix)
-    // goes back to the reviewer, and nothing of it is recorded mergeable.
-    // A foundation Objective's review covers the foundation pass too (handoff.mjs reviewsCover): one reviewed before the
-    // label goes back to the review job, which runs that pass alone.
-    // And only a rebase of the head that review covers (#350): commits written after it (a Question's answer the work
-    // stage wrote before this send-back) go to the review job, whose reviewer reads them.
-    const prReviews = rebaseMode && rebasedTo && outbox.expected() === rebasedTo ? await listReviews(repo, pr.number, token).catch(() => []) : null;
-    const cover = prReviews ? reviewsCover(prReviews, issue) : null;
-    // Nor the rebase of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
-    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation) && !begun.decision.answers;
-    if (reviewed) {
-      const scope = await reviewScope(outbox.git, { reviews: prReviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
-      if (!scope.covered) {
-        log(`PR #${pr.number}: commits since the head Pendulum's review covers (${String(scope.since || "").slice(0, 7) || "none"}) are more than this rebase; the review job reviews them`);
-        reviewed = false;
-      }
-    }
+    // A head the harness made since (a validation fix) goes back to the reviewer, and nothing of it is recorded mergeable.
+    let reviewed = !validation?.handedOff && outbox.expected() === rebasedTo && (await keepsReview(pr));
     // A maintainer's comment no pass has read (a change asked for after the review) has not reached the code: no merge.
     // The review job runs instead (relabel below) and its answer pass applies it. Unreadable comments Block.
     if (rebaseMode && reviewed) {
