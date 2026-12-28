@@ -26,7 +26,7 @@ import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, watch, writeFileSync } from "node:fs";
-import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
+import { constants as osConstants, cpus, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { STALL, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5530,7 +5530,8 @@ export class Local {
     this.memoryLooks = groups?.looks;
     const pressure = readPressure({ root: proc, groups });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
-    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
+    const mine = cgroups ? { running, left: groupMemory({ root: proc, cgroups }), files: new Set([...(this.stagesHere?.values() ?? [])].map((x) => x.slot.file)) } : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), cpus: pressure.cpus, holders, memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
     return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), opens: room.limit && room.room === 0 ? paceOpens(win.shots, holders) : null };
@@ -5630,12 +5631,36 @@ export class Local {
   }
 
   /**
+   * Measures what each stage of this loop took over the last minute (lib/machine.mjs stageTakes): its slot says it, so
+   * every loop here tells the stages' use from other work's (cpuRoom), and one that ended is kept whole (addUse).
+   */
+  measureStages() {
+    const now = (this.clock ?? Date.now)();
+    if (now - (this.took?.at ?? -Infinity) < CPU_WINDOW_MS) return;
+    const { home, proc } = this.machinePlaces();
+    const stages = [...(this.inStage?.values() ?? [])].filter((r) => Number(r.pid) > 0);
+    const look = treeUse(stages.map((r) => Number(r.pid)), { root: proc, now });
+    const takes = stageTakes(this.took?.look, look, cpus().length);
+    const was = this.took?.stages ?? new Map();
+    const measured = new Map();
+    for (const rec of stages) {
+      const take = takes.get(Number(rec.pid));
+      // The lesser of its last two minutes: a CPU reading covers another minute than this one, and what a stage no longer takes would hide other work's.
+      if (take) this.stagesHere?.get(rec.issue)?.slot.assign({ use: { ...take, threads: Math.min(take.threads, this.took.takes.get(Number(rec.pid))?.threads ?? take.threads), at: now } });
+      if (take || was.has(rec)) measured.set(rec, take ? tally(was.get(rec), take) : was.get(rec));
+    }
+    for (const [rec, all] of was) if (!measured.has(rec)) addUse(home, all);
+    this.took = { at: now, look, takes, stages: measured };
+  }
+
+  /**
    * serve's look at memory (lib/machine.mjs readStall), every STALL.everyMs: a stall that lasted pauses the newest stage
    * running here (stageToPause), so the others get on; its only stage is never paused, and the tick line says what holds
    * it (`stalled`). One at a time: while a stage here is ending, stopped or paused, or another loop on this machine
    * pauses one, the count starts over. Reads one small file, and the machine's slots only once a stall has lasted.
    */
   watchMemory() {
+    this.measureStages();
     const stages = [...(this.inStage?.values() ?? [])];
     const now = (this.clock ?? Date.now)();
     const stall = stages.length && !this.stopping ? readStall({ root: this.machinePlaces().proc }) : null;
