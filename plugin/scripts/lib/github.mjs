@@ -1419,7 +1419,7 @@ const graphqlFailed = ({ data, errors }) => errors.every((e) => e?.type === "INT
  * GitHub's GraphQL answer (`status`, `headers`, `data` its parsed JSON or null, `text`) as the GitHubError it is, or
  * null for an answer with no error. A failed status as rest's (rateLimitOf, askedWaitMs); an `errors` list with status
  * 500 when GitHub itself failed (graphqlFailed), so it is retried and waited out as one, else 0, rate limited when one
- * is RATE_LIMITED, which is a refusal: the operation did not run (`unsent`), and its wait is GitHub's ask.
+ * is RATE_LIMITED, which is a refusal: the operation did not run (`unsent`). Either's wait is GitHub's ask.
  */
 export function graphqlError(status, headers, data, text) {
   if (status < 200 || status > 299) {
@@ -1430,11 +1430,9 @@ export function graphqlError(status, headers, data, text) {
   }
   if (!data?.errors?.length) return null;
   const err = new GitHubError(`graphql: ${data.errors.map((e) => e.message).join("; ")}`, graphqlFailed(data) ? 500 : 0, data, { rateLimited: data.errors.some((e) => e?.type === "RATE_LIMITED") });
-  if (err.rateLimited) {
-    err.unsent = true;
-    const asked = askedWaitMs(headers, RETRY.now());
-    if (asked !== null) err.waitMs = asked;
-  }
+  if (err.rateLimited) err.unsent = true;
+  const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
+  if (asked !== null) err.waitMs = asked;
   return err;
 }
 

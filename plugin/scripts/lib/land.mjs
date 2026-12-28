@@ -105,7 +105,7 @@ const GATE_QUERY = `query($owner: String!, $name: String!, $n: Int!, $ref: Strin
  * `refusals`, GitHub's unexplained refusals of the merge; `said`, the key of the last line said; `poll`, the read count,
  * and `greenPoll`, the read that first found the checks green on `greenHead`.
  */
-export const landMemory = (since) => ({ poll: 0, greenHead: null, greenPoll: null, since, handled: null, verified: null, headAt: null, queued: false, lost: 0, enqueuedAt: null, drops: 0, dropBase: null, updated: null, updatedAt: null, refusals: 0, scopes: undefined, said: null, fails: 0 });
+export const landMemory = (since) => ({ poll: 0, greenHead: null, greenPoll: null, since, handled: null, verified: null, headAt: null, queued: false, lost: 0, enqueuedAt: null, drops: 0, dropBase: null, updated: null, updatedAt: null, refusals: 0, scopes: undefined, said: null, fails: 0, writeFails: 0 });
 
 /** The commands a stop names, each ready to run: `ctx` has the issue, the PR's number, the repository and the reruns. */
 export function landCommands({ issue, number, repoFull, again, show }) {
@@ -277,10 +277,10 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
   }
   const unread = (e) => ({ exit: LAND_EXIT.stopped, outcome: "unread", reason: `GitHub could not be read (${String(e?.message || e).slice(0, 200)})`, failed: [], next: [c.again] });
   // A failed read: GitHub's refusal, or a failure that is no network's or GitHub's own, stops it; the others are tried
-  // again at the next read, LAND_READ_FAILS in a row at most.
-  function* failedRead(e) {
-    if (refused(e) || !(transientError(e) || e?.retry) || ++m.fails >= LAND_READ_FAILS) return unread(e);
-    yield* say({ event: "read-failed", key: `fail:${m.fails}`, error: String(e?.message || e).slice(0, 200), tries: m.fails, of: LAND_READ_FAILS });
+  // again at the next read, LAND_READ_FAILS in a row at most. A write's count apart (`count`): the reads between its tries work.
+  function* failedRead(e, count = "fails") {
+    if (refused(e) || !(transientError(e) || e?.retry) || ++m[count] >= LAND_READ_FAILS) return unread(e);
+    yield* say({ event: "read-failed", key: `${count}:${m[count]}`, error: String(e?.message || e).slice(0, 200), tries: m[count], of: LAND_READ_FAILS });
     return null;
   }
   let setup;
@@ -344,12 +344,12 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
       try {
         if (d.write === "update") yield { write: "update" };
         else yield { write: d.write, sha: m.verified, title: `${facts.pr.title} (${n})`, message: facts.pr.body };
-        if (d.write === "enqueue") m = { ...m, queued: true, lost: 0, dropBase: null, enqueuedAt: at() };
+        m = { ...m, writeFails: 0, ...(d.write === "enqueue" ? { queued: true, lost: 0, dropBase: null, enqueuedAt: at() } : {}) };
         yield* say(d.event);
       } catch (e) {
         if (!refused(e)) {
-          const stop = yield* failedRead(e);
-          if (stop) return yield* end(stop);
+          const stop = yield* failedRead(e, "writeFails");
+          if (stop) return yield* end({ ...stop, reason: `GitHub gave no answer to ${d.write} ${n} (${String(e?.message || e).slice(0, 200)})` });
         } else if (d.write === "update") {
           return yield* end({ exit: LAND_EXIT.conflict, outcome: "conflict", reason: `${n} conflicts with ${facts.pr.base}, and GitHub refused to merge ${facts.pr.base} into its branch (HTTP ${e.status})`, failed: [], next: [c.close, c.show] });
         } else {

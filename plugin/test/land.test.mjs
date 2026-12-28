@@ -286,6 +286,13 @@ test("land: a refused merge of a workflow change by a gh login without the workf
     assert.deepEqual(r.said.map((e) => e.event), ["refused", "refused", "stopped"]);
     assert.deepEqual([r.said.at(-1).outcome, r.said.at(-1).exit], ["refused", 1]);
   }
+  // #1836: GitHub fails at the enqueue every time, while each read between works.
+  const down = drive({}, (s) =>
+    base(s, () => {
+      throw new GitHubError("graphql: failed", 500, "");
+    }),
+  );
+  assert.deepEqual([down.exit, down.said.at(-1).outcome, down.steps.filter((s) => s.write === "enqueue").length], [LAND_EXIT.stopped, "unread", LAND_READ_FAILS]);
   // GitHub refuses to update a conflicting branch: a conflict.
   const dirty = drive({}, (s) => {
     if (s.read === "pr") return pr({ mergeable: false, mergeableState: "dirty" });

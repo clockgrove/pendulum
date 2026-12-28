@@ -153,6 +153,8 @@ test("#1836: a GraphQL answer with no data and nothing but a message is GitHub f
   assert.deepEqual([query.value, query.sent], [{ ok: true }, 2]);
   const mutation = await retried("graphql", [failed, { ok: true }], createAgain(null));
   assert.deepEqual([mutation.error?.status, mutation.sent], [500, 1], "it may have been done");
+  const asked = graphqlError(200, new Headers({ "retry-after": "60" }), { data: null, errors: [{ message: "m" }] }, "");
+  assert.deepEqual([asked.waitMs, asked.unsent], [60_000, undefined], "GitHub's own ask for a wait");
   const about = [
     { errors: [{ message: "m", locations: [{ line: 1, column: 6 }] }] },
     { errors: [{ message: "m", path: ["query", "nope"], extensions: { code: "undefinedField" } }] },
