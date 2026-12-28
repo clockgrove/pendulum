@@ -332,7 +332,7 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
+Every loop on a machine shares one stage budget; each stage doing work holds one slot; a review only waiting for checks holds none.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.

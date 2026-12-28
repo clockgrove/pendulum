@@ -304,6 +304,17 @@ export function slotHolders(dir = slotsDir(), { reap = true } = {}) {
 /** The holders that use the machine: a stage that only waits for its checks (`idle`) keeps its file and counts for no room. */
 export const working = (holders) => holders.filter((h) => !h.idle);
 
+/**
+ * Whether the stage of `repo`'s `issue`, done waiting, finds its place taken: the others that work fill the machine's
+ * budget, or its loop's cap (`cap`, on its slot). What little it has left to do it does all the same; a pass it does not start.
+ */
+export function placeTaken({ repo, issue, dir = slotsDir(), budget = machineBudget().stages }) {
+  const all = slotHolders(dir, { reap: false });
+  const mine = all.find((h) => h.repo === repo && h.issue === issue);
+  const others = working(all).filter((h) => h !== mine);
+  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => h.repo === repo).length >= mine.cap);
+}
+
 let self = null;
 /** This process's record, read once: its pid, start time and boot. */
 const selfRecord = () => (self ??= processRecord(process.pid));
