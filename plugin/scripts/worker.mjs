@@ -52,7 +52,7 @@ import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
-import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, ownNote } from "./lib/project.mjs";
+import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
@@ -1310,13 +1310,16 @@ async function main() {
     // `same`: the call goes on in the session of the one before it (the reader's follow-up on its own list); with no
     // session to go on from, it is not made.
     let readerSession = null;
+    // The model that read, for its comment: the fallback reviewer once a call moved to it (`fallback`).
+    let readBy = reader.model;
     const call = async (prompt, schema, label, { same = false } = {}) => {
       if (same && !readerSession) return null;
       const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
-      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, fallback: true, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
       records.push(pass);
       passes += 1;
       readerSession = pass.sessionId ?? null;
+      if (readBy) readBy = pass.model ?? readBy;
       return pass.structured ?? null;
     };
     let end;
@@ -1331,8 +1334,12 @@ async function main() {
       const children = [];
       // One of another repository is left out: its number means nothing here.
       for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, decisions: said, call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${reader.model || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
+      const others = [];
+      const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
+      for (const o of otherProjects({ issue: issueData, open: open || [], children })) await vouched(o.number).then((v) => v && others.push({ number: o.number, title: v.title, entries: acceptanceEntries(v.body) }));
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: compareAsks(end.outcome, prior), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
       if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;
