@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -37,6 +37,37 @@ test("machineRoom: the budget's free slots and the loop's cap; nothing new while
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 5, pressure: calm })), [1, true]);
 });
 const pick = (r) => [r.room, r.force];
+
+/** A cgroup tree of `groups`, by path: `some`, its pressure's avg10, and `max`, how often it met its own limit. */
+const cgroupTree = (groups, dir = mkdtempSync(join(tmpdir(), "cg-"))) => {
+  for (const [path, { some, max = 0 }] of Object.entries(groups)) {
+    mkdirSync(join(dir, path), { recursive: true });
+    writeFileSync(join(dir, path, "memory.pressure"), `some avg10=${some.toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n`);
+    writeFileSync(join(dir, path, "memory.events.local"), `low 0\nhigh 0\nmax ${max}\noom 0\n`);
+  }
+  return dir;
+};
+
+test("#1790: a group at its own memory limit holds its own loop's starts and no other's; a machine short of memory holds them all", () => {
+  // `me`: the group this loop runs in; the machine's own pressure reads 40% throughout.
+  const room = (me, groups, { first = false } = {}) => {
+    const root = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), { mem: 40 });
+    mkdirSync(join(root, "self"));
+    writeFileSync(join(root, "self", "cgroup"), `0::/${me}\n`);
+    const cgroups = cgroupTree({ user: { some: 40 }, "user/a": { some: 0, max: 5 }, "user/b": { some: 0 }, "user/b/job": { some: 0 } });
+    const last = first ? null : groupPressure({ root, cgroups }).hits;
+    cgroupTree(groups, cgroups);
+    const r = machineRoom({ running: 1, cap: 5, budget: 5, held: 1, pressure: readPressure({ root, cpus: 24, groups: groupPressure({ root, cgroups, last }) }) });
+    return [r.room, /this loop's memory group is saturated/.test(r.why ?? "")];
+  };
+  const capped = { "user/a": { some: 40, max: 9 } };
+  assert.deepEqual([room("user/b", capped), room("user/a", capped)], [[4, false], [0, true]]);
+  // The groups in one at its limit wait for it too.
+  assert.deepEqual(room("user/a", { "user/b": { some: 40, max: 1 }, "user/b/job": { some: 40 } }), [4, false]);
+  // Others wait as well, or `a` met no limit since the last look: the machine's.
+  assert.deepEqual([room("user/a", { ...capped, "user/b/job": { some: 30 } }), room("user/b", { "user/a": { some: 40, max: 5 } })], [[0, true], [0, false]]);
+  assert.deepEqual(room("user/b", capped, { first: true }), [0, false], "a first look has nothing to compare with");
+});
 
 // The CPU room (#1361): a 24-thread machine, its counters over a window, and the slots held on it.
 const calm = { memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };

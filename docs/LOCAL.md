@@ -341,7 +341,7 @@ Every loop on a machine shares one stage budget; each stage doing work holds one
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 busy of 24; niced work counts as idle);
-  memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
+  memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). What another loop waits for at a limit of its own (`MemoryMax=`) does not count.
   A saturated machine starts nothing new, resumes included.
 - **No loop starves:** a loop holding none starts one stage regardless.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
