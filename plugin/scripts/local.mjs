@@ -5641,11 +5641,12 @@ export class Local {
     const measured = new Map();
     for (const rec of stages) {
       const take = takes.get(Number(rec.pid));
-      if (take) this.stagesHere?.get(rec.issue)?.slot.assign({ use: { ...take, at: now } });
+      // The lesser of its last two minutes: a CPU reading covers another minute than this one, and what a stage no longer takes would hide other work's.
+      if (take) this.stagesHere?.get(rec.issue)?.slot.assign({ use: { ...take, threads: Math.min(take.threads, this.took.takes.get(Number(rec.pid))?.threads ?? take.threads), at: now } });
       if (take || was.has(rec)) measured.set(rec, take ? tally(was.get(rec), take) : was.get(rec));
     }
     for (const [rec, all] of was) if (!measured.has(rec)) addUse(home, all);
-    this.took = { at: now, look, stages: measured };
+    this.took = { at: now, look, takes, stages: measured };
   }
 
   /**

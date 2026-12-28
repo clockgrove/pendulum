@@ -525,7 +525,7 @@ test("#1784: what a stage takes is learned from whole stages that ended, as many
   assert.deepEqual(stageUse(homeDir, 4), { threads: { mean: 1, variance: 1 }, bytes: { mean: 3 * GB, variance: 0 } });
   // The file keeps the newest: heavier ones take over from the older.
   const heavy = tally(null, { threads: 5, bytes: GB });
-  for (let i = 0; i < 420; i++) addUse(homeDir, heavy);
+  for (let i = 0; i < 2000; i++) addUse(homeDir, heavy);
   assert.deepEqual(stageUse(homeDir, 4).threads, { mean: 5, variance: 0 });
 });
 
@@ -562,7 +562,7 @@ test("#1784: the memory left to a loop is its lowest limit's, less what is used 
   mkdirSync(join(root, "self"));
   const group = (path, max, current, cache) => {
     mkdirSync(join(cgroups, path), { recursive: true });
-    for (const [name, text] of [["memory.max", max], ["memory.current", current], ["memory.stat", `anon 1\ninactive_file ${cache}`]]) writeFileSync(join(cgroups, path, name), `${text}\n`);
+    for (const [name, text] of [["memory.max", max], ["memory.current", current], ["memory.stat", `anon 1\ninactive_file ${cache / 4}\nactive_file ${(3 * cache) / 4}`]]) writeFileSync(join(cgroups, path, name), `${text}\n`);
   };
   group("slice", 8 * GB, 5 * GB, GB);
   group("slice/loop", "max", 2 * GB, 0);

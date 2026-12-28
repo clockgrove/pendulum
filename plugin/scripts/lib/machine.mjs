@@ -652,8 +652,8 @@ export function readCpuNote(home = homedir()) {
 
 /** Where the machine's loops keep what each stage that ended took (addUse), a line each. */
 export const useFile = (home = homedir()) => join(home, ".cache", "pendulum", "stage-use.jsonl");
-/** The newest ended stages that say what one takes here (stageUse). */
-const USE_STAGES = 200;
+/** The newest ended stages that say what one takes here (stageUse): some days of a busy machine, so a run of light ones does not stand for all. */
+const USE_STAGES = 1000;
 
 /**
  * What the stages of `hosts` (their hosts' pids) took so far, each with every process below it, read from `root`
@@ -767,7 +767,7 @@ export function stageUse(home, budget) {
 
 /**
  * The memory left to this loop's processes under the lowest limit on a group above them (cgroup v2 memory.max; file
- * cache not in use counts as left), or null with no limit or no groups to read.
+ * cache counts as left, as it gives way), or null with no limit or no groups to read.
  */
 export function groupMemory({ root = "/proc", cgroups = "/sys/fs/cgroup" } = {}) {
   const mine = ownGroup(root);
@@ -778,7 +778,8 @@ export function groupMemory({ root = "/proc", cgroups = "/sys/fs/cgroup" } = {})
     try {
       const max = Number(read(dir, "memory.max"));
       if (!Number.isFinite(max)) continue;
-      const cache = Number(Object.fromEntries(read(dir, "memory.stat").split("\n").map((l) => l.split(" "))).inactive_file ?? 0);
+      const stat = Object.fromEntries(read(dir, "memory.stat").split("\n").map((l) => l.split(" ")));
+      const cache = Number(stat.inactive_file ?? 0) + Number(stat.active_file ?? 0);
       left = Math.min(left ?? Infinity, Math.max(0, max - Number(read(dir, "memory.current")) + cache));
     } catch {
       // the tree's root, which has no limit of its own
@@ -855,11 +856,11 @@ export function paceOpens(shots, holders) {
 
 const threads = (n) => Number(n.toFixed(1));
 /** What sets a cpuRoom's starts, as the lines say it. */
-const CARRIED = { threads: "threads", memory: "memory", limit: "own memory limit for this loop" };
+const CARRIED = { threads: "its threads", memory: "its memory", limit: "this loop's own memory limit" };
 /** A cpuRoom as one line, for the tick line and doctor: what sets the starts, the pace, and the busy threads where they were read. */
 export function cpuLine(room, cpus) {
   const pace = room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
-  const line = room.by ? `its ${CARRIED[room.by]} carries no more at once at what a stage takes here, and beyond that ${pace}` : pace;
+  const line = room.by ? `no more fit ${CARRIED[room.by]} at once at what a stage takes here; beyond that ${pace}` : pace;
   return room.busy === null ? line : `${line} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s)`;
 }
 
