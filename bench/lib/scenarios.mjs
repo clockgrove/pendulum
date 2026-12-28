@@ -14,6 +14,8 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
+import { runAnswerSummary } from "./answer-summary.mjs";
+import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
 import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
@@ -256,25 +258,14 @@ export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedT
 
 /**
  * What Pendulum told a writer in their own line-comment thread `commentId` of Objective `issue` (person-thread), from the
- * PR's line comments `replies`: an App's replies in that thread under the handled marker (`handled`, logic.mjs
- * handledReply: the decision was answered outside the thread, #780) and under the finding check's judged marker
- * (`judged`, finding-check.mjs settleSteps: the thread itself was answered and judged settled, #752). Which one comes
- * depends on when the comment lands: an answer pass fed it as a decision only, or the reviewer's finding carrying it out,
- * gives the handled reply; the review stage listing the thread as an open finding, so its answer pass replies in it,
- * gives the judged verdict, and then no handled reply (handledDue skips a thread judged now). Both say the thread stays
- * open for a person to resolve. `told`: the handled reply if there is one, else the judged verdict; `twice`: either
- * marker more than once; `late`: a handled reply after a judged verdict (comment ids rise over time), which Pendulum
- * never posts (handledOpen skips a judged thread, finding-check.mjs).
+ * PR's line comments `replies`: an App's replies there under the finding check's judged marker, each the answer and its
+ * verdict together (finding-check.mjs settleSteps, #752). One is due, and no other of Pendulum's: `told`, the first;
+ * `twice`, whether Pendulum said anything more there.
  */
 export function writerTold(replies, issue, commentId) {
-  const under = (kind) => {
-    const mark = marker(issue, kind, commentId);
-    return (replies || []).filter((r) => String(r?.in_reply_to_id) === String(commentId) && r?.user?.type === "Bot" && String(r?.body ?? "").startsWith(mark));
-  };
-  const handled = under("handled");
-  const judged = under("judged");
-  const late = handled.some((h) => judged.some((j) => Number(h.id) > Number(j.id)));
-  return { handled, judged, told: handled[0] ?? judged[0] ?? null, twice: handled.length > 1 || judged.length > 1, late };
+  const own = (replies || []).filter((r) => String(r?.in_reply_to_id) === String(commentId) && r?.user?.type === "Bot" && String(r?.body ?? "").startsWith("<!-- pendulum:"));
+  const mark = marker(issue, "judged", commentId);
+  return { told: own.find((r) => r.body.startsWith(mark)) ?? null, twice: own.length > 1 };
 }
 
 /**
@@ -1607,11 +1598,11 @@ export const SCENARIOS = [
     covers: [...STATE, "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/comment-check.mjs", "plugin/scripts/lib/answer-check.mjs"],
     issues: "#752, #780",
     minutes: 60,
-    proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum says so once in the writer's own thread (a handled reply when it was answered elsewhere, the finding check's verdict when the thread itself was answered), the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
+    proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum says so in the writer's own thread, the answer and the verdict in one reply, the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
     cost: "one small Objective with one answer pass and one finding-check decision; the hold window is wall clock, not spend",
     changes: "none (posts one line comment and resolves its thread as the operator's own login, a writer)",
     bases: ["leadingDigit"],
-    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for Pendulum's handled reply or the finding check's judged verdict in the writer's thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved with at most one of each in it", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
+    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for Pendulum's judged reply in the writer's thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved with that one reply of Pendulum's in it", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the leading decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-4096)\` returns 4 and \`${fn}(90210)\` returns 9 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1626,10 +1617,9 @@ export const SCENARIOS = [
       c.evidence.comment = comment.id;
       c.log(`line comment ${comment.id} on ${target.filename}:${line} as ${c.login}`);
       const told = async () => writerTold(await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true }), n, comment.id);
-      const marks = `${marker(n, "handled", comment.id)} or ${marker(n, "judged", comment.id)}`;
-      const first = await c.whileRuns(n, `Pendulum's handled reply or judged verdict (${marks}) in thread ${comment.id}`, async () => (await told()).told, { soft: true });
-      if (!first) return c.fail(`neither a handled reply nor a judged verdict in thread ${comment.id}: the writer's own thread was never told its decision was answered`);
-      c.evidence.told = { id: first.id, kind: first.body.startsWith(marker(n, "handled", comment.id)) ? "handled" : "judged" };
+      const first = await c.whileRuns(n, `Pendulum's judged reply (${marker(n, "judged", comment.id)}) in thread ${comment.id}`, async () => (await told()).told, { soft: true });
+      if (!first) return c.fail(`no judged reply in thread ${comment.id}: the writer's own thread was never told its comment was answered`);
+      c.evidence.told = first.id;
       // The hold: the review stage is over, the check is green on the head, and a merge pass ran after both; still open.
       const reviewEnd = await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
@@ -1652,9 +1642,7 @@ export const SCENARIOS = [
       if (!thread || thread.isResolved) return c.fail(`thread ${comment.id} was resolved by someone other than its author`);
       if (thread.queued) return c.fail(`PR #${pr.number} went into the merge queue while the person's thread was open`);
       const said = await told();
-      c.evidence.held.said = { handled: said.handled.length, judged: said.judged.length };
-      if (said.twice) return c.fail(`${said.handled.length} handled replies and ${said.judged.length} judged verdicts in thread ${comment.id}: one of a kind was posted twice`);
-      if (said.late) return c.fail(`a handled reply came after the judged verdict in thread ${comment.id}: the writer was told twice`);
+      if (said.twice) return c.fail(`Pendulum replied more than once in thread ${comment.id}: the writer was told twice`);
       c.log(`held: PR #${pr.number} open with ${CHECK} green, thread ${comment.id} unresolved after a merge pass`);
       const resolvedAt = new Date().toISOString();
       await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
@@ -1668,7 +1656,7 @@ export const SCENARIOS = [
       const later = await c.ranJobs((j) => (j.name === `work (${n})` || j.name === `review (pendulum/${n})`) && j.started_at >= resolvedAt, { all: true });
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the resolve: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved after the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)}): a worker pushed`);
-      return c.pass(`${said.handled.length ? "handled reply" : "judged verdict"} in the writer's thread${said.handled.length && said.judged.length ? " (and the judged verdict)" : ""}, held while open, merged after the resolve with no worker run`);
+      return c.pass("one judged reply in the writer's thread, held while open, merged after the resolve with no worker run");
     },
   },
   {
@@ -1879,9 +1867,10 @@ export const SCENARIOS = [
           const root = t.comments.nodes[0];
           return root?.author?.__typename === "Bot" && root.author.login !== "github-actions" && !(root.pullRequestReview?.body || "").includes(marker(n, "review"));
         });
+        const said = answersOf({ comments: await c.issueComments(pr.number), trusted: (x) => x.user?.type === "Bot" });
         return { queued: !!q.mergeQueueEntry, merged: q.merged, threads: apps.map((t) => {
           const root = t.comments.nodes[0];
-          return { id: t.id, rootId: root.databaseId, author: root.author.login, where: `${t.path}:${t.line ?? "?"}`, resolved: t.isResolved, answered: t.comments.nodes.slice(1).some((r) => r.author?.__typename === "Bot" && (r.body || "").startsWith(marker(n, "reply", String(root.databaseId)))) };
+          return { id: t.id, rootId: root.databaseId, author: root.author.login, where: `${t.path}:${t.line ?? "?"}`, resolved: t.isResolved, answered: said.has(String(root.databaseId)) };
         }) };
       };
       const first = await c.waitFor(`the Codex connector's line comment on PR #${pr.number}`, async () => {
@@ -3621,6 +3610,20 @@ export const SCENARIOS = [
     steps: ["turn the Pendulum workflow off", "a merged PR whose issue close is refused, first not sent, then sent and its answer lost", "an outage Block under its stage's live lease, then the lease released", "a restart", "a restart whose branch deletion and label removal are refused", "a stop whose PR's draft gets one 502", "after each: the issue, its PR and its records on GitHub, and what the ticks started"],
     objectives: () => [],
     run: (c) => runGithubFails(c, { sha: c.pin, check: CHECK }),
+  },
+  {
+    name: "answer-summary",
+    issues: "#1819",
+    minutes: 20,
+    proves: "a review stage that ends between any two writes of its answers leaves one answer summary on the PR, no reply in a finding's thread and one in a person's, with one worker pass and one check; a thread a person reopens is answered again; a PR with old replies goes on without a second answer",
+    cost: "no model and no stage",
+    changes: "turns its repository's Pendulum workflow off and runs the pinned commit's answer readers and writers here, as the operator's gh login, on two PRs it opens and reviews",
+    fresh: { queue: false },
+    covers: ["answers", "finding-check"].map((m) => `plugin/scripts/lib/${m}.mjs`),
+    bases: [],
+    steps: ["turn the Pendulum workflow off", "a PR with two of the reviewer's findings and a person's line comment; review stages on it, each ended right after its first write, until one writes nothing", "the person reopens one finding's thread with a reply; the stages again", "a PR whose findings were answered in one reply each, one of them resolved; the stages again", "after each: the PR's summaries, its threads' replies and state, and the worker passes and checks taken"],
+    objectives: () => [],
+    run: (c) => runAnswerSummary(c, { sha: c.pin }),
   },
 ];
 

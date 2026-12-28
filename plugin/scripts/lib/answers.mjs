@@ -4,7 +4,7 @@
 // An answer goes through three states, each written before the next step acts on it: no verdict (the finding check is
 // still to judge it), a verdict with its evidence, and settled (its thread resolved, or its outcome told in the thread
 // of the person who opened it). A stage that dies between two of them leaves the next one what is still owed (answerDue).
-import { listComments, ownComment, githubNow, upsertComment } from "./github.mjs";
+import { listComments, listReviewComments, ownComment, githubNow, upsertComment } from "./github.mjs";
 import { namedTest, parseReplies, sanitize } from "./handoff.mjs";
 import { FINDING_OUTCOMES, findingPath, isBodyFindingId, marker, markerRecord, recordLine, trustedAuthor } from "./logic.mjs";
 import { ITEM_ID } from "./ledger.mjs";
@@ -154,12 +154,12 @@ function fittedBlock(a, pullUrl) {
   return block;
 }
 
-/** `blocks` in order over as few comments as hold them. */
+/** `blocks`, `{text, page}` each, in order over as few comments as hold them, none before the comment it is on (`page`). */
 function paged(blocks) {
   const pages = [[]];
   let size = 0;
-  for (const b of blocks) {
-    if (size && size + b.length + 2 > PAGE_ROOM) {
+  for (const { text: b, page } of blocks) {
+    while (pages.length < page || (size && size + b.length + 2 > PAGE_ROOM)) {
       pages.push([]);
       size = 0;
     }
@@ -171,18 +171,17 @@ function paged(blocks) {
 
 /**
  * The comments to write, `{mark, body}` each, so the summaries among the PR's `comments` hold `answers`: each on the
- * summary of the head it was pushed as (`head` for one that has none), in place of an earlier answer to its finding
- * there. A comment that already reads so is left out. Of those already up the last comes first: an answer only ever moves
+ * summary of its `head`, in place of an earlier answer to its finding there. A comment that already reads so is left out. Of those already up the last comes first: an answer only ever moves
  * to a later comment, and is in both for a moment, never in none.
  */
-export function answerWrites({ comments, issue, head, answers, pullUrl }) {
+export function answerWrites({ comments, issue, answers, pullUrl }) {
   const writes = [];
-  const headOf = (a) => a.head ?? head;
-  for (const h of new Set(answers.map(headOf))) {
+  for (const h of new Set(answers.map((a) => a.head))) {
     const there = comments.filter((c) => ownComment(c) && markOf(c)?.head === h && markOf(c).issue === Number(issue)).sort((a, b) => markOf(a).page - markOf(b).page);
     const kept = answersOf({ comments: there, trusted: () => true });
-    for (const a of answers.filter((x) => headOf(x) === h)) kept.set(String(a.id), a);
-    const pages = paged([...kept.values()].map((a) => fittedBlock(a, pullUrl)));
+    const pageOf = new Map(there.flatMap((c) => answersIn(c).map((a) => [String(a.id), markOf(c).page])));
+    for (const a of answers.filter((x) => x.head === h)) kept.set(String(a.id), a);
+    const pages = paged([...kept].map(([id, a]) => ({ text: fittedBlock(a, pullUrl), page: pageOf.get(id) ?? 1 })));
     while (pages.length < Math.max(0, ...there.map((c) => markOf(c).page))) pages.push([]);
     const of = pages.map((blocks, i) => ({ mark: answersMark(issue, h, i + 1), body: [`Pendulum's answers to the review findings, on \`${h.slice(0, 7)}\`${i ? ", continued" : ""}.`, ...blocks].join("\n\n") }));
     const reads = new Set(there.map((c) => c.body.replace(/\r\n/g, "\n").trimEnd()));
@@ -192,21 +191,24 @@ export function answerWrites({ comments, issue, head, answers, pullUrl }) {
   return writes;
 }
 
+/** Pendulum's newest answers on PR `prNumber`, by finding id (answersOf). */
+export const readAnswers = (repo, prNumber, opts) => sameMoment(async () => answersOf({ comments: await listComments(repo, prNumber, opts), lineComments: await listReviewComments(repo, prNumber, opts) }));
+
 /** Write `answers` to their summaries on PR `prNumber` (answerWrites). */
-export const putAnswers = (repo, { prNumber, issue, head }, answers, opts) =>
+export const putAnswers = (repo, { prNumber, issue }, answers, opts) =>
   sameMoment(async () => {
     if (!answers.length) return;
     const comments = await listComments(repo, prNumber, opts);
-    for (const w of answerWrites({ comments, issue, head, answers, pullUrl: `https://github.com/${repo.full}/pull/${prNumber}` })) await upsertComment(repo, prNumber, w.mark, w.body, opts);
+    for (const w of answerWrites({ comments, issue, answers, pullUrl: `https://github.com/${repo.full}/pull/${prNumber}` })) await upsertComment(repo, prNumber, w.mark, w.body, opts);
   });
 
 /**
  * Post a pass's replies (`text`, its replies.json) as answers with no verdict yet, pushed as `head`: only to `findings`
- * (the ones the pass was given), one each. Returns those answers.
+ * (the ones the pass was given), one each. Returns the findings answered, each with its `answer`.
  */
 export async function postAnswers(repo, { prNumber, issue, head, text, findings }, opts) {
   await holdIfStopped();
   const answers = newAnswers(parseReplies(text, findings.map((f) => f.id)), findings, { head, at: `${new Date(githubNow()).toISOString().slice(0, 19)}Z` });
-  await putAnswers(repo, { prNumber, issue, head }, answers, opts);
-  return answers;
+  await putAnswers(repo, { prNumber, issue }, answers, opts);
+  return answers.map((answer) => ({ ...findings.find((f) => String(f.id) === String(answer.id)), answer }));
 }

@@ -169,6 +169,7 @@ Each scenario lists the paths it covers (`covers` in `bench/lib/scenarios.mjs`; 
 - **`--run`** of a scenario that writes `pendulum.yml` (`setup-resume`) needs gh's `workflow` scope.
 - **`harness-start`** starts each harness once on a runner (`bench/harness-start/`) with a prompt that only reports what it was given. One without a credential is not exercised.
 - **`github-fails`** runs the commit's `dispatch()` here, as the operator's login, and fails one chosen call before or after GitHub took it.
+- **`answer-summary`** does so with the commit's answer readers and writers, each stage ended at its first write.
 - **`safety-only` and `answer-rounds` are never selected;** run them with `--run`. No Objective can force a reviewer finding; unit tests cover their decisions.
 - **`cross-os-sandbox` is never selected;** it needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets, which a bench repository does not have; it fails naming what is missing.
 

@@ -71,11 +71,21 @@ export function written(comments, writes, { user, at = "2026-11-17T10:00:00Z" })
   return out;
 }
 
+/** `findings` that `text` (an answer pass's replies.json) answers, each with its `answer`, pushed as `head` at `at`. */
+export function answeredBy(findings, text, { head = "f".repeat(40), at = "2026-11-17T10:00:00Z" } = {}) {
+  const answers = new Map(newAnswers(parseReplies(text, findings.map((x) => x.id)), findings, { head, at }).map((a) => [String(a.id), a]));
+  return findings.filter((x) => answers.has(String(x.id))).map((x) => ({ ...x, answer: answers.get(String(x.id)) }));
+}
+
+/** The PR's `comments` after the answers in `steps` (`{write: "answers"}`) went up on Objective 7, posted as `user`. */
+export const afterAnswers = (comments, steps, user) =>
+  steps.filter((s) => s.write === "answers").reduce((now, s) => written(now, answerWrites({ comments: now, issue: 7, answers: s.answers, pullUrl: "https://github.com/acme/app/pull/12" }), { user }), comments);
+
 /**
  * The PR comments that hold Pendulum's answers `text` (an answer pass's replies.json) to the findings `ids` of Objective 7,
  * pushed as `head` at `at` and posted as `user`, over the PR's `comments`.
  */
-export function summaryOf(text, ids, { user, comments = [], head = "f".repeat(40), at = "2026-11-17T10:00:00Z" }) {
-  const answers = newAnswers(parseReplies(text, ids), ids.map((id) => ({ id })), { head, at });
-  return written(comments, answerWrites({ comments, issue: 7, head, answers, pullUrl: "https://github.com/acme/app/pull/12" }), { user, at });
+export function summaryOf(text, ids, { user, comments = [], ...pushed }) {
+  const answers = answeredBy(ids.map((id) => ({ id })), text, pushed).map((x) => x.answer);
+  return afterAnswers(comments, [{ write: "answers", answers }], user);
 }

@@ -26,7 +26,7 @@ function asPendulum(fn, self = SELF) {
   }
 }
 const answer = (id, more = {}) => ({ id, at: T1, head: HEAD, path: "src/a.ts", line: 5, body: `Answer to ${id}.`, verdict: null, evidence: "", settled: false, ...more });
-const put = (comments, answers, head = HEAD) => written(comments, answerWrites({ comments, issue: 7, head, answers, pullUrl }), { user });
+const put = (comments, answers) => written(comments, answerWrites({ comments, issue: 7, answers, pullUrl }), { user });
 const newest = (comments, lineComments = []) => [...answersOf({ comments, lineComments }).values()];
 
 test("a summary reads back as the answers written to it: what each reply said, its verdict, evidence and text", () =>
@@ -83,13 +83,13 @@ test("the newest answer to a finding counts, and of one answer held twice the st
 test("an answer edits its head's summary in place, others there kept; one that already reads so writes nothing", () =>
   asPendulum(() => {
     const comments = put([], [answer(100), answer(200)]);
-    const change = answerWrites({ comments, issue: 7, head: HEAD, answers: [answer(200, { verdict: "answered" })], pullUrl });
+    const change = answerWrites({ comments, issue: 7, answers: [answer(200, { verdict: "answered" })], pullUrl });
     assert.equal(change.length, 1);
     const after = written(comments, change, { user });
     assert.deepEqual([after.length, answersIn(after[0]).map((a) => [a.id, a.verdict])], [1, [[100, null], [200, "answered"]]]);
-    assert.deepEqual(answerWrites({ comments: after, issue: 7, head: HEAD, answers: [answer(100)], pullUrl }), []);
+    assert.deepEqual(answerWrites({ comments: after, issue: 7, answers: [answer(100)], pullUrl }), []);
     // Another Objective's marker is not this one's to edit.
-    assert.equal(answerWrites({ comments: after, issue: 8, head: HEAD, answers: [answer(100)], pullUrl }).length, 1);
+    assert.equal(answerWrites({ comments: after, issue: 8, answers: [answer(100)], pullUrl }).length, 1);
   }));
 
 test("answers past one comment's size go on in a second, no write leaves one in neither, and one answer alone is cut to fit", () =>
@@ -99,9 +99,12 @@ test("answers past one comment's size go on in a second, no write leaves one in 
     assert.deepEqual(comments.map((c) => answersIn(c).map((a) => a.id)), [[1, 2], [3]]);
     assert.ok(comments.every((c) => c.body.length <= 65_536));
     // The first answer grows, so the second moves to the next comment: stopped after any write, all three are there.
-    const writes = answerWrites({ comments, issue: 7, head: HEAD, answers: [long(1, { at: T2, body: "y".repeat(50_000) })], pullUrl });
+    const writes = answerWrites({ comments, issue: 7, answers: [long(1, { at: T2, body: "y".repeat(50_000) })], pullUrl });
     assert.ok(writes.length > 1);
     for (let n = 0; n <= writes.length; n += 1) assert.deepEqual(newest(written(comments, writes.slice(0, n), { user })).map((a) => a.id).sort(), [1, 2, 3], `after ${n} write(s)`);
+    // The first shrinks: the third stays where it is, so no write takes it off one comment before it is on another.
+    const shorter = answerWrites({ comments, issue: 7, answers: [answer(1, { at: T2 })], pullUrl });
+    for (let n = 0; n <= shorter.length; n += 1) assert.deepEqual(newest(written(comments, shorter.slice(0, n), { user })).map((a) => a.id).sort(), [1, 2, 3], `after ${n} write(s)`);
     // Every line one character: quoting doubles it.
     const [cut] = put([], [answer(1, { body: "x\n".repeat(29_000) })]);
     assert.ok(cut.body.length <= 65_536 && answersIn(cut)[0].body.length > 10_000);
@@ -122,7 +125,7 @@ test("a pull request answered in one reply each goes on: a reply is an answer wi
     const answers = newest(comments, lineComments);
     assert.deepEqual(answers.map((a) => answerDue({ answer: a })), ["answer", "judge", "judge", "judge"], "one settled is open only when a person reopened it; no other is answered again");
     // Its verdict lands on the summary of the head it was judged on, and is the newest from then on.
-    const judged = put(comments, [{ ...answers[1], verdict: "not-fixed" }]);
+    const judged = put(comments, [{ ...answers[1], head: HEAD, verdict: "not-fixed" }]);
     assert.deepEqual(newest(judged, lineComments).find((a) => a.id === 200).verdict, "not-fixed");
   }));
 

@@ -1,7 +1,8 @@
-// The decisions of the harness-start and github-fails scenarios (bench/lib/harness-start.mjs, github-fails.mjs). Plain values.
+// The decisions of the harness-start, github-fails and answer-summary scenarios (bench/lib/<the scenario>.mjs). Plain values.
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { endingAtWrite } from "../lib/answer-summary.mjs";
 import { failingOnce } from "../lib/github-fails.mjs";
 import { startRead } from "../lib/harness-start.mjs";
 
@@ -38,4 +39,13 @@ test("github-fails fails one chosen call, sent only when its answer is what is l
   assert.deepEqual([await call(after, "close"), after.failed(), sent.splice(0)], [422, true, ["close"]]);
   const refused = failingOnce(send(404), { pick, when: "after", status: 422 });
   assert.deepEqual([await call(refused, "close"), refused.failed()], [404, false]);
+});
+
+test("answer-summary ends a stage at the first write GitHub took: its answer is lost, nothing later is sent, and a query is no write", async () => {
+  const sent = [];
+  const f = endingAtWrite(async (url) => (sent.push(url), new Response("{}", { status: url === "refused" ? 404 : 200 })));
+  const graphql = (query) => ["https://api.github.com/graphql", { method: "POST", body: JSON.stringify({ query }) }];
+  const status = async (url, init) => (await f.fetch(url, init)).status;
+  assert.deepEqual([await status("read"), await status(...graphql("query { viewer { login } }")), await status("refused", { method: "POST", body: "{}" }), f.ended()], [200, 200, 404, false]);
+  assert.deepEqual([await status(...graphql("mutation { x }")), await status("read"), f.ended(), sent.length], [422, 422, true, 4]);
 });

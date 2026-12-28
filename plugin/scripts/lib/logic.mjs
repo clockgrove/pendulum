@@ -3851,43 +3851,11 @@ export function findingDecision(f) {
   return typeof key === "string" && /^line:\d+$/.test(key) ? key.slice("line:".length) : null;
 }
 
-/**
- * Pendulum's one reply in a writer's own line-comment thread (#780) when that comment was taken as a maintainer's
- * recorded decision (`decision`, its record: session.mjs objectiveDecisions, key `line:<writerId>`) and answered outside
- * its own thread, under the handled marker, `<!-- pendulum:<issue>:handled:<writerId> -->`. Two routes answer it:
- * - a finding of Pendulum's reviewer that carries the decision out, resolved by the finding check: `answerUrl` (that
- *   finding's thread) and `verdict` (the check's evidence sentence);
- * - an answer pass fed the decision that ended applying it (no `answerUrl`): no link and no verdict.
- * Either way the reply names the commit that carries it (`commit`, when known) and says the thread stays open for a
- * person to resolve: Pendulum never resolves it (#752). `replies`: the thread's replies as they stand. `update` is the id
- * of Pendulum's own reply already under the marker there (by Pendulum's login, or before it is known someone who can
- * push, as upsertComment reads its own), which the caller edits instead of posting a second; null for none. `keep`: an
- * answer pass's route with a reply already up posts nothing (the reply there, of either route, already tells the
- * writer, and a finding's link and verdict are not lost to a reply that has neither).
- */
-export function handledReply({ issue, writerId, decision, answerUrl = null, commit = null, verdict = null, replies = [] }) {
-  const mark = marker(issue, "handled", writerId);
-  const ours = (r) => String(r?.in_reply_to_id) === String(writerId) && (selfLogin() ? isSelf(r) : trustedAuthor(r)) && String(r?.body ?? "").startsWith(mark);
-  const key = decision?.key ?? `line:${writerId}`;
-  const carried = commit ? ` The commit that carries it: ${commit}.` : "";
-  const lines = answerUrl
-    ? [
-        mark,
-        `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and answered in another thread: ${answerUrl}.${carried}`,
-        `The finding check's verdict on that answer: ${verdict}`,
-      ]
-    : [mark, `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and applied by Pendulum's answer pass, outside this thread.${carried}`];
-  lines.push("This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.");
-  const update = (replies || []).find(ours)?.id ?? null;
-  return { body: lines.join("\n"), update, keep: !answerUrl && update !== null };
-}
-
 // Any of Pendulum's marked comments: a marker of an Objective's at the start.
 const MARKED_AT_START = /^<!-- pendulum:\d+:/;
 /**
  * Whether `reply` is a person's reply in a review thread: by someone who can push (trustedAuthor), and not one of
- * Pendulum's marked comments (its answer, or the evidence the finding check posts before it resolves a thread,
- * finding-check.mjs). It never answers a finding (#1218): it is that person's decision on it, for the next answer pass
+ * Pendulum's marked comments (its answer in a person's thread, finding-check.mjs). It never answers a finding (#1218): it is that person's decision on it, for the next answer pass
  * (session.mjs openFindings `replied`); only the finding check settles the finding. A thread a person reopens after
  * Pendulum resolved it is open again.
  */
@@ -3928,7 +3896,7 @@ export function maintainerDecisions(comments) {
   // A restart (stop.mjs restartObjective) starts from the issue's current text: what was said before it is no decision.
   const since = Date.parse(restartedAt(all));
   // Pendulum's reviewer's own inline comments: those of a review whose body carries the review marker. A reply in its
-  // thread is Pendulum's only under its marker (its answer, the finding check's evidence), which no decision carries; any
+  // thread is Pendulum's only under its marker (its answer), which no decision carries; any
   // other reply is a person's decision on the finding (#1218), in local mode too, where reviewer, worker and developer
   // post as one login.
   const pendulumReviews = new Set(all.filter((c) => c?.kind === "review" && REVIEW_BODY.test(c.body || "") && trustedAuthor(c)).map((r) => r.id));

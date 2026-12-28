@@ -2153,7 +2153,7 @@ export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
     const replies = comments.slice(1).map((c) => asRest(c.author, c.authorAssociation, c.body));
     // Only Pendulum's placeholder holds no finding (#1218): no reply, a person's included, settles a finding's thread.
     const noFinding = ours && isPlaceholder(root.body);
-    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), noFinding };
+    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified, judged: replies.some(judgedReply) } : {}), noFinding };
   });
 }
 /** The most pages of 100 review threads reviewThreads reads. */

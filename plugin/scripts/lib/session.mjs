@@ -932,7 +932,7 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * also holds in local mode, where reviewer and developer are one login; with no ids and no `reviewerLogin`, the ids are
  * those of the marked reviews it reads itself. Findings GitHub took in no line (postReview set
  * them out in the body of Pendulum's own review, under markers) are listed too, each with the id `r<review id>-<n>`: one
- * is answered once a comment under Pendulum's resolved marker for it (finding-check.mjs) is on the PR. Pendulum's own
+ * is answered once Pendulum's answer to it is settled. Pendulum's own
  * reviews and markers are those by Pendulum or someone who can push (trustedAuthor). An open finding Pendulum answered
  * before carries `answer`, its newest one (answers.mjs answersOf: what is owed on it, answerDue, follows from it), and
  * `earlier`, that answer's text for the next answer pass, and each carries `raisedOn`, the commit it was
@@ -999,10 +999,8 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const own = marked.filter((r) => (ids ? ids.has(r.id) : r.user?.login === reviewerLogin));
   const inBody = own.flatMap((r) => bodyFindings(r.body).map((f) => ({ id: bodyFindingId(r.id, f.n), path: f.path, line: f.line, body: f.body, inBody: true, ...(r.commit_id ? { raisedOn: r.commit_id } : {}), ...(r.submitted_at ? { raisedAt: r.submitted_at } : {}) })));
   if (!open.length && !inBody.length) return [];
-  const prComments = yield { read: "comments" };
-  const answers = answersOf({ comments: prComments, lineComments: comments });
-  const done = new Set(prComments.filter(trustedAuthor).map((c) => BODY_RESOLVED.exec(c.body || "")?.[1]).filter(Boolean));
-  return [...open, ...inBody.filter((f) => !done.has(f.id))].map((f) => withAnswer(f, answers.get(String(f.id))));
+  const answers = answersOf({ comments: yield { read: "comments" }, lineComments: comments });
+  return [...open, ...inBody.filter((f) => !answers.get(f.id)?.settled)].map((f) => withAnswer(f, answers.get(String(f.id))));
 }
 /** Open finding `f` with Pendulum's newest `answer` to it (answers.mjs), and its text as the next answer pass reads it: sanitised and cut. */
 const withAnswer = (f, answer) => (answer ? { ...f, answer, ...(answer.body ? { earlier: sanitize(answer.body, { max: 4000 }) } : {}) } : f);
@@ -1022,7 +1020,6 @@ export async function ownReviewIds(repo, prNumber, issue, opts) {
 /** The ids of Pendulum's own reviews among a PR's `reviews` on Objective `issue` (ownReviewIds). */
 export const ownReviewIdsOf = (reviews, issue) => new Set((reviews || []).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review"))).map((r) => r.id));
 const REVIEW_AT_START = /^<!-- pendulum:\d+:review -->/;
-const BODY_RESOLVED = /^<!-- pendulum:\d+:resolved:(r\d+-\d+) -->/;
 
 /**
  * A run that ended without a harness result: a signal, or a non-zero exit with no turn and no result subtype. The
