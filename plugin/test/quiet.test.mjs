@@ -2,7 +2,7 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Local, SETTINGS_EVERY_MS } from "../scripts/local.mjs";
-import { JSON_ACCEPT, ReadCache, readKey, waitFacts, waitsQuery } from "../scripts/lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, graphql, readKey, rest, waitFacts, waitsQuery } from "../scripts/lib/github.mjs";
 import { LastReads } from "../scripts/lib/quiet.mjs";
 import { RATE_WINDOW_MS, TickReads, noteAnswer, noteMoment, noteWait, pacedRound, quotasOf } from "../scripts/lib/tick-reads.mjs";
 
@@ -132,6 +132,23 @@ test("#1755 with ticks put off, any change to an Objective that waits for a pers
   assert.deepEqual(got, [true, true, true, true, false, false, false, false]);
 });
 
+test("#1755 a tick with a read GitHub gave no answer to is not settled; one GitHub refused or answered is", async () => {
+  const real = globalThis.fetch;
+  const tick = async (read, ...statuses) => {
+    const reads = new TickReads();
+    globalThis.fetch = async () => new Response("{}", { status: statuses.shift() });
+    await reads.during(() => read().catch(() => {}));
+    return reads.failed;
+  };
+  const once = { token: "t", deadlineAt: 0 };
+  try {
+    const got = [await tick(() => rest("repos/o/r/pulls/1", once), 502), await tick(() => graphql("query { viewer { login } }", {}, once), 502), await tick(() => rest("repos/o/r/pulls/1", once), 404), await tick(() => rest("repos/o/r/pulls/1", once), 200)];
+    assert.deepEqual(got, [true, true, false, false]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 /** One Objective paused here (`off`), on an outage unless it says otherwise. */
 const paused = (off) => ({ offline: new Map([[2, { code: "ECONNRESET", since: Date.now(), origin: "https://lost.example", ...off }]]), outageDue: async () => !!off.over });
 
@@ -158,6 +175,10 @@ test("#1755 serve: an Objective paused here is quiet until its outage or its usa
   const auto = (free) => ({ ...paused({ harness: "claude", reset: Date.now() + 60_000, hold: "a" }), auto: true, stillHeld: () => true, pausedOn: () => "a", autoAccount: () => ({ account: "b" }), holdOf: (key) => ({ key }), limitUntil: () => (free ? null : Date.now() + 60_000) });
   const all = [paused({}), paused({ over: true }), limit(Date.now() + 60_000), limit(Date.now()), auto(false), auto(true)];
   assert.deepEqual(await Promise.all(all.map((loop) => turn({ loop }))), ["quiet", "tick", "quiet", "tick", "quiet", "tick"]);
+  // Its stage runs again, or it closed since.
+  const over = limit(Date.now());
+  const runs = { offline: new Map([[1, over.offline.get(2)]]) };
+  assert.deepEqual([await turn({ loop: runs }), await turn({ loop: { ...over, listing: { issues: new Map([[1, {}]]) } } })], ["quiet", "quiet"]);
 });
 
 test("#1755 serve: with the login's requests running out a change waits; a stage's end and a start that may be ready do not", async () => {

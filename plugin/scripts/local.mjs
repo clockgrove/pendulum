@@ -53,7 +53,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { LastReads } from "./lib/quiet.mjs";
 import { TickReads, pacedRound, quotasOf } from "./lib/tick-reads.mjs";
-import { JSON_ACCEPT, ReadCache, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, callPurpose, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
@@ -4324,12 +4324,16 @@ export class Local {
 
   /**
    * A page a tick read (tick-reads.mjs) as GitHub has it now, `{etag, text}`, through the cache the ticks read with. One
-   * the login or the App's reader answered (app-reads.mjs) is asked as any read of the login's is, whichever answers now.
+   * the login or the App's reader answered (app-reads.mjs) is asked as any read of the login's is, whichever answers now;
+   * one of the App's that a login's read never goes to it for (a list's later page) is asked with the App's token, since
+   * GitHub gives another reader another ETag.
    */
   async askAgain({ url, accept, token }) {
     const raw = accept === JSON_ACCEPT ? false : accept;
     const again = new TickReads();
-    await again.during(() => rest(url, { token: this.reader?.mine(token) ? this.token : token, raw, cache: (this.timelines ??= new ReadCache()), noRateWait: true }));
+    const reader = this.reader?.mine(token) ? this.reader : null;
+    const as = !reader ? token : reader.answers(url, callPurpose(url)) ? this.token : (reader.token() ?? this.token);
+    await again.during(() => rest(url, { token: as, raw, cache: (this.timelines ??= new ReadCache()), noRateWait: true }));
     again.keepTexts((p) => this.keptPage(p));
     return [...again.pages.values()][0];
   }
@@ -4359,8 +4363,9 @@ export class Local {
     if (was.limited.some((x) => !this.limitHold(x.labels, x.issue, x.updatedAt))) return true;
     if (Object.keys(this.startHolds()).length < was.backoffs) return true;
     // An Objective paused here, as pausedDue decides it; its account labels, which may resume it too, its listing shows.
+    // One whose stage runs again, or that has closed since, waits for nothing.
     for (const [issue, off] of this.offline ?? []) {
-      if (off.pinWait) continue;
+      if (off.pinWait || running.has(issue) || (this.listing && !this.listing.issues.has(issue))) continue;
       if (off.memory ? !this.stillBeside(off).length : off.harness && Number.isFinite(off.reset) ? now >= off.reset || (!!off.hold && (!this.stillHeld(off, now) || this.freeElsewhere(issue, off))) : await this.outageDue(off, now)) return true;
     }
     return false;
@@ -6216,11 +6221,13 @@ export class Local {
       const turn = was ? await this.tickOwed(was, { running, slots, intervalMs }) : "tick";
       const inFlight = () => `${running.size} in flight here${running.size ? ` (${[...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ")})` : ""}`;
       if (turn !== "tick" && !this.stopping) {
+        // As after a whole tick: a start only the CPU's pace holds comes when that admits one, if sooner.
+        const opens = was.forRoom ? slots.opens() : null;
         slots.spare();
         // The usage-limit holds its starts still wait on, re-checked when due as after a whole tick.
         void this.probeHolds();
         log(turn.quiet ? `tick: nothing changed; ${inFlight()}; the tick took ${Math.round((Date.now() - began) / 1000)} s` : `tick: put off until about ${whenText(turn.until)}, so that the login's GitHub requests last until they are reset at ${whenText(turn.quota.resetAt)} (${turn.quota.remaining} left); ${inFlight()}`);
-        await pauseFor(intervalMs);
+        await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
         continue;
       }
       was = null;
@@ -6436,7 +6443,8 @@ export class Local {
       for (const x of due.values()) if (this.limitHold(x.labels, x.issue, x.updatedAt ?? null)) limited.set(x.issue, x);
       const times = (result.deadlines ?? []).map((d) => Date.parse(d.at));
       const unsettled = failedTick || atOnce || !!waitLine || unstarted.some((r) => r.waits) || (result.deadlines ?? []).some((d) => READ_AGAIN.has(d.kind));
-      was = this.wholeTick({ reads, began, running, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled });
+      // A stage that ended while the tick ran is nothing it decided on: the next round is a whole one.
+      was = ended ? null : this.wholeTick({ reads, began, running, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled: unsettled || reads.failed });
       // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
       // found them, so a loop another one beat to it reads a later one from the winner's slot.
       await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));

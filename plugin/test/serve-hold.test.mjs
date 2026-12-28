@@ -758,6 +758,25 @@ test("#1755 serve: while nothing it read has changed, its rounds make no whole t
   assert.deepEqual(ticks.map((x) => (x - ticks[0]) / 1000), [0, 92, 274]);
 });
 
+test("#1755 serve: a stage that ends while a whole tick runs has the next one look at what it left", async (t) => {
+  let end;
+  const lists = ["issues?labels=pendulum%3Aobjective&state=open", "pulls?state=open"].map((x) => `https://api.github.com/repos/o/r/${x}`);
+  const ticks = [];
+  const loop = {
+    runObjective: () => new Promise((r) => (end = r)),
+    async dispatchTick() {
+      ticks.push(Date.now());
+      for (const url of lists) noteAnswer({ url, status: 200, headers: new Headers({ etag: "e1" }) });
+      if (ticks.length === 2) end({ exit: "died" });
+      await reads(this);
+      return { spentToday: 0, ready: ticks.length === 1 ? [7] : [], noRoom: [] };
+    },
+    askAgain: async () => ({ etag: "e1", text: "[]" }),
+  };
+  await served(t, [loop], { forS: 250, everyS: 30 });
+  assert.deepEqual(ticks.map((x) => (x - ticks[0]) / 1000), [0, 182, 184]);
+});
+
 const ranked = (byNumber) => Object.entries(byNumber).map(([number, p]) => ({ number: Number(number), labels: [`P${p}`] }));
 
 test("#1628 dispatch: a rebase others wait for starts first", () => {

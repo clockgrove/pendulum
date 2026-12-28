@@ -14,7 +14,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
 import { issueTypesOf } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
-import { noteAnswer, notePage, noteWait } from "./tick-reads.mjs";
+import { noteAnswer, noteFailed, notePage, noteWait } from "./tick-reads.mjs";
 import { drive } from "./steps.mjs";
 import { READS_AT_ONCE, askOnce, waitOut } from "./moment.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
@@ -1086,7 +1086,10 @@ export async function rest(path, { method = "GET", body, token, paginate = false
         try {
           return await rest(path, { token, paginate, raw, maxBytes, deadlineAt, noRateWait, cache, signal, stopSignal, onLink, onCut, holdWait, appAsked: true });
         } catch (e) {
-          if (permissionRefused(e) && appReader()?.makes(at, purpose)) e.appAway = true;
+          if (permissionRefused(e) && appReader()?.makes(at, purpose)) {
+            e.appAway = true;
+            noteFailed();
+          }
           throw e;
         }
       };
@@ -1161,7 +1164,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const pages = [];
   for (;;) {
     const what = `${method} ${String(path).split("?")[0]}`;
-    const ask = () => refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal: ended, gate, patient: holdWait }));
+    const ask = () => refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal: ended, gate, patient: holdWait })).catch((e) => unanswered(e, viaApp));
     const res = method === "GET" && !maxBytes && sharesReads({ deadlineAt, noRateWait, signal: ended, holdWait }) ? await askOnce(reads, readKey(url, { raw: raw ? accept : null, token: tokenOf(token) }), ask) : await ask();
     // A create the caller's `landed` found: its value is the answer.
     if (LANDED in res) {
@@ -1193,6 +1196,12 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     url = next;
   }
   return pages.flatMap((p) => (Array.isArray(p) ? p : p && typeof p === "object" ? Object.values(p).find(Array.isArray) || [p] : []));
+}
+
+/** Throw `e`, a call's failure once its retries are over, noted for the loop's tick (tick-reads.mjs noteFailed) when it is one that passes. The App's limit is none: the login reads then. */
+function unanswered(e, viaApp) {
+  if (transientError(e) && !(viaApp && e.rateLimited)) noteFailed();
+  throw e;
 }
 
 /** Whether a read with these bounds takes part in its moment's (moment.mjs askOnce): one with none of its own, since another's may wait longer. */
@@ -1461,7 +1470,7 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     return { data: data?.data };
   };
   const again = isMutation(query) ? createAgain(landed) : async () => true;
-  const ask = () => refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal }));
+  const ask = () => refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota: viaApp ? null : quota, signal })).catch((e) => unanswered(e, viaApp));
   // Each caller of a query asked once in a moment (moment.mjs askOnce) gets an answer of its own to change.
   if (!isMutation(query) && sharesReads({ deadlineAt, noRateWait, signal })) return structuredClone((await askOnce(null, readKey(url, { raw: JSON.stringify([query, variables]), token: tokenOf(token) }), ask)).data);
   const res = await ask();
@@ -2906,6 +2915,8 @@ export async function mergeQueueHeads(repo, branch, opts) {
     const d = await graphql(`query($owner: String!, $name: String!, $branch: String!, $ref: String!, $after: String) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } mergeQueue(branch: $branch) { entries(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { position pullRequest { number } headCommit { oid } } } } } }`, { owner: repo.owner, name: repo.name, branch, ref: `refs/heads/${branch}`, after }, opts);
     base ??= d?.repository?.ref?.target?.oid ?? null;
     const got = d?.repository?.mergeQueue?.entries;
+    // One that leaves the queue without merging may free a pull request that waits for it.
+    for (const e of got?.nodes || []) if (e?.pullRequest?.number) noteWait({ kind: "pull", repo: repo.full, number: e.pullRequest.number, facts: { queued: true } });
     for (const e of got?.nodes || []) if (e?.pullRequest?.number && e.headCommit?.oid) out.push({ pr: e.pullRequest.number, head: e.headCommit.oid, position: e.position ?? null });
     if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
     after = got.pageInfo.endCursor;

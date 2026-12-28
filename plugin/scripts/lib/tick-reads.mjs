@@ -9,8 +9,8 @@ const QUOTAS = new Map();
 
 /**
  * What one tick read, of what is read inside `during`: its pages (`pages`), what GraphQL alone gave it that a round asks
- * again (`waits`, noteWait), the quotas its calls went against (`quotas`), and the first moment at which time alone
- * changes what it judged (`until`, noteMoment).
+ * again (`waits`, noteWait), the quotas its calls went against (`quotas`), the first moment at which time alone
+ * changes what it judged (`until`, noteMoment), and whether a read of it got no answer (`failed`, noteFailed).
  */
 export class TickReads {
   constructor() {
@@ -18,6 +18,7 @@ export class TickReads {
     this.waits = new Map();
     this.quotas = new Set();
     this.until = Infinity;
+    this.failed = false;
   }
 
   /**
@@ -73,6 +74,12 @@ export function noteWait({ kind, repo, number, facts, wrote = false }) {
   const key = `${kind} ${repo.toLowerCase()}#${number}`;
   const had = waits.get(key)?.facts;
   waits.set(key, { key, kind, repo, number: Number(number), facts: wrote ? { ...had, ...facts } : { ...facts, ...had } });
+}
+
+/** That a read the tick made got no answer for now, its retries included: no page of it is there to ask again, so the next round is a whole tick. */
+export function noteFailed() {
+  const reads = READING.getStore();
+  if (reads) reads.failed = true;
 }
 
 /** That time alone changes, at `at` (ms), what the tick judged at `now`. */
