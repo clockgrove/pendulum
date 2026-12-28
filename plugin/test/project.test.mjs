@@ -96,6 +96,14 @@ test("#1738: the reader lists what the goal asks before it is shown the project'
   const { mine, entries: judged } = seen[2].schema.properties;
   assert.deepEqual([mine.items.properties.line.enum, judged.items.properties.entry.enum, judged.items.properties.issue.enum], [[1, 2], ["1"], [11, null]]);
   assert.deepEqual(end.outcome.uncovered.map((u) => u.entry), ["1"]);
+  // The next compare of the same goal goes on from the list its record keeps; a decision made since is read for what it adds.
+  seen.length = 0;
+  const note = `${compareMark(7)}\n${compareNote(end.outcome, { sha: end.sha, at: "2026-12-27T00:00:00Z", total: 1, list: end.list })}`;
+  const kept = compareIn([{ id: 5, body: note }], 7, () => true).list;
+  const again = (more) => compare({ issue: 7, title: "One way", outside: outsideAcceptance(body), entries, children, decisions: [], call: async (p, schema, label) => (seen.push({ label }), label === "compare" ? { mine: [], entries: [] } : { lines: [{ text: "a new wish", source: "a", paths: [] }] }), tag: "t", kept, ...more });
+  const lines = async (more) => (await again(more)).list.lines.map((l) => l.text);
+  assert.deepEqual([await lines({}), await lines({ decisions }), await lines({ outside: "another goal" })], [["restart", "a small thing a test shows"], ["restart", "a small thing a test shows", "a new wish"], ["a new wish", "a new wish"]]);
+  assert.deepEqual(seen.map((c) => c.label), ["compare", "compare-list-added", "compare", "compare-list", "compare-list-more", "compare"]);
   // No list, no comparison: the second read is never made on a guess.
   seen.length = 0;
   assert.ok((await compare({ issue: 7, title: "t", outside: "", entries, children, call: async (p) => (seen.push(p), null), tag: "t" })).failed);

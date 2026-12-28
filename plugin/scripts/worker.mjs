@@ -27,7 +27,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -87,6 +87,9 @@ import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
+
+/** How many issues a project's compare reads at a time. */
+const ISSUE_READS = 6;
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -1332,15 +1335,14 @@ async function main() {
       prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
-      const children = [];
       // One of another repository is left out: its number means nothing here.
-      for (const c of (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase())) children.push({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) });
+      const own = (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase());
+      const children = await pooled(own, ISSUE_READS, async (c) => ({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) }));
       // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
-      const others = [];
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
-      for (const o of otherProjects({ issue: issueData, open: open || [], children })) await vouched(o.number).then((v) => v && others.push({ number: o.number, title: v.title, entries: acceptanceEntries(v.body) }));
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, kept: prior?.list ?? null, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, list: end.list, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
       if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;
