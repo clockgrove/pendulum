@@ -1973,6 +1973,7 @@ async function main() {
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
     handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
     handoverCarried: handover.carried()?.number ?? null,
+    parent: kids.total > 0 && !kids.open,
   }));
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
   if (partsHold) {

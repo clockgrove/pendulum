@@ -41,12 +41,13 @@ export const LIST_SCHEMA = object({ lines: { type: "array", items: object({ text
  * null and whether the repository already does it (`holds`). Only a line of the reader's that the list lacks may name
  * the decision that leaves the thing out of the project: a line of the list is dropped by taking it out of the list.
  * Only such a line, too, may be another open project's, by the line of that project's list that asks for it (`others`:
- * [{number, entries}]; otherLines), or nothing to build (`build` false).
+ * [{number, entries}]; otherLines), nothing to build (`build` false), or what the repository does today and the project
+ * keeps, by the file that does it (`works`, else "").
  */
 export function compareSchema({ entries = [], children = [], others = [], decisions = [], lines = [] }) {
   const decision = oneOrNull("string", [...new Set(decisions.map((d) => d?.key).filter((k) => typeof k === "string"))]);
   return object({
-    mine: { type: "array", items: object({ line: { type: "integer", enum: lines.map((_, i) => i + 1) }, entry: oneOrNull("string", entries.map((e) => String(e.id))), issue: oneOrNull("integer", children.map((c) => c.number)), project: oneOrNull("string", [...otherLines(others).keys()]), build: { type: "boolean" }, decision }) },
+    mine: { type: "array", items: object({ line: { type: "integer", enum: lines.map((_, i) => i + 1) }, entry: oneOrNull("string", entries.map((e) => String(e.id))), issue: oneOrNull("integer", children.map((c) => c.number)), project: oneOrNull("string", [...otherLines(others).keys()]), build: { type: "boolean" }, works: { type: "string" }, decision }) },
     entries: { type: "array", items: object({ entry: { type: "string", enum: entries.map((e) => String(e.id)) }, issue: oneOrNull("integer", children.map((c) => c.number)), holds: { type: "boolean" }, evidence: { type: "string" } }) },
   });
 }
@@ -85,7 +86,7 @@ export function comparePrompt({ issue, title, outside = "", lines = [], entries 
   const list = (xs) => xs.map((e) => `- ${e.id}: ${e.text}`).join("\n");
   return [
     `Issue #${issue} of this repository is a project: ${title}. You listed what must be true when it is done. Now compare your list with the project's own list and with the work filed for it. Judge by what a line asks, never by its wording.`,
-    "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `issue`, the number of the piece of work below whose own entries ask for it, or null when none does; `project`, the id of the one line below, in another project's list, that asks for this very thing, so that whoever builds that line whole builds this too, or null when no single line does: a line about the same area, a line so wide that it names no such thing, or that project's title is not enough, and in doubt it is null; `build`, false when there is nothing in it to build or keep working: a rule or decision that bounds how all of the project's work is done and names no behaviour of its own that someone could find missing, or a statement that something does not happen or is a limit of what is replaced; else true; `decision`, for a thing the project's list says nothing of, the key of a maintainer's decision below that leaves it out of the project, else null.",
+    "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `issue`, the number of the piece of work below whose own entries ask for it, or null when none does; `project`, the id of the one line below, in another project's list, that asks for this very thing, so that whoever builds that line whole builds this too, or null when no single line does: a line about the same area, a line so wide that it names no such thing, or that project's title is not enough, and in doubt it is null; `build`, false when there is nothing in it to build or keep working: a rule or decision that bounds how all of the project's work is done and names no behaviour of its own that someone could find missing, or a statement that something does not happen or is a limit of what is replaced; else true; `works`, for a thing the project's list says nothing of, the path of the file in this checkout that already does it today, whole, when you found it there and the project neither replaces nor removes that file or what it does: a document that describes a thing does not do it, and in doubt, or when part of it is still to be built, it is empty; `decision`, for a thing the project's list says nothing of, the key of a maintainer's decision below that leaves it out of the project, else null.",
     "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not); `holds`, true only when this checkout already does it today, in code the project keeps and not in what it replaces or removes, and you found where; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
     "When pieces of work below ask for part of a line and what remains of it is already so in this checkout (nothing is left to build or remove), the line is asked for: give the piece that does the rest as its `issue`.",
     "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema.",
@@ -117,7 +118,8 @@ export function listOf(answer) {
  *    parent's list lacks, no sub-issue asks for and no decision leaves out; `unlisted`: [{text, source, issue}], those
  *    the list lacks and a sub-issue asks for: the work is filed, so nobody is asked, and the comment counts them;
  *    `elsewhere`: [{text, source, project, line}], those that a line of another open project's list asks for (`others`), and `rules`: [{text,
- *    source}], those with nothing to build: the comment lists both, and nobody is asked.
+ *    source}], those with nothing to build, and `works`: [{text, source, path}], those the repository already does in code
+ *    the project keeps (#1779): the comment lists all three, and nobody is asked.
  * An entry the answer does not judge has no home: unknown is never covered.
  */
 export function compareOutcome({ entries = [], lines = [], children = [], others = [], decisions = [], answer = null }) {
@@ -142,6 +144,7 @@ export function compareOutcome({ entries = [], lines = [], children = [], others
   const unlisted = [];
   const elsewhere = [];
   const rules = [];
+  const works = [];
   const theirs = otherLines(others);
   lines.forEach((l, i) => {
     const m = mine.get(i + 1);
@@ -152,9 +155,10 @@ export function compareOutcome({ entries = [], lines = [], children = [], others
     else if (m && keys.has(m.decision)) return;
     else if (m && theirs.has(m.project)) elsewhere.push({ text: l.text, source: l.source, project: theirs.get(m.project).project, line: theirs.get(m.project).entry });
     else if (m?.build === false) rules.push({ text: l.text, source: l.source });
+    else if (m?.works && planPath(m.works)) works.push({ text: l.text, source: l.source, path: m.works });
     else missing.push({ text: l.text, source: l.source });
   });
-  return { homes, holds, paths, uncovered, missing, unlisted, elsewhere, rules };
+  return { homes, holds, paths, uncovered, missing, unlisted, elsewhere, rules, works };
 }
 
 /** What a compare was made on: the parent's entries and its sub-issues' numbers, hashed, so a later change of either shows. */
@@ -205,8 +209,8 @@ export function compareNote(outcome, { sha, at, total, commit = null, reader = "
   if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...fitted(outcome.uncovered.map((u) => `- ${u.entry}: ${u.text}`)));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...fitted(outcome.missing.map((m) => `- ${m.text}${sourceOf(m)}`)));
-  const apart = [...(outcome.elsewhere ?? []).map((m) => `- Line ${m.line} of #${m.project}: ${m.text}${sourceOf(m)}`), ...(outcome.rules ?? []).map((m) => `- A rule or limit: ${m.text}${sourceOf(m)}`)];
-  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, or nothing to build</summary>`, "", ...fitted(apart), "", "</details>", "");
+  const apart = [...(outcome.elsewhere ?? []).map((m) => `- Line ${m.line} of #${m.project}: ${m.text}${sourceOf(m)}`), ...(outcome.rules ?? []).map((m) => `- A rule or limit: ${m.text}${sourceOf(m)}`), ...(outcome.works ?? []).map((m) => `- Works today in \`${m.path}\`: ${m.text}${sourceOf(m)}`)];
+  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, nothing to build, or working today and kept</summary>`, "", ...fitted(apart), "", "</details>", "");
   lines.push(record);
   return lines.join("\n");
 }
