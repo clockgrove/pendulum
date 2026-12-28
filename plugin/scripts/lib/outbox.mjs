@@ -14,6 +14,7 @@ import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
+import { borrow, freshGitStore, gitStoreDir } from "./git-store.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
@@ -355,6 +356,8 @@ attempt();
  * `seed`: the git directory of a full clone of the repository that only Pendulum writes, its objects fetched from GitHub
  * (on Actions, the workflow's own checkout). The mirror borrows those objects (git alternates) and fetches only what is
  * newer (#909). A shallow seed is not used: its commits lack their parents.
+ * `gitStore`: without a `seed`, the machine's git store for the repository (git-store.mjs), brought up to date and
+ * borrowed from the same way; null for none. Not given: as `lfsStore`.
  * `lfsStore`: the machine's Git LFS store for the repository (lfs-store.mjs), the directory every stage's Git LFS
  * download lands in and is read from; null for none (each stage downloads into its own mirror). Not given: the
  * repository's own under ~/.cache/pendulum in local mode (`local`, lfsStoreDir), none on a runner, which keeps nothing.
@@ -377,10 +380,10 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null, ahead = null, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, install = null }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null, ahead = null, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, gitStore = local ? gitStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, install = null }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
-  const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
+  const gitEnv = (home = mirror) => noReplace(addConfig({ PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
   const git = (args, opts = {}) => exec("git", ["-C", mirror, ...args], { env: gitEnv(), maxBytes: 64 * 1024 * 1024, ...opts });
   git.dir = mirror;
   git.env = gitEnv;
@@ -463,7 +466,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const agent = (args) => boxed(["git", "-C", checkout, ...args]);
 
   await must(["init", "-q", "--bare"]);
-  if (seed && existsSync(join(seed, "objects")) && !existsSync(join(seed, "shallow"))) writeFileSync(join(mirror, "objects", "info", "alternates"), `${join(seed, "objects")}\n`);
+  borrow(mirror, seed ?? (gitStore && (await freshGitStore(gitStore, { remote, env: gitEnv, opts: NET }))));
   await must(["config", "remote.origin.url", remote]);
   /** GitHub's head of a branch, read from the server (never a remote-tracking ref), or "" when it does not exist. */
   const serverHead = async (ref) => {
@@ -2967,6 +2970,7 @@ export function trialMerges({ remote, token = () => null, base = tmpdir() }) {
   const make = async () => {
     await must(["init", "-q", "--bare"], "the trial-merge mirror could not be made");
     await must(["config", "remote.origin.url", remote], "the trial-merge mirror could not be made");
+    borrow(dir, gitStoreDir(remote));
   };
   const readMain = async () => {
     if ((await fetch(["+HEAD:refs/trial/main"])).code !== 0) {

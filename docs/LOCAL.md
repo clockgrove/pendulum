@@ -606,6 +606,10 @@ Reviews never wait; resumed work meets a found gap too.
 - **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's LFS endpoint, whatever `.lfsconfig` says.
 - **Scratch clones** (hand-over validation, base runs) link to one checked per-stage copy no sandbox writes; unfetched files stay pointers.
 
+### Pendulum keeps one copy of the history
+
+`~/.cache/pendulum/git` holds each repository's default branch as fetched from GitHub. Every stage borrows from it and fetches only what is new. No sandbox reads or writes it; while no stage runs, deleting it is safe.
+
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; root `CLAUDE.md` loads, nested ones listed.

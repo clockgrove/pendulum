@@ -19,6 +19,7 @@ import { exec, whichSync } from "./proc.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
+import { gitStoreRoot } from "./git-store.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
@@ -1006,12 +1007,12 @@ export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.c
 /**
  * Credential stores under the home directory that no sandboxed command and no file tool may read.
  * The harness CLI itself runs outside the sandbox, so its own login keeps working. Last, not a credential but denied the
- * same way: the machine's Git LFS store (lib/lfs-store.mjs lfsStoreRoot), every repository's media, which no sandboxed
- * command needs (Pendulum hands a stage its objects). uv's store is where `uv auth dir` puts it (checked with uv
+ * same way: the machine's Git LFS store (lib/lfs-store.mjs lfsStoreRoot) and git store (lib/git-store.mjs gitStoreRoot),
+ * every repository's media and history, which no sandboxed command needs (Pendulum hands a stage its objects). uv's store is where `uv auth dir` puts it (checked with uv
  * 0.13.7), beside its managed Pythons, which a stage reads (TOOLCHAIN_HOMES). The `Library` paths are macOS's: the
  * same stores where it keeps them, and the login keychains.
  */
-export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".local/share/uv/credentials", "Library/Application Support/uv/credentials", "Library/Application Support/com.vercel.cli", "Library/Keychains", ".config/pendulum", relative(homedir(), lfsStoreRoot())];
+export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".local/share/uv/credentials", "Library/Application Support/uv/credentials", "Library/Application Support/com.vercel.cli", "Library/Keychains", ".config/pendulum", relative(homedir(), lfsStoreRoot()), relative(homedir(), gitStoreRoot())];
 
 /** Claude Code's `.claude.json`: in CLAUDE_CONFIG_DIR when that is set, else in the home directory. */
 export const claudeJson = (env = {}, home = homedir()) => join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
