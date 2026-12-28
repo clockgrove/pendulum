@@ -260,16 +260,6 @@ export async function lfsRouted(checkout, files, { source = null, env = process.
   return routed;
 }
 
-/**
- * The branch's base as it is now: a pass may rebase onto a newer default branch after the job read its base, and the
- * old base would then count the default branch's own media as the branch's. Falls back to the given base.
- */
-export async function currentBase(checkout, defaultBranch, fallback) {
-  await exec("git", ["fetch", "-q", "origin", defaultBranch], { cwd: checkout }).catch(() => null);
-  const r = await exec("git", ["merge-base", `origin/${defaultBranch}`, "HEAD"], { cwd: checkout }).catch(() => ({ code: 1 }));
-  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : fallback;
-}
-
 /** The LFS media the branch adds or changes since base. */
 export const lfsMedia = async (checkout, base, opts = {}) => lfsRouted(checkout, await changedPaths(checkout, `${base}...HEAD`, opts.env), opts);
 

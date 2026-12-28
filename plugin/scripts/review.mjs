@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -45,7 +45,7 @@ import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, truste
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -135,7 +135,6 @@ import {
   reviewScope,
   coveredHead,
   writtenSince,
-  mergeReadyOne,
   stopStage,
   stoppedEnd,
   unreadNow,
@@ -161,7 +160,6 @@ import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./
 import { deletedOfFinding, deletionAtMerge, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
 import { blobsAt, childProject, childState, deletedBetween, deletionsHeld, listSha, projectParent, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
-import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -170,7 +168,6 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;

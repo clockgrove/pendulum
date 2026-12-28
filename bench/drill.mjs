@@ -93,8 +93,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
 import { doctorRefusal, EXIT, pinLabel, runScenario, SCENARIOS, selectScenarios, unpushed } from "./lib/scenarios.mjs";
 import { appCoverage, benchBoard, benchName, benchRepos, createBenchRepo, deleteBenchRepo, firstTick, freshPlan, isBenchRepo, runId as benchRunId, takeBenchLock } from "./lib/fresh.mjs";
@@ -605,7 +604,7 @@ let dispatched = null;
 if (values.dispatch) {
   const ref = await gh("api", `repos/${repo}`, "--jq", ".default_branch");
   const answer = await gh("api", "-X", "POST", `repos/${repo}/actions/workflows/pendulum.yml/dispatches`, "-f", `ref=${ref}`, "-F", "return_run_details=true");
-  let runId = null;
+  let runId;
   try {
     runId = JSON.parse(answer || "{}").workflow_run_id ?? null;
   } catch {

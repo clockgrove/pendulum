@@ -357,7 +357,7 @@ async function main() {
   // Its own next run (workflow-template.yml `sweep-wake`): GitHub's hourly cron is only the backstop.
   if (args.dry_run !== "true") {
     const eventName = process.env.GITHUB_EVENT_NAME || "";
-    let payload = {};
+    let payload;
     try {
       payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
     } catch {

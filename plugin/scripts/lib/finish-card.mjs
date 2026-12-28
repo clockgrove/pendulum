@@ -17,14 +17,14 @@
 import { pendulumBuild } from "./release.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent, resumeHow } from "./activation.mjs";
 import { DEFAULTS } from "./inputs.mjs";
-import { clockText, objectiveZone, timeZone, zoneDay, zoneOffsetMs } from "./clock.mjs";
+import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -32,11 +32,11 @@ import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
 import { aheadIn, aheadMarker } from "./ahead.mjs";
-import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
+import { BASIS, BASIS_NOTE, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
-export { COLORS, centsOf, costText, durationText, modelName };
-import { BILLING, BILLING_WORDS, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
+export { centsOf, costText, durationText, modelName };
+import { BILLING, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
 const OBJECTIVE = DEFAULTS.objective_label;
 const ms = (at) => (typeof at === "number" ? at : at ? Date.parse(at) : NaN);
@@ -992,7 +992,7 @@ const stageCost = (r) => (r.usd === null ? "unknown" : r.usd === 0 && !r.unknown
  */
 function stageTable(d, t, rows, costs) {
   const cost = new Map(d.stages.map((s, i) => [s, costs[i]]));
-  let lines = [];
+  const lines = [];
   const stageRows = rows.filter((r) => r.kind === "stage");
   const fold = stageRows.length > TABLE_ROWS;
   // Each moment of the clock in one row, so the rows add up to the Total: a stage or hold row's Took is its time inside
@@ -1720,7 +1720,7 @@ export function* recordSteps(n, want) {
       page = null;
     }
     for (const a of artifactsToRead(page?.artifacts || [], name, runs)) {
-      let rec = null;
+      let rec;
       try {
         rec = yield { read: "download", artifact: a };
       } catch {
@@ -1886,7 +1886,7 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   const labelled = (issue.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HANDOVER_LABEL);
   // A read that failed leaves the card without it: `pendulum status` still lists it.
   if (merged && labelled) {
-    let owed = null;
+    let owed;
     try {
       owed = yield* owedSteps(repo, issue, { comments, own: mine, head: yield* headSteps(owedAsk), ask: owedAsk });
     } catch {

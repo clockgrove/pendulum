@@ -95,7 +95,6 @@ export function multiDay() {
 /** 5.5 cut short: the split Objective's first part merged, then its second part's review Blocked (no merge of this run). */
 export function partTwoBlocked() {
   const o = multiDay();
-  const n = 98;
   const comments = o.comments.filter((c) => !/:progress:review:5 -->/.test(c.body));
   const p2 = { ...o.pulls[1].pr, merged_at: null, state: "open", draft: true };
   return { ...o, comments, pulls: [o.pulls[0], { pr: p2, timeline: [], reviews: [], reviewComments: [] }], checks: [], end: { kind: "blocked", at: at(16, "16:53"), reason: `2 findings stay open on PR #${p2.number}.`, next: "work" } };

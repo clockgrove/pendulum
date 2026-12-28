@@ -60,7 +60,6 @@ export function handed(vars) {
  * come first on PATH (the tool cache, pipx's bin) writable by every uid, so a bare name could be the agent's.
  */
 export const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-export const bin = (name) => (AGENT ? `/usr/bin/${name}` : name);
 
 /** Every unit the agent runs in is named with this prefix, so a reap can stop them all. */
 const UNIT_PREFIX = "pendulum-agent-";
@@ -1352,7 +1351,7 @@ function carriesTag(pid, tag) {
 
 /** Whether a live process in process group `pgid` carries the run's tag, which every process the run starts inherits. */
 function groupCarriesTag(pgid, tag) {
-  let members = [];
+  let members;
   if (process.platform === "linux") {
     try {
       members = readdirSync("/proc").filter((p) => /^\d+$/.test(p) && procStat(p)?.[2] === String(pgid)).map(Number);
@@ -1483,7 +1482,7 @@ function stopGroups(sig) {
  * signalled; never a match on command lines. Returns whether anything was signalled.
  */
 export function reapRecorded(file) {
-  let rec = null;
+  let rec;
   try {
     rec = JSON.parse(readFileSync(file, "utf8"));
   } catch {

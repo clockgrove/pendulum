@@ -1285,7 +1285,7 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
     let job = null;
     let jobPass = null;
     if (route.job) {
-      let j = null;
+      let j;
       try {
         j = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
@@ -1423,7 +1423,7 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
           // what came is what the worker gets
         }
         const kept = Buffer.concat(parts);
-        let doc = null;
+        let doc;
         try {
           doc = over ? null : JSON.parse(kept.toString("utf8"));
         } catch {

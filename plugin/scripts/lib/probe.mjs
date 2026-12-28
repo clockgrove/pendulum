@@ -213,7 +213,7 @@ export function staleProbeDirs(root, { current = null, now = Date.now(), maxAgeM
     return [];
   }
   return names.filter((n) => {
-    let owner = null;
+    let owner;
     try {
       owner = JSON.parse(read(join(root, n, PROBE_OWNER)));
     } catch {

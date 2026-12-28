@@ -9,9 +9,6 @@
 import { resumeCommand } from "./activation.mjs";
 import { REVIEW_LABEL, isPendulumApp, isPendulumAppBot, isSelf } from "./logic.mjs";
 
-/** The stalls attentionOf tells, in its order. */
-export const ATTENTION_KINDS = Object.freeze(["loop-away", "exit-missing", "pr-closed", "drafted-silently", "review-unlabelled"]);
-
 /** The decisions after a stage that only wait: nothing starts, so a stage that went silent stays so. */
 const QUIET = new Set(["wait", "nothing", "merge"]);
 /** The exits that answer a PR made a draft: Pendulum's Block and Question draft it and record why. */

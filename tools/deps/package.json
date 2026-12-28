@@ -3,7 +3,7 @@
   "private": true,
   "description": "The libraries Pendulum ships inside plugin/vendor, pinned here so Dependabot tracks them. sync.mjs copies each one's published files there; CI checks the copy matches. devDependencies are CI tools and never vendored.",
   "scripts": {
-    "lint": "cd ../.. && eslint -c tools/deps/eslint.config.mjs --max-warnings 0 plugin bench tools plugin/bin/pendulum"
+    "lint": "cd ../.. && eslint -c tools/deps/eslint.config.mjs --max-warnings 0 plugin bench tools plugin/bin/pendulum && node tools/deps/ratchet.mjs && { knip --config tools/deps/knip.jsonc --include files || { echo 'A file launched by its path counts as used where new URL(\"./x.mjs\", import.meta.url) names it, not join(import.meta.dirname, ...).' >&2; exit 1; }; } && knip --config tools/deps/knip-exports.jsonc --include exports"
   },
   "dependencies": {
     "@actions/expressions": "0.3.62",
@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "eslint": "10.17.0",
-    "globals": "17.15.0"
+    "globals": "17.15.0",
+    "knip": "6.59.0"
   }
 }

@@ -4,22 +4,20 @@
 // Pendulum reads them, sanitises the text, adds its own markers and makes every write. Every byte crossing between the
 // two goes through the agent's own sandbox (backend().sandbox.command), so a symlink, a FIFO or a swapped directory
 // reaches only what the harness itself could reach.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { activePr } from "./active.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
-import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
+import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine, handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
-import { codeSpan } from "./card-kit.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, ledgerOf, mergedPartsOf } from "./reconcile.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planFilesAt, planFilesLine, planFilesOf, planHomeIn, planIn, planJsonFiles, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
-import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
 import { builtOnBodyLine, builtOnLineMarker } from "./ahead.mjs";
 import { unwrapMarkdown } from "./unwrap.mjs";
@@ -843,7 +841,7 @@ const PLAN_TEXT = /^<!-- pendulum:plan-text (\{[^\n]*\}) -->$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 /** GitHub's own limit on a comment's body, 65,536 characters: counted here as UTF-8 bytes, never more than its characters. */
 export const COMMENT_MAX = 65_536;
-/** The verdicts a record keeps (edit-check.mjs EDIT_VERDICTS). */
+/** The verdicts a record keeps (edit-check.mjs, by the new text's hash): only `wording` keeps the plan. */
 const VERDICTS = new Set(["wording", "requirement"]);
 
 /**
@@ -1535,7 +1533,7 @@ async function closingChecked(repo, pr, { issue, splitPart, harnessBody, footer,
   // reading but the exact one is read again over the whole schedule (a reading right after an edit waits its first
   // slot), except no reading at all, believed on CLOSING_SURE in a row. Only another issue ("other") is worth a rewrite.
   const read = async ({ edited = false } = {}) => {
-    let got = null;
+    let got;
     let unread = 0;
     if (edited) await new Promise((r) => setTimeout(r, CLOSING_WAITS_MS[0]));
     for (let i = 0; ; i += 1) {

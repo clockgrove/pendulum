@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,7 +52,7 @@ async function stage(script, root, timeoutMs = 90_000) {
   const code = await new Promise((r) => child.on("exit", r));
   clearTimeout(timer);
   const last = out.trim().split("\n").at(-1);
-  let json = null;
+  let json;
   try {
     json = JSON.parse(last);
   } catch {

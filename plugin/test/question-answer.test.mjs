@@ -8,7 +8,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answerSteps, refusalNote, requeueWait, stopStep } from "../scripts/dispatch.mjs";
+import { answerSteps, refusalNote, stopStep } from "../scripts/dispatch.mjs";
 import { launchTrust } from "../scripts/launch.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
 import { answeredMarker, judgeAnswer, openAnswerCheck, questionResumedAt, unansweredMarker, unansweredNotice } from "../scripts/lib/answer-check.mjs";
@@ -19,7 +19,7 @@ import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions,
 import { startsOf } from "../scripts/lib/objective-trust.mjs";
 import { decisionWriter, endStep, partPrs, questionComments } from "../scripts/lib/session.mjs";
 import { questionOf } from "../scripts/lib/status.mjs";
-import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
+import { goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const BOT = { login: "pendulum-app[bot]", type: "Bot" };
@@ -305,10 +305,8 @@ test("#605: on the launcher, a MEMBER's comment wakes a Question only when their
 
 /** A Question asked 36 s ago on a PR: its Objective label taken off by Pendulum, `then` after it. */
 const reapplied = (...then) => [ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT), ev("unlabeled", OBJ, 30, BOT), ...then];
-const question = (n) => ({ number: n, state: "open", labels: [OBJ, "pendulum:question"].map((name) => ({ name })), body: "", updated_at: at(0) });
 /** requeuedIn since the Question's exit record, which is written as the Question is drawn: here its label's event gives the time. */
 const requeuedIn = (events, label, trusted) => requeuedSince(events, label, trusted, events.findLast((e) => e.label?.name === "pendulum:question")?.created_at);
-const marked = [{ event: "ready_for_review", actor: PERSON, created_at: at(40) }];
 
 test("a refusal belongs to its GitHub activation event even when a maintainer activates in the same second", async () => {
   repo();

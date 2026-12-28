@@ -6,8 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
-import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
+import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -1259,7 +1258,7 @@ export function readsIn(text) {
 
 /** Load the pages of `file` (readsIn) into `cache`; a missing or unreadable file loads nothing. */
 export function loadReads(file, cache) {
-  let text = "";
+  let text;
   try {
     text = readFileSync(file, "utf8");
   } catch {
@@ -1730,15 +1729,9 @@ export async function fileIssue(repo, { title, body, labels = [], type = null },
  * oldest issue Pendulum's own login opened with the exact `title`. The `label` is only a hint (the first, cheap query);
  * without it, Pendulum's own issues are searched by creator (every page of them), unless `fallback` is false: then the
  * label's one query alone. On Actions the issue must be locked, as Pendulum leaves it, so an unlocked one (Pendulum's, but
- * not the record's) is not trusted. Its reads are recordIssueSteps'.
- */
-export async function findRecordIssue(repo, { label, title }, opts, { actions = process.env.GITHUB_ACTIONS === "true", fallback = true } = {}) {
-  return drive(recordIssueSteps({ label, title }, { actions, fallback }), recordIssueRead(repo, opts));
-}
-
-/**
- * findRecordIssue as steps (steps.mjs): `{read: "issues", creator, label}`, the issues Pendulum's own login (`creator`)
- * opened, oldest first, with `label` (its one page), else (`label` null) every page of them; none without a login.
+ * not the record's) is not trusted. As steps (steps.mjs): `{read: "issues", creator, label}`, the issues Pendulum's own
+ * login (`creator`) opened, oldest first, with `label` (its one page), else (`label` null) every page of them; none
+ * without a login.
  */
 export function* recordIssueSteps({ label, title }, { actions = process.env.GITHUB_ACTIONS === "true", fallback = true } = {}) {
   const self = selfLogin();
@@ -1755,7 +1748,7 @@ export function* recordIssueSteps({ label, title }, { actions = process.env.GITH
 export const recordIssueRead = (repo, opts) => ({ creator, label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}`, { ...opts, paginate: !label });
 
 /**
- * Open one of Pendulum's own record issues (findRecordIssue): `label` made when absent, the issue opened with `title` and
+ * Open one of Pendulum's own record issues (recordIssueSteps): `label` made when absent, the issue opened with `title` and
  * `body`, then closed and locked, so it neither shows among open issues nor takes comments. Returns its number. Locked
  * is part of what makes it Pendulum's record on Actions: a failed close or lock throws, its error carrying the issue
  * opened (`issue`) for the caller to clean up.
@@ -1954,11 +1947,6 @@ export async function createPr(repo, { head, base, title, body, draft }, opts) {
 /** Change a PR's title or body. */
 export async function updatePr(repo, number, fields, opts) {
   return rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields });
-}
-
-/** The branch's closed PRs from `repo` itself (ownHeadPrs), newest first (a split Objective's merged parts among them). */
-export async function closedPrsFor(repo, head, opts) {
-  return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=closed&head=${encodeURIComponent(`${repo.owner}:${head}`)}&sort=created&direction=desc&per_page=20`, opts));
 }
 
 /** A reply in a review comment's thread. */
@@ -2714,7 +2702,7 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
   // never past the timeout.
   let pause = pollMs;
   let runs = [];
-  let state = null;
+  let state;
   let conflict = false;
   let hangs = [];
   // Whether a read of the check runs has succeeded since the wait began.
@@ -3049,13 +3037,6 @@ export async function requiredCheckSpecs(repo, opts) {
 /** The required checks' names on the default branch (requiredCheckSpecs). */
 export async function requiredChecks(repo, opts) {
   return [...new Set((await requiredCheckSpecs(repo, opts)).map((s) => s.name))];
-}
-
-/** Whether any check-run or commit status on `sha` is still running (queued, in progress or pending). */
-export async function checksRunning(repo, sha, opts) {
-  const runs = await checkRuns(repo, sha, opts);
-  if (runs.some((r) => r.status !== "completed")) return true;
-  return (await commitStatuses(repo, sha, opts)).some((x) => x.state === "pending");
 }
 
 /** A commit's combined status (GitHub's `commits/{sha}/status`) as check runs: each status by its context, pending in progress. */

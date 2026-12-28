@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -56,7 +56,7 @@ import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } fro
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -74,7 +74,6 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { EXIT_FILE, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, exitSince, resolveMerge, unpushedSaid } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
@@ -810,7 +809,7 @@ async function main() {
       log(`the clone's leftovers could not be removed: ${String(e?.message || e).slice(0, 200)}`);
       throw Object.assign(new Error(CLEAN_REFUSED), { code: "clone-clean" });
     });
-  let entry = null;
+  let entry;
   if (local && inputs.harness !== "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, {});
   try {
     entry = local

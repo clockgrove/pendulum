@@ -398,7 +398,7 @@ export async function copilotWriteProbe({ repo, token }) {
 export async function gatewayKeyProbe(key, { fetchFn = fetch } = {}) {
   // An OpenRouter key here would go to Vercel: never sent.
   if (OPENROUTER_KEY_SHAPE.test(String(key))) return FAIL("codex gateway key", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY holds an OpenRouter key (sk-or-), not sent to the Vercel AI Gateway", "set a Vercel AI Gateway key there (gh secret set PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY)");
-  let status = 0;
+  let status;
   try {
     status = (await fetchFn(`${VERCEL_GATEWAY_CODEX_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })).status;
   } catch {
@@ -421,7 +421,7 @@ export async function probeHarness({ inputs, env = process.env }) {
     return FAIL(`${h} probe`, e.message, "see the credential line above");
   }
   // Codex where the agent uid exists (a runner, a cloud sandbox): as the agent, in its own sandbox, as a run gets it.
-  let runner = null;
+  let runner;
   try {
     runner = h === "codex" ? await probeRunner(env) : null;
   } catch (e) {
@@ -642,7 +642,7 @@ export function secretsVerdict(names, inputs, accounts = "") {
 export async function sandboxStorageChecks({ inputs, repo, token = null, repoId = null, home = homedir(), read = vercelSdk }) {
   if (!inputs.sandbox || !inputs.vercelToken || !inputs.vercelTeamId || !inputs.vercelProjectId) return [];
   // Doctor changes nothing: opening the adapter would install its SDK first (the vercel sdk row says how).
-  let installed = false;
+  let installed;
   try {
     installed = read({ home }).installed;
   } catch {
@@ -1488,16 +1488,7 @@ export function unreadableRunners(labels) {
   return [...new Set(labels.filter((l) => l && !runnerLabels(l)))];
 }
 
-/** A workflow's jobs: `check` (the job's name, else its id), `runner` (runnerLabel) and the text of its `run` steps. */
-export function workflowJobs(text) {
-  try {
-    return jobsOf(parseYaml(text));
-  } catch {
-    return [];
-  }
-}
-
-/** workflowJobs of a parsed workflow. */
+/** A parsed workflow's jobs: `check` (the job's name, else its id), `runner` (runnerLabel) and the text of its `run` steps. */
 function jobsOf(doc) {
   return Object.entries(doc?.jobs || {}).map(([id, job]) => ({
     check: typeof job?.name === "string" && !job.name.includes("${{") ? job.name : id,
@@ -1757,7 +1748,7 @@ function requiredCheckRow(byCheck, { queue, unread, readFix }) {
  * every Objective until the re-render.
  */
 export function mergeTickCheck(text, env = process.env, { job = !!env.GITHUB_ACTIONS } = {}) {
-  let doc = null;
+  let doc;
   try {
     doc = parseYaml(text);
   } catch {
@@ -1785,7 +1776,7 @@ export function mergeTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
  * variable that applies in local mode does not apply there. WARN naming the re-render; null for a file that does not parse.
  */
 export function varsInputCheck(text) {
-  let doc = null;
+  let doc;
   try {
     doc = parseYaml(text);
   } catch {
@@ -1811,7 +1802,7 @@ export function varsInputCheck(text) {
  * release the workflow pins (pluginVersionCheck): its template is not that release's.
  */
 export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACTIONS, template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8"), version = PENDULUM_VERSION } = {}) {
-  let doc = null;
+  let doc;
   try {
     doc = parseYaml(text);
   } catch {
@@ -2426,7 +2417,7 @@ export function checkoutIo(checkout, env = process.env) {
     list: (name) => {
       const found = [];
       const walk = (dir) => {
-        let entries = [];
+        let entries;
         try {
           entries = readdirSync(join(checkout, dir), { withFileTypes: true });
         } catch {

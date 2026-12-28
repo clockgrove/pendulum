@@ -173,7 +173,7 @@ const RECORD_BOUND = ["session", "sessionTotal", "usd", "tokens", "aiCredits", "
  * throws.
  */
 export function recordDigest(dir) {
-  let rec = null;
+  let rec;
   try {
     rec = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
   } catch {

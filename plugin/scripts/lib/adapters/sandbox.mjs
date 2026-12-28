@@ -68,14 +68,15 @@ export class SandboxError extends Error {
 /** Every operation an adapter must have; the conformance script checks a module against this list. */
 export const OPERATIONS = Object.freeze(["create", "run", "addUser", "writeFiles", "readFile", "stop", "resume", "extend", "destroy", "list", "usage", "snapshot", "snapshots", "storage", "baseImage", "account"]);
 
-/** The vendors, by the name a workflow input will carry. Loading one loads its SDK. */
-export const ADAPTERS = Object.freeze({ vercel: () => import("./sandbox-vercel.mjs") });
+/** The vendors, by the name a workflow input will carry: each gives its module's `open`. Loading one loads its SDK. */
+export const ADAPTERS = Object.freeze({ vercel: async () => (await import("./sandbox-vercel.mjs")).open });
 
 /** The named vendor's adapter with its credentials from `env`; throws SandboxError (`unsupported`, `auth`, `unavailable`). */
 export async function openSandbox(name, env = process.env) {
   const load = Object.hasOwn(ADAPTERS, name) ? ADAPTERS[name] : null;
   if (!load) throw new SandboxError("unsupported", `no sandbox adapter named ${JSON.stringify(name)} (have: ${Object.keys(ADAPTERS).join(", ")})`);
-  const adapter = await (await load()).open(env);
+  const open = await load();
+  const adapter = await open(env);
   const missing = OPERATIONS.filter((op) => typeof adapter[op] !== "function");
   if (missing.length) throw new SandboxError("unsupported", `adapter ${name} lacks ${missing.join(", ")}`);
   if (!checkRates(adapter.rates)) throw new SandboxError("unsupported", `adapter ${name} has no list rates`);

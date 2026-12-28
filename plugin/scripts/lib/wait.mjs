@@ -18,7 +18,7 @@ import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
 import { PROJECTION, exitedUnder, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
-import { DRAFT_LABEL, isDraft } from "./stop.mjs";
+import { isDraft } from "./stop.mjs";
 import { HOLD_CAPS, heldOf, holdsOf } from "./cap-hold.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */

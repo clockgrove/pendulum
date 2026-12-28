@@ -232,6 +232,7 @@ function readStore(file) {
   } catch (error) {
     throw new Error(
       `the criteria store ${file} is unusable (${error.message}); fix it or remove it to split the acceptance afresh`,
+      { cause: error },
     );
   }
 }

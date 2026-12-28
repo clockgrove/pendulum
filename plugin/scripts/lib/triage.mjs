@@ -756,19 +756,12 @@ const latestRun = (checkRuns, name) => latestByName(checkRuns).get(name);
 const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
  * The check names a workflow file's jobs report, as templates (`${{ … }}` stands for any text): a job's `name`, else
- * its id; a job that calls a reusable workflow reports `<caller> / <callee's job>`, the callee read with `readLocal`
- * (a path in this repository at the head) and, for one in another repository, any name under the caller. Returns
- * {checks, filters}: `filters` the `paths` or `paths-ignore` of its `pull_request` trigger, else null.
- */
-export async function workflowChecks(text, readLocal = async () => "") {
-  return drive(workflowCheckSteps(text), (s) => readLocal(s.path));
-}
-
-/**
- * workflowChecks as steps (steps.mjs): `{read: "file", path}`, a reusable workflow in this repository at the head that
- * a job calls (`./path`, three calls deep at most), its text or null (a failed read is null too). Returns what
- * workflowChecks says, with `chained`: it runs `on: workflow_run`, or a workflow it calls could not be read, and
- * `unsure`: one could not be read for now.
+ * its id; a job that calls a reusable workflow reports `<caller> / <callee's job>`, and, for a callee in another
+ * repository, any name under the caller. As steps (steps.mjs): `{read: "file", path}`, a reusable workflow in this
+ * repository at the head that a job calls (`./path`, three calls deep at most), its text or null (a failed read is null
+ * too). Returns {checks, filters, chained, unsure}: `filters` the `paths` or `paths-ignore` of its `pull_request`
+ * trigger, else null; `chained`: it runs `on: workflow_run`, or a workflow it calls could not be read; `unsure`: one
+ * could not be read for now.
  */
 export function* workflowCheckSteps(text, depth = 0) {
   let doc;
@@ -981,7 +974,7 @@ const jobCheckName = (id, j) => (typeof j.name === "string" || typeof j.name ===
 const callsWorkflow = (j) => typeof j.uses === "string" && !!j.uses.trim();
 /**
  * The one job of `jobs` (workflowJobList) whose check name reports `name` (reports), or null; a caller's runs are named
- * `<caller> / <the called workflow's job>` (workflowChecks). A job whose check name is literal text and can make `name`
+ * `<caller> / <the called workflow's job>` (workflowCheckSteps). A job whose check name is literal text and can make `name`
  * outranks one that reports `name` only through a `${{ }}` in its own name (a matrix job named `${{ matrix.share }}`
  * beside the `quality` job that needs it, #1417); a job with no matrix never makes a leg's `name (…)`.
  */
@@ -1113,13 +1106,9 @@ const COMMIT_ID = /^[0-9a-f]{40,64}$/;
 
 /**
  * The workflow file an Actions job's run (`runId`) came from, at that run's head commit (falling back to `sha`): "" when
- * GitHub names none or it cannot be read. `token` reads the file, `actionsToken` the run.
+ * GitHub names none or it cannot be read. Steps (triageIO): `{read: "run", id}`, then `{read: "file", path, ref}` when
+ * the run names a file.
  */
-export async function runWorkflow(repo, runId, { token, actionsToken = token, sha = "" }) {
-  return drive(runWorkflowSteps(runId, sha), triageIO(repo, { token, actionsToken }));
-}
-
-/** runWorkflow's steps (triageIO): `{read: "run", id}`, then `{read: "file", path, ref}` when the run names a file. */
 function* runWorkflowSteps(runId, sha) {
   const run = yield* tried({ read: "run", id: runId }, null);
   const path = String(run?.path || "").replace(/@.*$/, "");
@@ -1188,7 +1177,7 @@ const workflowFileSteps = (runId, sha, cache) => onceSteps(cache, `workflow:${ru
 
 /**
  * Whether a failing check run (`r`: {id, name, conclusion, suite}) is an Actions job that was cancelled, read only when
- * the check run's own conclusion is one of CANCELLED: its job, then its workflow file at its run's head (runWorkflow),
+ * the check run's own conclusion is one of CANCELLED: its job, then its workflow file at its run's head (runWorkflowSteps),
  * and, for a matrix leg, the jobs of the other failing check runs of its check suite (`runs`, the red's) to tell a
  * fail-fast stop (failFastSibling). Each read goes through `cache` (the caller's, kept for the red), so a cancel read by
  * triage is not read again for its fix pass or its Block. Null otherwise, or when its job cannot be read. Read in order:
@@ -1202,7 +1191,7 @@ export async function checkCancel(repo, r, { token, actionsToken = token, sha = 
   return drive(cancelSteps(r, { sha, runs, cache }), triageIO(repo, { token, actionsToken }));
 }
 
-/** checkCancel's steps (triageIO): `{read: "job", id}` and runWorkflow's, each through `cache`. */
+/** checkCancel's steps (triageIO): `{read: "job", id}` and runWorkflowSteps', each through `cache`. */
 export function* cancelSteps(r, { sha = "", runs = [], cache = new Map() }) {
   if (!CANCELLED.includes(r?.conclusion)) return null;
   const job = yield* jobSteps(r.id, cache);
@@ -1238,7 +1227,7 @@ export function* redCancelSteps(failedRuns, { sha = "", required = [], cache = n
   const all = [];
   const ids = new Set();
   for (const r of failedRuns || []) {
-    let c = null;
+    let c;
     try {
       c = yield* cancelSteps(r, { sha, runs: failedRuns, cache });
     } catch {
@@ -1286,7 +1275,7 @@ export function filterSkips(filters, files) {
  * What checksNotStarted reads, on structure: the head's workflow runs; the Actions job of each required check run not
  * started yet (whether a runner took it); and, for a required check with no check run on the head, the workflows that
  * produce it (`producers`: name → workflow ids): a workflow of the repository (or one that ran on the head) whose file
- * at the head has a job reporting that name (workflowChecks), else the workflow of that check's run on an older commit
+ * at the head has a job reporting that name (workflowCheckSteps), else the workflow of that check's run on an older commit
  * (`history()`: commit ids, newest first, read only when needed), found through its check suite. `skips`: workflow id
  * → its path filter and whether it skips this change (`files()`: the PR's changed paths). `chained`: a workflow at the
  * head runs `on: workflow_run`, or one could not be read, so a check may come after every run listed completed. `workflowRuns` null: they

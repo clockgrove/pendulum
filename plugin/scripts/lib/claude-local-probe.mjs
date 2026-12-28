@@ -4,7 +4,7 @@
 // (anthropicProbeModel: no network, no bill) that asks for one Bash call: the driver (claudeProbeDriver), which proves
 // the stage's toolchain and runs CONFINEMENT_PROBE beside a decoy, then leaves its result in a file.
 import http from "node:http";
-import { decoyLaunch, PROBE_MARKER } from "./codex-runner.mjs";
+import { decoyLaunch } from "./codex-runner.mjs";
 import { PROBE_PERSIST, toolchainRules } from "./copilot-runner.mjs";
 
 /** The file the driver leaves its result in, in the stage's temp directory: its exit code, then its last line. */
@@ -96,5 +96,3 @@ export async function anthropicProbeModel() {
     toolOutput: () => toolOutput,
   };
 }
-
-export { PROBE_MARKER };

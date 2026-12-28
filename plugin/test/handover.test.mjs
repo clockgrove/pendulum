@@ -24,7 +24,6 @@ import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8", env }).trim();
-const repo = { owner: "acme", name: "app", full: "acme/app" };
 const BOT = "acme-pendulum[bot]";
 
 /** An origin whose main has a workflow and an app file, and a clone on pendulum/7 with a workflow change made and git's patch of it. */

@@ -297,7 +297,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
  *   workflow run going there;
- * - `paused`: {stage, event (reconcile.mjs WAIT_EVENTS), why, since, url} (pausedNowOf);
+ * - `paused`: {stage, event (a reconcile.mjs exit record's), why, since, url} (pausedNowOf);
  * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
  * - `blocked`, `question` ({stage, text, form, url}), `draft`;
  * - `queued`: {holds ("daily_usd", "max_concurrent" or null), running, max}, and with daily_usd `held` ({since, until,
@@ -401,7 +401,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
   const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], closedParents: [], incomplete: [], unexplained: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
-  let blocked = new Map();
+  let blocked;
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
     budget.take("user");
@@ -839,7 +839,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
 function* maxConcurrentRead(repo, budget) {
   const file = yield* getOne(budget, "workflow", `repos/${repo.full}/contents/.github/workflows/pendulum.yml`, { on404: () => null });
   if (unread(file)) return file;
-  let workflow = {};
+  let workflow;
   try {
     workflow = file?.content ? workflowEnv(Buffer.from(file.content, "base64").toString("utf8"), { warn: () => {} }) : {};
   } catch (e) {

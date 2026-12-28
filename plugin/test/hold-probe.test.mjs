@@ -27,7 +27,6 @@ const H = 60 * MIN;
 const DAY = 24 * H;
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const LIMIT_RUN = readFileSync(join(import.meta.dirname, "fixtures", "claude-2.1.323-usage-limit.jsonl"), "utf8");
-const jsonl = (events) => events.map((l) => JSON.stringify(l)).join("\n") + "\n";
 /** Wait until `ok()` holds (polled every 10 ms, up to 10 s). */
 const until = async (ok) => {
   const end = Date.now() + 10_000;

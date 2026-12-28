@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILE_CAP, MAX_PARTS, PARTS_FILE, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { FILE_CAP, MAX_PARTS, PARTS_FILE, checkFile, closingVerdict, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
 import { partBrief, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { mergedPartsOf } from "../scripts/lib/reconcile.mjs";
 import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";

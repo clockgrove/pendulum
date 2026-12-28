@@ -1394,7 +1394,7 @@ export function homeBut(home, keeps = []) {
   const kept = [...new Set(keeps.filter(Boolean).flatMap((k) => [resolve(k), realish(k)]))].filter((k) => within(k, home));
   const out = [];
   const walk = (at) => {
-    let names = [];
+    let names;
     try {
       names = readdirSync(at).sort();
     } catch {
@@ -1907,9 +1907,6 @@ const hostEntry = (d) => DOMAIN_ENTRY.test(d) && !/(^|\.)localhost$/.test(d);
 // The Public Suffix List, through the tldts library (vendored: plugin/vendor/tldts, pinned in tools/deps), its ICANN and
 // private sections both: `github.io` and `vercel.app` are suffixes anyone can register a site under, as `co.uk` is.
 const requireVendor = createRequire(import.meta.url);
-const { getPublicSuffix } = requireVendor("../../vendor/tldts/dist/index.cjs.min.js");
-/** Whether `name` is itself a public suffix (the Public Suffix List, both sections): anyone can have a site under it. */
-export const publicSuffix = (name) => getPublicSuffix(name, { allowPrivateDomains: true }) === name;
 /**
  * The list's rules as tldts publishes them (dist/cjs/src/data/trie.js: a trie of labels, right to left; a node's flags
  * say a rule of either section ends there), read once; null when the file does not have that shape, so the check that

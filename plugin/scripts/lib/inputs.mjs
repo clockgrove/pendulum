@@ -975,7 +975,7 @@ const inputTier = (name, ctx) => {
  * PENDULUM_LOCAL_SETUP and PENDULUM_LOCAL_VALIDATION.
  */
 export function commandSources({ args = {}, env = process.env } = {}) {
-  let handed = {};
+  let handed;
   try {
     handed = JSON.parse(env.PENDULUM_COMMAND_SOURCES || "{}") ?? {};
   } catch {

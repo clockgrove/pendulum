@@ -85,7 +85,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -126,7 +126,6 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, intermittentFact, intermittentOnBase, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -547,7 +546,7 @@ export async function restoreTranscript({ repo, issue, token, checkout, workDir,
       continue;
     }
     let s = null;
-    let recorded = null;
+    let recorded;
     try {
       recorded = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
       s = recorded.session;
@@ -1505,7 +1504,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (spend !== null || commentId === null) return;
     // Lines said since the last write that landed (one waiting for the stage's next wait, or one that failed).
     const behind = lines.length > landedLines;
-    let live = null;
+    let live;
     try {
       live = soFarNow ? soFarNow() : null;
     } catch {
@@ -2073,9 +2072,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
   // the stage's loops: a probe is not made again while the base head stands (#862).
   const probes = progressCheck?.probes ?? new Map();
-  let stalled = "";
+  let stalled;
   let stalledCause = "work";
-  let stalledUnjudged = false;
+  let stalledUnjudged;
   // Why the last progress verdict was unknown (no judgement at the floor on a red back by its folded lines,
   // fix-progress.mjs unjudged) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
   let progressUnknown = "";
@@ -4214,8 +4213,8 @@ export function questionAnswer({ pr = null, askOnIssue = false }) {
  * The exit line's step (progress-card.mjs, `exit`): the stage's exit and reason and, from the exit the stage applied
  * (`applied`: applyExit's arguments and the exit it applied), how a person goes on: a Block's way on (`next`: nextStep's
  * code), a Question's form (logic.mjs questionForm) and its PR; `resetAt`, a pause's usage limit reset (ISO); `rebase`,
- * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (reconcile.mjs
- * WAIT_EVENTS), for the card's action line.
+ * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (a reconcile.mjs
+ * exit record's), for the card's action line.
  */
 export function endStep({ issue, exit, reason = "", whole = false, applied = null, resetAt = null, rebase = null, event = null }) {
   const a = applied && applied.exit === exit ? applied : null;
@@ -4406,7 +4405,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -7332,7 +7331,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // The review the merge rests on: queue drops before it belong to an earlier head or an earlier review.
   const reviewedAt = reviews.map((r) => r.submitted_at).filter((t) => Number.isFinite(Date.parse(t))).sort().at(-1) ?? null;
   if (pr.head.sha !== sha) {
-    let commit = null;
+    let commit;
     try {
       commit = yield { read: "commit", sha: pr.head.sha };
     } catch {
@@ -7389,7 +7388,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     // Pendulum's earlier removals read their codes back from its own requeue records (requeueRecords).
     let records = [];
     if (removals.length) {
-      let comments = [];
+      let comments;
       try {
         comments = yield { read: "comments" };
       } catch {
@@ -7516,7 +7515,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       const red = !hungNow && !stuck.length && retry.codes.includes(QUEUE_RED_CODE);
       let kinds = [];
       if (red) {
-        let comments = [];
+        let comments;
         try {
           comments = yield { read: "comments" };
         } catch {
@@ -7574,7 +7573,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // Whether the merge closes the Objective is the plan ledger's (reconcile.mjs closesWith): a part that leaves plan
   // items says Refs. A ledger or exit records that cannot be read close nothing: the finish that follows the merge
   // closes the issue instead.
-  let closes = false;
+  let closes;
   try {
     const { ledger, exits } = yield { read: "ledger" };
     closes = closesWith(ledger, exits, prNumber);

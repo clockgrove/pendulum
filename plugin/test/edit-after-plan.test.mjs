@@ -1,11 +1,10 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setSelf } from "../scripts/lib/logic.mjs";
+import { setSelf, BLOCK_CAUSES } from "../scripts/lib/logic.mjs";
 import { planBody, planHanded, planHead, planOf, planTextMarker, planTextOf, planWrite } from "../scripts/lib/handoff.mjs";
 import { EDITED_FIX, EDITED_REASON, mergeEditState, objectiveSha, planGate, planStateNow, planTextState } from "../scripts/lib/objective-trust.mjs";
 import { blockedLine, mergeBlockCause, mergeBlockReason } from "../scripts/lib/session.mjs";
-import { BLOCK_CAUSES } from "../scripts/lib/logic.mjs";
 import { SELF, mergeOf } from "./fixtures/merge-steps.mjs";
 
 // #205: an edit to an Objective's title, body or harness and model labels after its plan was made is never acted on halfway. The plan comment

@@ -28,7 +28,7 @@ export async function pluginAt(root, sha) {
     await run("tar", ["-xf", join(dir, "plugin.tar"), "-C", dir]);
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
-    throw new Error(`could not take plugin/ from ${sha.slice(0, 8)} (${String(e.stderr || e.message).trim().slice(0, 160)})`);
+    throw new Error(`could not take plugin/ from ${sha.slice(0, 8)} (${String(e.stderr || e.message).trim().slice(0, 160)})`, { cause: e });
   }
   return { plugin: join(dir, "plugin"), remove: () => rmSync(dir, { recursive: true, force: true }) };
 }

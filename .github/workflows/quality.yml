@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # with the parents of a PR's merge commit: lint compares with the first, its base
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
@@ -28,8 +30,14 @@ jobs:
           node tools/deps/sync.mjs --check
       # Correctness only, no style: a name never defined, a binding read before it is set (a parameter default that
       # names itself), a local that hides an import. Unit tests stub what they call and miss these.
+      # Its ratchet (tools/deps/ratchet.mjs) compares with the commit the change started from: a PR's merge commit's first
+      # parent, or the commit a merge group stands on.
       - name: Lint for undefined names and hidden imports
-        run: npm run lint --prefix tools/deps
+        run: |
+          git cat-file -e "$LINT_BASE^{commit}" 2>/dev/null || git fetch --quiet --no-tags --depth=1 origin "$LINT_BASE"
+          npm run lint --prefix tools/deps
+        env:
+          LINT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha }}
       # Every skill follows the Agent Skills standard (agentskills.io): its name matches its folder, its description and
       # frontmatter are what Claude Code, Codex and Copilot accept. A skill they would drop silently fails here instead.
       # skills-ref's own rules, through tools/deps/skills-validate.py, which also lets a skill carry the one harness field

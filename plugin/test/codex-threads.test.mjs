@@ -27,7 +27,6 @@ const NO_LONG = { input: 0, cached: 0, written: 0, output: 0 };
 const PARENT_TOKENS = { input: 2700500, cached: 2632832, written: 0, output: 5946, long: NO_LONG };
 const CHILD_TOKENS = { input: 1454076, cached: 1404544, written: 0, output: 5122, long: NO_LONG };
 const rel = (id, at = "21-48-19") => join("2026", "11", "11", `rollout-2026-11-11T${at}-${id}.jsonl`);
-const named = (thread, id, kind = "started") => `${JSON.stringify({ timestamp: "2026-11-12T05:50:00.000Z", ordinal: 9000, type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: { type: "SubAgentActivity", kind, agent_thread_id: id, agent_path: "/root/x" } } })}\n`;
 /** A child of `parent` with the implementer's real counts, under another id. */
 const SIBLING = "01a1ce4d-0000-7000-8000-0000000000b1";
 const childOf = (parent, id) => childText.replaceAll(CHILD, id).replaceAll(PARENT, parent);

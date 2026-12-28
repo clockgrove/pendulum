@@ -544,7 +544,7 @@ export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", look
  * out what other groups at limits of their own wait for; `own` then says that the wait is at the limit this loop is under.
  */
 export function readPressure({ root = "/proc", cpus = availableParallelism(), groups = null } = {}) {
-  let load = null;
+  let load;
   try {
     load = Number(readFileSync(join(root, "loadavg"), "utf8").trim().split(/\s+/)[0]);
   } catch {

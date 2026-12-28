@@ -159,14 +159,3 @@ export async function sentenceMerge({ ours, base, theirs, dir }) {
     return one === null ? null : joinSentences(one);
   });
 }
-
-/**
- * Whether `head` already holds the change from `base` to `theirs`: git's merge of that change into it is clean and
- * changes nothing, at line grain or, for a prose file (`prose`, isProse), at sentence grain (sentenceMerge). So a line or
- * a sentence the change edits is in `head` as the change leaves it (the same edit made on both sides included), and what
- * `head` changed elsewhere does not count against it.
- */
-export async function holdsChange({ head, base, theirs, dir, prose = false }) {
-  if ((await mergeFile({ ours: head, base, theirs, dir })) === String(head)) return true;
-  return prose && (await sentenceMerge({ ours: head, base, theirs, dir })) === String(head);
-}

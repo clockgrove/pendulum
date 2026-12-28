@@ -4,7 +4,7 @@
 // (draftActivationHold) are driven with GitHub's data as plain values.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,7 +16,6 @@ import { mergeSteps } from "../scripts/lib/session.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
-const SCRIPTS = join(import.meta.dirname, "..", "scripts");
 const OBJ = "pendulum:objective";
 const issue = (labels, state = "open", number = 7, extra = {}) => ({ number, state, labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" }, ...extra });
 

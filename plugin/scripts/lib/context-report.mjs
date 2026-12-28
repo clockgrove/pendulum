@@ -523,7 +523,7 @@ const MAX_DEPTH = 6;
 function sessionFiles(dir) {
   const out = [];
   const walk = (rel, depth) => {
-    let entries = [];
+    let entries;
     try {
       entries = readdirSync(join(dir, rel), { withFileTypes: true });
     } catch {
@@ -594,7 +594,7 @@ export const emptySource = () => ({ records: 0, noRun: 0, read: 0, files: 0, ses
  */
 export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   const file = [join(dir, "result.json"), join(dir, "usage", "result.json")].find(isFile);
-  let rec = null;
+  let rec;
   try {
     rec = file ? JSON.parse(readFileSync(file, "utf8")) : null;
   } catch {
@@ -617,7 +617,7 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   if (!files.length) return void src.noTranscript.push(name);
   let found = 0;
   for (const rel of files) {
-    let text = null;
+    let text;
     try {
       text = lstatSync(join(root, rel)).size <= MAX_ROLLOUT_BYTES ? readFileSync(join(root, rel), "utf8") : null;
     } catch {
@@ -653,7 +653,7 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
 export function readLocalContext(checkout, scope, into) {
   if (!checkout) return into;
   const base = join(checkout, ".pendulum");
-  let issues = [];
+  let issues;
   try {
     issues = readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory() && Number.isSafeInteger(Number(e.name)) && Number(e.name) > 0).map((e) => Number(e.name));
   } catch {
@@ -661,7 +661,7 @@ export function readLocalContext(checkout, scope, into) {
   }
   const dirs = [];
   for (const n of issues.filter((x) => !scope.issues?.length || scope.issues.includes(x))) {
-    let names = [];
+    let names;
     try {
       names = readdirSync(join(base, String(n)), { withFileTypes: true }).filter((e) => e.isDirectory() && e.name.slice(0, USAGE_PREFIX.length) === USAGE_PREFIX).map((e) => e.name);
     } catch {

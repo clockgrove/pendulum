@@ -137,23 +137,24 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     if (next) next();
     else running -= 1;
   };
-  const keep = (h, rec) => {
-    const one = h.keepDecision(rec);
+  const keep = ({ foldDecision, keepDecision, keepDecisionPass }, rec) => {
+    const one = keepDecision(rec);
     if (!kept) {
       kept = one;
-      h.keepDecisionPass(kept);
+      keepDecisionPass(kept);
       record?.(kept);
-    } else h.foldDecision(kept, one);
+    } else foldDecision(kept, one);
   };
   const ask = async (input, question, signal, reserve, again) => {
     if (quiet) return no(quiet);
     let rec;
     try {
-      const h = await import("../harness.mjs");
-      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve, schema: answerSchema(question) });
+      const { foldDecision, keepDecision, keepDecisionPass, runDecision } = await import("../harness.mjs");
+      const books = { foldDecision, keepDecision, keepDecisionPass };
+      rec = await runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve, schema: answerSchema(question) });
       if (rec?.effortRefused) effort = null;
-      if (rec?.earlier) keep(h, rec.earlier);
-      if (rec && !rec.noRun) keep(h, rec);
+      if (rec?.earlier) keep(books, rec.earlier);
+      if (rec && !rec.noRun) keep(books, rec);
     } catch {
       return no("vendor");
     }

@@ -18,8 +18,6 @@
 // Background work between turns is read from Claude Code's task events alone (a task started in the background, or moved
 // there at its timeout); Copilot's stream records none, so its time between turns is other.
 
-/** The harnesses whose stream gives each event its time: the parts are read from these; any other's are not recorded. */
-export const TIMED_HARNESSES = Object.freeze(["claude", "copilot"]);
 /** The longest command text the record keeps (its first characters). */
 export const COMMAND_CHARS = 80;
 /** How many of the slowest commands the record keeps. */
@@ -279,8 +277,8 @@ function passParts(pass, { items, agentCalls, background }, exitAt) {
  * The stage's time record (#686) from its stream's text, or null when no harness pass ran (no `pendulum.run` line):
  * `{passMs, modelMs, subagentModelMs, overlapMs, toolMs, slowest, subagentWaitMs, idleMs, otherMs}`. `passMs` is the
  * harness passes' wall time; `modelMs`, `toolMs`, `subagentWaitMs`, `idleMs` and `otherMs` add up to it; `slowest` is
- * the main session's slowest commands, slowest first, `{command, ms}` (commandText). With a harness not in
- * TIMED_HARNESSES every part and `slowest` are null: not recorded. `exitAt`: when the exit record was last written (ms),
+ * the main session's slowest commands, slowest first, `{command, ms}` (commandText). With a harness whose
+ * stream gives its events no time (Codex) every part and `slowest` are null: not recorded. `exitAt`: when the exit record was last written (ms),
  * or null for none. `checkout` and `home`: what commandText takes out of a command.
  */
 export function stageTime(text, { harness, exitAt = null, checkout = null, home = null } = {}) {

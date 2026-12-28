@@ -18,7 +18,7 @@ import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulum
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
-import { TrialUnread, trialMerges } from "./outbox.mjs";
+import { trialMerges } from "./outbox.mjs";
 import { drive } from "./steps.mjs";
 import { waitOut } from "./moment.mjs";
 
@@ -750,7 +750,7 @@ function* writeNote(issue, note, log) {
  * branch update) or "rebase" (a send-back). Returns orderSteps' answer.
  */
 export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, prHead = undefined, ...args }) {
-  let comments = null;
+  let comments;
   try {
     comments = yield { read: "order-comments", issue: args.issue };
   } catch {

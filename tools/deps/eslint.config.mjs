@@ -1,8 +1,9 @@
-// ESLint over plugin/, bench/ and tools/: correctness rules only, no style and no formatting. Each rule catches code
-// that throws or misbehaves at run time while unit tests stay green (they stub what they call). Run it with
-// `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
-import { readFileSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+// ESLint over plugin/, bench/ and tools/: no style and no formatting. A rule catches code that throws or misbehaves at
+// run time while unit tests stay green (they stub what they call), or, where its comment says so, code nobody uses or can
+// review. Run it with `npm run lint --prefix tools/deps`; the Quality workflow runs the same. The default export holds
+// the rules no code may break; `ratchets`, those the code breaks in places: ratchet.mjs lets no change break them more
+// than the commit it started from did.
+import { basename, dirname, resolve } from "node:path";
 import globals from "globals";
 
 // A local that hides an import: `import { startedAt }` and, inside a function, `const startedAt = Date.now()`, so a
@@ -81,15 +82,10 @@ const piecesOf = (node, out = []) => {
 };
 
 // A test that reads one of Pendulum's own scripts as text, to match its source: it passes on a comment and breaks on a
-// rename, and proves nothing the code does. A test calls the code instead. `baseline`: the reads each file held when the
-// rule came in, by path; a file over its count fails, so the count only goes down.
+// rename, and proves nothing the code does. A test calls the code instead.
 const noSourceText = {
-  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { source: "This test reads Pendulum's source as text ({{path}}); call the code instead.{{over}}" } },
+  meta: { type: "problem", messages: { source: "This test reads Pendulum's source as text ({{path}}); call the code instead." } },
   create(context) {
-    const baseline = context.options[0]?.baseline ?? {};
-    const file = context.filename.split(/[\\/]/).slice(-3).join("/");
-    const allowed = Object.entries(baseline).find(([k]) => file.endsWith(k))?.[1] ?? 0;
-    const hits = [];
     return {
       CallExpression(node) {
         const name = node.callee.type === "MemberExpression" ? node.callee.property.name : node.callee.name;
@@ -98,26 +94,17 @@ const noSourceText = {
         const path = pieces.join("/");
         // A directory named by a constant (join(SCRIPTS, "local.mjs")) counts as its name says.
         const named = JSON.stringify(node.arguments[0] ?? null, (k, v) => (k === "parent" ? undefined : v)).match(/"name":"(\w*(?:SCRIPTS|ROOT|PLUGIN|BENCH|LIB)\w*)"/i);
-        if (/\.(mjs|js)$/.test(pieces.at(-1) ?? "") && (/(^|\/)(scripts|bench|lib|bin)(\/|$)/.test(path) || named)) hits.push({ node, path: named ? `${named[1]}/${path}` : path });
-      },
-      "Program:exit"() {
-        if (hits.length <= allowed) return;
-        for (const { node, path } of hits) context.report({ node, messageId: "source", data: { path, over: allowed ? ` This file may hold ${allowed} such read${allowed === 1 ? "" : "s"} (its baseline), and holds ${hits.length}.` : "" } });
+        if (/\.(mjs|js)$/.test(pieces.at(-1) ?? "") && (/(^|\/)(scripts|bench|lib|bin)(\/|$)/.test(path) || named)) context.report({ node, messageId: "source", data: { path: named ? `${named[1]}/${path}` : path } });
       },
     };
   },
 };
 
 // A real wait in a test's own process (`await new Promise((r) => setTimeout(r, 20))`): its outcome rides on the box's
-// speed, and it is slow by design. Mock the clock (t.mock.timers) or wait on the event itself. `baseline`: the waits each
-// file held when the rule came in, by path; a file over its count fails, so the count only goes down.
+// speed, and it is slow by design. Mock the clock (t.mock.timers) or wait on the event itself.
 const noRealWait = {
-  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { wait: "A real wait in a test; mock the clock (t.mock.timers) or wait on the event.{{over}}" } },
+  meta: { type: "problem", messages: { wait: "A real wait in a test; mock the clock (t.mock.timers) or wait on the event." } },
   create(context) {
-    const baseline = context.options[0]?.baseline ?? {};
-    const file = context.filename.split(/[\\/]/).slice(-3).join("/");
-    const allowed = Object.entries(baseline).find(([k]) => file.endsWith(k))?.[1] ?? 0;
-    const hits = [];
     return {
       CallExpression(node) {
         if (node.callee.type !== "Identifier" || node.callee.name !== "setTimeout") return;
@@ -126,14 +113,10 @@ const noRealWait = {
         // The callback is the resolve of the Promise this call sits in: a sleep, not a deadline guard.
         for (let p = node.parent; p; p = p.parent) {
           if ((p.type === "ArrowFunctionExpression" || p.type === "FunctionExpression") && p.params[0]?.type === "Identifier" && p.params[0].name === cb.name && p.parent?.type === "NewExpression" && p.parent.callee.name === "Promise") {
-            hits.push(node);
+            context.report({ node, messageId: "wait" });
             return;
           }
         }
-      },
-      "Program:exit"() {
-        if (hits.length <= allowed) return;
-        for (const node of hits) context.report({ node, messageId: "wait", data: { over: allowed ? ` This file may hold ${allowed} (its baseline), and holds ${hits.length}.` : "" } });
       },
     };
   },
@@ -157,55 +140,6 @@ const childEnvHome = {
       },
     };
   },
-};
-
-// The real waits each test file held when no-real-wait came in: the count only goes down.
-const REAL_WAIT_BASELINE = {
-  "plugin/test/cancel.test.mjs": 1,
-  "plugin/test/claude-sandbox.test.mjs": 1,
-  "plugin/test/draft.test.mjs": 1,
-  "plugin/test/exit.test.mjs": 1,
-  "plugin/test/finding-check.test.mjs": 1,
-  "plugin/test/gateway-relay.test.mjs": 2,
-  "plugin/test/hold-probe.test.mjs": 1,
-  "plugin/test/launch.test.mjs": 1,
-  "plugin/test/lifecycle.test.mjs": 1,
-  "plugin/test/progress-card.test.mjs": 3,
-  "plugin/test/stage-spend.test.mjs": 4,
-  "plugin/test/stop.test.mjs": 1,
-};
-
-// The reads of Pendulum's source as text each test file held when no-source-text came in: the count only goes down.
-const SOURCE_TEXT_BASELINE = {
-  "plugin/test/choice.test.mjs": 1,
-  "plugin/test/cross-os.test.mjs": 1,
-  "plugin/test/delivered-pr.test.mjs": 1,
-  "plugin/test/edit-check.test.mjs": 4,
-  "plugin/test/finding-check.test.mjs": 1,
-  "plugin/test/foundation.test.mjs": 2,
-  "plugin/test/handoff.test.mjs": 1,
-  "plugin/test/handover-dir.test.mjs": 3,
-  "plugin/test/handover.test.mjs": 1,
-  "plugin/test/local-exact.test.mjs": 1,
-  "plugin/test/lock.test.mjs": 1,
-  "plugin/test/member-trust.test.mjs": 1,
-  "plugin/test/merge-conflict.test.mjs": 1,
-  "plugin/test/objective-trust.test.mjs": 1,
-  "plugin/test/progress-card.test.mjs": 1,
-  "plugin/test/question-answer.test.mjs": 1,
-  "plugin/test/relaunch.test.mjs": 2,
-  "plugin/test/report.test.mjs": 3,
-  "plugin/test/review-new-commits.test.mjs": 2,
-  "plugin/test/route-accounts.test.mjs": 2,
-  "plugin/test/route-holds.test.mjs": 1,
-  "plugin/test/serve-hold.test.mjs": 1,
-  "plugin/test/serve-pickup.test.mjs": 1,
-  "plugin/test/sibling-files.test.mjs": 2,
-  "plugin/test/stuck-checks.test.mjs": 1,
-  "plugin/test/third-party-review.test.mjs": 2,
-  "plugin/test/token-refresh.test.mjs": 1,
-  "plugin/test/triage.test.mjs": 1,
-  "plugin/test/wake.test.mjs": 1,
 };
 
 // A decision on an error's prose (`e.message.includes("rate limit")`, `/timeout/.test(err.message)`): the wording is a
@@ -236,28 +170,11 @@ const noMessageDecision = {
 // Hard-coded text matching: a regex or a string literal that decides on text (`/rate limit/.test(body)`,
 // `line.startsWith("Error:")`, `assert.match(out, /merged/)`). Text is prose someone can reword; decide on structure, and
 // in a test assert on the value the decision returns. Parsing a format (git's porcelain, a URL) is sometimes the only way
-// in, so the rules are ratchets: text-match-baseline.json holds each file's count when they came in, a file over its
-// count fails, and a new match lands only with its baseline raised in the same diff, where review sees it. A rule's
-// `baseline` option stands in for the file's: `{ baseline: {} }` reports every match, which is how the counts are taken.
-const REPO = resolve(dirname(new URL(import.meta.url).pathname), "../..");
-const TEXT_MATCH_BASELINE = JSON.parse(readFileSync(new URL("./text-match-baseline.json", import.meta.url), "utf8"));
-const ratchet = (context, key, messageId) => {
-  const allowed = (context.options[0]?.baseline ?? TEXT_MATCH_BASELINE[key])[relative(REPO, context.filename)] ?? 0;
-  const hits = [];
-  return {
-    hits,
-    "Program:exit"() {
-      if (hits.length <= allowed) return;
-      const over = allowed ? ` This file may hold ${allowed} (tools/deps/text-match-baseline.json) and holds ${hits.length}.` : "";
-      for (const node of hits) context.report({ node, messageId, data: { over } });
-    },
-  };
-};
+// in, so the rules are ratchets.
 // A read of GitHub for each item of a list, one waited for after another (`for (const i of issues) { await getIssue(...) }`):
 // a hundred items cost a hundred round trips while nothing else moves (#1776, #1794). Leave out the items that did not
 // change, ask for the rest in one listing or query, and make what is left through pooled(). A loop whose next read
-// depends on the last one's answer, or that stops at the first hit, says so in the baseline's diff: the counts are what
-// each file held when the rule came in, and only go down.
+// depends on the last one's answer, or that stops at the first hit, says so beside itself (ratchet.mjs).
 // Everything github.mjs exports is a read, but for its writes and what only computes: a read added there is covered.
 const NOT_READS = new Set(
   `addLabels removeLabel ensureLabel fileIssue openRecordIssue upsertComment createPr updatePr postReply setDraft markReady
@@ -266,27 +183,10 @@ const NOT_READS = new Set(
   rateLimitOf spentMark askedWaitMs transientError restSpent tokenLacks permissionRefused lacksPermission noteIssueRead
   noteCommentWrite headInRepo ownHeadPrs projectTitle`.split(/\s+/),
 );
-const READ_PER_ITEM_BASELINE = {
-  "plugin/scripts/dispatch.mjs": 23,
-  "plugin/scripts/doctor.mjs": 3,
-  "plugin/scripts/lib/app-manifest.mjs": 1,
-  "plugin/scripts/lib/base-wait.mjs": 1,
-  "plugin/scripts/lib/decision-spend.mjs": 1,
-  "plugin/scripts/lib/handoff.mjs": 3,
-  "plugin/scripts/lib/red-fix.mjs": 3,
-  "plugin/scripts/lib/red-hold.mjs": 2,
-  "plugin/scripts/lib/reds.mjs": 2,
-  "plugin/scripts/lib/session.mjs": 5,
-  "plugin/scripts/local.mjs": 3,
-  "plugin/scripts/review.mjs": 1,
-  "plugin/scripts/setup.mjs": 3,
-};
 const noReadPerItem = {
-  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { each: "One read of GitHub after another, for each item: leave out what did not change, batch the rest, or read it through pooled().{{over}}" } },
+  meta: { type: "problem", messages: { each: "One read of GitHub after another, for each item: leave out what did not change, batch the rest, or read it through pooled()." } },
   create(context) {
-    const allowed = (context.options[0]?.baseline ?? {})[relative(REPO, context.filename)] ?? 0;
     const github = new Set();
-    const hits = [];
     const text = (a) => (a.type === "TemplateLiteral" ? a.quasis[0].value.cooked : a.type === "Literal" ? String(a.value) : "");
     const writes = (call) => call.arguments.some((a) => (a.type === "ObjectExpression" && a.properties.some((p) => p.type === "Property" && p.key.name === "method")) || /^\s*mutation\b/.test(text(a)));
     const reads = (c) => (c.type === "Identifier" ? github.has(c.name) : c.type === "MemberExpression" && c.object.type === "ThisExpression" && c.property.name === "readLease");
@@ -302,12 +202,72 @@ const noReadPerItem = {
         for (let n = node, p = node.parent; p; n = p, p = p.parent) {
           if (p.type === "AwaitExpression") awaited = true;
           if (/Function/.test(p.type) && !driven(p)) return;
-          if (p.type === "ForOfStatement" && p.body === n) return void (awaited && hits.push(node));
+          if (p.type === "ForOfStatement" && p.body === n) return void (awaited && context.report({ node, messageId: "each" }));
         }
       },
+    };
+  },
+};
+
+// A function longer than a reviewer can hold: its branches and what it sets far above are read apart, so a wrong one passes
+// review, and a test can only drive the whole. Counted are a function's own lines: no blank line, no comment-only line and
+// no line only of a function nested in it, so a comment costs nothing, a table of small functions or a describe() is not
+// long, and what is split out is measured apart. 60 is where the code's own tail begins: when the rule came in, half of
+// the functions had one own line, 95% at most 18, 99% under 50, and one in 140 of the product's was over 60. Tests count
+// as any code does: a test() is measured apart from its describe(). The code holds longer ones, so the rule is a ratchet,
+// which reads what it reports: every function's size, and the reason of each comment that disables the rule.
+export const FUNCTION_LINES = 60;
+// What a function is called where it is made: its own name, or the variable, key or call it is handed to.
+const calledAs = (f, source) => {
+  const p = f.parent;
+  if (f.id) return f.id.name;
+  if (p.type === "VariableDeclarator") return source.getText(p.id);
+  if (["Property", "MethodDefinition", "PropertyDefinition"].includes(p.type)) return source.getText(p.key);
+  if (p.type === "AssignmentExpression") return source.getText(p.left);
+  const called = (p.type === "CallExpression" || p.type === "NewExpression") && p.callee !== f && (p.callee.property ?? p.callee);
+  if (called?.type === "Identifier") return `${called.name}()`;
+  return "(anonymous)";
+};
+// Where it stands: every class and function it sits in, outermost first (`Local > serve`), a call with its title
+// (`test("...") > map()`), never its line.
+const titled = (f, source) => {
+  const [title] = f.parent.type === "CallExpression" ? f.parent.arguments : [];
+  return calledAs(f, source).replace(/\(\)$/, title?.type === "Literal" ? `(${title.raw})` : "()");
+};
+const pathOf = (f, source) => {
+  const names = [];
+  for (let n = f; n; n = n.parent) if (/Function/.test(n.type)) names.unshift(titled(n, source));
+    else if (n.type === "ClassDeclaration" && n.id) names.unshift(n.id.name);
+  return names.join(" > ");
+};
+const maxOwnLines = {
+  meta: {
+    type: "suggestion",
+    messages: { size: "{{found}}", excuse: "{{found}}" },
+  },
+  create(context) {
+    const source = context.sourceCode;
+    const functions = [];
+    return {
+      ":function"(node) {
+        functions.push(node);
+      },
       "Program:exit"() {
-        if (hits.length <= allowed) return;
-        for (const node of hits) context.report({ node, messageId: "each", data: { over: allowed ? ` This file may hold ${allowed} (its baseline), and holds ${hits.length}.` : "" } });
+        // Each token is of the innermost function around it; a function's own lines are the ones its tokens are on.
+        const own = new Map(functions.map((f) => [f, new Set()]));
+        const ahead = functions.toSorted((a, b) => b.range[0] - a.range[0] || a.range[1] - b.range[1]);
+        const around = [];
+        for (const t of source.ast.tokens) {
+          while (around.length && around.at(-1).range[1] <= t.range[0]) around.pop();
+          while (ahead.length && ahead.at(-1).range[0] <= t.range[0]) around.push(ahead.pop());
+          if (around.length) for (let l = t.loc.start.line; l <= t.loc.end.line; l += 1) if (source.lines[l - 1].trim()) own.get(around.at(-1)).add(l);
+        }
+        for (const [node, lines] of own) {
+          context.report({ loc: source.getFirstToken(node).loc, messageId: "size", data: { found: JSON.stringify({ at: pathOf(node, source), name: calledAs(node, source), size: lines.size }) } });
+        }
+        for (const d of source.getDisableDirectives().directives) {
+          if (d.type !== "enable" && (!d.value || d.value.split(",").some((v) => v.trim() === "pendulum/max-own-lines"))) context.report({ loc: d.node.loc, messageId: "excuse", data: { found: JSON.stringify({ reason: d.justification }) } });
+        }
       },
     };
   },
@@ -414,38 +374,37 @@ const isOutsideLines = (context, n, seen) => {
   return ["filter", "map", "slice", "reverse", "toReversed"].includes(m.name) && isOutsideLines(context, m.object, seen);
 };
 const noTextMatch = {
-  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { text: "A decision on hard-coded text; decide on structure (a field, a code, an exit status).{{over}}" } },
+  meta: { type: "problem", messages: { text: "A decision on hard-coded text; decide on structure (a field, a code, an exit status)." } },
   create(context) {
-    const r = ratchet(context, "no-text-match", "text");
+    const hit = (node) => context.report({ node, messageId: "text" });
     return {
       CallExpression(node) {
         const c = node.callee.type === "ChainExpression" ? node.callee.expression : node.callee;
         if (c.type !== "MemberExpression" || c.computed) return;
         const name = c.property.name;
         const [arg] = node.arguments;
-        if ((name === "test" || name === "exec") && isRegex(context, c.object)) r.hits.push(node);
-        else if (["match", "matchAll", "search"].includes(name) && (isRegex(context, arg) || isText(arg))) r.hits.push(node);
-        else if ((name === "startsWith" || name === "endsWith") && isText(arg)) r.hits.push(node);
+        if ((name === "test" || name === "exec") && isRegex(context, c.object)) hit(node);
+        else if (["match", "matchAll", "search"].includes(name) && (isRegex(context, arg) || isText(arg))) hit(node);
+        else if ((name === "startsWith" || name === "endsWith") && isText(arg)) hit(node);
         // `out.includes("denied")`: on a string, a substring search for wording; on an array, membership, which passes.
-        else if (["includes", "indexOf", "lastIndexOf"].includes(name) && isWording(arg) && !isArray(context, c.object)) r.hits.push(node);
+        else if (["includes", "indexOf", "lastIndexOf"].includes(name) && isWording(arg) && !isArray(context, c.object)) hit(node);
       },
       // `res.stdout.trim() === "ok"`, `line !== "Merged"`: outside text held to wording.
       BinaryExpression(node) {
         if (!["===", "!==", "==", "!="].includes(node.operator)) return;
-        if ((isWording(node.right) && isOutsideText(context, node.left)) || (isWording(node.left) && isOutsideText(context, node.right))) r.hits.push(node);
+        if ((isWording(node.right) && isOutsideText(context, node.left)) || (isWording(node.left) && isOutsideText(context, node.right))) hit(node);
       },
       // `switch (line) { case "done": ... }` over outside text: one match a switch.
       SwitchStatement(node) {
-        if (node.cases.some((k) => isWording(k.test)) && isOutsideText(context, node.discriminant)) r.hits.push(node);
+        if (node.cases.some((k) => isWording(k.test)) && isOutsideText(context, node.discriminant)) hit(node);
       },
-      "Program:exit": r["Program:exit"],
     };
   },
 };
 const noWordingAssert = {
-  meta: { type: "problem", messages: { wording: "An assertion on wording; assert on the value the decision returns.{{over}}" } },
+  meta: { type: "problem", messages: { wording: "An assertion on wording; assert on the value the decision returns." } },
   create(context) {
-    const r = ratchet(context, "no-wording-assert", "wording");
+    const hit = (node) => context.report({ node, messageId: "wording" });
     const textCheck = (n) => {
       const c = n?.type === "CallExpression" && (n.callee.type === "ChainExpression" ? n.callee.expression : n.callee);
       return c?.type === "MemberExpression" && ["includes", "startsWith", "endsWith"].includes(c.property.name) && isText(n.arguments[0]) && !(c.object.type === "ArrayExpression");
@@ -456,22 +415,34 @@ const noWordingAssert = {
         const name = c.type === "MemberExpression" ? c.property.name : c.name;
         const onAssert = c.type === "Identifier" ? c.name === "assert" : c.type === "MemberExpression" && (c.object.name === "assert" || c.object.property?.name === "assert");
         if (!onAssert) return;
-        if (name === "match" || name === "doesNotMatch") r.hits.push(node);
-        else if ((name === "assert" || name === "ok" || name === "equal" || name === "strictEqual") && textCheck(node.arguments[0])) r.hits.push(node);
+        if (name === "match" || name === "doesNotMatch") hit(node);
+        else if ((name === "assert" || name === "ok" || name === "equal" || name === "strictEqual") && textCheck(node.arguments[0])) hit(node);
       },
-      "Program:exit": r["Program:exit"],
     };
   },
 };
 
-export default [
+const CODE = ["**/*.mjs", "plugin/bin/pendulum"];
+const PRODUCT = ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"];
+const TESTS = ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"];
+const BASE = [
   { ignores: ["plugin/vendor/**", "**/node_modules/**"] },
   {
-    files: ["**/*.mjs", "plugin/bin/pendulum"],
+    files: CODE,
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
-    // Directives name rules this config leaves off on purpose; an unused one is no fault.
+    // Directives name rules this config leaves off on purpose, or that only the ratchet runs; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch, "no-read-per-item": noReadPerItem } } },
+    plugins: {
+      pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch, "no-read-per-item": noReadPerItem, "max-own-lines": maxOwnLines } },
+      tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome, "no-wording-assert": noWordingAssert } },
+    },
+  },
+];
+
+export default [
+  ...BASE,
+  {
+    files: CODE,
     rules: {
       "pendulum/no-shadowed-import": "error",
       "pendulum/no-hidden-collection": "error",
@@ -524,19 +495,38 @@ export default [
       "require-yield": "error",
       "use-isnan": "error",
       "valid-typeof": "error",
+      // Code that says one thing and does another, or hides why something failed: a value set and never read, an error
+      // thrown on without the one it stands for, a loop that runs once, a callback that forgets its return, a `==` that
+      // converts, a `let` that never changes.
+      "array-callback-return": "error",
+      "default-case-last": "error",
+      eqeqeq: ["error", "always", { null: "ignore" }],
+      "no-duplicate-imports": "error",
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-self-compare": "error",
+      "no-throw-literal": "error",
+      "no-unreachable-loop": "error",
+      "no-useless-assignment": "error",
+      "no-useless-catch": "error",
+      "no-var": "error",
+      "prefer-const": ["error", { destructuring: "all" }],
+      "preserve-caught-error": "error",
+      // Unused code: an import, a variable or a function nothing reads misleads the next reader and is searched, reviewed
+      // and kept working for nothing. Three uses pass: a field named to leave it out of a copy (`{ id, ...rest }`), `_`,
+      // and a parameter before one that is read. An export nothing uses is knip's to find (knip.jsonc).
+      "no-unused-vars": ["error", { args: "after-used", caughtErrors: "none", ignoreRestSiblings: true, varsIgnorePattern: "^_$" }],
     },
   },
   // The product decides on structure; the bench may read a server's words where it proves what GitHub did.
-  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error", "pendulum/no-text-match": "error", "pendulum/no-read-per-item": ["error", { baseline: READ_PER_ITEM_BASELINE }] } },
-  {
-    files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
-    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome, "no-wording-assert": noWordingAssert } } },
-    rules: {
-      "tests/temp-import-first": "error",
-      "tests/no-source-text": ["error", { baseline: SOURCE_TEXT_BASELINE }],
-      "tests/no-real-wait": ["error", { baseline: REAL_WAIT_BASELINE }],
-      "tests/child-env-home": "error",
-      "tests/no-wording-assert": "error",
-    },
-  },
+  { files: PRODUCT, rules: { "pendulum/no-message-decision": "error" } },
+  { files: TESTS, rules: { "tests/temp-import-first": "error", "tests/child-env-home": "error" } },
+];
+
+/** The rules ratchet.mjs holds a change to, alone: every place that breaks one, as many as the code has. */
+export const ratchets = [
+  ...BASE,
+  { files: CODE, rules: { "pendulum/max-own-lines": "error" } },
+  { files: PRODUCT, rules: { "pendulum/no-text-match": "error", "pendulum/no-read-per-item": "error" } },
+  { files: TESTS, rules: { "tests/no-source-text": "error", "tests/no-real-wait": "error", "tests/no-wording-assert": "error" } },
 ];

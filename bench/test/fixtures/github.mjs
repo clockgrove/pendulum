@@ -110,32 +110,6 @@ export function blocked(number = 44, usage = []) {
   };
 }
 
-/** A Question: the worker opened a draft and labelled the issue pendulum:question; the owner answered and marked it ready; it merged. */
-export function questionAnswered(number = 45, usage = []) {
-  const label = at(2, 1);
-  const pr = pull(103, number, { created: at(2, 2, 10), merged: at(3, 10, 0), body: `Closes #${number}\n\n## Assumptions\n1. QUESTION: does the export change the public CSV header? I assumed not.`, headSha: "f00d0004" });
-  return {
-    repository: REPO,
-    issue: issue(number, { closed: at(3, 10, 0) }),
-    issueTimeline: [labeled("pendulum:objective", OWNER, label), labeled("pendulum:running", APP, at(2, 1, 5)), labeled("pendulum:question", APP, at(2, 2, 10)), { event: "closed", actor: APP, created_at: at(3, 10, 0) }],
-    issueComments: [comment(APP, at(2, 1, 12), `<!-- pendulum:${number}:plan -->\n## Plan`)],
-    pulls: [pr],
-    pullDetails: {
-      103: {
-        commits: [commit("f00d0004", APP, at(2, 2, 0)), commit("f00d0005", APP, at(3, 9, 0))],
-        timeline: [{ event: "convert_to_draft", actor: APP, created_at: at(2, 2, 10) }, { event: "review_requested", actor: APP, created_at: at(2, 2, 10) }, { event: "ready_for_review", actor: OWNER, created_at: at(3, 8, 30) }, { event: "merged", actor: APP, created_at: at(3, 10, 0) }],
-        comments: [comment(OWNER, at(3, 8, 29), "Keep the header as it is. Marking ready."), comment(APP, at(3, 9, 5), `<!-- pendulum:${number}:validated:f00d0005 -->`)],
-        reviews: [{ user: APP, state: "COMMENTED", submitted_at: at(3, 8, 50), body: `<!-- pendulum:${number}:review -->` }],
-        reviewComments: [],
-      },
-    },
-    jobs: [{ id: 4, run: 13, name: `work (${number})`, started_at: at(2, 1, 3), completed_at: at(2, 2, 12), conclusion: "success" }, { id: 5, run: 14, name: "review", started_at: at(3, 8, 32), completed_at: at(3, 9, 10), conclusion: "success" }],
-    artifacts: [],
-    usage,
-    harness: usage[0]?.harness ?? null,
-  };
-}
-
 /** A snapshot of the REST calls lib/collect.mjs makes for a clean merge, so score.mjs --replay can be tested end to end. */
 export function snapshotOf(collected) {
   const base = `repos/${REPO}`;

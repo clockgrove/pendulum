@@ -65,7 +65,6 @@ test("launchDecision: the stage each event starts; an answer requeues and never 
 
   const comment = { kind: "comment", issue: 1, human: true };
   assert.ok(launchDecision({ ev: comment, state: "Question", trusted: true }).requeue, "a maintainer's answer goes back to Queued for the dispatcher");
-  const asked = { labels: [{ name: "pendulum:question" }] };
   assert.ok(launchDecision({ ev: comment, state: "Question", trusted: true }).requeue, "a Question");
   assert.match(launchDecision({ ev: comment, state: "Running", trusted: true }).skip, /starts nothing/, "a Running Objective takes no answer");
   assert.match(launchDecision({ ev: comment, state: "Question", trusted: false }).skip, /not a maintainer/);

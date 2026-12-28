@@ -421,7 +421,7 @@ test("#1120: with every answer re-checked fixed and one part undecided under the
     const comments = [1, 2, 3, 4, 5].map((id) => ({ id, path: id < 4 ? "lib/d.ts" : "lib/e.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
     // The reviewer's re-check judged all five answers fixed: the gate reads its typed verdicts with every part.
     const verdicts = comments.map((c) => ({ id: c.id, verdict: "fixed" }));
-    const { ask, asked } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
+    const { ask } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
     const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, verdicts, ask }));
     assert.deepEqual([g.review, g.parts, g.tally, g.doubted], [true, 3, { covered: 2, undecided: 1, more: 0, unjudged: 0 }, tests]);
     // The stage records the doubt; the next stage's reviewer reads those three files' changes alone, as their review.
@@ -602,7 +602,7 @@ test("an unsure gate answer goes to the second opinion, whose sure answer decide
   assert.deepEqual([asked.length, again.length, again[0].input, again[0].question], [1, 1, asked[0].input, ANSWER_QUESTION], "the same question, with the re-check's verdicts");
   assert.equal(answerGateLine(g, ask), "answer gate (test/decider, asked again of test/harness on 1 part): only_asked 0.91 → covered by the review");
   // Its sure more_than_asked holds the file for a review pass, said as the second opinion's.
-  ({ ask, again } = fakeAsk(unsure, { second: { verdict: "more_than_asked", confidence: 0.85 } }));
+  ({ ask } = fakeAsk(unsure, { second: { verdict: "more_than_asked", confidence: 0.85 } }));
   g = await answerGate({ diff, comments, verdicts, ask });
   assert.deepEqual([g.review, g.verdict, g.confidence, g.doubted, g.again], [true, "more_than_asked", 0.85, ["src/parts/ocean.js"], { model: "test/harness", parts: 1 }]);
   // Unsure too, or no answer: undecided, both answers named; a review pass on that part, never a Block of the gate's own.
@@ -610,7 +610,7 @@ test("an unsure gate answer goes to the second opinion, whose sure answer decide
     [{ verdict: "only_asked", confidence: 0.4 }, "the second opinion (test/harness) said only_asked 0.40, under its default floor 0.7"],
     [{ verdict: null, confidence: null, error: "vendor" }, "the second opinion (test/harness) said no verdict (vendor)"],
   ]) {
-    ({ ask, again } = fakeAsk(unsure, { second: b }));
+    ({ ask } = fakeAsk(unsure, { second: b }));
     g = await answerGate({ diff, comments, verdicts, ask });
     assert.deepEqual([g.review, g.verdict, g.confidence, g.doubted], [true, "more_than_asked", 0.26, ["src/parts/ocean.js"]]);
     assert.equal(g.why, `the decision model (test/decider) left what the answer and fix passes wrote undecided: more than was asked, at confidence 0.26, under the default floor 0.7; ${tail}`);

@@ -213,11 +213,10 @@ export async function resolveMerge({ outbox, draft, branch, defaultBranch, cause
     return { questions, unasked: !questions.length };
   };
   const question = (qs) => stop(`merging \`${defaultBranch}\` into ${branch}, the conflict pass asks: ${qs.join(" ")} Answer in a comment on the issue; the next conflict pass applies it. Nothing of this merge was pushed`, { cause: QUESTION_CAUSE });
-  let last = first ?? null;
   if (draft.conflicts.length && first === undefined) {
     await render();
     await clear();
-    last = await run(brief());
+    const last = await run(brief());
     if (last && cutOffStands(last)) return stop(`the conflict pass on ${branch}'s conflict with \`${defaultBranch}\` did not finish: ${cutOffStop(last).reason}; nothing was pushed`, { cause: "outage" });
   }
   let said = await asked();

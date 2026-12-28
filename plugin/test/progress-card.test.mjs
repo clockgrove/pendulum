@@ -738,7 +738,7 @@ test("#1021: the lines a stage says between two waits go out in one card write, 
 test("#1021: lines a stage said and never wrote are written at once as its process exits, a crash included", async () => {
   const { flushCards } = await import("../scripts/lib/session.mjs");
   const now = [];
-  const writer = { write: async () => 7, patch: async (id) => id, writeNow: (id, b) => (now.push(id), { ok: true }) };
+  const writer = { write: async () => 7, patch: async (id) => id, writeNow: (id) => (now.push(id), { ok: true }) };
   const p = progressReporter(repoOf("acme/app"), 963, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
   await p("planner", { step: "plan" });
   await p.settled();

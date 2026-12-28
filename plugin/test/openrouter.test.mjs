@@ -28,7 +28,7 @@ async function standIn(routes) {
     const parts = [];
     for await (const c of req) parts.push(c);
     const text = Buffer.concat(parts).toString("utf8");
-    let body = null;
+    let body;
     try {
       body = JSON.parse(text);
     } catch {

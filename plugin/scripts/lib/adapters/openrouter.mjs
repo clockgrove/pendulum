@@ -6,7 +6,7 @@
 // OpenRouter then routes only to providers that do not store or train on the data.
 
 export const OPENROUTER = Object.freeze({
-  /** The decider kind (decider.mjs DECIDER_VENDORS), as an answer's `name` and a usage record's `decider` carry it. */
+  /** The decider kind (decider.mjs openVendor's `vendor`), as an answer's `name` and a usage record's `decider` carry it. */
   kind: "openrouter",
   /** How a log line, a progress line or a doctor row names it. */
   label: "OpenRouter",

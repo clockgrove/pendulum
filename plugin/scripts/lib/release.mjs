@@ -234,7 +234,7 @@ export function markInUse(root, { home = homedir(), pid = process.pid } = {}) {
 /** The checkouts live serves on this machine run from (markInUse); a dead process's name goes. */
 function inUse(home) {
   const roots = [];
-  let names = [];
+  let names;
   try {
     names = readdirSync(inUseDir(home));
   } catch {
@@ -242,7 +242,7 @@ function inUse(home) {
   }
   for (const n of names) {
     const file = join(inUseDir(home), n);
-    let alive = false;
+    let alive;
     try {
       process.kill(Number(n), 0);
       alive = /^\d+$/.test(n);
@@ -271,7 +271,7 @@ export const RELEASES_KEPT = 3;
  */
 export function pruneReleases(home = homedir(), keep = []) {
   const root = releasesDir(home);
-  let names = [];
+  let names;
   try {
     names = readdirSync(root).filter((n) => !n.startsWith("."));
   } catch {

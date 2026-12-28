@@ -22,8 +22,6 @@ import { setAgent } from "../scripts/lib/proc.mjs";
 // The gateway's pause before its one retry is taken at once: the tries are what these tests count, not the 2 s.
 DECIDE_RETRY.sleep = async () => {};
 
-const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
-
 /**
  * The fake harness CLI: static code that reads what to do from `fake.json` beside it. It logs its argv, its stdin, the
  * file `--output-schema` names (Codex's) and a few env names (one line at its start, one at its end), then prints `out` and exits `code`; `variants` ({arg, out,

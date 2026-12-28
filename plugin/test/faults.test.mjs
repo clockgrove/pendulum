@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FINDINGS_MAX, harnessMarker, spendMarker } from "../scripts/lib/logic.mjs";
+import { FINDINGS_MAX, harnessMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
 import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaultKinds, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
 import { runValidation, sandboxStartStuck } from "../scripts/lib/checkout.mjs";

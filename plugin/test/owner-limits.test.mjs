@@ -1,14 +1,12 @@
 import "./temp.mjs";
-import { reconcile } from "../scripts/lib/reconcile.mjs";
+import { reconcile, LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { localLimits, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { LIMIT } from "../scripts/lib/harness.mjs";
 import { OUTAGE } from "../scripts/lib/network.mjs";
-import { LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
 import { MAX_PARTS } from "../scripts/lib/handoff.mjs";
 import { STALL_DEFAULTS } from "../scripts/lib/logic.mjs";
-import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 // #423: limits a person owns are settings through the settings layers, with today's values as defaults and an upper
 // bound each, so no value can push a time past what a Date holds.

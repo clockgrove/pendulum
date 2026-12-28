@@ -27,7 +27,7 @@ import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused,
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -51,7 +51,7 @@ import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, prStatus, project as project_, readFacts, reconcile, releaseLease, self, stageRuns, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
-import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
+import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord, reviewLost } from "./lib/relaunch.mjs";
@@ -233,17 +233,6 @@ export function refusalNote(r, { label, stays, issue, repo = null }) {
     line: `${what} by ${who}, who cannot push and is no maintainer the workflow names: not taken`,
     body: `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${stays === "Queued" ? `start it: add \`${DRAFT_LABEL}\` if it is missing, then remove it` : `resume it: ${resumeHow(issue, repo)}`}.`,
   };
-}
-
-/**
- * Whether the Action's recovery of Question `n` (a person's go at `goAt`) waits for its review job (no sandbox): from
- * the live jobs (`jobs`: `{review}` by Objective, or `{failed}`) at `now` (GitHub's clock). "unread": the jobs could not
- * be read, waited out for STOP_GRACE_MS from the go; "unread-past": still unread past that, so the go is taken;
- * "review": a review job of it runs, requeued once it ends; null: taken now.
- */
-export function requeueWait({ jobs, n, goAt, now }) {
-  if (jobs.failed) return !goAt || now - Date.parse(goAt) >= STOP_GRACE_MS ? "unread-past" : "unread";
-  return jobs.review.has(n) ? "review" : null;
 }
 
 /**
@@ -799,7 +788,7 @@ export const closedPrNeedsStop = (pr) => !!pr && !(pr.draft === true && !(pr.lab
  * failed read stops nothing this tick; the next one tries again. Steps of doneSteps.
  */
 function* stopClosedPrSteps() {
-  let pr = null;
+  let pr;
   try {
     pr = yield { read: "open-pr" };
   } catch {
@@ -1012,7 +1001,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1105,10 +1094,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     log(`  #${n}: ${note.line}`);
     await upsertComment(repo, n, refusedMarker(n, r), note.body, opts).catch((e) => log(`  #${n}: refusal note: ${String(e?.message || e).slice(0, 120)}`));
   };
-  // The Action's live jobs (work and review, by Objective), read at most once a tick for the restart and recovery passes;
-  // a read that fails is `{failed}`.
-  let liveJobsRead = null;
-  const liveJobs = () => (liveJobsRead ??= activePendulumJobs(repo, readToken0, { strict: true }).catch(() => ({ failed: true })));
   // Each Objective's comments and timeline as last read (reconcile.mjs keptOf), by number: a local loop keeps the Map
   // across its ticks (#996), so one its listing shows unchanged is not read again. `checked`: when the listing that
   // last found it current was asked for.
@@ -2278,7 +2263,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // (no merge pass, no update, no send-back) until that review of the head exists or the bound passes; then the
         // review label goes back on, which starts the review stage again on this route (the review job, a sandbox launch,
         // serve's review). The bound's end is a wake of its own; the reviewer's review ticks this job by its event.
-        const waiting = !reviewing ? await waitState({ repo, issue: issue.number, pr, wait, opts, now: Date.now(), reads: thirdPartyReads }) : null;
+        const waiting = !reviewing ? await waitState({ repo, pr, wait, opts, now: Date.now(), reads: thirdPartyReads }) : null;
         if (waitReadHold({ unread, reviewing, named: inputs.thirdPartyReviewers })) {
           retry(`PR #${open.number}'s comments`);
           continue;
@@ -3451,7 +3436,7 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
  */
 async function crossWake(inputs, { dryRun = false }) {
   const { readFileSync } = await import("node:fs");
-  let payload = {};
+  let payload;
   try {
     payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   } catch {
@@ -3484,7 +3469,7 @@ async function main() {
   if (args.cross_wake !== undefined) return crossWake(inputs, { dryRun: args.dry_run === "true" });
   if (args.watch !== undefined) {
     const token = await appToken(inputs);
-    let prs = [];
+    let prs;
     try {
       prs = JSON.parse(String(args.watch || "[]"));
     } catch {
@@ -3495,7 +3480,7 @@ async function main() {
     return;
   }
   const { readFileSync } = await import("node:fs");
-  let payload = {};
+  let payload;
   try {
     payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   } catch {

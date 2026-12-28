@@ -786,13 +786,6 @@ const raisedOn = (before, id, path, line, body) => ({ ...root(id, path, line, bo
 const testLine = (file) => `node scripts/test.mjs '${file}'`;
 const fixedWith = (id, ...args) => ({ id, body: "Fixed; the test shows it.", fixed: true, test: { command: "node scripts/test.mjs", args } });
 
-/**
- * A moment between answer rounds. A round is recorded by its time to the millisecond, and two taken in the same one are
- * one (readAnswerRounds: two routes may record the same round); real rounds are review stages apart, while a fast
- * runner can take two here within one millisecond, as CI did.
- */
-const apart = () => new Promise((r) => setTimeout(r, 3));
-
 /** `knownGreen` for a runner: the commits known green (the stage's validated marker on them, no held red there). */
 const greenAt = (...shas) => async (sha) => shas.includes(sha);
 
@@ -1281,7 +1274,7 @@ test("#780: a writer's line comment taken as a decision gets one handled reply i
   // The finding route: only a resolved finding of Pendulum's on the writer's own file, its thread open and unjudged.
   const finding = { id: 4779808561, path: "src/math.mjs", body: tagged.body, html_url: values.answerUrl };
   const thread = { path: "src/math.mjs", resolved: false };
-  const due = (over = {}) => handledDue({ issue: 147, repoFull: "acme/app", prNumber: 148, findings: [finding], threads: new Map([[String(writerId), thread]]), yes: new Map([[String(finding.id), values.verdict]]), decisions: [decision], head: values.commit, ...over });
+  const due = (over = {}) => handledDue({ repoFull: "acme/app", prNumber: 148, findings: [finding], threads: new Map([[String(writerId), thread]]), yes: new Map([[String(finding.id), values.verdict]]), decisions: [decision], head: values.commit, ...over });
   assert.deepEqual([...due()], [[String(writerId), { decision, answerUrl: values.answerUrl, commit: values.commit, verdict: values.verdict }]]);
   assert.equal(due({ findings: [{ ...finding, path: "src/other.mjs" }] }).size, 0);
   assert.equal(due({ threads: new Map([[String(writerId), { ...thread, judged: true }]]) }).size, 0);
