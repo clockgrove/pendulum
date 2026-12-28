@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, stoppedInReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -785,6 +785,24 @@ test("a split at max_parts with work left Blocks on its last part's merge; a fol
 });
 
 // ---------------------------------------------------------------- the lease
+
+test("#1766: a paused stage shows that it waits, under a lease that holds the Objective as a running one's does", () => {
+  const shows = (action, more = {}) => {
+    const f = facts({ ...more, lease: lease({ action, paused: true }) });
+    const running = reconcile({ ...f, lease: { ...f.lease, paused: false } });
+    assert.deepEqual(reconcile(f), running);
+    return prStatus(f, running);
+  };
+  const delivered = [exit("delivered", -10, { pr: 40 })];
+  assert.deepEqual([shows("review", { exits: delivered, pr: open({ review: true }) }), shows("work", { exits: delivered, pr: open() }), shows("work")], ["pendulum:review-queued", "pendulum:fix-queued", "pendulum:queued"]);
+});
+
+test("#1766: a lease says that its stage is paused until that stage takes it again", () => {
+  const who = { holder: "box:1:ab:m:b:stage:7", route: "local", action: "review" };
+  const kept = comment(1, leaseBody(7, { ...who, since: at(-5), renewed: NOW, paused: true }));
+  const taken = comment(1, leaseTake([kept], 7, who, NOW).body);
+  assert.deepEqual([kept, taken].map((c) => stageRuns(leaseOf([c], 7, NOW))), [false, true]);
+});
 
 const comment = (id, body, { created = at(-5), updated = created, user = bot } = {}) => ({ id, body, created_at: created, updated_at: updated, user });
 /** A lease comment as takeLease writes it: created and last renewed at `min` (minutes from NOW) unless `renewed` says otherwise. */
