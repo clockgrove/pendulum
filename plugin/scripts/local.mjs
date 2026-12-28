@@ -70,7 +70,8 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
-import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { postAnswers } from "./lib/answers.mjs";
+import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
@@ -7138,7 +7139,7 @@ async function deliverOn(issue, flags, card) {
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
   if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
   else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
-  const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
+  const replied = await deliverReplies(repo, pr, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
@@ -7166,7 +7167,8 @@ export const deliverExit = (record, ciChecks = [], answered = []) => unprovenBlo
  * or a review by an App this login cannot tell is Pendulum's (the Action's own App, say); every reply, when the PR's
  * review comments cannot be read. Returns how many were posted.
  */
-export async function deliverReplies(repo, prNumber, issue, text, opts) {
+export async function deliverReplies(repo, pr, issue, text, opts) {
+  const prNumber = pr.number;
   let open;
   let unread = null;
   try {
@@ -7190,7 +7192,7 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
     const why = unread ? `the PR's review comments could not be read (${unread})` : "not an open finding of a review this login can tell is Pendulum's own";
     log(`PR #${prNumber}: ${dropped.length} repl${dropped.length === 1 ? "y" : "ies"} not posted (${which}): ${why}`);
   }
-  return postReplies(repo, prNumber, issue, text, allowed, opts);
+  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, opts)).length;
 }
 
 /**

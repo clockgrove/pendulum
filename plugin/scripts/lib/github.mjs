@@ -1857,14 +1857,18 @@ export async function listComments(repo, number, opts) {
 }
 
 /**
+ * Whether `c` is Pendulum's own to edit: by its login, or before it knows that (a failed read) by someone who can push.
+ */
+export const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+
+/**
  * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `head`: Pendulum's own text
  * after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a function making it
  * from the head the comment has now (null with no comment).
  */
 export async function upsertComment(repo, number, mark, body, opts, { head = "" } = {}) {
   // Only Pendulum's own comment, the marker on its first line, is ours to edit: anyone can paste the marker into theirs.
-  // Before Pendulum knows its login (a failed read), one by someone who can push is.
-  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(mark);
+  const ours = (c) => ownComment(c) && (c.body || "").startsWith(mark);
   const existing = (await listComments(repo, number, opts)).find(ours);
   const now = existing ? /^[^\n]*/.exec(existing.body)[0].slice(mark.length).replace(/\r$/, "") : null;
   if (typeof head === "function") head = head(now);

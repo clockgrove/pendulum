@@ -3830,16 +3830,6 @@ export const answerableReviewer = (item) => {
   const login = loginKey(item?.user?.login);
   return item?.user?.type === "Bot" && login.endsWith("[bot]") && login !== JOB_TOKEN_LOGIN;
 };
-// Pendulum's answer to a line comment: its reply marker at the start (handoff.mjs postReplies).
-const REPLY_AT_START = /^<!-- pendulum:\d+:reply:\S+ -->/;
-
-/**
- * Whether `reply` is Pendulum's own answer to a line comment: its reply marker at the start (handoff.mjs postReplies), by
- * Pendulum or someone who can push. Such an answer alone answers nothing: the finding check judges it (finding-check.mjs),
- * and only its yes resolves the thread, which is what then marks the finding answered.
- */
-export const pendulumReply = (reply) => trustedAuthor(reply) && REPLY_AT_START.test(String(reply?.body ?? ""));
-
 // The finding check's verdict in a thread a person started: its judged marker at the start (finding-check.mjs checkAnswers).
 const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
 /**

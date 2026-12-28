@@ -10,6 +10,7 @@ import { test } from "node:test";
 
 const OWNERS = {
   ahead: ["lib/ahead.mjs"],
+  answer: ["lib/answers.mjs"],
   "asked-again": ["lib/answer-check.mjs"],
   block: ["lib/logic.mjs"],
   "decision-spend": ["lib/logic.mjs"],

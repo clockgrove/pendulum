@@ -85,11 +85,12 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, lastRecord, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
+import { answersOf } from "./answers.mjs";
 import { DIFF_FILE, checkFile, handoverPosted, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
 import { blockUnsaid, questionUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
@@ -923,18 +924,18 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * thread (reviewThreads `judged`, #752) or its thread is resolved, never by a reply, with `writer` its author and no
  * `from` (writerComment) when it is among the kept decisions (`decided`, their keys, whose authors' write access was
  * checked), else as an App's, `from` its author. One is
- * answered only when its thread is resolved: the finding check's yes on Pendulum's own answer (logic.mjs pendulumReply;
+ * answered only when its thread is resolved: the finding check's yes on Pendulum's own answer (answers.mjs;
  * finding-check.mjs) resolves it, as a person may, so an answer the check read as not resolving the finding, or did not
  * judge, leaves the finding open, and so does a thread a person reopened. A person's reply in its thread answers nothing
  * (#1218): each one (by someone who can push, none of Pendulum's marked comments: logic.mjs personAnswer) rides on the
- * finding as `replied` ({by, body}), that person's decision on it for the next answer pass. `reviewIds` (Pendulum's own reviews on the PR) decides which roots are the reviewer's by structure, which
+ * finding as `replied` ({by, body, at}), that person's decision on it for the next answer pass. `reviewIds` (Pendulum's own reviews on the PR) decides which roots are the reviewer's by structure, which
  * also holds in local mode, where reviewer and developer are one login; with no ids and no `reviewerLogin`, the ids are
  * those of the marked reviews it reads itself. Findings GitHub took in no line (postReview set
  * them out in the body of Pendulum's own review, under markers) are listed too, each with the id `r<review id>-<n>`: one
  * is answered once a comment under Pendulum's resolved marker for it (finding-check.mjs) is on the PR. Pendulum's own
  * reviews and markers are those by Pendulum or someone who can push (trustedAuthor). An open finding Pendulum answered
- * before carries `earlier`, that answer's text, for the next answer pass (and `earlierPrBody` when it said its fix is in
- * the PR body, for a check again), and each carries `raisedOn`, the commit it was
+ * before carries `answer`, its newest one (answers.mjs answersOf: what is owed on it, answerDue, follows from it), and
+ * `earlier`, that answer's text for the next answer pass, and each carries `raisedOn`, the commit it was
  * raised on, and `raisedAt`, when, as far as GitHub gives them.
  */
 export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], decided = new Set() }) {
@@ -948,8 +949,8 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
  * unaddressedReviewComments' reads as steps (steps.mjs), its whole decision of which findings are open: `{read:
  * "lineComments"}` and `{read: "reviews"}`, the PR's (their authors' push access verified: trustedAuthor); `{read:
  * "threads"}`, its review threads as github.mjs reviewThreads classifies them (issue 0, `unlisted` true), read only when
- * a root comment is there; `{read: "comments"}`, the PR's comments, read only when a review of
- * Pendulum's holds findings in its body. Returns the open findings, as unaddressedReviewComments says.
+ * a root comment is there; `{read: "comments"}`, the PR's comments, read only when a finding is there to have an
+ * answer. Returns the open findings, as unaddressedReviewComments says.
  */
 export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set() } = {}) {
   const comments = yield { read: "lineComments" };
@@ -976,12 +977,10 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const writerIds = new Set(theirs.filter((c) => threads.get(c.id)?.writer).map((c) => c.id));
   const ourIds = new Set(roots.map((c) => c.id));
   const replies = comments.filter((c) => c.in_reply_to_id);
-  // Pendulum's own answer, its latest per comment (the finding check's to judge).
-  const answer = new Map(replies.filter(pendulumReply).map((c) => [c.in_reply_to_id, c.body]));
   // A person's reply in a finding's thread (logic.mjs personAnswer) answers nothing (#1218): only the finding check's yes
   // settles the finding. It is that person's decision on it, which the next answer pass gets with the finding.
   const personReplies = new Map();
-  for (const c of replies.filter(personAnswer)) personReplies.set(c.in_reply_to_id, [...(personReplies.get(c.in_reply_to_id) || []), { by: c.user?.login ?? null, body: String(c.body ?? "") }]);
+  for (const c of replies.filter(personAnswer)) personReplies.set(c.in_reply_to_id, [...(personReplies.get(c.in_reply_to_id) || []), { by: c.user?.login ?? null, body: String(c.body ?? ""), ...(c.created_at ? { at: c.created_at } : {}) }]);
   // A writer's thread the finding check judged settled (its verdict in the thread, #752) is answered for the stage, though
   // only a person resolves it: the merge pass waits for that (conversationSteps).
   const candidates = [...roots, ...theirs].filter((c) => !(writerIds.has(c.id) && threads.get(c.id)?.judged));
@@ -990,28 +989,23 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and
   // `raisedLine`, the finding's line on it (GitHub's original_line), which the check orders that file's hunks by (#718).
   // `raisedAt`: when it was raised, which the finding check sets beside the decisions' times.
-  // `earlierPrBody`: that answer said its fix is in the PR body (its marker's `:pr_body`, handoff.mjs postReplies, #584);
-  // `earlierLater`: the later plan item that answer named (its marker's `:later:<item>`, #1006).
-  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? earlierOf(answer.get(c.id)) : {}), ...(personReplies.has(c.id) ? { replied: personReplies.get(c.id) } : {}) });
+  const raised = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(personReplies.has(c.id) ? { replied: personReplies.get(c.id) } : {}) });
   // A writer's line comment among the kept decisions (`decided`, their keys: write access checked per author) is a
   // maintainer's decision (`writer`, no `from`); any other, an author association that can be read-only included, is
   // untrusted review input like an App's.
   const shaped = (c) => (writerIds.has(c.id) && decided.has(`line:${c.id}`) ? writerComment(c, fromOf(c)) : thirdPartyComment(c, fromOf(c)));
-  const open = candidates.filter((c) => !resolved.has(c.id)).map((c) => (ourIds.has(c.id) ? { ...c, ...earlier(c) } : { ...shaped(c), ...earlier(c) }));
+  const open = candidates.filter((c) => !resolved.has(c.id)).map((c) => (ourIds.has(c.id) ? { ...c, ...raised(c) } : { ...shaped(c), ...raised(c) }));
   // The findings in the bodies of Pendulum's own reviews.
   const own = marked.filter((r) => (ids ? ids.has(r.id) : r.user?.login === reviewerLogin));
   const inBody = own.flatMap((r) => bodyFindings(r.body).map((f) => ({ id: bodyFindingId(r.id, f.n), path: f.path, line: f.line, body: f.body, inBody: true, ...(r.commit_id ? { raisedOn: r.commit_id } : {}), ...(r.submitted_at ? { raisedAt: r.submitted_at } : {}) })));
-  if (!inBody.length) return open;
-  const trusted = (yield { read: "comments" }).filter(trustedAuthor);
-  const done = new Set(trusted.map((c) => BODY_RESOLVED.exec(c.body || "")?.[1]).filter(Boolean));
-  const said = new Map(trusted.map((c) => [BODY_REPLY.exec(c.body || "")?.[1], c.body]).filter(([id]) => id));
-  return [...open, ...inBody.filter((f) => !done.has(f.id)).map((f) => (said.has(f.id) ? { ...f, ...earlierOf(said.get(f.id)) } : f))];
+  if (!open.length && !inBody.length) return [];
+  const prComments = yield { read: "comments" };
+  const answers = answersOf({ comments: prComments, lineComments: comments });
+  const done = new Set(prComments.filter(trustedAuthor).map((c) => BODY_RESOLVED.exec(c.body || "")?.[1]).filter(Boolean));
+  return [...open, ...inBody.filter((f) => !done.has(f.id))].map((f) => withAnswer(f, answers.get(String(f.id))));
 }
-/** Pendulum's earlier answer on a finding, from its reply comment's body: its text and what its marker carries. */
-const earlierOf = (body) => {
-  const later = LATER_REPLY.exec(body)?.[1];
-  return { earlier: answerText(body), ...(PR_BODY_REPLY.test(body) ? { earlierPrBody: true } : {}), ...(later ? { earlierLater: later } : {}) };
-};
+/** Open finding `f` with Pendulum's newest `answer` to it (answers.mjs), and its text as the next answer pass reads it: sanitised and cut. */
+const withAnswer = (f, answer) => (answer ? { ...f, answer, ...(answer.body ? { earlier: sanitize(answer.body, { max: 4000 }) } : {}) } : f);
 /**
  * The ids of Pendulum's own reviews on PR `prNumber` of Objective `issue` (marker(issue, "review"), by a trusted author:
  * trustedAuthor), which unaddressedReviewComments takes as its reviewer's. A transient failure of the read is sent again
@@ -1027,21 +1021,7 @@ export async function ownReviewIds(repo, prNumber, issue, opts) {
 }
 /** The ids of Pendulum's own reviews among a PR's `reviews` on Objective `issue` (ownReviewIds). */
 export const ownReviewIdsOf = (reviews, issue) => new Set((reviews || []).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review"))).map((r) => r.id));
-/** Pendulum's earlier answer as the next answer pass reads it: its marker and heading off, sanitised and cut. */
-const answerText = (body) =>
-  sanitize(
-    String(body || "")
-      .replace(/^<!-- pendulum:\d+:reply:\S+ -->\n?/, "")
-      .replace(/^On review finding r\d+-\d+ \(in the review body\):\n+/, "")
-      .trim(),
-    { max: 4000 },
-  );
 const REVIEW_AT_START = /^<!-- pendulum:\d+:review -->/;
-const BODY_REPLY = /^<!-- pendulum:\d+:reply:(r\d+-\d+)(?::pr_body|:later:\S+)? -->/;
-/** Pendulum's answer that said its fix is in the PR body (#584). */
-const PR_BODY_REPLY = /^<!-- pendulum:\d+:reply:\S+:pr_body -->/;
-/** Pendulum's answer that left its finding to a later plan item, and that item's id (#1006). */
-const LATER_REPLY = /^<!-- pendulum:\d+:reply:\S+?:later:(\S+) -->/;
 const BODY_RESOLVED = /^<!-- pendulum:\d+:resolved:(r\d+-\d+) -->/;
 
 /**

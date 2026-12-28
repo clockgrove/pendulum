@@ -1,6 +1,8 @@
 // The review stage's readers and writers as steps (steps.mjs), driven with GitHub's data as plain values: nothing
 // answers an HTTP request. Each step is answered from a map by its name, and every step taken is kept, in order.
+import { answerWrites, newAnswers } from "../../scripts/lib/answers.mjs";
 import { threadsOf } from "../../scripts/lib/github.mjs";
+import { parseReplies } from "../../scripts/lib/handoff.mjs";
 import { openFindings } from "../../scripts/lib/session.mjs";
 import { drive } from "../../scripts/lib/steps.mjs";
 
@@ -55,4 +57,25 @@ export function threadNodes(lineComments, { reviews = [], resolved = [] } = {}) 
   return lineComments
     .filter((c) => !c.in_reply_to_id)
     .map((c) => ({ id: `T${c.id}`, isResolved: resolved.includes(c.id), path: c.path, line: c.line, originalLine: c.original_line ?? c.line, comments: { nodes: [c, ...lineComments.filter((x) => x.in_reply_to_id === c.id)].map(node) } }));
+}
+
+/** A PR's `comments` once `writes` (answers.mjs answerWrites) went up, posted or edited as `user`, at `at`. */
+export function written(comments, writes, { user, at = "2026-11-17T10:00:00Z" }) {
+  const out = [...comments];
+  for (const { mark, body } of writes) {
+    const there = out.findIndex((c) => c.user.login === user.login && c.body.startsWith(mark));
+    const c = { id: 50_000 + out.length, user, author_association: user.type === "Bot" ? "NONE" : "OWNER", created_at: at, html_url: `https://github.com/acme/app/pull/12#issuecomment-${50_000 + out.length}`, body: `${mark}\n${body}` };
+    if (there < 0) out.push(c);
+    else out[there] = { ...out[there], body: c.body };
+  }
+  return out;
+}
+
+/**
+ * The PR comments that hold Pendulum's answers `text` (an answer pass's replies.json) to the findings `ids` of Objective 7,
+ * pushed as `head` at `at` and posted as `user`, over the PR's `comments`.
+ */
+export function summaryOf(text, ids, { user, comments = [], head = "f".repeat(40), at = "2026-11-17T10:00:00Z" }) {
+  const answers = newAnswers(parseReplies(text, ids), ids.map((id) => ({ id })), { head, at });
+  return written(comments, answerWrites({ comments, issue: 7, head, answers, pullUrl: "https://github.com/acme/app/pull/12" }), { user, at });
 }

@@ -399,7 +399,7 @@ export const parked = () => new Promise(() => {});
  * Resolves at once while the stage runs on; parks it once it is stopping, so it makes no change after the stop. Every
  * step that writes to GitHub or starts a command on the stage's behalf waits on it: a harness pass (harness.mjs
  * runOnce), a repository command (checkout.mjs sh), a push (outbox.mjs), the PR's text (handoff.mjs publishPr), the
- * replies (handoff.mjs postReplies) and every exit.
+ * answers (answers.mjs postAnswers) and every exit.
  */
 export const holdIfStopped = () => (stopping() ? parked() : Promise.resolve());
 

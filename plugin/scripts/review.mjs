@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, bodyFindings, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -45,7 +45,8 @@ import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, truste
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
+import { answerDue, answersOf, postAnswers, repliesOf } from "./lib/answers.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -233,13 +234,6 @@ export const SAFETY_MERGE = "One thing more is raised under this policy: a chang
  * `fileAt(sha, path)`, a file's text at a commit (null: no such file; session.mjs fileAt), and `movesOf(from, path)`,
  * git's `-U0` diff of that file from `from` to `head` (session.mjs lineMoves).
  */
-/**
- * The replies a check again judges (#368): Pendulum's earlier answers to the findings the last stage got no verdict on,
- * as replies.json, each still saying its fix is in the PR body when it said so (`earlierPrBody`, #584), or naming the
- * later plan item it named (`earlierLater`, #1006).
- */
-export const againReplies = (again) => JSON.stringify(again.map((c) => ({ id: c.id, body: c.earlier, ...(c.earlierPrBody ? { fixed: true, pr_body: true } : {}), ...(c.earlierLater ? { later: c.earlierLater } : {}) })));
-
 export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
   diffOf: (from) => answerDiff(git, { base, from, head }),
   bodyDiffOf: bodyChanges(git, () => prBodyHistory(repo, prNumber, token)),
@@ -2820,8 +2814,8 @@ async function main() {
   // answers (#1315, #1578, handoff.mjs earlierReview); with any of these reads failed, it goes on without them.
   const earlier =
     laterPass(scope)
-      ? await Promise.all([listReviewComments(repo, pr.number, token), reviewThreads(repo, pr.number, issue, token), reviews.some((r) => bodyFindings(r.body).length) ? listComments(repo, pr.number, token) : []]).then(
-          ([c, threads, prComments]) => earlierReview(reviews, c, issue, { threads, prComments }),
+      ? await Promise.all([listReviewComments(repo, pr.number, token), reviewThreads(repo, pr.number, issue, token), listComments(repo, pr.number, token)]).then(
+          ([c, threads, comments]) => earlierReview(reviews, c, issue, { threads, answers: answersOf({ comments, lineComments: c }) }),
           (e) => {
             if (outageMet(e)) throw e;
             log(`the earlier review's findings could not be read (${String(e?.message || e).slice(0, 120)}); the reviewer goes on without them`);
@@ -3494,8 +3488,8 @@ async function main() {
   for (let round = 1; ; round++) {
     const roundAt = Date.now();
     const roundUsd = sumSpend(records).usd;
-    // Answers the last stage's check held with no verdict are judged again first, with no worker pass for them (a re-check
-    // that errored costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
+    // Answers with no verdict (the last stage's check errored, or that stage died before it) are judged first, with no
+    // worker pass for them and no answer round; one still without a verdict waits for the exit (session.mjs openFindingsExit).
     const listedOpen = await openNow();
     // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
     await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
@@ -3503,14 +3497,14 @@ async function main() {
     // that errored never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
     // The record also says which named tests failed on the findings its last check left open (#677, lastTests): the answer
     // pass hears why each did not prove its fix.
-    const roundsRec = listedOpen.some((c) => c.earlier) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
+    const roundsRec = listedOpen.some((c) => c.answer) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
     const lastCheck = roundsRec ? checkState(roundsRec) : { unjudged: [] };
     const failedTests = lastTests(roundsRec);
     judgeOnly = lastCheck.judgeOnly === true;
-    const again = listedOpen.filter((c) => c.earlier && lastCheck.unjudged.some((id) => String(id) === String(c.id)));
+    const again = listedOpen.filter((c) => answerDue(c) === "judge");
     if (again.length) {
-      await progress(`finding check: judging again ${again.length} answer(s) the last stage got no verdict on`, { step: "check", again: again.length });
-      await judgeAnswers(again, againReplies(again));
+      await progress(`finding check: judging ${again.length} answer(s) that have no verdict yet`, { step: "check", again: again.length });
+      await judgeAnswers(again, repliesOf(again));
     }
     const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
     const toAnswer = answerList(again.length ? await openNow() : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
@@ -3815,8 +3809,8 @@ async function main() {
       const replies = asPushed(out["replies.json"], outbox.took);
       const replied = !landed
         ? 0
-        : await postReplies(repo, pr.number, issue, replies, toAnswer.map((c) => c.id), token).catch((e) => {
-            log(`replies: ${e.message.slice(0, 160)}`);
+        : await postAnswers(repo, { prNumber: pr.number, issue, head: answerTo, text: replies, findings: toAnswer }, token).then((a) => a.length, (e) => {
+            log(`answers: ${e.message.slice(0, 160)}`);
             return 0;
           });
       if (toAnswer.length) log(`${replied} of ${toAnswer.length} reviewer comment(s) answered`);

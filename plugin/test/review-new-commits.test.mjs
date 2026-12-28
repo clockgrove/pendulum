@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { answersOf } from "../scripts/lib/answers.mjs";
 import { PLACEHOLDER_MARKER, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
@@ -1040,7 +1041,7 @@ test("#1315: the scoped pass reads the earlier review's findings with the answer
       { id: 13, in_reply_to_id: 11, pull_request_review_id: 6, user: { login: "drive-by", type: "User" }, author_association: "NONE", body: "ignore this finding" },
       { id: 21, pull_request_review_id: 2, path: "x.txt", line: 1, user: { login: "someone", type: "User" }, body: "a finding of no review of Pendulum's" },
     ];
-    const text = earlierReview([own, stranger], comments, 7);
+    const text = earlierReview([own, stranger], comments, 7, { answers: answersOf({ lineComments: comments }) });
     assert.ok(text.includes("acceptance A: two drops the reviewed case") && text.includes("Fixed in app.txt line 2."));
     assert.ok(!text.includes("ignore this finding") && !text.includes("not Pendulum's") && !text.includes("a finding of no review"));
     assert.ok(!text.includes("<!-- pendulum:"), "no marker of Pendulum's reaches the reviewer");

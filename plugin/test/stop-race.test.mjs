@@ -68,11 +68,12 @@ test("#318: a stage process the tests start runs on the test's fake home, never 
   assert.equal(r.json.home, homedir());
 });
 
-test("after the stop no repository command starts, no PR is opened or rewritten and no reply is posted", async () => {
+test("after the stop no repository command starts, no PR is opened or rewritten and no answer is posted", async () => {
   const root = mkdtempSync(join(tmpdir(), "stop-guards-"));
   const script = `
     import { sh } from ${JSON.stringify(pathToFileURL(join(SCRIPTS, "lib", "checkout.mjs")).href)};
-    import { publishPr, postReplies } from ${JSON.stringify(LIB("handoff.mjs"))};
+    import { publishPr } from ${JSON.stringify(LIB("handoff.mjs"))};
+    import { postAnswers } from ${JSON.stringify(LIB("answers.mjs"))};
     import { requestStageStop } from ${JSON.stringify(LIB("stop.mjs"))};
     const root = process.env.FAKE_STATE;
     const repo = { owner: "acme", name: "app", full: "acme/app" };
@@ -82,7 +83,7 @@ test("after the stop no repository command starts, no PR is opened or rewritten 
     const done = (what) => () => settled.push(what);
     sh(root, "echo ran >> " + root + "/ran").then(done("sh"), done("sh"));
     publishPr(repo, { branch: "pendulum/7", base: "main", issue: 7, issueTitle: "t", prText: "Title\\n\\nBody" }, { token: "t" }).then(done("publish"), done("publish"));
-    postReplies(repo, 70, 7, JSON.stringify([{ id: 1, body: "done" }]), [1], { token: "t" }).then(done("replies"), done("replies"));
+    postAnswers(repo, { prNumber: 70, issue: 7, head: "abc", text: JSON.stringify([{ id: 1, body: "done" }]), findings: [{ id: 1 }] }, { token: "t" }).then(done("replies"), done("replies"));
     // Nothing left to do is the event loop running dry: a command or a request that had started would hold it open.
     process.on("beforeExit", () => {
       process.stdout.write(JSON.stringify({ settled }) + "\\n");
