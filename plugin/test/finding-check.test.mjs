@@ -2,6 +2,7 @@
 // re-check of its own finding) reads Pendulum's answer as resolving it, or a person resolved its thread; a person's reply
 // is their decision for the next answer pass, never an answer. Unresolved, or no verdict (the re-check held it), keeps it
 // open for another answer round within the bound.
+import { projectRule } from "../scripts/lib/project.mjs";
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -320,6 +321,11 @@ test("#1738: a named test settles no project finding: the re-check decides it by
       const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
       const r = await checked(w, { findings: toAnswer.map((f) => ({ ...f, stands: true, listed: true })), repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED });
       assert.deepEqual([r.result.resolved, r.result.open, fake.prompts.length], [[], [100], 1]);
+      // What the review stage read of the finding reaches the re-check: on a part before the last, a line's own rule (#1785).
+      const early = sure("unresolved");
+      await checked(w, { findings: toAnswer.map((f) => ({ ...f, stands: true, listed: true, later: true })), repliesText: replies, check: early.check, diffOf, since: RAISED });
+      const said = (p, facts) => p.prompts[0].includes(projectRule(body, facts));
+      assert.deepEqual([said(fake, { stands: true, listed: true }), said(early, { stands: true, listed: true, later: true })], [true, true]);
     }
   });
 });
