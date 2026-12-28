@@ -264,7 +264,7 @@ test("#1106: a head the work stage hands off with its required checks running ge
     process.env.PENDULUM_LOCAL = "1";
     let chosen = 0;
     const paths = { rounds: async () => ((chosen += 1), { head: "a".repeat(40), run: ["slow"], idle: [], rounds: [{ label: PATH_CHECK_LABEL, commands: ["false"] }] }), line: () => "path checks" };
-    const v = await workValidation({ checkout: dir, commands: ["true"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: { push: async () => true, expected: () => "a".repeat(40) }, checks: { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, settled: async () => null, token: "t" }, handOff: true }, { paths });
+    const v = await workValidation({ checkout: dir, commands: ["true"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: { push: async () => true, expected: () => "a".repeat(40) }, checks: { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" }, handOff: true }, { paths });
     assert.deepEqual([v.handedOff, chosen, v.pathChecks], ["a".repeat(40), 0, undefined]);
   } finally {
     delete process.env.PENDULUM_LOCAL;

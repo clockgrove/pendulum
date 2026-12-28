@@ -1979,10 +1979,11 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
 /**
  * Pendulum's validation of the branch (the commands, or the required checks on the head it pushed), each red handed to a
  * fix pass until green or a fix pass makes no progress (fix-progress.mjs) or max_usd or the wall clock runs out; a green result's `given` is each red a fix pass was handed (its `tail`).
- * Three options let a stage take the checks' wait apart from the fix passes:
+ * These options let a stage take the checks' wait apart from the fix passes:
  * - `handOff`: with required checks, the first head whose local part is green (the commands first on the local route)
  *   is pushed and not waited for: the result is `{handedOff: sha}` (worker.mjs hands it to the review stage, which waits
  *   for its checks beside the reviewer).
+ * - `stopOnConflict`: the commands on the machine end once GitHub says the pushed head conflicts with its base.
  * - `holdRed()`: asked at a red that would get a fix pass (after triage's rerun and the base-failure check); an answer
  *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command, shape}) instead, for the caller's
  *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments). It is not among the stage's seen reds
@@ -2035,7 +2036,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2181,7 +2182,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (onPhase) await onPhase(`${label} pass ${passes}: ${regen ? "regeneration check" : "running"} \`${command}\` on this machine`, step);
     return (r) => {
       step.end = Date.now();
-      step.outcome = r?.ok || r?.green ? "passed" : r?.timedOut ? "timed-out" : "failed";
+      step.outcome = r?.ok || r?.green ? "passed" : r?.stopped ? "stopped" : r?.timedOut ? "timed-out" : "failed";
     };
   };
   // The flaky red's rerun owed on the next pass (flakyRerun, #1221): its head and the commands that passed on it; and
@@ -2286,7 +2287,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       // the commands end as soon as GitHub says so (#1802).
       const stop = new AbortController();
       const over = { done: false };
-      if (checks.prNumber) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
+      // Not where the commands' own result is needed: a hand-over still to validate, or a harness that erred, whose
+      // error only they outweigh (`stopOnConflict`).
+      const owed = stopOnConflict && checks.prNumber ? await Promise.resolve(handoverLeg?.toValidate()).catch(() => true) : true;
+      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
       const local = await afterRegeneration(stop.signal);
       over.done = true;
       if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
