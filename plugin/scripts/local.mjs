@@ -6133,9 +6133,13 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
+      // The Objectives due here whose stage the dispatch picked anew.
+      const replaced = new Set();
       // When the CPU's pace is all that holds a pick or a due stage: the moment it next admits a start (takeSlots `opens`).
       let opens = null;
       const tick = (fresh = false) => this.dispatchTick(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localTake: (picks) => {
+          // The dispatch read the Objective after this loop did: one it picks (a PR sent back for its rebase) is due nothing else.
+          for (const x of picks) if (due.delete(x.issue)) replaced.add(x.issue);
           // The slots of the stages this loop owes are held through the dispatch, which starts none of them, and used after it.
           const order = stageOrder([...able(), ...(waitLine ? [] : picks)]);
           const got = order.slice(0, slots.take(order.length)).filter((x) => !due.has(x.issue)).length;
@@ -6225,7 +6229,7 @@ export class Local {
       startDue(waitLine ? [] : this.noRoom);
       if (able().length) opens = slots.opens() ?? opens;
       // Each review still due, by what it waits for.
-      const unstarted = pending.filter((r) => !busy.has(r.issue) && !picks.includes(r.issue));
+      const unstarted = pending.filter((r) => !busy.has(r.issue) && !replaced.has(r.issue) && !picks.includes(r.issue));
       const slotWait = unstarted.length && (slots.left() && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
       const waits = heldLines(unstarted.map((r) => ({ number: r.pr, reason: r.waits || (holdAll ? waitLine : this.limitHold(r.labels, r.issue, r.updatedAt ?? null)) || slotWait })));
       // Every Queued Objective with nothing left to wait for on GitHub that this tick did not start, by what holds it; and
