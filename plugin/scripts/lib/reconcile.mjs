@@ -748,11 +748,10 @@ export const exitsBody = (issue, records, { body = null, env = process.env } = {
  */
 export async function writeExit(repo, issue, fields, opts) {
   // The whole list is written back: read from GitHub, never a kept copy, so another process's record is never lost.
-  const comments = await listComments(repo, issue, { ...opts, fresh: true });
-  const { records = [], commentId = null } = exitsOf(comments, issue);
   // Its table in the Objective's zone, read from its issue, never this process's own (the dispatcher takes none); a
   // failed read writes the record all the same, its table in the repository's setting.
-  const objective = await getIssue(repo, issue, { ...opts }).catch(() => null);
+  const [comments, objective] = await Promise.all([listComments(repo, issue, { ...opts, fresh: true }), getIssue(repo, issue, { ...opts }).catch(() => null)]);
+  const { records = [], commentId = null } = exitsOf(comments, issue);
   const body = exitsBody(issue, [...records, exitRecord(fields)], { body: objective?.body });
   if (commentId) await rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body } });
   else await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });

@@ -97,7 +97,7 @@ import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, wai
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
-import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
+import { EDITED_REASON, editedSincePlan, objectiveNode } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
@@ -108,6 +108,7 @@ import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
+import { askAhead, sameMoment, waitOut } from "./moment.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
 import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
@@ -4377,7 +4378,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4453,7 +4454,8 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   }
   if (exit === "delivered") {
     await record({});
-    await draw();
+    // `drawn` false: the caller reads the facts next and draws the state from them (act.mjs endStage).
+    if (drawn) await draw();
     return { exit, reason };
   }
   throw new Error(`unknown exit ${exit}`);
@@ -6937,9 +6939,16 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * conversations are read before each merge or enqueue (conversationSteps), never while it waits in the queue: a PR
  * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
+ * The call is one moment (moment.mjs sameMoment) of its own: what it decides on is read in it, each thing once unless a
+ * write, a wait, a trial merge or a model's answer came between. `expects`: the head the caller expects it to merge (a
+ * review stage's end); the reads a merge of that head takes are then made together, before the steps that decide on them.
  */
 export async function mergeReadyOne(repo, ctx, opts) {
-  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
+  return sameMoment(() => mergeMoment(repo, ctx, opts));
+}
+
+async function mergeMoment(repo, ctx, opts) {
+  const { expects = null, issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
   // Who may lift a hold (holdLabelSteps): each login's permission read once per call.
@@ -6951,7 +6960,11 @@ export async function mergeReadyOne(repo, ctx, opts) {
   const learnApp = () => (learned ??= pendulumAppId() !== null && !pendulumAppBotKnown() ? listComments(repo, issue, opts).then(learnPendulumApp, () => {}) : Promise.resolve());
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
   const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), memo: ctx.memo ?? {}, log });
-  const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
+  // The PR's node id, which the enqueue names it by, as read with the PR.
+  let node = null;
+  const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message, node }, opts);
+  // The issue's own read cache for this call ("issue"): never a page kept from before it.
+  const unkept = new Map();
   const perform = async (s) => {
     // The Objective's lease, taken at the first step that writes (mergeStepWrites) when the caller does not hold it
     // yet (`lease`): a PR that only waits is read under no lease. Another holder's lease ends the call ("lease").
@@ -6959,14 +6972,14 @@ export async function mergeReadyOne(repo, ctx, opts) {
     return step(s);
   };
   const step = (s) => {
-    if ("wait" in s) return RETRY.sleep(s.wait);
+    if ("wait" in s) return waitOut(() => RETRY.sleep(s.wait));
     switch (s.read ?? s.write) {
       case "pr":
-        return getPr(repo, prNumber, opts);
+        return getPr(repo, prNumber, opts).then((pr) => ((node = pr.node_id ?? null), pr));
       case "issue":
         // With its Blocked-by relations where GitHub counts any: an open blocker merges nothing (mergeGate, #1467).
-        // Both read unconditionally (a cache of this read's own), so no kept page answers for a dependency added since.
-        return getIssue(repo, issue, { ...opts, cache: new Map() }).then((data) => withBlockers(repo, data, { ...opts, cache: new Map() }));
+        // Both read unconditionally (a cache of this call's own), so no kept page answers for a dependency added since.
+        return getIssue(repo, issue, { ...opts, cache: unkept }).then((data) => withBlockers(repo, data, { ...opts, cache: unkept }));
       case "timeline":
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
@@ -7005,7 +7018,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "on-default":
         return onDefaultBranch(repo, s.sha, opts);
       case "tree":
-        return mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: s.ours, theirs: s.theirs });
+        return waitOut(() => mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: s.ours, theirs: s.theirs }));
       case "mergeable":
         return recordMergeable(repo, prNumber, issue, s.sha, opts);
       case "required":
@@ -7032,7 +7045,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "queue":
         return mergeQueueHeads(repo, s.base, opts);
       case "trial":
-        return (ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts))).conflicts(s.head, s.other);
+        return waitOut(() => (ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts))).conflicts(s.head, s.other));
       case "strict":
         return strictUpToDate(repo, opts);
       case "ready":
@@ -7079,6 +7092,27 @@ export async function mergeReadyOne(repo, ctx, opts) {
         throw new Error(`no such merge step: ${JSON.stringify(s)}`);
     }
   };
+  if (expects) {
+    const { queue, thirdParty, strict } = ctx;
+    // In the order the steps take them. The timeline's own next read (who lifted a Draft hold) goes with it.
+    askAhead([
+      () => step({ read: "pr" }),
+      () => step({ read: "issue" }),
+      () => step({ read: "timeline" }).then((events) => step({ read: "draft-hold", events })),
+      () => step({ read: "recorded" }),
+      ...(queue ? [() => step({ read: "in-queue" })] : []),
+      () => step({ read: "reviews" }),
+      async () => step({ read: "checks", sha: expects, names: checkNames?.length ? checkNames : await step({ read: "required" }) }),
+      () => listComments(repo, issue, { ...opts, fresh: true }),
+      () => listReviewComments(repo, prNumber, opts),
+      () => objectiveNode(repo, issue, opts),
+      ...(queue ? [() => step({ read: "removals" })] : []),
+      () => step({ read: "threads", thirdParty: answeredReviewers(thirdParty) }),
+      () => step({ read: "pr-timeline" }),
+      ...(!queue && strict === undefined ? [() => step({ read: "strict" })] : []),
+      () => step({ read: "open-prs" }),
+    ]);
+  }
   try {
     return await drive(mergeSteps({ ...ctx, checkNames, report, stall, objectiveLabel }), perform);
   } catch (e) {

@@ -15,6 +15,7 @@ import { exec } from "./proc.mjs";
 import { issueTypesOf } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
 import { drive } from "./steps.mjs";
+import { READS_AT_ONCE, askOnce, waitOut } from "./moment.mjs";
 import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
 import { whenText } from "./clock.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, fetchFailureCode, networkBack, noteLimit, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, resetCode, limitBound, limitText, secondaryKey, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
@@ -97,7 +98,12 @@ function env(token) {
   return e;
 }
 
-async function call(url, { method = "GET", body, token, accept = "application/vnd.github+json", maxBytes = 0, etag = null, signal = null }) {
+async function call(url, { method = "GET", write = method !== "GET", ...sent }) {
+  // A moment's answers end with each write, sent and answered (moment.mjs).
+  return write ? waitOut(() => send(url, { method, ...sent })) : send(url, { method, ...sent });
+}
+
+async function send(url, { method, body, token, accept = "application/vnd.github+json", maxBytes = 0, etag = null, signal = null }) {
   const t = tokenOf(token);
   const r = await fetch(url, {
     method,
@@ -418,6 +424,10 @@ export function askedWaitMs(headers, now = Date.now()) {
  */
 const jitter = (ms, asked) => Math.round(ms * (asked ? 1 + 0.3 * RETRY.random() : 0.7 + 0.6 * RETRY.random()));
 
+/** network.mjs networkBack, and RETRY's sleep, as waits (moment.mjs waitOut): what was read before one is read again after it. */
+const hostBack = (...args) => waitOut(() => networkBack(...args));
+const pauseFor = (ms) => waitOut(() => RETRY.sleep(ms));
+
 /** What withRetry returns a caller's found create under, so it is never read as an answer. */
 const LANDED = Symbol("landed");
 
@@ -473,11 +483,11 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
   for (let n = 1; ; n += 1) {
     let e;
     if (origin && waitingOutages() && outageOn(origin)) {
-      await networkBack(origin, outageOn(origin).code, { deadlineAt, signal });
+      await hostBack(origin, outageOn(origin).code, { deadlineAt, signal });
       end = bound();
     }
     if (quota && waitingOutages() && outageOn(quota)) {
-      await networkBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: outageOn(quota).resetAt, key: quota, signal });
+      await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: outageOn(quota).resetAt, key: quota, signal });
       end = bound();
     }
     // A quota given up on whose reset is still ahead: not sent, as the limit this process gave up on.
@@ -501,7 +511,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     // Ended by its caller: no wait and no retry follows.
     if (signal?.aborted) throw e;
     if (quota && e?.code === RATE_LIMIT_SPENT && Number.isFinite(e.resetAt) && (waitingOutages() || stoppedWaiting())) {
-      await networkBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: e.resetAt, key: quota, signal });
+      await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: e.resetAt, key: quota, signal });
       end = bound();
       n -= 1;
       continue;
@@ -510,7 +520,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
       // Stopped waiting: at once, as the outage this process gave up on (its host and first loss), when it was this host's.
       if (stoppedWaiting()) throw downFor(origin) ?? e;
       if (waitingOutages()) {
-        await networkBack(origin, e.code, { deadlineAt, signal });
+        await hostBack(origin, e.code, { deadlineAt, signal });
         end = bound();
         n -= 1;
         continue;
@@ -525,7 +535,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
       metLimit(e, quota);
       const now = OUTAGE.now();
       limited = { since: limited?.since ?? now, ...nextHold(limited, { askedMs: e.waitMs, sentAt, now }) };
-      await networkBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: limited.until, key: secondaryKey(quota), signal, limit: patience });
+      await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: limited.until, key: secondaryKey(quota), signal, limit: patience });
       end = bound();
       n -= 1;
       continue;
@@ -541,7 +551,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
       const down = outageOn(origin)?.code ?? (await OUTAGE.probe(origin));
       if (down === null) e.answered = true;
       else if (may) {
-        await networkBack(origin, down, { deadlineAt, signal });
+        await hostBack(origin, down, { deadlineAt, signal });
         end = bound();
         const go = await again(e);
         if (go && typeof go === "object") return { [LANDED]: go.value };
@@ -566,7 +576,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     const cause = e.transport ? `network${e.code ? ` (${e.code})` : ""}` : e.rateLimited ? `rate limited${e.status ? ` (HTTP ${e.status})` : ""}` : `HTTP ${e.status}`;
     log(`GitHub ${what}: ${cause}; try ${n + 1} of ${RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
     goingQuiet();
-    await RETRY.sleep(wait);
+    await pauseFor(wait);
     const go = await again(e);
     if (go && typeof go === "object") return { [LANDED]: go.value };
     if (!go) throw outlasted(e, what, origin, failingSince, quota);
@@ -642,7 +652,7 @@ export async function refreshedOn401(what, token, last, send) {
         waits += 1;
         const wait = waits * PROPAGATION.stepMs;
         log(`GitHub ${what}: HTTP 401 on an App installation token minted ${(Math.max(0, age) / 1000).toFixed(1)} s before; GitHub may not have it everywhere yet, so the same token goes again in ${wait / 1000} s (wait ${waits} of ${PROPAGATION.tries})`);
-        await RETRY.sleep(wait);
+        await pauseFor(wait);
         continue;
       }
       if (refreshed || (age !== null && age < PROPAGATION.windowMs)) throw e;
@@ -729,11 +739,11 @@ export function contentGate(what, url, token, quota, wait) {
             const past = spentOn(store.key);
             if (past) throw past;
             goingQuiet();
-            await networkBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: hold.until, key: store.key, signal, limit: limitBound() ?? end });
+            await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: hold.until, key: store.key, signal, limit: limitBound() ?? end });
           } else {
             if (hold.until > end) throw thrown(store.key, hold.until);
             log(`GitHub ${what}: ${limitText("content", new URL(url).host, whenText(hold.until))}`);
-            await RETRY.sleep(jitter(hold.until - now, true));
+            await pauseFor(jitter(hold.until - now, true));
           }
         }
       } finally {
@@ -950,6 +960,7 @@ export function readGitHubClock(date) {
  * `cache` (a Map, kept by the caller across calls; in a stage, the stage's by default: readsFor) makes each GET page a
  * conditional read: the page's last ETag goes as If-None-Match, and GitHub's 304 for an unchanged page, which its rate
  * limit does not count, answers with the page kept.
+ * In a moment (moment.mjs sameMoment) a GET page asked for again is answered as it was the first time, with no request.
  * `holdWait` false: a create GitHub's limit on new content holds (contentGate) is thrown at once, with `heldUntil`, and
  * any other call keeps the retry bound on a secondary limit in a stage too.
  * `signal` (an AbortSignal) ends the call: a request in flight, or its wait for the network, and no retry follows.
@@ -1104,7 +1115,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const pages = [];
   for (;;) {
     const what = `${method} ${String(path).split("?")[0]}`;
-    const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended, gate, patient: holdWait }));
+    const ask = () => refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended, gate, patient: holdWait }));
+    const res = method === "GET" && !maxBytes && sharesReads({ deadlineAt, noRateWait, signal: ended, holdWait }) ? await askOnce(reads, readKey(url, { raw: raw ? accept : null, token: tokenOf(token) }), ask) : await ask();
     // A create the caller's `landed` found: its value is the answer.
     if (LANDED in res) {
       if (method === "POST") commentPosted(path, res[LANDED]);
@@ -1118,7 +1130,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const data = text.trim() ? JSON.parse(text) : null;
     noteCommentNodes(data);
     if (method === "POST") commentPosted(path, data);
-    if (method === "GET" && path === "user") noteAccount(sent.token, data?.id);
+    if (method === "GET" && path === "user" && sent.at) noteAccount(sent.token, data?.id);
     if (method === "GET") noteIssueRead(path, data);
     else noteCommentWrite({ method, path, data, status: res.r?.status ?? 200 });
     if (!paginate) return data;
@@ -1136,6 +1148,9 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   }
   return pages.flatMap((p) => (Array.isArray(p) ? p : p && typeof p === "object" ? Object.values(p).find(Array.isArray) || [p] : []));
 }
+
+/** Whether a read with these bounds takes part in its moment's (moment.mjs askOnce): one with none of its own, since another's may wait longer. */
+const sharesReads = ({ deadlineAt, noRateWait, signal, holdWait = true }) => deadlineAt === Infinity && !noRateWait && !signal && holdWait;
 
 /** Whether a page holds a whole per_page of items (GitHub's default 30): one more may follow it. */
 const fullPage = (data, url) => {
@@ -1361,7 +1376,8 @@ export function graphqlError(status, headers, data, text) {
 }
 
 /**
- * GraphQL call with fetch; `variables` are passed as JSON. A query is retried like a REST read; a mutation like a
+ * GraphQL call with fetch; `variables` are passed as JSON. A query is retried like a REST read, and in a moment
+ * (moment.mjs) asked once, as rest's GETs are; a mutation is retried like a
  * create (createAgain, with the caller's optional `landed`). `deadlineAt`, `noRateWait` and a 401's refresh as for rest.
  */
 export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false, signal = null } = {}) {
@@ -1372,7 +1388,7 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     sent = { token: await currentToken(token), at: Date.now() };
     let res;
     try {
-      res = await call(url, { method: "POST", body: { query, variables }, token: sent.token, signal });
+      res = await call(url, { method: "POST", write: isMutation(query), body: { query, variables }, token: sent.token, signal });
     } catch (e) {
       throw transportError("graphql", e, await fetchFailureCode(e, url));
     }
@@ -1391,7 +1407,10 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     return { data: data?.data };
   };
   const again = isMutation(query) ? createAgain(landed) : async () => true;
-  const res = await refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal }));
+  const ask = () => refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal }));
+  // Each caller of a query asked once in a moment (moment.mjs askOnce) gets an answer of its own to change.
+  if (!isMutation(query) && sharesReads({ deadlineAt, noRateWait, signal })) return structuredClone((await askOnce(null, readKey(url, { raw: JSON.stringify([query, variables]), token: tokenOf(token) }), ask)).data);
+  const res = await ask();
   return LANDED in res ? res[LANDED] : res.data;
 }
 
@@ -1815,7 +1834,7 @@ export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 250
   let pr = (await keptPr(repo, number, opts, now)) ?? (await getPr(repo, number, opts));
   for (let i = 1; i < tries && pr && !pr.merged && pr.state === "open" && (pr.mergeable === null || pr.mergeable_state === "unknown"); i += 1) {
     goingQuiet();
-    await new Promise((r) => setTimeout(r, waitMs));
+    await waitOut(() => new Promise((r) => setTimeout(r, waitMs)));
     pr = await getPr(repo, number, opts);
   }
   return pr;
@@ -2695,13 +2714,13 @@ export async function prComment(repo, number, body, opts) {
  * Merge exactly `sha`, never a later head: with a merge queue, enqueue with `expectedHeadOid`; without one, the merge
  * endpoint with `sha` (GitHub refuses either when the PR's head is not that commit). The squash commit's title and
  * message are Pendulum's (`title`, `message`), never the branch's commit messages, which could close any issue; the
- * queue takes the repository's squash defaults, which setup sets to the PR's title and body. Returns "queued" or
- * "merged".
+ * queue takes the repository's squash defaults, which setup sets to the PR's title and body. `node`: the PR's node id,
+ * which never changes, when the caller has read it. Returns "queued" or "merged".
  */
-export async function mergeVerified(repo, number, sha, { queue, title, message }, opts) {
+export async function mergeVerified(repo, number, sha, { queue, title, message, node = null }, opts) {
   if (queue) {
-    const pr = await getPr(repo, number, opts);
-    await graphql(`mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { id } } }`, { id: pr.node_id, oid: sha }, opts);
+    const id = node ?? (await getPr(repo, number, opts)).node_id;
+    await graphql(`mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { id } } }`, { id, oid: sha }, opts);
     return "queued";
   }
   await rest(`repos/${repo.full}/pulls/${number}/merge`, { ...opts, method: "PUT", body: { sha, merge_method: "squash", ...(title ? { commit_title: title } : {}), commit_message: message || "" } });
@@ -2892,16 +2911,12 @@ export const classicUnseen = (e) => (e?.status === 404 || e?.status === 403) && 
  * the integration the check must come from (the ruleset's `integration_id`, protection's `app_id`), or null for any.
  */
 export async function requiredCheckSpecs(repo, opts) {
-  const branch = (await getRepo(repo, opts)).default_branch;
+  const { branch, ids } = await branchRulesets(repo, opts);
   const specs = [];
   const app = (id) => (Number.isInteger(id) && id > 0 ? id : null);
-  for (const r of await listRulesets(repo, opts)) {
-    if (r.target !== "branch" || r.enforcement !== "active") continue;
-    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
-    const inc = full?.conditions?.ref_name?.include || [];
-    if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
-    for (const rule of full.rules || []) if (rule.type === "required_status_checks") specs.push(...(rule.parameters?.required_status_checks || []).map((c) => ({ name: c.context, app: app(c.integration_id) })));
+  // A failed read throws, so no caller takes a ruleset unseen for one with no check.
+  for (const full of await pooled(ids, READS_AT_ONCE, (id) => rest(`repos/${repo.full}/rulesets/${id}`, opts))) {
+    for (const rule of rulesOn(full, branch)) if (rule.type === "required_status_checks") specs.push(...(rule.parameters?.required_status_checks || []).map((c) => ({ name: c.context, app: app(c.integration_id) })));
   }
   if (!specs.length) {
     // No protection, or protection this token cannot read (classicUnseen), is no classic check; a rate limit or a
@@ -2935,8 +2950,8 @@ export const statusChecks = (st) => (st?.statuses || []).map((x) => ({ name: x.c
 
 /** The named checks on a commit, from its check-runs and its commit statuses (logic.mjs evaluateChecks). */
 export async function checksOn(repo, sha, names, opts) {
-  const runs = await checkRuns(repo, sha, opts);
-  return evaluateChecks(names, [...runs, ...statusChecks({ statuses: await commitStatuses(repo, sha, opts) })]);
+  const [runs, statuses] = await Promise.all([checkRuns(repo, sha, opts), commitStatuses(repo, sha, opts)]);
+  return evaluateChecks(names, [...runs, ...statusChecks({ statuses })]);
 }
 
 /** One commit as the REST API shows it (parents, committer, signature verification). */
@@ -3132,12 +3147,13 @@ async function statusesRead(project, repo, { numbers, closed }, opts) {
   return (await graphql(`query(${params.join(", ")}) { ${parts.join(" ")} }`, variables, opts)) ?? {};
 }
 
-/** Move an issue's card to a Status column, adding it to the project when absent. */
+/** Move an issue's card to a Status column, adding it to the project when absent; a card already there is not written. */
 export async function moveCard(project, repo, issueNumber, status, opts) {
   if (!project) return false;
   statusOption(project, status);
   const item = await projectItem(project, repo, issueNumber, opts);
   if (!item) return false;
+  if (item.itemId && item.status?.toLowerCase() === status.toLowerCase()) return true;
   let itemId = item.itemId;
   if (!itemId) {
     const added = await graphql(`mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: {projectId: $p, contentId: $c}) { item { id } } }`, { p: project.id, c: item.issueId }, opts);
@@ -3430,18 +3446,23 @@ export async function labelRemovedAt(repo, number, label, opts) {
 
 /** Whether an active ruleset puts a merge queue on the default branch. */
 export async function hasMergeQueue(repo, opts) {
-  const data = await getRepo(repo, opts);
-  const branch = data.default_branch;
-  for (const r of await listRulesets(repo, opts)) {
-    if (r.target !== "branch" || r.enforcement !== "active") continue;
-    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
-    const inc = full?.conditions?.ref_name?.include || [];
-    if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
-    if ((full.rules || []).some((rule) => rule.type === "merge_queue")) return true;
-  }
+  const { branch, ids } = await branchRulesets(repo, opts);
+  // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
+  const found = await pooled(ids, READS_AT_ONCE, (id) => rest(`repos/${repo.full}/rulesets/${id}`, opts).then((full) => ({ queue: rulesOn(full, branch).some((rule) => rule.type === "merge_queue") }), (error) => ({ error })));
+  if (found.some((f) => f.queue)) return true;
+  const failed = found.find((f) => f.error);
+  if (failed) throw failed.error;
   return false;
 }
+
+/** The repository's default `branch` and the `ids` of its active rulesets for branches, which only its own page names the branches of (rulesOn). */
+async function branchRulesets(repo, opts) {
+  const [{ default_branch: branch }, list] = await Promise.all([getRepo(repo, opts), listRulesets(repo, opts)]);
+  return { branch, ids: list.filter((r) => r.target === "branch" && r.enforcement === "active").map((r) => r.id) };
+}
+
+/** The rules a ruleset (`full`, its own page) sets on the default branch `branch`; none when it is for other branches. */
+const rulesOn = (full, branch) => ((full?.conditions?.ref_name?.include || []).some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH") ? full.rules || [] : []);
 
 /**
  * Whether the default branch's rules require a PR's branch to be up to date before it merges (GitHub's "require

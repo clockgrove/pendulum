@@ -13,6 +13,7 @@ import { GATEWAY, HOSTED, openVendor, roundCallUsd } from "./adapters/decider.mj
 import { bookDecisionSpend } from "./decision-spend.mjs";
 import { log, mask, redactSecrets } from "./inputs.mjs";
 import { gatewayKeyFile, keyDirExposedBy } from "./local.mjs";
+import { waitOut } from "./moment.mjs";
 
 /**
  * Pendulum's key for one hosted provider (`provider`, adapters/decider.mjs HOSTED), or why there is none (a code). On
@@ -247,7 +248,8 @@ export function openDecider(options = {}) {
   // The drift advisory never Blocks: a second call would only spend its reserve faster.
   const ask = options.essential === false ? d.decide : askedAgain(d);
   // The one way to a decision model, so no input reaches one with a held secret in it, whoever built it (#1123).
-  return { ...d, decide: (input, question, opts) => ask(redactSecrets(input), question, opts) };
+  // It takes a while: what its caller read before it is read again after it (moment.mjs).
+  return { ...d, decide: (input, question, opts) => waitOut(() => ask(redactSecrets(input), question, opts)) };
 }
 
 /**
