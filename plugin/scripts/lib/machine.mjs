@@ -459,13 +459,74 @@ const psiAvg10 = (file, line) => {
   }
 };
 
+/** This process's own cgroup v2 group, its path under the cgroup tree, from `root`'s self/cgroup (its entry is hierarchy 0: `0::<path>`); null without one. */
+function ownGroup(root) {
+  try {
+    const entry = readFileSync(join(root, "self", "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
+    return entry ? entry.slice(2).join(":") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How long a wait stays in PSI's avg10, an average that fades: three of its 10 seconds leave a twentieth of it. */
+const PSI_FADE_MS = 30_000;
+
+/**
+ * Whose memory pressure the machine's is. Linux counts a wait in the machine's pressure whoever caused it: a group at
+ * its own limit (systemd's MemoryMax=) waits for its own memory while the machine has plenty, and every loop here would
+ * hold its starts for it. A group is at its limit when it met it (memory.events.local `max`) since an earlier look
+ * (`looks`, this loop's, each `{at, hits}`) at least PSI_FADE_MS old, so every wait the pressure still shows is covered.
+ * Returns `{looks, others, own}`: the looks to keep for the next call; `others`, the pressure (PSI `some` avg10) of the
+ * groups not at a limit and of what lies outside this tree, summed, which is never less than the time any waited; and `own`, that of the highest
+ * group at its limit that holds this loop (null: none). `others` is null when no group is known to be at a limit, or
+ * none can be read: the machine's pressure is then its own.
+ */
+export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", looks = [], now = Date.now() } = {}) {
+  const hits = new Map();
+  const base = looks.findLast((l) => now - l.at >= PSI_FADE_MS) ?? null;
+  const mine = ownGroup(root);
+  const here = mine === null ? null : join(cgroups, mine);
+  const free = [];
+  let limits = 0;
+  let own = null;
+  const walk = (dir, within) => {
+    let groups = [];
+    let met = 0;
+    try {
+      groups = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory());
+      met = Number(Object.fromEntries(readFileSync(join(dir, "memory.events.local"), "utf8").split("\n").map((l) => l.split(" "))).max ?? 0);
+    } catch {
+      // ended meanwhile, or one with no memory of its own to count (the tree's root)
+    }
+    if (met) hits.set(dir, met);
+    // One first seen now has met its limit since it began. The groups in one at its limit wait for it too.
+    const limited = !within && !!base && met > (base.hits.get(dir) ?? 0);
+    if (limited) {
+      limits += 1;
+      if (here !== null && (here === dir || here.startsWith(`${dir}/`))) own = psiAvg10(join(dir, "memory.pressure"), "some");
+    }
+    for (const g of groups) walk(join(dir, g.name), within || limited);
+    // Only a group with none in it: any other's pressure holds theirs.
+    const waits = within || limited || groups.length ? null : psiAvg10(join(dir, "memory.pressure"), "some");
+    if (waits !== null) free.push(waits);
+  };
+  walk(cgroups, false);
+  const known = limits > 0 && (free.length > 0 || own !== null);
+  // A tree that is not the whole machine's (a container's, one of several WSL distros'): the waits outside it are others' too.
+  const [whole, top] = [join(root, "pressure", "memory"), join(cgroups, "memory.pressure")].map((f) => psiAvg10(f, "some"));
+  if (whole !== null && top !== null) free.push(Math.max(0, whole - top));
+  return { looks: [...looks.filter((l) => l.at >= (base?.at ?? 0)), { at: now, hits }], others: known ? free.reduce((a, b) => a + b, 0) : null, own };
+}
+
 /**
  * The machine's load now, read from `root` (Linux's /proc; a test's own directory laid out the same):
  * `{memPsi, load, cpus, memAvailable}` (memPsi memory pressure's avg10), each null where it cannot be read. `load`, the
  * 1-minute load average, is only said (pressureLine), never judged; without a loadavg file there it is Node's (macOS).
- * MemAvailable is read on Linux only, so elsewhere memory is not judged.
+ * MemAvailable is read on Linux only, so elsewhere memory is not judged. With `groups` (groupPressure), memPsi leaves
+ * out what other groups at limits of their own wait for; `own` then says that the wait is at the limit this loop is under.
  */
-export function readPressure({ root = "/proc", cpus = availableParallelism() } = {}) {
+export function readPressure({ root = "/proc", cpus = availableParallelism(), groups = null } = {}) {
   let load = null;
   try {
     load = Number(readFileSync(join(root, "loadavg"), "utf8").trim().split(/\s+/)[0]);
@@ -479,7 +540,10 @@ export function readPressure({ root = "/proc", cpus = availableParallelism() } =
   } catch {
     // not Linux
   }
-  return { memPsi: psiAvg10(join(root, "pressure", "memory"), "some"), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
+  const whole = psiAvg10(join(root, "pressure", "memory"), "some");
+  const apart = whole !== null && Number.isFinite(groups?.others);
+  const own = apart && (groups.own ?? 0) > groups.others;
+  return { memPsi: apart ? Math.min(whole, Math.max(groups.others, groups.own ?? 0)) : whole, ...(own ? { own } : {}), load: Number.isFinite(load) ? load : null, cpus, memAvailable };
 }
 
 /**
@@ -648,10 +712,10 @@ export function pressureLine(p, cpu = null) {
   return mem ? `${busy}, ${mem}` : busy;
 }
 
-/** Why the machine is saturated, by its CPU reading (cpuFull) or memory (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not. */
+/** Why the machine is saturated, by its CPU reading (cpuFull) or memory (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not; `own`: only this loop's memory group is. */
 export function saturation(p, limits = PRESSURE, cpu = null) {
   if (cpuFull(cpu)) return { code: "cpu", why: `${threads(cpu.busy)} of ${p.cpus} CPU threads busy (${threads(cpu.idle)} idle, fewer than the square root of those busy)` };
-  if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)` };
+  if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)`, ...(p.own ? { own: true } : {}) };
   if (p.memAvailable !== null && p.memAvailable < limits.memAvailable) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };
   return null;
 }
@@ -671,14 +735,7 @@ export const STALL = Object.freeze({ full: 60, heldMs: 30_000, everyMs: 10_000 }
  * Linux's /proc and cgroup v2 tree, or a test's own.
  */
 export function readStall({ root = "/proc", cgroups = "/sys/fs/cgroup" } = {}) {
-  let own = null;
-  try {
-    // cgroup v2's entry is hierarchy 0: `0::<path>`.
-    const entry = readFileSync(join(root, "self", "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
-    own = entry ? entry.slice(2).join(":") : null;
-  } catch {
-    // no cgroup v2
-  }
+  const own = ownGroup(root);
   const group = own === null ? null : psiAvg10(join(cgroups, own, "memory.pressure"), "full");
   if (group !== null) return { full: group, of: "group" };
   const full = psiAvg10(join(root, "pressure", "memory"), "full");
@@ -721,7 +778,7 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
   let room = sat ? 0 : Math.min(open, cpu ? cpu.starts : open);
   const limit = !sat && room < open ? `the machine's CPU holds this tick's starts to ${room}: ${cpuLine(cpu, pressure.cpus)}` : null;
   const holds = `${held} of ${budget} stage(s) held on this machine`;
-  let why = sat ? `the machine is saturated: ${sat.why}` : free === 0 ? `the machine's budget is full (${holds})` : limit && room === 0 ? limit : free < mine ? `the machine's budget has room for ${free} more (${holds})` : null;
+  let why = sat ? `${sat.own ? "this loop's memory group" : "the machine"} is saturated: ${sat.why}` : free === 0 ? `the machine's budget is full (${holds})` : limit && room === 0 ? limit : free < mine ? `the machine's budget has room for ${free} more (${holds})` : null;
   const force = running === 0 && room === 0 && mine > 0;
   if (force) {
     room = 1;

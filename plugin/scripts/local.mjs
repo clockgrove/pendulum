@@ -96,7 +96,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { STALL, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince } from "./lib/machine.mjs";
+import { STALL, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, paceOpens, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5492,10 +5492,10 @@ export class Local {
     return machine.from.guess === "setting" ? machine.guessMs : resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }).guessMs;
   }
 
-  /** Where this loop reads the machine's budget, slots and load: the user's home and /proc, or a test's own. */
+  /** Where this loop reads the machine's budget, slots and load: the user's home, /proc and the cgroup tree, or a test's own. */
   machinePlaces() {
     const home = this.machine?.home ?? homedir();
-    return { home, dir: slotsDir(home), proc: this.machine?.proc ?? "/proc" };
+    return { home, dir: slotsDir(home), proc: this.machine?.proc ?? "/proc", cgroups: this.machine?.cgroups ?? (this.machine?.proc ? null : "/sys/fs/cgroup") };
   }
 
   /**
@@ -5506,7 +5506,7 @@ export class Local {
    * next admits a start (paceOpens), else null.
    */
   machineBox(running) {
-    const { home, dir, proc } = this.machinePlaces();
+    const { home, dir, proc, cgroups } = this.machinePlaces();
     const budget = machineBudget({ home });
     if (budget.problem && budget.problem !== this.saidBudget) log(`machine budget: ${budget.problem}; using ${budget.stages}, from this machine's size`);
     this.saidBudget = budget.problem;
@@ -5521,7 +5521,10 @@ export class Local {
     } catch (e) {
       this.slotTrouble(e);
     }
-    const pressure = readPressure({ root: proc });
+    // What a memory group at a limit of its own waits for is its own, not the machine's.
+    const groups = cgroups ? groupPressure({ root: proc, cgroups, looks: this.memoryLooks }) : null;
+    this.memoryLooks = groups?.looks;
+    const pressure = readPressure({ root: proc, groups });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
