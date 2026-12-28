@@ -4,6 +4,14 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.3](https://github.com/clockgrove/pendulum/releases/tag/v1.6.3) · 2026-12-28
+
+- **As many stages start at once as the machine carries** ([#1784](https://github.com/clockgrove/pendulum/issues/1784)). The loops on a machine measure what their stages take, and start as many together as its threads and memory carry. Before, one start held every loop for a minute or more.
+- **A round of the loop is several times shorter** ([#1794](https://github.com/clockgrove/pendulum/issues/1794), [#1796](https://github.com/clockgrove/pendulum/issues/1796)). Every round read all Objectives closed in the last two days, one after another. Now it reads only those whose pull requests changed, several at once, and its log line names its slowest steps.
+- **Local stages start in a second or two** ([#1799](https://github.com/clockgrove/pendulum/issues/1799)). Each stage downloaded the repository's whole history. The machine now keeps one copy, and a stage fetches only what is new.
+- **Fewer GitHub requests, made together** ([#1800](https://github.com/clockgrove/pendulum/issues/1800), [#1797](https://github.com/clockgrove/pendulum/issues/1797)). A merging review reads the pull requests it could wait for at once, and only those that could come first.
+- **A review sees its last checks through** ([#1801](https://github.com/clockgrove/pendulum/issues/1801)). On a local loop, a review with only its checks left waits for them, and its slot goes to another stage meanwhile. Before, it ended, and a new stage read the result minutes later.
+
 ### [1.6.2](https://github.com/clockgrove/pendulum/releases/tag/v1.6.2) · 2026-12-28
 
 - **A finished project says how to end it** ([#1780](https://github.com/clockgrove/pendulum/issues/1780)). When a project's own run finds nothing left to build, Pendulum asks whether the project is done, and its cards, notices and `pendulum status` say that closing the issue is the answer.
