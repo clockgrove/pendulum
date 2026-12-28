@@ -1232,9 +1232,8 @@ export const PART_OUTCOMES = Object.freeze(["covered", "undecided", "more", "unj
  * the floor, or one that could not be read: `no_answer`) is asked again of the second opinion (`ask.second`, the
  * stage's own harness), as every decision is asked, unless the stage's bounds below are
  * met, and cut ANSWER_SECOND_MARGIN_MS before its wall clock: its sure answer, at its own floor, decides the part,
- * `covered` or `more`; any other, a cut one included, leaves it `undecided`. On
- * pendulum-demo-beach #6 the gateway's model said `more_than_asked` at 0.26, and that unsure answer was read as a sure
- * one. `unjudged` is a single hunk too large to ask about with the findings and failures (the model not asked) or a
+ * `covered` or `more`; any other, a cut one included, leaves it `undecided`:
+ * an unsure answer (`more_than_asked` at 0.26, once) is never read as a sure one. `unjudged` is a single hunk too large to ask about with the findings and failures (the model not asked) or a
  * part the stage's bounds left unasked: before each question, the first included, `spent()` (the stage's max_usd
  * reached in known dollars: truthy, a string saying how much) or `deadlineAt` (the stage's wall clock, ms) passed
  * leaves that part and every later one not asked. Every part not covered is doubted: `review` true, and `doubted` the
@@ -1569,8 +1568,8 @@ export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(an
  * (the gate reads from the head that pass read, so no commits are held twice): held again it gets its own review pass
  * (`held` one more, `held` given here being how many holds in a row this stage's review read: 0 for none), up to
  * HELD_PASSES passes in a row; held after those it is no review pass but a Block for a person (`block` true), the
- * record staying on the head the last pass read, so no gate loops. On pendulum-demo-beach #6 the second hold, on new
- * commits answering a new finding, Blocked at once. Decisions applied start the count again: a person spoke. A gate that
+ * record staying on the head the last pass read, so no gate loops. A second hold,
+ * on new commits answering a new finding, is no Block yet. Decisions applied start the count again: a person spoke. A gate that
  * held only how a merge was resolved (`gate.merge`, answerCovered) is no held answer (#1588): its review pass leaves the
  * count as it was and never Blocks; `merge` says so. `record`:
  * the head to record (session.mjs recordCovered) when the review's own commit_id does not already say it, else null.

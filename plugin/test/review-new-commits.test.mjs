@@ -590,7 +590,7 @@ test("#911: with third-party reviewers named, the next answer round is a new sta
 });
 
 
-test("pendulum-demo-beach #6: an unsure gate answer goes to the second opinion, whose sure answer decides; only an answer it cannot read, or a verdict under its floor, goes on undecided", async () => {
+test("an unsure gate answer goes to the second opinion, whose sure answer decides; only an answer it cannot read, or a verdict under its floor, goes on undecided", async () => {
   const diff = "diff --git a/src/parts/ocean.js b/src/parts/ocean.js\n--- a/src/parts/ocean.js\n+++ b/src/parts/ocean.js\n@@ -1 +1,2 @@\n-a\n+a fixed\n+if (perf) fast();\n";
   const comments = [{ id: 11, path: "src/parts/ocean.js", line: 1, body: "acceptance A: a is wrong" }];
   const verdicts = [{ id: 11, verdict: "fixed" }];
@@ -640,7 +640,7 @@ test("pendulum-demo-beach #6: an unsure gate answer goes to the second opinion, 
   assert.deepEqual([g.review, g.parts, g.tally.covered, g.again, again.length, fileOf(again[0].input)], [false, 3, 3, { model: "test/harness", parts: 1 }, 1, "f2.txt"]);
 });
 
-test("pendulum-demo-beach #6: a fresh answer to a review pass on held commits gets its own review pass, not a Block: it holds only new commits", async () => {
+test("a fresh answer to a review pass on held commits gets its own review pass, not a Block: it holds only new commits", async () => {
   const r = repos();
   setSelf(SELF);
   const gate = (from, head, ask, comments) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from, head, comments, verdicts: comments.map((c) => ({ id: c.id, verdict: "fixed" })), ask }));
@@ -692,7 +692,7 @@ test("pendulum-demo-beach #6: a fresh answer to a review pass on held commits ge
   }
 });
 
-test("pendulum-demo-beach #6: held answers in a row are counted on the covered record; past HELD_PASSES review passes the next hold Blocks, and nothing written holds nothing", (t) => {
+test("held answers in a row are counted on the covered record; past HELD_PASSES review passes the next hold Blocks, and nothing written holds nothing", (t) => {
   const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => x.repeat(40));
   const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
   const recorded = (cover, at) => ({ ...record(cover.record, at), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}\nPendulum: covered.` });
@@ -726,7 +726,7 @@ test("pendulum-demo-beach #6: held answers in a row are counted on the covered r
   assert.equal(coverAfter({ answerQuestion: true, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count }).held, 1);
 });
 
-test("pendulum-demo-beach #6: a person's resume gives the held answers back, from the Objective's own records, as the answer rounds are given back: the next hold gets a review pass", async (t) => {
+test("a person's resume gives the held answers back, from the Objective's own records, as the answer rounds are given back: the next hold gets a review pass", async (t) => {
   const [c, d, e] = ["c", "d", "e"].map((x) => x.repeat(40));
   const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
   setSelf(SELF);
@@ -762,7 +762,7 @@ test("pendulum-demo-beach #6: a person's resume gives the held answers back, fro
   assert.equal(await count([blockExit], [resume], [later]), HELD_PASSES + 1);
 });
 
-test("pendulum-demo-beach #6: an epoch that cannot be read keeps the full count, never 0", async (t) => {
+test("an epoch that cannot be read keeps the full count, never 0", async (t) => {
   setSelf(SELF);
   t.after(() => setSelf(null));
   const c = "c".repeat(40);
@@ -778,7 +778,7 @@ test("pendulum-demo-beach #6: an epoch that cannot be read keeps the full count,
   assert.equal(cover.block, true);
 });
 
-test("pendulum-demo-beach #6: a held path's covered record that cannot be written is tried once more, then Blocks; elsewhere it is only logged", async () => {
+test("a held path's covered record that cannot be written is tried once more, then Blocks; elsewhere it is only logged", async () => {
   const [c, d] = ["c", "d"].map((x) => x.repeat(40));
   const failing = (n) => {
     let calls = 0;
@@ -812,7 +812,7 @@ test("pendulum-demo-beach #6: a held path's covered record that cannot be writte
   assert.deepEqual([await writeCovered({ review: false, answer: false, record: null }, { held: 2, write: w.write }), w.calls()], [null, 0]);
 });
 
-test("pendulum-demo-beach #6: the second opinion is cut at the stage's wall clock; a cut answer leaves the part undecided, a review pass", async () => {
+test("the second opinion is cut at the stage's wall clock; a cut answer leaves the part undecided, a review pass", async () => {
   const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
   const unsure = { verdict: "more_than_asked", confidence: 0.26 };
   // A harness that answers only when its signal lets it: here it is cut first.

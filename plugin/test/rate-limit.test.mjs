@@ -225,7 +225,7 @@ test("#420: GitHub's count of the quota (GET /rate_limit) or the rate-limit page
   assert.deepEqual(spentMark(limited, headers, { url, now: START, count: left(0) }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
   assert.deepEqual(spentMark(limited, headers, { url, now: START, count: null }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 }, "no count: the headers");
   assert.equal(spentMark(limited, headers, { url, now: START, count: left(4999) }), null);
-  // GitHub's refusal citing its rate-limit page, as its primary limit's body does (#20 on pendulum-demo-beach: refused
+  // GitHub's refusal citing its rate-limit page, as its primary limit's body does (seen live: refused
   // for minutes while the count read thousands left): spent until the answer's own reset, whatever the count says.
   const cited = answerError("GET /x", 403, headers, JSON.stringify({ message: "API rate limit exceeded for user ID 1.", documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api" }));
   assert.equal(cited.limitDoc, true);

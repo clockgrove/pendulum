@@ -405,8 +405,8 @@ async function markSpent(err, quota, url, token, headers, signal = null) {
  *
  * A refusal whose body cites GitHub's rate-limit page (`err.limitDoc`) is spent until its own reset, still ahead, even
  * when the count has points left: GitHub documents x-ratelimit-remaining 0 on a rate-limited answer as "no request until
- * x-ratelimit-reset", and the count read with the same token can disagree with the limit that refused it (#20 on
- * pendulum-demo-beach: "API rate limit exceeded for user ID …" on every core call for minutes while GET /rate_limit
+ * x-ratelimit-reset", and the count read with the same token can disagree with the limit that refused it (seen
+ * live: "API rate limit exceeded for user ID …" on every core call for minutes while GET /rate_limit
  * counted thousands left; retried as a secondary limit, the review stage ended as a Block that could not be written). A
  * refusal for another reason (no access, SAML) on the last quota point cites another page, and the count decides it.
  */
@@ -836,7 +836,7 @@ const metLimit = (e, quota) => {
  * An error that outlasted the client's retries (`since`: the first such answer in the call, ms on OUTAGE's clock), as
  * the outage network.mjs reads (unreachable, outageMet, outageOf), so a stage ends on it (paused locally, the serve
  * resuming it; an External Block elsewhere) rather than crashing into a Block that the same refusal keeps from being
- * written (#20 on pendulum-demo-beach):
+ * written:
  * - a 5xx: an outage of GitHub's `origin`: `offline`, its origin, `code` the status ("HTTP 500"), `since` and `endpoint`
  *   (`what`: the method and path, no query);
  * - a connection cut mid-request (cutOff): this machine's network, an outage of `origin` the same way, `code` the

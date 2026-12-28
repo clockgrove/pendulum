@@ -4374,7 +4374,7 @@ export const refusedOutright = (e) => notDone(e) || (Number.isInteger(e?.status)
  * A Block's writes to its PR (applyExit): its exit record (`record()`), then the PR back to draft (`draft(true)`, a
  * failure logged). The record first: a Block whose record never reached GitHub (its writes refused) leaves its PR as it
  * was, so the next pass reads the stage as lost and resumes it. A PR drafted with no record behind it reads as a
- * person's hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach). Last its notice (`say()`),
+ * person's hold (reconcile.mjs inReview), which nothing ends. Last its notice (`say()`),
  * a failure logged: the Block is on record by then, so the exit is applied, and a later pass posts the notice from the
  * record (reconcile.mjs blockUnsaid, sayBlock). Thrown, it would read to the stage as an exit that failed, whose second
  * Block would take the record's place.

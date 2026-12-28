@@ -346,7 +346,7 @@ test("a stall read through Pendulum's App: wait sets the App (appId) before it r
 });
 
 test("a Block label's cue read while its stage still holds its lease: the Block record decides, not the lease's In review", async () => {
-  // demo-beach#2: the review stage wrote its blocked exit record, then the pendulum:blocked label and its notice, and
+  // The review stage wrote its blocked exit record, then the pendulum:blocked label and its notice, and
   // released its lease only after; a wait's cue read in between read the lease's In review, and the Block went untold.
   const N = 2;
   const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
