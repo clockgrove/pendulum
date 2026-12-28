@@ -473,7 +473,10 @@ export function inheritedHolder(handed = HANDED_HOLDER, { id = machineIdentity()
 const CHECKED_ENV = "PENDULUM_SERVE_CHECKED";
 const HANDED_CHECK = process.env[CHECKED_ENV] || "";
 delete process.env[CHECKED_ENV];
-/** A token check's mark: this repository and this token, as a digest that gives neither away. */
+/**
+ * A token check's mark: this repository and this token, as a digest that gives neither away. A release that checks more
+ * (tokenCheckSteps) changes the text digested here, so a loop that switches to it is checked again.
+ */
 export const tokenMark = (repoFull, token) => createHash("sha256").update(`${repoFull.toLowerCase()} ${token}`).digest("hex");
 /** Whether the check of `token` was passed by this loop's own earlier image: its mark, handed with the loop's own holder. */
 export const checkedBefore = (repoFull, token, { mark = HANDED_CHECK, holder = inheritedHolder() } = {}) => !!holder && !!mark && mark === tokenMark(repoFull, token);
@@ -1937,6 +1940,11 @@ export class Local {
     }
   }
 
+  /** The start's token check, unless this loop's own earlier image passed it for this token (checkedBefore). */
+  async checkTokenOnce({ check = checkToken, before = checkedBefore } = {}) {
+    if (!before(this.repoFull, this.token)) await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+  }
+
   /**
    * The settings (takeSettings, after the repository's variables), the token check, `serve`'s App id copy (keepAppId)
    * and the routing label.
@@ -1944,7 +1952,7 @@ export class Local {
   async init({ serve = false } = {}) {
     await this.startVariables({ serve });
     this.takeSettings();
-    if (!checkedBefore(this.repoFull, this.token)) await checkToken(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+    await this.checkTokenOnce();
     if (serve) await this.keepAppId();
     if (this.notice) {
       const minted = await this.notice().catch((e) => {

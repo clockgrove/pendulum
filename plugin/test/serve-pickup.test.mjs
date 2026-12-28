@@ -373,6 +373,17 @@ test("checkedBefore: a token check is taken over only from this loop's own earli
   assert.equal(checkedBefore("acme/app", "github_pat_x", { mark: "", holder }), false, "nothing handed on");
 });
 
+test("checkTokenOnce: the start checks its token unless this loop's earlier image did, and a refusal stops it", async () => {
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", bounded: () => 7 });
+  const checked = [];
+  const check = async (...args) => void checked.push(args);
+  await loop.checkTokenOnce({ check, before: () => true });
+  assert.deepEqual(checked, [], "passed before: no request");
+  await loop.checkTokenOnce({ check, before: () => false });
+  assert.deepEqual(checked, [["acme/app", "github_pat_x", { max: 7 }]]);
+  await assert.rejects(loop.checkTokenOnce({ check: async () => Promise.reject(new Error("too wide")), before: () => false }), /too wide/);
+});
+
 test("restartOn: a checkout that changed after its fetch is not run; serve stays and fetches it afresh later", async () => {
   const fx = pendulumRepo();
   fx.release("9.9.9");
