@@ -74,6 +74,8 @@ test("#1790: a group at its own memory limit holds its own loop's starts and no 
   // The others wait as well, each a little: the machine's. So is it with no limit met, and where no group can be read.
   const few = Object.fromEntries(["c", "d", "e"].map((g) => [`user/${g}`, { some: 6 }]));
   assert.deepEqual([room("user/b", { ...capped, ...few }), room("user/b", { ...few, "user/a": { some: 8, max: 5 } }), room("user/b", {}, { cgroups: join(tmpdir(), "no-cgroups") })], [[0, false], [0, false], [0, false]]);
+  // A tree that shows 2% of the machine's 40%: the rest waits outside it.
+  assert.deepEqual(room("user/b", { ...capped, "": { some: 2 } }), [0, false]);
   assert.deepEqual(room("user/b", capped, { ago: 1000 }), [0, false], "a look too new says nothing of the waits before it");
 });
 

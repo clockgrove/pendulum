@@ -478,7 +478,7 @@ const PSI_FADE_MS = 30_000;
  * hold its starts for it. A group is at its limit when it met it (memory.events.local `max`) since an earlier look
  * (`looks`, this loop's, each `{at, hits}`) at least PSI_FADE_MS old, so every wait the pressure still shows is covered.
  * Returns `{looks, others, own}`: the looks to keep for the next call; `others`, the pressure (PSI `some` avg10) of the
- * groups not at a limit, summed, which is never less than the time any of them waited; and `own`, that of the highest
+ * groups not at a limit and of what lies outside this tree, summed, which is never less than the time any waited; and `own`, that of the highest
  * group at its limit that holds this loop (null: none). `others` is null when no group is known to be at a limit, or
  * none can be read: the machine's pressure is then its own.
  */
@@ -513,6 +513,9 @@ export function groupPressure({ root = "/proc", cgroups = "/sys/fs/cgroup", look
   };
   walk(cgroups, false);
   const known = limits > 0 && (free.length > 0 || own !== null);
+  // A tree that is not the whole machine's (a container's, one of several WSL distros'): the waits outside it are others' too.
+  const [whole, top] = [join(root, "pressure", "memory"), join(cgroups, "memory.pressure")].map((f) => psiAvg10(f, "some"));
+  if (whole !== null && top !== null) free.push(Math.max(0, whole - top));
   return { looks: [...looks.filter((l) => l.at >= (base?.at ?? 0)), { at: now, hits }], others: known ? free.reduce((a, b) => a + b, 0) : null, own };
 }
 
