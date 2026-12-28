@@ -3888,7 +3888,8 @@ async function main() {
     // judgeBesideValidation), as the reviewer runs beside the first one: only where that wait is all the validation runs
     // on the machine (review_validation `checks`), since the named tests share the checkout. Its
     // verdicts are settled once the validation ends, or judged again on the head a fix pass's commits left.
-    const besideJudge = validating && !!repliesPosted && !outbox.failed && left.checksAlone;
+    // Nor beside a path check's own round where there is a regeneration check: that round puts the checkout right first.
+    const besideJudge = validating && !!repliesPosted && !outbox.failed && left.checksAlone && !(regeneration && validate.pathChecks);
     let validation;
     if (besideJudge) {
       await besideMarker();
