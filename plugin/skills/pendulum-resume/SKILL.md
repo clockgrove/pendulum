@@ -32,6 +32,7 @@ Show the number, title, state, reason and what has changed since. On a yes, run 
 Show the question as asked and get the user's decision; never answer for them. Then, on a yes to the text ([both forms](reference.md#questions)):
 
 - **`now.form` is `issue`:** `gh issue comment <issue>` with the decision. Leave any pull request a draft: marking it ready would merge the part done so far.
+- **`now.whole` is true** (is the project done?): on a yes, `gh issue close <issue> --reason completed`; comment only to say what is missing.
 - **`now.form` is `pr`, or the PR's body asks it:** comment on the issue or the PR, then `gh pr ready <pr>`.
 
 Pendulum takes an answer only from someone who can push or a maintainer the workflow names: check that `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, else ask one of them to post it.

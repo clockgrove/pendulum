@@ -1937,9 +1937,10 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       const own = record && recordBasis !== "none" && recordBasis !== CUT_OFF_BASIS;
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record, ciChecks, answered);
       if (own && record.exit === "question") return openQuestion(record);
-      // Whatever it could not prove holds the project first, as it holds a pull request (#792).
+      // Whatever it could not prove holds the project first, as it holds a pull request (#792); a required check excuses
+      // nothing here, with no merge to wait for it.
       if (parent && own && harness?.ok && record.exit === "delivered") {
-        return unprovenBlocked(record, ciChecks, answered) ?? { exit: "question", whole: true, reason: "Is this project done? Its sub-issues have closed, and its own run found every line of the list true on the default branch, with nothing left to build or test. If you agree, close this issue as completed: that is the whole answer. If something is missing, say what in a comment here: a comment starts another run, which builds it." };
+        return unprovenBlocked(record, [], answered) ?? { exit: "question", whole: true, reason: "Is this project done? Its sub-issues have closed, and its own run found every line of the list true on the default branch, with nothing left to build or test. If you agree, close this issue as completed: that is the whole answer. If something is missing, say what in a comment here: a comment starts another run, which builds it." };
       }
       if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       if (record?.exit === "blocked" && recordBasis === CUT_OFF_BASIS) return { exit: "blocked", reason: `worker ended without commits: ${record.reason}`, cause: "outage" };
@@ -5129,6 +5130,9 @@ export function launchDecision({ ev, state, record = null, trusted = false, from
 export function checksResume(record, { headSha, checksDone, now = Date.now(), graceMs }) {
   return record?.waiting === "checks" && !!record.head && record.head === headSha && !!checksDone && now - Date.parse(record.at) > graceMs;
 }
+
+/** How the Question whether a project is done (decideExit `whole`, #1780) is answered, wherever a person reads of it. */
+export const WHOLE_ANSWER = "if you agree, close this issue as completed. If something is missing, say what in a comment on it: that starts another run";
 
 /**
  * Where a Question is answered (#344): `issue` when it was asked on the issue (`askOnIssue`: the plan-time Question) or

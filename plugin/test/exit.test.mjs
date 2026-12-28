@@ -133,6 +133,8 @@ test("blocked: each reason in the worker contract, in priority order", () => {
   const whole = (exit, parent = true, more = {}) => decideExit({ harness: ok, pr: null, commits: 0, record: { exit, reason: "", ...more }, parent });
   assert.deepEqual([whole("delivered"), whole("delivered", false), whole("blocked")].map((d) => [d.exit, d.whole]), [["question", true], ["blocked", undefined], ["blocked", undefined]]);
   assert.deepEqual(whole("delivered", true, { unproven: [{ entry: "3", command: "npm run e2e", error: "denied", why: "sandbox" }] }).unprovenEntries, ["3"], "an entry it could not prove holds the project");
+  const waits = decideExit({ harness: ok, pr: null, commits: 0, record: { exit: "delivered", reason: "", unproven: [{ entry: "3", command: "npm run e2e", error: "denied", why: "sandbox", check: "e2e" }] }, ciChecks: ["e2e"], parent: true });
+  assert.equal(waits.exit, "blocked", "no merge waits for its check here");
   assert.deepEqual([recordOfExit({ kind: "question", stage: "work", whole: true }).whole, recordOfExit({ kind: "blocked", stage: "work", whole: true }).whole], [true, undefined]);
   assert.equal(decideExit({ harness: { ok: false, error: "boom" }, pr: null, commits: 0 }).reason, "worker ended without commits: boom");
   assert.equal(decideExit({ harness: ok, pr: null, commits: 2 }).reason, "no PR could be opened for the branch");

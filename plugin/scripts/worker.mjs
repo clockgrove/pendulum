@@ -363,7 +363,7 @@ async function main() {
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
     await progress.settled?.();
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
-    if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
+    if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, whole: lastStep.whole === true, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
     stopWaiting();
     // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
