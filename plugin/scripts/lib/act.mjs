@@ -2,20 +2,20 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { addLabels, checkRuns, commitStatuses, findPr, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { addLabels, checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, prComment, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { beginActive, endActive } from "./active.mjs";
 import { draftedOf } from "./attention.mjs";
 import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, heldText } from "./stop.mjs";
-import { STATES, closingBook, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT, REVIEW_LABEL, evaluateChecks } from "./logic.mjs";
 import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
 import { drive } from "./steps.mjs";
-import { askAhead, sameMoment } from "./moment.mjs";
+import { waitOut } from "./moment.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
@@ -53,7 +53,7 @@ const LEASE_WAIT_MS = 60_000;
 
 /**
  * A stage's start: the Objective's facts read, reconciled, and, when the stage is the one to start (startVerdict), its
- * lease taken for the stage and its state drawn. Another holder's lease is waited out, the facts read again at each
+ * lease taken for the stage and its state drawn beside what the stage does next. Another holder's lease is waited out, the facts read again at each
  * look, for as long as the stage has (`left()`: the milliseconds to its deadline): once the holder is done the facts
  * say whether this stage starts or has nothing to do. At the deadline with the lease still held it ends `waiting`
  * (`{skip, waiting}`: the wait its exit record carries, over at once), so reconcile starts the stage again when the
@@ -76,7 +76,8 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
       const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
       if (took.ok) {
         beginActive(repo, issue, stage, facts, who.holder, opts);
-        await project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log });
+        // Beside the stage's next reads: a later drawing and the facts wait for it (reconcile.mjs project), as the stage's end does (endLease).
+        void project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
         return { ok: true, facts, decision, who };
       }
       if (took.unread) return { skip: "who holds the Objective could not be read" };
@@ -87,7 +88,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     if (left() <= 0) return { skip: `${held.holder} held it for ${held.action} to this stage's deadline`, waiting: { event: "lease", on: held.holder, until: new Date(now()).toISOString() } };
     if (seen?.holder !== held.holder || seen.action !== held.action) log(`#${issue}: ${held.holder} holds it for ${held.action}; waiting for its release`);
     // The first looks come quickly (a pass's short lease), later ones once a minute (a stage's long one).
-    await sleep(Math.max(1000, Math.min(seen ? LEASE_WAIT_MS : LEASE_POLL_MS, held.expires - now() + 1000, left())));
+    await waitOut(() => sleep(Math.max(1000, Math.min(seen ? LEASE_WAIT_MS : LEASE_POLL_MS, held.expires - now() + 1000, left()))));
     seen = held;
   }
 }
@@ -165,6 +166,7 @@ export const READ_BACK_RETRY_MS = 3000;
  */
 export async function endLease(repo, issue, who, opts, { env = process.env, exit = null, readBack = exitReadBack, release = releaseLease, off = endActive, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   await off();
+  await drawn(repo, issue);
   if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return false;
   if (exit) {
     let read = await readBack(repo, issue, who.holder, exit, opts);
@@ -221,8 +223,7 @@ export const leasesItself = (action) => action === "merge" || ORDERED.has(action
  * merge call's answer; `applied`, a Block's or a Question's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
  * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is; none for one that does not count).
  * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
- * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`, `deferNotice`, `drawn` (endStage's
- * drawing of the state, a promise that never rejects, which a merge waits for before what follows it).
+ * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`, `deferNotice`.
  */
 export async function act(repo, issue, facts, decision, ctx, opts) {
   const { prData = null, notify = "", stage = "dispatch" } = ctx;
@@ -236,8 +237,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const report = {};
       // A pass that does not hold the lease yet (`ctx.lease`) takes it only when the merge call comes to a write: a PR
       // that waits (on its checks, the queue, a person) is read under no lease, so a waiting PR writes nothing a tick.
-      // Whatever it answers or throws, the state its caller draws beside it (`ctx.drawn`) is drawn before anything that draws another.
-      const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report, lease: ctx.lease ?? null }, opts).finally(() => ctx.drawn);
+      const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report, lease: ctx.lease ?? null }, opts);
       if (how === "merged")
         return afterMerge(async () => {
           if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
@@ -318,7 +318,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       // The heads the merged part's takes kept (logic.mjs droppedRef) are no next part's: best effort.
       await dropDropped(repo, issue, opts).catch((e) => log(`  #${issue}: the heads its takes kept were not deleted: ${String(e?.message || e).slice(0, 120)}`));
       await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: decision.reopened ? `PR #${decision.followed} merged and a person reopened the issue; new work starts from the default branch` : `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
-      await project(repo, issue, "Queued", opts, { labels: facts.labels, note: log });
+      await project(repo, issue, "Queued", opts, { note: log });
       log(`  #${issue}: ${decision.reopened ? `reopened after PR #${decision.followed} merged; new work is queued` : `split part PR #${decision.followed} merged; the next part is queued`}`);
       return out;
     case "finish":
@@ -469,25 +469,20 @@ export async function ordered(repo, issue, facts, ctx, kind, opts) {
 }
 
 /**
- * A stage's end, once its exit record is written: the facts read again, together (one moment: moment.mjs), reconciled,
- * their state drawn, and the next action done under the lease the stage still holds (a review that passed merges because
- * reconcile says merge; a merged part's next part is queued; a Block is written). A merge is asked for while the state is
- * drawn: its call reads for itself all it decides on (session.mjs mergeReadyOne). Returns act's answer with the facts and
- * the decision; the state the action left is drawn last.
+ * A stage's end, once its exit record is written: the facts read again, reconciled, their state drawn, and the next
+ * action done under the lease the stage still holds (a review that passed merges because reconcile says merge; a merged
+ * part's next part is queued; a Block is written). A merge is asked for while the state is drawn: its call reads for
+ * itself all it decides on (session.mjs mergeReadyOne). Returns act's answer with the facts and the decision; the state
+ * the action left is drawn last.
  */
 export async function endStage(repo, issue, ctx, opts, { read = {} } = {}) {
   const who = self();
-  const facts = await sameMoment(async () => {
-    // Who can push is known first: what each read trusts of its authors rests on it.
-    const writersKnown = await primeWriters(repo, opts);
-    askAhead([() => getIssue(repo, issue, opts), () => listComments(repo, issue, { ...opts, fresh: true }), () => findPr(repo, `pendulum/${issue}`, opts), () => listTimeline(repo, issue, opts)]);
-    return readFacts(repo, issue, opts, { writersKnown, ...read, holder: who.holder });
-  });
+  const facts = await readFacts(repo, issue, opts, { ...read, holder: who.holder, justExited: true });
   const decision = reconcile(facts);
   const unsaid = (e) => log(`state: ${String(e?.message || e).slice(0, 120)}`);
-  const drawn = project(repo, issue, decision.state, opts, { labels: facts.labels, note: log }).catch(unsaid);
-  if (decision.action !== "merge") await drawn;
-  const done = await act(repo, issue, facts, decision, { ...ctx, drawn, merge: { ...ctx.merge, expects: facts.pr?.head ?? null } }, opts);
+  const shown = project(repo, issue, decision.state, opts, { labels: facts.labels, note: log }).catch(unsaid);
+  if (decision.action !== "merge") await shown;
+  const done = await act(repo, issue, facts, decision, { ...ctx, merge: { ...ctx.merge, expects: facts.pr?.head ?? null } }, opts);
   if (STATES.includes(done.state) && done.state !== decision.state) await project(repo, issue, done.state, opts, { note: log }).catch(unsaid);
   return { ...done, facts, decision };
 }

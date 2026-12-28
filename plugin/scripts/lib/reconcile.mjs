@@ -13,6 +13,7 @@
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, isSelf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
+import { askAhead, sameMoment } from "./moment.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume, resumedPair } from "./commands-resume.mjs";
@@ -1019,16 +1020,33 @@ export const blockedOf = (issue, here) => (Array.isArray(issue?.blockedBy) ? ope
  * resumes, its timeline for that go. Anything a pass has read already is given (`issue`, `comments`, `pr`, `events`,
  * `writersKnown`: whether the repository's writers are known, github.mjs primeWriters;
  * `openPr`: its open PR as a listing gave it, null for none, so only a merged one is looked up)
- * and not read again; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
+ * and not read again, and the rest is read together where no read needs another's answer (one moment: moment.mjs), with
+ * the timeline beside it for a pass that has `justExited`; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
  * that pass knows (factsOf). `reads`: the options the issue, its comments and its timeline are read with (an Actions
  * tick's job token, github.mjs listComments `authors`); `opts` reads the rest. `goUnread`: who gave the newest go could
  * not be checked this time; with `refusals` (a person's command, stop.mjs labelTrust's), GitHub refusing the token
  * that check reads with throws instead (#1492). `blocked`: its open blockers as the pass read them (openBlockers), else read here. Throws
  * when a read fails: no fact is ever guessed.
  */
-export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, blocked = undefined, refusals = false, ...extra } = {}) {
-  partCap(maxParts);
-  writersKnown ??= await primeWriters(repo, opts);
+export async function readFacts(repo, n, opts, { justExited = false, ...given } = {}) {
+  partCap(given.maxParts);
+  // The labels among the facts are those this process's last drawing left.
+  await drawn(repo, n);
+  return sameMoment(async () => {
+    const writersKnown = given.writersKnown ?? (await primeWriters(repo, opts));
+    const { reads = opts } = given;
+    // gather takes what these say in its own order. Most exits' facts take a person's go from the timeline (GO_AFTER).
+    askAhead([
+      ...(given.issue ? [] : [() => getIssue(repo, n, reads)]),
+      ...(given.comments ? [] : [() => listComments(repo, n, { ...reads, fresh: true })]),
+      ...(given.pr === undefined && given.openPr === undefined ? [() => findPr(repo, `pendulum/${n}`, opts)] : []),
+      ...(justExited && !given.events ? [() => listTimeline(repo, n, reads)] : []),
+    ]);
+    return gather(repo, n, opts, { ...given, writersKnown });
+  });
+}
+
+async function gather(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, blocked = undefined, refusals = false, ...extra }) {
   issue ??= await getIssue(repo, n, reads);
   if (blocked === undefined) blocked = await openBlockers(repo, issue, reads);
   comments ??= await listComments(repo, n, reads);
@@ -1153,7 +1171,7 @@ export function keptAfterEdit(kept, c) {
  * the record just written.
  */
 export async function settle(repo, n, opts, read = {}, { board = undefined, card = undefined, note = () => {} } = {}) {
-  const facts = await readFacts(repo, n, opts, read);
+  const facts = await readFacts(repo, n, opts, { ...read, justExited: true });
   const decision = reconcile(facts);
   await project(repo, n, decision.state, opts, { labels: facts.labels, board, card, note });
   return { facts, decision };
@@ -1491,9 +1509,34 @@ export function stoppedInReview(f, d) {
  * Draw `state` on the issue: exactly its state label (PROJECTION) and its card's column. The one writer of both. With
  * the issue's `labels` as just read (and its `card`, the column it shows), only what differs is written; without, they
  * are read first. `board`: the repository's project (found here when undefined; null for none). A card
- * that cannot be moved is logged by the caller's `note`, never thrown: the board is a view.
+ * that cannot be moved is logged by the caller's `note`, never thrown: the board is a view. One drawing of an issue at
+ * a time in this process, in the order asked: one that waited for another reads the labels and the card again.
  */
-export async function project(repo, issue, state, opts, { labels = null, card = undefined, board = undefined, note = () => {} } = {}) {
+export function project(repo, issue, state, opts, shows = {}) {
+  return inTurn(repo, issue, (waited) => draw(repo, issue, state, opts, waited ? { ...shows, labels: null, card: undefined } : shows));
+}
+
+/** The drawings under way in this process, by issue: each a promise that never rejects, resolved once the last one asked for is done. */
+const DRAWING = new Map();
+const drawingKey = (repo, issue) => `${repo.full}#${issue}`;
+/** Resolves once every drawing of the issue asked for in this process is done, landed or not. */
+export const drawn = (repo, issue) => DRAWING.get(drawingKey(repo, issue)) ?? Promise.resolve();
+
+/** `make(waited)`'s answer, made once the drawings of the issue asked for before it are done; `waited`, whether there were any. */
+export function inTurn(repo, issue, make) {
+  const key = drawingKey(repo, issue);
+  const before = DRAWING.get(key);
+  const mine = before ? before.then(() => make(true)) : make(false);
+  const over = mine.then(
+    () => {},
+    () => {},
+  );
+  DRAWING.set(key, over);
+  void over.then(() => DRAWING.get(key) === over && DRAWING.delete(key));
+  return mine;
+}
+
+async function draw(repo, issue, state, opts, { labels = null, card = undefined, board = undefined, note = () => {} }) {
   const want = PROJECTION[state];
   if (!want) throw new Error(`unknown state ${state}`);
   // Without them the issue's labels are read once (a conditional read), not every state label removed blind: a DELETE

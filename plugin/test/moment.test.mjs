@@ -3,6 +3,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RETRY, withRetry } from "../scripts/lib/github.mjs";
+import { drawn, inTurn } from "../scripts/lib/reconcile.mjs";
 import { READS_AT_ONCE, askAhead, askOnce, sameMoment, waitOut } from "../scripts/lib/moment.mjs";
 
 /** A read answered when the test says so, each call kept in `asked`. */
@@ -75,4 +76,26 @@ test("#1810: reads asked ahead go together, a few at a time, and the code after 
   assert.deepEqual(got, [names[0], names.at(-1), names[1]]);
   assert.equal(most >= READS_AT_ONCE, true);
   assert.deepEqual([...asks.values()], names.map((k) => (k === names[1] ? 2 : 1)));
+});
+
+test("#1810: one drawing of an issue at a time, a failed one included; the facts wait for the last", async () => {
+  const repo = { full: "acme/app" };
+  const { asked, read } = counted();
+  const done = [];
+  const draw = (name, n = 7) => inTurn(repo, n, (waited) => (done.push([name, waited]), read()));
+  const first = draw("start");
+  const second = draw("end");
+  const other = draw("another issue", 8);
+  const facts = drawn(repo, 7).then(() => done.push("facts"));
+  assert.deepEqual(done, [["start", false], ["another issue", false]]);
+  asked[0].reject(new Error("refused"));
+  await assert.rejects(first);
+  asked[1].resolve();
+  await other;
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(done.slice(2), [["end", true]]);
+  asked[2].resolve();
+  await Promise.all([second, facts]);
+  assert.equal(done.at(-1), "facts");
+  await drawn(repo, 7);
 });
