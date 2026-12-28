@@ -299,6 +299,10 @@ test("#1525: the finding check judges beside the wait for the required checks; a
     if (opts.beside) {
       order.push("wait");
       assert.equal(typeof more.holdRed(), "string");
+      // The regeneration check runs in the checkout before the checks are read: no named test beside it.
+      await new Promise(setImmediate);
+      assert.deepEqual(order, ["wait"]);
+      more.onRead();
       await checks;
       return { green: false, held: { sha: head }, passes: 1, usage: [{ usd: 0.1 }] };
     }

@@ -87,7 +87,8 @@ import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unkno
 import { referenceReader } from "./lib/uses.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
-import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
+import { noticeMinter, readerLacks, readerMinter } from "./lib/app-token.mjs";
+import { AppReader, setAppReader } from "./lib/app-reads.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
@@ -1825,8 +1826,9 @@ export class Local {
     this.copilotToken = this.harness === "copilot" ? copilotTokenOf(this.startAccount) : "";
     const problems = accounts.ok ? [] : accounts.problems.map((p) => `account ${p.account} (~/.config/pendulum/accounts.json): ${p.why}`);
     problems.push(...preflight(this.harness, this.repoFull, this.token, this.copilotToken, { wf: this.wf, account: this.startAccount }));
-    // The Pendulum App, when configured, posts the notices (#2522). Its key stays in this process: a stage asks for a
-    // notice token over its IPC channel (stage()), and nothing else, env or file, carries the key or the token.
+    // The Pendulum App, when configured, posts the notices (#2522) and reads the repository on its own rate limit
+    // (startReader). Its key stays in this process and each stage's host: a stage asks for a notice token and a reader
+    // token over its IPC channel (stage()), and nothing else, env or file, carries the key or a token.
     const startEnv = accountEnv(process.env, this.startAccount);
     const { app, problem } = localApp(startEnv, homedir(), this.harness);
     if (problem) problems.push(problem);
@@ -1835,7 +1837,7 @@ export class Local {
     if (problems.length) throw new Error(`local mode cannot start:\n- ${problems.join("\n- ")}`);
     this.logSettings();
     this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
-    // Handed to each stage's host alone (stage-host.mjs), which answers that stage's notice-token requests as this does.
+    // Handed to each stage's host alone (stage-host.mjs), which mints that stage's notice and reader tokens as this does.
     this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
@@ -1940,12 +1942,26 @@ export class Local {
       log(`notices post as ${minted.appSlug}[bot]`);
       const c = noticeAppCheck(minted);
       log(`${c.status} ${c.name}: ${c.detail}`);
+      await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
     for (const c of localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf })) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
     this.codexSelfTest(this.harness, accountEnv(process.env, this.startAccount));
     await ensureLabel(this.repo, LOCAL_LABEL, "0e8a16", "Pendulum: run this Objective in a developer's local loop, not on Actions", this.opts).catch((e) => log(`label ${LOCAL_LABEL}: ${e.message.slice(0, 120)}`));
     return this;
+  }
+
+  /**
+   * This process's reads through the App from here on (lib/app-reads.mjs), with what its installation does not let it
+   * read named once. No token for it stops nothing: the login reads until one comes.
+   */
+  async startReader() {
+    this.reader = new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp) });
+    setAppReader(this.reader);
+    const minted = await this.reader.renew();
+    if (!minted) return;
+    const lacks = readerLacks(minted.permissions);
+    log(`GitHub is read with ${minted.appSlug}[bot]'s own rate limit where the answer is the same for it${lacks.length ? `; the App lacks ${lacks.map((k) => `${k}: read`).join(", ")}, so on a private repository the local token makes those reads` : ""}`);
   }
 
   /**
@@ -2932,10 +2948,11 @@ export class Local {
       this.firstSetup.delete(issue);
     }
     // The token goes to the stage on a pipe (fd 3) that it reads once and closes: never in its env, where every process
-    // it starts would inherit it, nor in a file. With an App, the stage asks its host for each notice token over Node's
-    // IPC channel (fd 4), which Node keeps from everything the stage starts (app-token.mjs serveNotices). Both come from
-    // the stage's host (stage-host.mjs), which this process hands them to on a pipe of its own.
-    const notice = this.noticeApp ? ["--notice", "ipc"] : [];
+    // it starts would inherit it, nor in a file. With an App, the stage asks its host for each notice token and reader
+    // token over Node's IPC channel (fd 4), which Node keeps from everything the stage starts (app-token.mjs
+    // serveNotices, serveReader). All come from the stage's host (stage-host.mjs), which this process hands them to on a
+    // pipe of its own; the reader token is this loop's own while it lasts.
+    const notice = this.noticeApp ? ["--notice", "ipc", "--reader", "ipc"] : [];
     // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
@@ -2961,7 +2978,7 @@ export class Local {
     };
     let host;
     try {
-      host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets(), card } });
+      host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, reader: this.reader?.cur ?? null, secrets: heldSecrets(), card } });
     } catch (e) {
       // A host that named its stage runs it, whatever became of its launch: its end is watched for, never its temp removed.
       // One gone by now ran no stage: its record and exit record go with its temp (hostAfterFailedLaunch).

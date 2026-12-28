@@ -557,3 +557,25 @@ test("#1713: the merge pass takes its own priority from the issue it read, and a
   // No repository to call: a read would throw.
   assert.equal(await orderIO(null, {}, { trials: null, memo: { issue: () => undefined } })({ read: "sibling", n: 9 }), null);
 });
+
+test("#1800: siblings are read together, and one of lower priority is never asked when it was ready", async () => {
+  const issues = { 40: issueFor(40, { labels: ["P1"] }), 50: issueFor(50, { labels: ["P0"] }), 60: issueFor(60, { labels: ["P1"] }), 70: issueFor(70, { labels: ["P2"] }) };
+  const readyOf = async (kind) => (await stepsOf(orderSteps({ issue: 40, prNumber: SIBLINGS[40].pr, head: SIBLINGS[40].head, kind, now: NOW, tends: tendedHere }), world({ issues }))).asked.filter((s) => s.read === "ready").map((s) => s.issue).sort();
+  assert.deepEqual(await readyOf("merge"), [40, 50, 60]);
+  assert.deepEqual(await readyOf("rebase"), [40, 50, 60, 70]);
+  // Each read is held until six are under way: the next starts only as one ends.
+  const under = [];
+  let most = 0;
+  const all = stepsOf(
+    (function* () {
+      return yield { all: [1, 2, 3, 4, 5, 6, 7, 8] };
+    })(),
+    (n) =>
+      new Promise((resolve, reject) => {
+        under.push(() => (n === 3 ? reject(new Error("unread")) : resolve(n * 10)));
+        most = Math.max(most, under.length);
+        if (n >= 6) for (const end of under.splice(0)) end();
+      }),
+  );
+  assert.deepEqual([(await all).value.map((r) => r.value ?? r.error.message), most], [[10, 20, "unread", 40, 50, 60, 70, 80], 6]);
+});

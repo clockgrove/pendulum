@@ -425,10 +425,12 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
   Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY`, even you.
+  Reads of the repository that answer anyone alike go through the App too, on its own rate limit, one for all the repositories of its installation.
+  Your token makes the other reads, every write, and any read the App is refused or has no limit left for.
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move, not copy, the `.pem` there.
-  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only token over IPC.
+  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only and a read-only token over IPC, its agent neither.
   The App must be installed on the repository.
-  The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, narrows it.
+  The key can mint whatever the App's installations grant; an App with only Issues read and write and Contents, Pull requests, Checks, Commit statuses and Actions read, installed only on the repositories you run locally, narrows it.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
   Off by default; only your shell sets it, per `serve`.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a stage waits in place for the network or a usage-limit reset; 15, above 0, at most 60.
