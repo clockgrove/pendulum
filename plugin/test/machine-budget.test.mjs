@@ -6,8 +6,8 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase, working } from "../scripts/lib/machine.mjs";
-import { STAGE_IDLE } from "../scripts/stage-host.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, windowBase, working } from "../scripts/lib/machine.mjs";
+import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -575,7 +575,7 @@ test("#1784: the memory left to a loop is its lowest limit's, less what is used 
   assert.deepEqual([left("slice/loop"), left("free"), groupMemory({ root: join(root, "none"), cgroups })], [4 * GB, null, null]);
 });
 
-test("#1801: a stage that only waits for its checks leaves its slot to another, and counts again once it works", () => {
+test("#1801: a stage that only waits for its checks leaves its slot to another, and counts again once it works", async () => {
   const homeDir = home(1);
   const dir = slotsDir(homeDir);
   const usage = join(homeDir, "usage");
@@ -586,13 +586,27 @@ test("#1801: a stage that only waits for its checks leaves its slot to another, 
   slots.take(1, { force: true });
   slots.start(7, "review", () => new Promise(() => {}));
   assert.deepEqual([loop.workingHere(running), takeSlot({ dir, budget: 1 })], [1, null]);
+  // As the loop's own launch has it: its end is a promise, the stage's marks are read beside it.
+  let end;
+  writeFileSync(join(usage, STAGE_RECORD), "{}");
   writeFileSync(join(usage, STAGE_IDLE), "");
-  loop.noteIdle(usage, 7);
-  const other = takeSlot({ dir, budget: 1 });
+  loop.children = new Set();
+  loop.opts = {};
+  loop.stageEnded = () => ({ exit: "waiting" });
+  const ended = loop.awaitStage(usage, { issue: 7, stage: "review", pid: process.pid }, new Promise((r) => (end = r)), {});
+  const other = takeSlot({ dir, budget: 1, holder: { repo: "o/x" } });
+  const taken = (budget) => placeTaken({ repo: "o/r", issue: 7, dir, budget });
+  assert.deepEqual([taken(1), taken(2)], [true, false]);
+  other.assign({ repo: "o/r" });
+  assert.equal(taken(2), true, "its loop's own cap of one stage");
   assert.deepEqual([loop.workingHere(running), working(slotHolders(dir)).length, slotHolders(dir).length], [0, 1, 2]);
   assert.equal(takeSlot({ dir, budget: 1 }), null);
   rmSync(join(usage, STAGE_IDLE));
   loop.noteIdle(usage, 7);
   assert.deepEqual([loop.workingHere(running), working(slotHolders(dir)).length], [1, 2]);
   other.release();
+  rmSync(join(usage, STAGE_RECORD));
+  for (const check of loop.stageChecks) check();
+  end();
+  assert.equal((await ended).exit, "waiting");
 });

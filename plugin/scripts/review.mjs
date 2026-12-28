@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { placeTaken } from "./lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
@@ -668,8 +669,8 @@ export async function judgeBesideValidation({ validate, judge, now }) {
  * triage's) the same way. `settled()`: whether the pass has ended; `sha()`: the head it waits on. `reviewerDone()` returns
  * the pass's result, waited for; `stop()` ends its wait (the stage ended, or the answer pass's head replaced it).
  * `waiting()`: whether the pass only waits for the required checks on that head now, nothing of its own running (#908).
- * `reviewerDone({leaveAfter})`: null instead when that promise settles while the pass only waits (`waiting()`), its wait
- * still going. `onIdle(is)`: told when, the reviewer done, the stage starts or stops only waiting for the checks.
+ * `reviewerDone({leaveAfter})`: null instead, the wait still going, once the pass only waits and that promise has
+ * settled, or the checks start late. `onIdle(is)`: told when, the reviewer done, the stage starts or stops only waiting for the checks.
  */
 export function reviewOverlap({ run, progress, head, conflicted = async () => false, onIdle = () => {} }) {
   const ctl = new AbortController();
@@ -692,9 +693,16 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
   let after = false;
   let waits = false;
   let idle = false;
+  // Such a wait is left once its time is up, or once the checks start late: a stage would Block on checks that never
+  // start, where the dispatcher waits on.
+  let late = false;
+  let timeUp = false;
+  let leave;
+  const left = new Promise((r) => (leave = r));
   const say = () => {
     const is = after && waits && !settled && !ctl.signal.aborted;
     if (is !== idle) onIdle((idle = is));
+    if (is && (late || timeUp)) leave(null);
   };
   // A wait that was stopped says nothing more (a triage still finishing, a late reading).
   const phase = async (line, step = null) => {
@@ -702,7 +710,8 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     // dispatched workflow is waited for in place too: the stage parks only on the required checks, which the dispatcher
     // resumes it on (reconcile.mjs checksWaitResume), and an Actions run of another workflow ticks no dispatcher.
     waitingOn = step?.step === "ci" && step.wait && !step.pathCheck ? (step.sha ?? null) : null;
-    waits = !!waitingOn || (step?.step === "ci" && (!!step.late || step.red === "late-start"));
+    late = step?.step === "ci" && !step.pathCheck && step.red === "late-start";
+    waits = !!waitingOn || late || (step?.step === "ci" && !step.pathCheck && !!step.late);
     say();
     return ctl.signal.aborted ? undefined : progress(who ? `during the ${who}: ${line}` : line, step);
   };
@@ -771,8 +780,12 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
         // The phase log changes when the reviewer ends. Validation owns the actual wait and its timing.
         await progress(`waiting for required checks on ${short()}${reviewed ? " after the reviewer" : ""}`, { step: "ci", logOnly: true });
       }
-      if (leaveAfter && (await Promise.race([done.then(() => false), leaveAfter.then(() => !settled && !!waitingOn)]))) return null;
-      return done;
+      if (!leaveAfter) return done;
+      void leaveAfter.then(() => {
+        timeUp = true;
+        say();
+      });
+      return Promise.race([done, left]);
     },
     stop: () => {
       ctl.abort();
@@ -3521,14 +3534,20 @@ async function main() {
     if (overlap) {
       if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
       else {
-        const parks = () => parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() });
+        const answer = toAnswer.length > 0 || answerQuestion;
         // A runner is paid for while it waits, and with its cap spent this stage could not act on a red: both end now. A
         // local stage waits here, its slot free for another meanwhile (STAGE_IDLE), for half the time it has left, so a
         // red still gets its fix pass; checks slower than that are read by a new stage.
         const here = local && !(over() || overBudget);
-        if (!here && parks() && (await endOnChecks())) return;
-        const pre = await overlap.reviewerDone({ leaveAfter: here && !heldRed ? sleep(remainingMs(deadlineAt) / 2, null, { ref: false }) : null });
-        if (!pre && parks() && (await endOnChecks())) return;
+        if (!here && parkOnChecks({ heldRed, answer, waiting: overlap.waiting() }) && (await endOnChecks())) return;
+        const waits = here && !heldRed && !answer;
+        const pre = await overlap.reviewerDone({ leaveAfter: waits ? sleep(remainingMs(deadlineAt) / 2, null, { ref: false }) : null });
+        // A red check would get its fix pass now: with its place taken meanwhile, a new stage gives it one, in its turn. (A red
+        // of the stage's own commands is fixed here: the next stage would not run them again.)
+        if (waits && (!pre || (pre.held?.fromChecks && placeTaken({ repo: repo.full, issue })))) {
+          records.push(...(pre?.usage.splice(0) ?? []));
+          if (await endOnChecks()) return;
+        }
         if (!(await overlapSettle(pre))) return;
       }
     }

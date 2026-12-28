@@ -2781,6 +2781,7 @@ export class Local {
       return left.end ?? this.awaitStage(left.usageDir, left.rec, null, left.handle);
     }
     const slot = this.solo ? this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
+    if (slot) (this.stagesHere ??= new Map()).set(issue, { issue, stage: name, since: Date.now(), slot });
     // A stage is set up with one set of settings: from its harness's choice to its env. A change the workflow brings
     // meanwhile waits for every set-up under way to end (refreshSettings).
     this.settingUp = (this.settingUp || 0) + 1;
@@ -2796,6 +2797,7 @@ export class Local {
       throw err.stageStarted ? err : Object.assign(err, { stageSetup: name });
     } finally {
       setUp();
+      if (slot) this.stagesHere.delete(issue);
       slot?.release();
       // A probe's window holds a serve start until its first work stage ends (probeStart).
       if (name === "work") this.probeStarts?.delete(issue);
@@ -3006,7 +3008,9 @@ export class Local {
     // A switch that waited for this stage's set-up goes on now (serve's tick).
     if (this.switchWaits) this.wake?.();
     try {
-      await (gone ?? this.watchStage(usageDir, rec));
+      // Watched beside the launch's own end too, for what the stage says of its slot (noteIdle).
+      const seen = this.watchStage(usageDir, rec);
+      await (gone ?? seen);
     } finally {
       // Its end is this process's from here: a switch now waits for its collection.
       this.inStage.delete(rec.issue);
@@ -3042,7 +3046,8 @@ export class Local {
       };
       (this.stageChecks ??= new Set()).add(check);
       try {
-        watcher = watch(usageDir, check);
+        // Its log and events are written there all the time: only the stage's own marks are looked at.
+        watcher = watch(usageDir, (_, name) => void ((!name || [STAGE_EXIT, STAGE_RECORD, STAGE_IDLE].includes(name)) && check()));
         watcher.on("error", () => {});
       } catch {
         // no watch on this directory: serve's tick checks it
@@ -5620,7 +5625,7 @@ export class Local {
       }
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
       const slot = held.shift() ?? { assign() {}, release() {} };
-      slot.assign({ issue: n, stage, ...(Number.isFinite(since) ? { since: new Date(since).toISOString() } : {}) });
+      slot.assign({ issue: n, stage, cap: now.cap, ...(Number.isFinite(since) ? { since: new Date(since).toISOString() } : {}) });
       // What each stage in flight is (`more`: a send-back's rebase, flightName) and since when, for a switch it holds
       // (followPin) and the tick line.
       const stages = (this.stagesHere ??= new Map());
@@ -5679,7 +5684,8 @@ export class Local {
    */
   watchMemory() {
     this.measureStages();
-    const stages = [...(this.inStage?.values() ?? [])];
+    // One that only waits for its checks holds next to no memory, and pausing it frees none.
+    const stages = [...(this.inStage?.values() ?? [])].filter((r) => !this.stagesHere?.get(r.issue)?.idle);
     const now = (this.clock ?? Date.now)();
     const stall = stages.length && !this.stopping ? readStall({ root: this.machinePlaces().proc }) : null;
     const { since, held } = stallStep({ stall, since: this.stallSince, ending: stages.some((r) => r.stopped), now });
@@ -5735,7 +5741,7 @@ export class Local {
 
   /** The stages an Objective paused for memory (`off`) stalled with that still run here. */
   stillBeside(off) {
-    return off.memory.beside.filter((b) => this.inStage?.get(b.issue)?.started === b.started);
+    return off.memory.beside.filter((b) => this.inStage?.get(b.issue)?.started === b.started && !this.stagesHere?.get(b.issue)?.idle);
   }
 
   /** What the review of an Objective paused for memory waits for while the stages it stalled with run, or null. */

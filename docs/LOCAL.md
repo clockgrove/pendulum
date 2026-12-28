@@ -332,7 +332,7 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
+Every loop on a machine shares one stage budget; each stage doing work holds one slot; a review only waiting for checks holds none.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.
@@ -605,6 +605,10 @@ Reviews never wait; resumed work meets a found gap too.
 - **Download:** what the commit's `.lfsconfig` includes (`lfs.fetchinclude`, `lfs.fetchexclude`); others stay pointers, fetched on request (`$PENDULUM_LFS/pendulum-lfs`). `~/.cache/pendulum/lfs` keeps them for every stage; deleting it is safe.
 - **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's LFS endpoint, whatever `.lfsconfig` says.
 - **Scratch clones** (hand-over validation, base runs) link to one checked per-stage copy no sandbox writes; unfetched files stay pointers.
+
+### Pendulum keeps one copy of the history
+
+`~/.cache/pendulum/git` holds each repository's default branch as fetched from GitHub. Every stage borrows from it and fetches only what is new. No sandbox reads or writes it; while no stage runs, deleting it is safe.
 
 ### No harness loads code-running configuration from the clone
 

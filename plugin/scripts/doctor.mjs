@@ -60,7 +60,7 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { CPU_WINDOW_MS, cpuLine, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuLine, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir, working as notIdle } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -3164,7 +3164,7 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const repoGuess = guessHoursMs(settings.PENDULUM_GUESS_HOURS) !== null;
   const inForce = { ...limits, guessMs: limits.from.guess === "setting" ? limits.guessMs : resolveInputs({ env: settings }).guessMs };
   const set = `the memory limits from ${limits.from.pressure === "setting" ? limits.file : `Pendulum's defaults (set them in ${limits.file})`}, the guess from ${limits.from.guess === "setting" ? limits.file : repoGuess ? "the repository's PENDULUM_GUESS_HOURS" : "Pendulum's default"}`;
-  const what = (h) => h.pid === undefined ? `a holder whose record cannot be read yet (${h.file})` : `pid ${h.pid} ${h.repo || "(no repository)"} ${h.issue ? `#${h.issue}` : h.pr ? `PR #${h.pr}` : "(starting)"}${h.stage ? ` ${h.stage}` : ""}`;
+  const what = (h) => (h.idle ? "only waiting for its checks, not counted: " : "") + (h.pid === undefined ? `a holder whose record cannot be read yet (${h.file})` : `pid ${h.pid} ${h.repo || "(no repository)"} ${h.issue ? `#${h.issue}` : h.pr ? `PR #${h.pr}` : "(starting)"}${h.stage ? ` ${h.stage}` : ""}`);
   const from = budget.from === "setting" ? budget.file : `from its ${budget.cpus} CPU threads: one per thread, busy CPU threads and memory holding starts on a loaded machine; set it in ${budget.file}`;
   const cap = loopCap(env.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
   // The CPU reading a loop here last paced its starts by (machine.mjs cpuRoom).
@@ -3174,7 +3174,7 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),
     budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
     problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes memory_psi and available_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
-    PASS("machine slots", `${holders.length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
+    PASS("machine slots", `${notIdle(holders).length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
     sat ? WARN("machine load", `${pressureLine(pressure, reading)}: saturated (${sat.why}), so the loops here hold new starts${sat.code === "memory" ? ", all but those that see only another loop at its own memory limit" : ""}; a loop that holds no stage still starts one${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, reading)}: loops here start stages as the budget and the pace of starts allow${cpu}`),
   ];
 }

@@ -25,10 +25,10 @@ export const lfsStoreRoot = (home = homedir()) => join(home, ".cache", "pendulum
 const named = (s) => join("/", s) === `/${s}`;
 
 /**
- * The store of the repository at `remoteUrl` (its https URL): `<root>/<host>/<owner>/<repo>`, lower-cased as GitHub
- * reads the names. Null for any other remote (a path, another scheme, a URL that names no owner and repository).
+ * The repository at `remoteUrl` (its https URL) as a relative path, `<host>/<owner>/<repo>`, lower-cased as GitHub reads
+ * the names. Null for any other remote (a path, another scheme, a URL that names no owner and repository).
  */
-export function lfsStoreDir(remoteUrl, home = homedir()) {
+export function repoPath(remoteUrl) {
   let u;
   try {
     u = new URL(String(remoteUrl));
@@ -39,7 +39,13 @@ export function lfsStoreDir(remoteUrl, home = homedir()) {
   const parts = u.pathname.replace(/\/+$/, "").replace(/\.git$/, "").split("/").filter(Boolean).map((p) => p.toLowerCase());
   const host = u.hostname.toLowerCase();
   if (parts.length !== 2 || ![host, ...parts].every(named)) return null;
-  return join(lfsStoreRoot(home), host, ...parts);
+  return join(host, ...parts);
+}
+
+/** The store of the repository at `remoteUrl`, or null for a remote that is no repository's URL (repoPath). */
+export function lfsStoreDir(remoteUrl, home = homedir()) {
+  const at = repoPath(remoteUrl);
+  return at && join(lfsStoreRoot(home), at);
 }
 
 /** A download git-lfs left unfinished in the store (a killed stage's) goes once it is this old (sweep). */
