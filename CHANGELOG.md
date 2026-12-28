@@ -4,6 +4,13 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.2](https://github.com/clockgrove/pendulum/releases/tag/v1.6.2) · 2026-12-28
+
+- **A finished project says how to end it** ([#1780](https://github.com/clockgrove/pendulum/issues/1780)). When a project's own run finds nothing left to build, Pendulum asks whether the project is done, and its cards, notices and `pendulum status` say that closing the issue is the answer.
+- **A spent GitHub limit is named** ([#1782](https://github.com/clockgrove/pendulum/issues/1782)). A command refused because the login's request limit is used up says so, and when it resets.
+- **A review keeps its pull request** ([#1788](https://github.com/clockgrove/pendulum/issues/1788)). When a conflicting pull request goes back for its rebase in the tick its review was due, only the rebase starts. Before, the review could start with no pull request and Block the Objective.
+- **One loop at its own memory limit no longer stops the others** ([#1790](https://github.com/clockgrove/pendulum/issues/1790)). Every loop on the machine used to hold its starts, however much memory was free.
+
 ### [1.6.1](https://github.com/clockgrove/pendulum/releases/tag/v1.6.1) · 2026-12-28
 
 - **A project's comparison goes on when only its reader's model is out of quota** ([#1771](https://github.com/clockgrove/pendulum/issues/1771)). It moves to the fallback reviewer at once, as reviews do, and no longer waits days for the reset.
