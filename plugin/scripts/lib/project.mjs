@@ -119,10 +119,10 @@ export function listOf(answer) {
  *    the list lacks and a sub-issue asks for: the work is filed, so nobody is asked, and the comment counts them;
  *    `elsewhere`: [{text, source, project, line}], those that a line of another open project's list asks for (`others`), and `rules`: [{text,
  *    source}], those with nothing to build, and `works`: [{text, source, path}], those the repository already does in code
- *    the project keeps (#1779): the comment lists all three, and nobody is asked.
+ *    the project keeps (#1779), by a file that is there (`has(path)`): the comment lists all three, and nobody is asked.
  * An entry the answer does not judge has no home: unknown is never covered.
  */
-export function compareOutcome({ entries = [], lines = [], children = [], others = [], decisions = [], answer = null }) {
+export function compareOutcome({ entries = [], lines = [], children = [], others = [], decisions = [], answer = null, has = () => false }) {
   const ids = new Set(entries.map((e) => String(e.id)));
   const numbers = new Set(children.map((c) => c.number));
   const keys = new Set(decisions.map((d) => d?.key));
@@ -155,7 +155,7 @@ export function compareOutcome({ entries = [], lines = [], children = [], others
     else if (m && keys.has(m.decision)) return;
     else if (m && theirs.has(m.project)) elsewhere.push({ text: l.text, source: l.source, project: theirs.get(m.project).project, line: theirs.get(m.project).entry });
     else if (m?.build === false) rules.push({ text: l.text, source: l.source });
-    else if (m?.works && planPath(m.works)) works.push({ text: l.text, source: l.source, path: m.works });
+    else if (planPath(m?.works) && has(m.works)) works.push({ text: l.text, source: l.source, path: m.works });
     else missing.push({ text: l.text, source: l.source });
   });
   return { homes, holds, paths, uncovered, missing, unlisted, elsewhere, rules, works };
@@ -209,8 +209,9 @@ export function compareNote(outcome, { sha, at, total, commit = null, reader = "
   if (reader) lines.push(`Read by ${reader}.`);
   if (outcome.uncovered.length) lines.push("", "**No sub-issue asks for these lines of the list:**", ...fitted(outcome.uncovered.map((u) => `- ${u.entry}: ${u.text}`)));
   if (outcome.missing.length) lines.push("", "**The goal asks for these, and the list does not have them:**", ...fitted(outcome.missing.map((m) => `- ${m.text}${sourceOf(m)}`)));
+  const kept = outcome.works?.length ?? 0;
   const apart = [...(outcome.elsewhere ?? []).map((m) => `- Line ${m.line} of #${m.project}: ${m.text}${sourceOf(m)}`), ...(outcome.rules ?? []).map((m) => `- A rule or limit: ${m.text}${sourceOf(m)}`), ...(outcome.works ?? []).map((m) => `- Works today in \`${m.path}\`: ${m.text}${sourceOf(m)}`)];
-  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, nothing to build, or working today and kept</summary>`, "", ...fitted(apart), "", "</details>", "");
+  if (apart.length) lines.push("", `<details><summary>${count(apart.length, "thing", "things")} not asked about: another project's, nothing to build${kept ? `, or working today and kept (${kept})` : ""}</summary>`, "", ...fitted(apart), "", "</details>", "");
   lines.push(record);
   return lines.join("\n");
 }
@@ -350,16 +351,16 @@ export const saidAtOf = (comments, person) => (comments || []).filter(person).ma
  * One compare of parent `issue` (#1738), its two reads through `call(prompt, schema, label)`, which answers the
  * schema's value or null: the reader's own list first, from the goal alone, and only once that is answered the
  * comparison with the parent's `entries`, its `children` and the other open projects (`others`). Returns `{outcome, sha, total}` (compareOutcome,
- * compareSha, the parent's line count), or `{failed}`: which read gave no answer.
+ * compareSha, the parent's line count; `has(path)`: whether the checkout read has that file), or `{failed}`: which read gave no answer.
  */
-export async function compare({ issue, title, outside, entries, children = [], others = [], decisions = [], call, tag }) {
+export async function compare({ issue, title, outside, entries, children = [], others = [], decisions = [], has, call, tag }) {
   if (!entries.length) return { failed: "its issue has no acceptance entries, so there is no list to compare, and the reader" };
   const first = listOf(await call(listPrompt({ issue, title, outside, decisions, tag }), LIST_SCHEMA, "compare-list"));
   if (!first) return { failed: "the reader's list of what the goal asks" };
   const lines = [...first, ...(await moreLines(call, "compare-list-more"))];
   const answer = await call(comparePrompt({ issue, title, outside, lines, entries, children, others, decisions, tag }), compareSchema({ entries, children, others, decisions, lines }), "compare");
   if (!answer || typeof answer !== "object") return { failed: "the comparison of that list with the project's" };
-  return { outcome: compareOutcome({ entries, lines, children, others, decisions, answer }), sha: compareSha(entries, children), total: entries.length };
+  return { outcome: compareOutcome({ entries, lines, children, others, decisions, answer, has }), sha: compareSha(entries, children), total: entries.length };
 }
 
 /**

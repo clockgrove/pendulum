@@ -1338,7 +1338,7 @@ async function main() {
       const others = [];
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
       for (const o of otherProjects({ issue: issueData, open: open || [], children })) await vouched(o.number).then((v) => v && others.push({ number: o.number, title: v.title, entries: acceptanceEntries(v.body) }));
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, call, tag: randomBytes(8).toString("hex") });
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
       if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
@@ -1973,7 +1973,6 @@ async function main() {
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
     handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
     handoverCarried: handover.carried()?.number ?? null,
-    parent: kids.total > 0 && !kids.open,
   }));
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
   if (partsHold) {

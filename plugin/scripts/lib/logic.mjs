@@ -1876,8 +1876,6 @@ export function exitValidation(validation) {
  *              hand-over (`handoverOnly: true` on the result) only when the harness ended ok and the record is delivered
  *  handoverCarried: number|null, the open hand-over PR (`pendulum-handover/<issue>`) carrying that hand-over (#1181):
  *              the hand-over-only Block names it, for a person to merge, and carries it as `handoverCarried`
- *  parent:     boolean, a project's parent whose sub-issues have all closed: a run that delivered and found nothing left to
- *              commit asks whether the project is done (#1780); no review saw that, so Pendulum does not close it by itself
  * Nothing here reads prose: the record is JSON the harness wrote (or answered with), the
  * rest are GitHub fields, exit codes and counts.
  * Returns {exit: 'delivered'|'question'|'blocked'|'waiting', reason}, a blocked one with its `cause` (BLOCK_CAUSES), a
@@ -1886,7 +1884,7 @@ export function exitValidation(validation) {
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
-export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", unresolvedCause = null, conflictPass = null, lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, handoverCarried = null, ciChecks = [], answered = [], parent = false }) {
+export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", unresolvedCause = null, conflictPass = null, lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, handoverCarried = null, ciChecks = [], answered = [] }) {
   // Git LFS first: the branch on GitHub lacks the work (a refused upload) or carries a binary LFS should hold.
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
@@ -1937,7 +1935,6 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       const own = record && recordBasis !== "none" && recordBasis !== CUT_OFF_BASIS;
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record, ciChecks, answered);
       if (own && record.exit === "question") return openQuestion(record);
-      if (parent && own && harness?.ok && record.exit === "delivered") return { exit: "question", reason: "Is this project done? Its sub-issues have closed, and its own run found every line of the list true on the default branch, with nothing left to build or test. If you agree, close this issue as completed. If something is missing, say what in a comment and resume it." };
       if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       if (record?.exit === "blocked" && recordBasis === CUT_OFF_BASIS) return { exit: "blocked", reason: `worker ended without commits: ${record.reason}`, cause: "outage" };
       const why = harness?.error ? `worker ended without commits: ${harness.error}` : "worker ended without commits or a PR";

@@ -128,9 +128,6 @@ test("blocked: each reason in the worker contract, in priority order", () => {
   assert.equal(decideExit({ harness: { ok: false, budgetExceeded: true }, pr: pr(), commits: 1, validation: green }).reason, "dollar cap reached");
   assert.match(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, protectedHits: [".github/workflows/ci.yml"] }).reason, /touched protected path \.github\/workflows\/ci\.yml/);
   assert.equal(decideExit({ harness: ok, pr: null, commits: 0 }).reason, "worker ended without commits or a PR");
-  // A project's parent with nothing left to build asks whether the project is done (#1780); only when its worker says it delivered.
-  const whole = (exit, parent = true) => decideExit({ harness: ok, pr: null, commits: 0, record: { exit, reason: "" }, parent }).exit;
-  assert.deepEqual([whole("delivered"), whole("delivered", false), whole("blocked")], ["question", "blocked", "blocked"]);
   assert.equal(decideExit({ harness: { ok: false, error: "boom" }, pr: null, commits: 0 }).reason, "worker ended without commits: boom");
   assert.equal(decideExit({ harness: ok, pr: null, commits: 2 }).reason, "no PR could be opened for the branch");
   assert.equal(decideExit({ harness: ok, pr: pr(), commits: 2, validation: { passes: 2, green: false } }).reason, "validation red after Pendulum's second pass");

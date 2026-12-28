@@ -70,9 +70,9 @@ test("a compare asks about no line that is another open project's or has nothing
   const lines = listOf({ lines: [{ text: "make a world", source: "docs/a.md", paths: [] }, { text: "chance is seeded", source: "goal", paths: [] }, { text: long, source: long, paths: [] }, { text: "unjudged", source: "goal", paths: [] }, { text: "a game runs in a test", source: "docs/a.md", paths: [] }] });
   const others = [{ number: 20, title: "Making", entries: [{ id: "1", text: "worlds can be made" }] }];
   const none = { entry: null, issue: null, decision: null };
-  const answer = { mine: [{ line: 1, ...none, project: "20/1", build: true }, { line: 2, ...none, project: null, build: false }, { line: 3, ...none, project: "20/9", build: true, works: "" }, { line: 5, ...none, project: null, build: true, works: "src/play.mjs" }], entries: [] };
+  const answer = { mine: [{ line: 1, ...none, project: "20/1", build: true }, { line: 2, ...none, project: null, build: false }, { line: 3, ...none, project: "20/9", build: true, works: "" }, { line: 4, ...none, project: null, build: true, works: "none" }, { line: 5, ...none, project: null, build: true, works: "src/play.mjs" }], entries: [] };
   assert.deepEqual(compareSchema({ entries, children, others, lines }).properties.mine.items.properties.project.enum, ["20/1", null]);
-  const o = { ...compareOutcome({ entries, lines, children, others, answer }), uncovered: [] };
+  const o = { ...compareOutcome({ entries, lines, children, others, answer, has: (p) => p === "src/play.mjs" }), uncovered: [] };
   assert.deepEqual(o.works.map((l) => [l.text, l.path]), [["a game runs in a test", "src/play.mjs"]]);
   assert.deepEqual([o.elsewhere.map((l) => l.project), o.rules.map((l) => l.text), o.missing.map((l) => l.text)], [[20], ["chance is seeded"], [long.trim(), "unjudged"]]);
   const [question, note] = [compareQuestion(o), compareNote(o, { sha: "s", at: "t", total: 4 })];
