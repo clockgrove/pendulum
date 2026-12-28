@@ -4,6 +4,15 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.4](https://github.com/clockgrove/pendulum/releases/tag/v1.6.4) · 2026-12-28
+
+- **A loop where nothing changed costs almost nothing** ([#1755](https://github.com/clockgrove/pendulum/issues/1755)). It asks GitHub whether anything changed and stops there, in about a second and at no cost to the rate limit. When requests run low, the loop spreads its rounds so they last until the limit resets.
+- **Local reads can use the Pendulum App's own rate limit** ([#1783](https://github.com/clockgrove/pendulum/issues/1783)). With the App set up for a local loop, many reads go through it, with a token that can only read. Your own login's limit is left for the rest.
+- **A review starts and merges with far fewer requests in a row** ([#1810](https://github.com/clockgrove/pendulum/issues/1810)). It reads each thing once, and what does not depend on each other together.
+- **A new release no longer makes every loop check its token again** ([#1810](https://github.com/clockgrove/pendulum/issues/1810)). A loop hands its passed check on when it switches, which spares some 15 requests a loop.
+- **No waiting where nothing is left to wait for** ([#1802](https://github.com/clockgrove/pendulum/issues/1802), [#1803](https://github.com/clockgrove/pendulum/issues/1803), [#1813](https://github.com/clockgrove/pendulum/issues/1813)). A review stops at once when its pull request conflicts, a rebased pull request goes straight to its review, and the end of CI is seen within 15 seconds.
+- **A new icon,** as a woodblock print.
+
 ### [1.6.3](https://github.com/clockgrove/pendulum/releases/tag/v1.6.3) · 2026-12-28
 
 - **As many stages start at once as the machine carries** ([#1784](https://github.com/clockgrove/pendulum/issues/1784)). The loops on a machine measure what their stages take, and start as many together as its threads and memory carry. Before, one start held every loop for a minute or more.
