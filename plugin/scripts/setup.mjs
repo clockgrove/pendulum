@@ -31,7 +31,7 @@ import { appPermissionsText, mintInstallationToken } from "./lib/app-token.mjs";
 import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPermissions, saveAppIdVariable, webOrigin } from "./lib/app-manifest.mjs";
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
-import { cloneRepo, pendulumDir } from "./lib/local.mjs";
+import { cloneOf, cloneRepo, pendulumDir } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
@@ -1488,14 +1488,7 @@ async function main() {
     }
   }
   // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
-  const ownClone = () => {
-    try {
-      return cloneRepo(checkout) === repo.full;
-    } catch {
-      return false;
-    }
-  };
-  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
+  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && cloneOf(checkout, repo.full)) {
     process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
     try {
       const { probeHere } = await import("./local.mjs");

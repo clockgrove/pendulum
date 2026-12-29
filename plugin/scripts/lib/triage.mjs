@@ -1245,8 +1245,9 @@ export function* redCancelSteps(failedRuns, { sha = "", required = [], cache = n
   return { all, unplaced: all.filter((c) => !c.atLimit && !c.after), onlyCancels };
 }
 
-/** What a Block says of cancels Pendulum cannot place (redCancels `unplaced`). */
-export const unplacedCancelReason = (unplaced) => `${unplaced.map((c) => c.text).join("; ")}: not a flake and not known to be the PR's change; resume`;
+/** The jobs whose cancels Pendulum cannot place (redCancels `unplaced`), and what their Block says. */
+export const unplacedCancelText = (unplaced) => unplaced.map((c) => c.text).join("; ");
+export const unplacedCancelReason = (text) => `${text}: not a flake and not known to be the PR's change; resume`;
 
 /** Triggers that never start a workflow on a PR's head commit: they run on the queue's, the default branch's or a tag's. */
 const NOT_ON_HEAD = ["merge_group", "schedule", "workflow_call", "workflow_run", "release"];

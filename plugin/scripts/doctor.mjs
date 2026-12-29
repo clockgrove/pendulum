@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneOf, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneOf, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -98,9 +98,12 @@ const PLAN_ROW = {
   fix: "plan limits assume ordinary individual use: use it only on your own repository, never for a product; Pendulum does not check whose repository it is (docs/INSTALL.md, Claude on your subscription)",
 };
 
+/** Use the stage's credential for both the rows and the probe. Secret checks still need the workflow's inputs. */
+const credentialInputs = (inputs, env, local) => local && !env.GITHUB_ACTIONS ? { ...inputs, credential: LOCAL_CREDENTIAL } : inputs;
+
 export async function credentialChecks({ inputs: asked, env: given = process.env, probe = false, local = backend(given).name === "local", now = Date.now() }) {
   // On an account its credential is the step's own input alone (lib/accounts.mjs routeInputs), as the stage runs it.
-  const inputs = routeInputs(asked, given);
+  const inputs = credentialInputs(routeInputs(asked, given), given, local);
   const out = [];
   const h = inputs.harness;
   if (!CLI[h]) return [FAIL("harness", `unknown harness ${h}`, "set harness to claude, codex or copilot")];
@@ -118,12 +121,16 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
   // CLAUDE_CODE_OAUTH_TOKEN secret (secretChecks checks it by name), which this shell never holds.
   if (h === "claude" && inputs.credential === "plan" && !planToken && !env.GITHUB_ACTIONS && !local) {
     out.push(credential("claude", "WARN", PLAN_ROW.detail, PLAN_ROW.fix));
-    if (probe) out.push(await probeHarness({ inputs: { ...inputs, credential: "login" }, env }));
+    if (probe) out.push(await probeHarness({ inputs: { ...inputs, credential: LOCAL_CREDENTIAL }, env }));
     return out;
   }
   const localFallback = !env.GITHUB_ACTIONS && ((inputs.credential === "api" && !hasApiCredential({ harness: h, inputs, env })) || (inputs.credential === "plan" && !planToken));
-  if (inputs.credential === "login" || localFallback) {
-    out.push(env.GITHUB_ACTIONS ? credential(h, "FAIL", "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : credential(h, "WARN", `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
+  const login = inputs.credential === "login" || localFallback;
+  if (login) out.push(env.GITHUB_ACTIONS ? credential(h, "FAIL", "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : credential(h, "WARN", `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
+  const copilotToken = h === "copilot" && (inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN);
+  if (copilotToken) out.push(await copilotWriteProbe({ repo: inputs.repo, token: copilotToken }));
+  else if (h === "copilot" && !login) out.push(credential("copilot", "FAIL", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
+  if (login) {
     if (probe) out.push(await probeHarness({ inputs, env }));
     return out;
   }
@@ -169,11 +176,6 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     // (Pendulum's never do): the Codex price table's dollars assume Standard (codex-prices.json).
     if (key && !gateway && !(env.GITHUB_ACTIONS && chatgptLogin(key))) out.push(WARN("codex tier", CODEX_TIER_ROW.detail, CODEX_TIER_ROW.fix));
   }
-  if (h === "copilot") {
-    const tok = inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN;
-    if (!tok) out.push(credential("copilot", "FAIL", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
-    else out.push(await copilotWriteProbe({ repo: inputs.repo, token: tok }));
-  }
   if (probe) out.push(await probeHarness({ inputs, env: given }));
   return out.map((c) => accountRow(c, given, h));
 }
@@ -186,15 +188,15 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
  * reviews stay on the work harness, and its credential is neither checked nor probed (`probe` spends a call on it);
  * with one, its rows, a failing check a WARN, since its reviews run on the work harness then.
  */
-export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env, checks = credentialChecks }) {
+export async function reviewerCredentialChecks({ inputs: asked, probe = false, env = process.env, local = backend(env).name === "local", checks = credentialChecks }) {
+  const inputs = credentialInputs(asked, env, local);
   const reviewer = repositoryReviewer(inputs);
   const rh = reviewer.harness;
   if (rh === inputs.harness) return [];
   // Checked with the models the reviewer runs there, not the work harness's.
-  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh, model: reviewer.model, subagentModel: "", reviewerModel: reviewer.model }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
+  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh, model: reviewer.model, subagentModel: "", reviewerModel: reviewer.model }, env, probe, local })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
   if (reviewer.from === "setting") return rows();
-  // A local stage runs on the machine's own login whatever the workflow's credential says (local.mjs stageEnv).
-  const subscription = await credentialEnv({ harness: rh, credential: (local ?? backend(env).name === "local") ? "login" : inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
+  const subscription = await credentialEnv({ harness: rh, credential: inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
   if (!subscription) return [PASS("reviewer harness", `Pendulum's default reviewer harness (${rh}) runs only on a ${rh} subscription login, and none is here (an API key never carries the default review), so reviews stay on ${inputs.harness}; set PENDULUM_REVIEWER_HARNESS to ${rh} to review there on any credential`)];
   return (await rows()).map((c) => (c.status === "FAIL" ? WARN(c.name, `${c.detail}: Pendulum's default reviewer harness (${rh}) cannot run, so reviews stay on ${inputs.harness}`, c.fix) : c));
 }
@@ -3471,7 +3473,7 @@ async function main() {
   // The repository and the App's credentials doctorSettings reads GitHub with: this shell's, else the local workflow's.
   const pre = resolveInputs({ args, env: process.env.GITHUB_ACTIONS ? process.env : { ...workflowSettings(found ? found.wf : readWorkflowEnv(checkout)).kept, ...process.env } });
   // No --repo (nor GITHUB_REPOSITORY): the clone's origin, as `pendulum serve` finds it.
-  const repo = repoOf(pre.repo || cloneRepo(checkout));
+  const repo = repoOf(cloneRepo(checkout, pre.repo, found && !found.noClone ? { command: "doctor" } : {}));
   let token = pre.appToken || null;
   let app = null;
   if (!token && pre.appId && pre.appPrivateKey) {

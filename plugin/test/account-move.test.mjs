@@ -150,6 +150,24 @@ test("#265: the label is no edit to the Objective: the plan's record and the cho
 
 const delivered = { exit: "delivered", tokens: { output: 10 }, servedPasses: 1 };
 
+test("#1861: a work pin leaves a separate reviewer's usage pause to automatic choice", async () => {
+  const gh = issueOf();
+  gh.apply("pendulum:account:cx");
+  const now = Date.now();
+  const loaded = loadAccounts({ home: fakeHome(), env: {} });
+  const loop = Object.assign(Object.create(Local.prototype), { loadedAccounts: () => loaded, harnessReady: () => [], clock: () => now, trustRead: gh.read });
+  const reviewer = loop.reviewerAccount("claude").account;
+  await loop.limitPaused(8, { ...limited(now + MIN, now), stage: "review", account: reviewer.name, hold: loop.holdOf(reviewer), reviewerLimit: true });
+  const due = () => loop.pausedDue(8, loop.offline.get(8), gh.names(), gh.at(), now);
+  assert.equal(await due(), false);
+  loop.auto = true;
+  assert.equal(await due(), true);
+  assert.equal(gh.s.labelerReads, 0);
+  assert.equal(loop.reviewerAccount("claude").account.name, "beta");
+  gh.apply("pendulum:account:beta");
+  assert.equal(await due(), false);
+});
+
 test("#265: a pause writes the notice; a trusted label moves the paused Objective to a free account at once, read once per label change; a held pin waits for its reset, and a stage started on it is held before it runs; a removal by someone who can push goes back to the default", async () => {
   const h = fakeHome();
   const gh = issueOf();
