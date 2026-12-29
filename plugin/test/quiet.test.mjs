@@ -189,3 +189,8 @@ test("#1755 serve: with the login's requests running out a change waits; a stage
   for (const x of all) got.push(await turn({ quota, ...x }));
   assert.deepEqual(got, ["until", "until", "tick", "tick", "tick"]);
 });
+
+test("the end of a content hold wakes a tick even under request pacing", async () => {
+  const quota = { "x-ratelimit-used": "4900", "x-ratelimit-remaining": "100" };
+  assert.equal(await turn({ quota, given: { contentUntil: Date.now() } }), "tick");
+});

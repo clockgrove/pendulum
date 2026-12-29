@@ -425,13 +425,14 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
-  Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY`, even you.
-  Reads of the repository that answer anyone alike go through the App too, on its own rate limit, one for all the repositories of its installation.
-  Your token makes the other reads, every write, and any read the App is refused or has no limit left for.
-  The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move, not copy, the `.pem` there.
-  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only and a read-only token over IPC, its agent neither.
-  The App must be installed on the repository.
-  The key can mint whatever the App's installations grant; an App with only Issues read and write and Contents, Pull requests, Checks, Commit statuses and Actions read, installed only on the repositories you run locally, narrows it.
+  Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
+  On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
+  On pull requests your login does this because GitHub refuses these writes with an issues-only token.
+  Reads that answer everyone alike share its installation quota.
+  Your login also handles comments whose location is unknown, App refusals, exhausted App quotas and everything else, including start and review labels.
+  Move the key under `~/.config/pendulum`, outside harness homes, mode 600, one hard link.
+  Only the loop and stage hosts hold it. Stages get issues-only and read-only tokens over IPC, agents neither.
+  The key can mint every installation grant. Limit installations to your repositories and other permissions to reading Contents, Pull requests, Checks, Commit statuses and Actions.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
   Off by default; only your shell sets it, per `serve`.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a stage waits in place for the network or a usage-limit reset; 15, above 0, at most 60.

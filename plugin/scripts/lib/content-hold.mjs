@@ -1,20 +1,14 @@
-// GitHub's secondary limit on creating content (#1585): a 403 to a new comment, review, reply, issue or PR, for the
-// account, whatever token of its asks. GitHub's rules for it, from "Rate limits for the REST API", Exceeding the rate
-// limit (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit): no
-// retry before the time it gives; with none, at least a minute, then exponentially longer while it goes on refusing;
-// asking on meanwhile may get an integration banned. "Best practices for using the REST API" asks for such requests one
-// after another, a second apart. So the first refusal is one record every Pendulum process of the account on this machine
-// reads before it creates anything: a file beside the usage-limit holds (holds.mjs holdsDir), or this process's memory
-// where no file can be written. Past the hold's end one process at a time creates (a turn file, naming it) until
-// GitHub takes one, which removes the record. With no record, a create costs one look at a file and never waits. The
-// wait itself is network.mjs's for a spent quota (networkBack), under a key of its own; reads and edits have other keys.
+// GitHub asks for creates one at a time, at least a second apart. Every token of the account shares the same
+// last send and turn here, from before the send through its answer. A refusal holds all creates until GitHub's
+// time or, with none, a minute, doubling on consecutive refusals. A success clears the streak, keeping the send.
+// Without a writable holds folder the same rules apply in this process alone.
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
 import { createHash, randomBytes } from "node:crypto";
-import { linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { linkSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HOLD_MAX_MS, holdsDir, ownFile, replaceFile } from "./holds.mjs";
 import { holderGone } from "./machine.mjs";
-import { processRecord } from "./proc.mjs";
+import { processRecord, processStopped } from "./proc.mjs";
 
 /** The least a limit that names no wait holds: GitHub's documented minute. */
 export const LIMIT_WAIT_MS = 60_000;
@@ -31,7 +25,7 @@ export const WRITE_GAP_MS = 1_000;
  */
 export function nextHold(prev, { askedMs = null, sentAt, now }) {
   const asked = askedMs > 0 ? now + askedMs : 0;
-  if (prev && sentAt < prev.at) return { ...prev, until: Math.max(prev.until, asked) };
+  if (prev?.n && sentAt <= prev.at) return { ...prev, until: Math.max(prev.until, asked) };
   const n = (prev?.n ?? 0) + 1;
   return { until: asked || now + Math.min(LIMIT_WAIT_MS * 2 ** (n - 1), LIMIT_WAIT_MAX_MS), n, at: now };
 }
@@ -43,106 +37,181 @@ export const createsContent = (method, path) => {
   return String(method).toUpperCase() === "POST" && (CREATES.has(segs.at(-1)) || (segs.at(-1) === "events" && segs.at(-3) === "reviews"));
 };
 
-// The account behind each token this process asked GitHub about (GET /user), so two tokens of one account share a hold.
-const ACCOUNTS = new Map();
-const tag = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-/** `token` is account `id`'s (GitHub's answer to GET /user). */
-export const noteAccount = (token, id) => void (token && Number.isInteger(id) && ACCOUNTS.set(String(token), id));
-
-// The holds of this process that no file could take, by name.
-const MINE = new Map();
-const fileOf = (name) => `github-content.${name}.json`;
 const uid = process.getuid?.();
-/**
- * A hold's record, checked, at `now`, or null: one made after `now` is another clock's (this machine's was set back) and
- * holds nothing, and none lasts longer than holds.mjs lets a hold last.
- */
-export const holdOf = (v, now) => (v && [v.until, v.n, v.at].every(Number.isSafeInteger) && v.n > 0 && v.at <= now ? { until: Math.min(v.until, now + HOLD_MAX_MS), n: v.n, at: v.at } : null);
+const tag = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+const tokenName = (origin, token) => tag(`${origin} token ${token}`);
+const ACCOUNTS = new Map();
 
-// This process as a turn file names it.
-let self = null;
-
-/** Whether the process a turn file names (`text`, proc.mjs processRecord) still runs; a file that names none is nobody's. */
-const running = (text) => {
+/** GET /user's answer. A token with no user is remembered only here. */
+export function noteAccount(origin, token, id, dir = holdsDir()) {
+  if (!token || !(id === null || Number.isSafeInteger(id))) return;
+  const name = tokenName(origin, token);
+  ACCOUNTS.set(name, id);
+  if (id === null) return;
   try {
-    return !holderGone(JSON.parse(text));
+    replaceFile(dir, "github-account", `github-account.${name}.json`, { id }, uid);
   } catch {
-    return false;
+    // Known only here.
+  }
+}
+
+export function accountOf(origin, token, dir = holdsDir()) {
+  const name = tokenName(origin, token);
+  if (ACCOUNTS.has(name)) return ACCOUNTS.get(name);
+  const id = ownFile(dir, `github-account.${name}.json`, uid)?.id;
+  if (!Number.isSafeInteger(id)) return undefined;
+  ACCOUNTS.set(name, id);
+  return id;
+}
+
+// A record from a clock since set back holds nothing.
+export const holdOf = (v, now) => (v && [v.until, v.n, v.at, v.sent].every(Number.isSafeInteger) && v.n >= 0 && v.at <= now && v.sent <= now ? { until: Math.min(v.until, now + HOLD_MAX_MS), n: v.n, at: v.at, sent: v.sent } : null);
+
+const MINE = new Map();
+const LOCAL = new Map();
+// Release on exit when possible. Other processes reclaim a killed caller's files.
+const active = new Set();
+process.once("exit", () => {
+  for (const leave of active) leave();
+});
+let self = null;
+const remove = (file) => {
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // A later caller can reclaim a dead process's turn.
   }
 };
 
-/**
- * The hold on what the account of `token` may create on `origin`: `key`, network.mjs's name for its wait; `read(now)`, the
- * hold that stands or null; `refused(sentAt, askedMs, now)` records a refusal and returns the hold; `take(hold)`, whether
- * this caller has the turn to create once `hold` has passed; `busy(hold)`, whether another has it; `leave(hold)` ends the
- * turn; `landed(hold, now)`: GitHub took a create, so the hold is over. None of them throws: a create's answer never
- * depends on this record.
- */
-export function contentHold(origin, token, dir = holdsDir(homedir())) {
-  const id = ACCOUNTS.get(String(token));
-  // By token, and by account once known: a process that knows only its token finds what the same token met elsewhere.
-  const names = [tag(`${origin} token ${token}`), ...(id === undefined ? [] : [tag(`${origin} account ${id}`)])];
-  const turn = (hold) => join(dir, `github-content.${names.at(-1)}.${hold.at}.turn`);
-  const read = (now) => names.map((n) => holdOf(MINE.get(n) ?? ownFile(dir, fileOf(n), uid), now)).reduce((a, b) => (!a || (b && b.until > a.until) ? b : a), null);
-  const holder = (hold) => {
-    try {
-      return running(readFileSync(turn(hold), "utf8"));
-    } catch {
-      return false;
-    }
+/** A process that ended, or is stopped (Ctrl-Z), keeps no place in the line and no turn. */
+const gone = (rec) => holderGone(rec) || processStopped(rec.pid);
+
+/** The process whose turn it is, or null. */
+function holderOf(file) {
+  try {
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    return gone(rec) ? null : rec;
+  } catch {
+    return null;
+  }
+}
+
+/** Publish before looking for predecessors. Only simultaneous arrivals can see one another, so order those by the machine's monotonic clock. */
+function lineUp(dir, prefix) {
+  const name = prefix + randomBytes(8).toString("hex");
+  const file = join(dir, name);
+  const me = (self ??= processRecord());
+  replaceFile(dir, "github-content", name, me, uid);
+  try {
+    const order = Number(process.hrtime.bigint());
+    const ahead = readdirSync(dir).filter((f) => f !== name && f.startsWith(prefix));
+    if (ahead.length) replaceFile(dir, "github-content", name, { ...me, order }, uid);
+    const first = () => !ahead.some((other) => {
+      const rec = ownFile(dir, other, uid);
+      if (!rec) return false;
+      if (gone(rec)) {
+        remove(join(dir, other));
+        return false;
+      }
+      return !rec.order || rec.order < order || (rec.order === order && other < name);
+    });
+    return { file, first };
+  } catch (e) {
+    remove(file);
+    throw e;
+  }
+}
+
+/** Only the first waiter may replace a dead holder. A caller that gives up leaves its place as well. */
+function contentTurn(dir, name) {
+  const file = join(dir, `github-content.${name}.turn`);
+  let ticket = null;
+  let mine = false;
+  const local = () => {
+    const line = LOCAL.get(file) ?? new Set();
+    LOCAL.set(file, line);
+    line.add(local);
+    return line.values().next().value === local;
   };
-  const remove = (file) => {
-    try {
-      rmSync(file, { force: true });
-    } catch {
-      // left there: the hold has passed, and a turn ends with its process
-    }
+  const leave = () => {
+    active.delete(leave);
+    // Another process may have taken it while this one was stopped.
+    if (mine && (holderOf(file)?.pid ?? process.pid) === process.pid) remove(file);
+    if (ticket && !mine) remove(ticket.file);
+    mine = false;
+    ticket = null;
+    const line = LOCAL.get(file);
+    if (line?.delete(local) && !line.size) LOCAL.delete(file);
   };
-  const drop = (hold) => remove(turn(hold));
+  const claim = () => {
+    try {
+      linkSync(ticket.file, file);
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (holderOf(file)) return false;
+      remove(file);
+      linkSync(ticket.file, file);
+    }
+    remove(ticket.file);
+    mine = true;
+    return true;
+  };
   return {
-    key: `${origin} content ${names.at(-1)}`,
+    busy: () => LOCAL.has(file) || !!holderOf(file),
+    leave,
+    take() {
+      active.add(leave);
+      if (LOCAL.has(file)) return local();
+      try {
+        ticket ??= lineUp(dir, `github-content.${name}.wait.`);
+        return ticket.first() && claim();
+      } catch (e) {
+        if (!ticket) return local();
+        // Passed over while it was stopped: back in line.
+        if (e?.code === "ENOENT") ticket = null;
+        else if (e?.code !== "EEXIST") return local();
+        return false;
+      }
+    },
+  };
+}
+
+/** One account's creates on this origin, or the token's alone until GET /user identifies it. */
+export function contentHold(origin, token, dir = holdsDir()) {
+  const id = accountOf(origin, token, dir);
+  const name = id == null ? tokenName(origin, token) : tag(`${origin} account ${id}`);
+  const file = `github-content.${name}.json`;
+  const turn = contentTurn(dir, name);
+  const read = (now) => holdOf(MINE.get(name) ?? ownFile(dir, file, uid), now);
+  const write = (record) => {
+    try {
+      replaceFile(dir, "github-content", file, record, uid);
+      MINE.delete(name);
+    } catch {
+      MINE.set(name, record);
+    }
+    return record;
+  };
+  let sent = null;
+  return {
+    key: `${origin} content ${name}`,
+    ...turn,
     read,
+    sending(now, hold = read(now)) {
+      sent = write({ ...(hold ?? { until: 0, n: 0, at: 0 }), sent: now });
+    },
     refused(sentAt, askedMs, now) {
-      const hold = nextHold(read(now), { askedMs, sentAt, now });
-      for (const n of names) {
-        try {
-          replaceFile(dir, "github-content", fileOf(n), hold, uid);
-          MINE.delete(n);
-        } catch {
-          MINE.set(n, hold);
-        }
-      }
-      return hold;
+      const prev = read(now);
+      return write({ ...nextHold(prev, { askedMs, sentAt, now }), sent: prev?.sent ?? sentAt });
     },
-    take(hold) {
-      const write = () => {
-        // Linked into place whole, so no reader finds it half written.
-        const temp = join(dir, `.github-content.${randomBytes(8).toString("hex")}.tmp`);
-        try {
-          writeFileSync(temp, JSON.stringify((self ??= processRecord())), { flag: "wx", mode: 0o600 });
-          linkSync(temp, turn(hold));
-          return true;
-        } catch (e) {
-          // Another has it; any other failure leaves this process on its own.
-          return e?.code !== "EEXIST";
-        } finally {
-          remove(temp);
-        }
-      };
-      if (write()) return true;
-      if (holder(hold)) return false;
-      drop(hold);
-      return write();
-    },
-    busy: holder,
-    leave: drop,
-    landed(hold, now) {
-      // A hold made since by another process's refusal stands.
-      if (read(now)?.at === hold.at) for (const n of names) {
-        MINE.delete(n);
-        remove(join(dir, fileOf(n)));
+    landed(now) {
+      try {
+        if (!sent?.n) return;
+        const hold = read(now);
+        if (hold?.at === sent.at && hold.until === sent.until && hold.n === sent.n && hold.sent === sent.sent) write({ ...hold, until: 0, n: 0 });
+      } finally {
+        turn.leave();
       }
-      drop(hold);
     },
   };
 }

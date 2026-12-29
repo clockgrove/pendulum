@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { primePendulumApp } from "./app-id.mjs";
 import { backend } from "./backend.mjs";
-import { ReadCache, keepStageReads, repoOf } from "./github.mjs";
+import { ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
 import { USAGE_LIMIT, srtBack, stageLimits } from "./harness.mjs";
 import { log, postedError } from "./inputs.mjs";
 import { refusalExit, stageReadsFile } from "./local.mjs";
@@ -13,7 +13,7 @@ import { deadline, outageExit, usageLimitExit } from "./session.mjs";
 
 /** What both stages set up from their inputs before they read GitHub. */
 export async function stageSetup(inputs, args, startedAt) {
-  const repo = repoOf(inputs.repo);
+  const repo = labelScope(repoOf(inputs.repo));
   const checkout = resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd());
   const deadlineAt = deadline(startedAt, inputs.timeoutMinutes);
   // This machine's network (lib/network.mjs): a GitHub call, a git command or a harness pass that cannot leave it waits

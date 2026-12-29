@@ -26,7 +26,7 @@ import { STAGE_IDLE, STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { blockedByRelations, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { labelsNow, blockedByRelations, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -63,6 +63,7 @@ import { hunksOf } from "./lib/hunks.mjs";
 import { EXIT_FILE, draftFiles, manualConflict, manualMergeFix, pushFields, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
+import { askReview, mayHaveReview, relabelSteps } from "./lib/labels.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief, planIn, planProofsIn } from "./lib/ledger.mjs";
@@ -831,18 +832,8 @@ export function* validatedSteps({ prNumber, sha }) {
     yield { write: "validated" };
     return { pr, moved: "" };
   }
-  yield* relabelSteps();
+  yield* relabelSteps(pr.labels);
   return { pr, moved: `PR #${prNumber}'s head moved to ${pr.head.sha.slice(0, 7)} while ${sha.slice(0, 7)} was validated; the review runs again on the new head` };
-}
-
-/** The review label off and on again as steps: so the review runs again; a failed removal is no matter. */
-function* relabelSteps() {
-  try {
-    yield { write: "unlabel" };
-  } catch {
-    // Not there, or not removed: adding it is what starts the review again.
-  }
-  yield { write: "label" };
 }
 
 /** Each step of validatedSteps and headMovedSteps done on GitHub, on PR `prNumber`; `validated` posts the marker, `before` is the stop check. */
@@ -973,7 +964,7 @@ export function* headMovedSteps(own) {
   const now = yield { read: "pr" };
   if (now.head.sha === own) return null;
   yield { check: "stop" };
-  yield* relabelSteps();
+  yield* relabelSteps(now.labels);
   return now.head.sha;
 }
 
@@ -2349,7 +2340,7 @@ async function main() {
     setOutput("issue", String(issue));
   };
   // The trigger label comes off on every exit, so a re-label is always one more pass.
-  const dropLabel = () => removeLabel(repo, st.pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
+  const dropLabel = () => mayHaveReview(labelsNow(repo, st.pr.number, st.pr.labels)) && removeLabel(repo, st.pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
   // A Blocked exit of the review stage: its trigger label off first, then the exit.
   const block = async (f) => {
     await dropLabel();
@@ -2634,7 +2625,7 @@ async function main() {
   // #1663, #1724): the review runs again on the new one, and this stage ends.
   const movedEnd = async (to) => {
     await beforeExit?.();
-    await drive(relabelSteps(), labelStep({ repo, prNumber: st.pr.number, token }));
+    await askReview(repo, st.pr, token);
     const reason = `PR #${st.pr.number}'s head moved to ${to.slice(0, 7)} while this stage validated the head before it; the review runs again on the new head`;
     log(reason);
     await finish("delivered", reason);
@@ -4168,7 +4159,7 @@ async function main() {
         decision.rerun = true;
         decision.reason = `PR #${st.pr.number} deletes ${[...new Set(gate.way.found.map((h) => h.path))].join(", ")}, which a line of project #${gate.way.found[0].project} still needs, and no finding says so yet; the review runs again to raise it`;
         log(decision.reason);
-        await exitStep(decision, "a held deletion needs a finding and the review label could not be re-applied to run the review again", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
+        await exitStep(decision, "a held deletion needs a finding and the review label could not be re-applied to run the review again", () => askReview(repo, st.pr, token));
       }
     }
     // One moment (moment.mjs): a delivery's last reads of the PR and the issue before its head is recorded, made together.
@@ -4186,7 +4177,7 @@ async function main() {
           log(`${late.length} maintainer decision(s) arrived during this review; not merging, the review runs again to apply them`);
           decision.rerun = true;
           decision.reason = `${late.length} maintainer comment(s) arrived during the review; the review runs again to apply them`;
-          await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
+          await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => askReview(repo, st.pr, token));
         }
       }
       // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
@@ -4194,7 +4185,7 @@ async function main() {
       // the head this stage covers; an answer held past HELD_PASSES such passes in a row Blocks for a person (coverExit).
       const covering = conflict && !cover?.unrecorded ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: st.pr.number });
       if (covering) log(decision.reason);
-      if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
+      if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => askReview(repo, st.pr, token));
       // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
       if (decision.exit === "delivered" && !decision.rerun && !conflict) st.pr = await readied(decision, st.pr, (p) => markReady(repo, p, token));
       if (decision.exit === "delivered" && !decision.rerun && !conflict) {

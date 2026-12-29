@@ -9,10 +9,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setSelf } from "../scripts/lib/logic.mjs";
+import { relabelSteps } from "../scripts/lib/labels.mjs";
+import { REVIEW_LABEL, setSelf } from "../scripts/lib/logic.mjs";
 import { handedOffMarker, headMarksOf, probeDeferral, redLines, validatedMarker, validationLoop } from "../scripts/lib/session.mjs";
 import { answerPrompt, judgeBesideValidation, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
-import { runSteps } from "./fixtures/review-steps.mjs";
+import { refusal, runSteps } from "./fixtures/review-steps.mjs";
 
 const SHA = "a".repeat(40);
 const failingLog = ["##[group]Run npm test", "not ok 1 - adds", "  AssertionError [ERR_ASSERTION]: 2 == 3", "##[error]Process completed with exit code 1."].join("\n");
@@ -171,12 +172,12 @@ test("validatedOn: the validated marker goes on the head the checks were green o
   const same = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr: { number: 5, head: { sha: SHA } } });
   assert.equal(same.result.moved, "");
   assert.deepEqual(same.names, ["pr", "validated"]);
-  const pr = { number: 5, head: { sha: "b".repeat(40) } };
+  const pr = { number: 5, labels: [{ name: REVIEW_LABEL }], head: { sha: "b".repeat(40) } };
   const moved = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr });
   assert.match(moved.result.moved, /^PR #5's head moved to bbbbbbb while aaaaaaa was validated; the review runs again on the new head$/);
   assert.deepEqual(moved.names, ["pr", "unlabel", "label"], "no marker; the review label off and on again");
   // A label that will not come off is no matter: adding it starts the review again.
-  const stuck = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr, unlabel: new Error("HTTP 404") });
+  const stuck = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr, unlabel: refusal(404) });
   assert.deepEqual(stuck.names, ["pr", "unlabel", "label"]);
 });
 
@@ -331,4 +332,18 @@ test("#1525: the finding check judges beside the wait for the required checks; a
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("a review needs an add and only removes a trigger already present", () => {
+  assert.deepEqual([...relabelSteps([])].map((s) => s.write), ["label"]);
+  assert.deepEqual([...relabelSteps([{ name: REVIEW_LABEL }])].map((s) => s.write), ["unlabel", "label"]);
+});
+
+test("a review clears a possible trigger when the label list is unknown", () => {
+  assert.deepEqual([...relabelSteps(undefined)].map((s) => s.write), ["unlabel", "label"]);
+});
+
+test("a review stops when removing its trigger fails with a non-404", async () => {
+  const denied = refusal(403);
+  await assert.rejects(runSteps(relabelSteps([REVIEW_LABEL]), { unlabel: denied }), (e) => e === denied);
 });

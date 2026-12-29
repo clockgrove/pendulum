@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv } from "./lib/harness.mjs";
-import { githubNow, getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, removeLabel } from "./lib/github.mjs";
+import { githubNow, getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -50,6 +50,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { GitRefusal, openStageHosts, prepareClone, srtConfined } from "./lib/local.mjs";
 import { outageMet, stopWaiting, unreachable } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
+import { askReview } from "./lib/labels.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
@@ -2218,12 +2219,9 @@ async function main() {
         log(`PR #${st.pr.number} rebased onto ${defaultBranch} as ${outbox.expected().slice(0, 7)}; it merges once its required checks are green`);
       });
     }
-    // Remove, then add: a label already present (a harness applied it early) fires no labeled event.
+    // A reviewed rebase keeps its cue. A new review needs a fresh label event.
     if (decision.exit === "delivered") {
-      if (!(rebase.mode && reviewed)) await removeLabel(repo, st.pr.number, REVIEW_LABEL, token).catch(() => {});
-      // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge waits, in the merge order
-      // (overlap.mjs orderSteps).
-      await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
+      await exitStep(decision, "the review label could not be applied, so no review job would run", () => rebase.mode && reviewed ? addLabels(repo, st.pr.number, [REVIEW_LABEL], token) : askReview(repo, st.pr, token));
     }
   }
   // A provider refused a relayed call for its own budget or credits: a Block names it first.

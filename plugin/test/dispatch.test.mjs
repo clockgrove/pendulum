@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { drive } from "../scripts/lib/steps.mjs";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { relationsSteps } from "../scripts/lib/github.mjs";
-import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, stageOrder, sumSpend, longestSteps } from "../scripts/lib/logic.mjs";
+import { commentChange, relationsSteps } from "../scripts/lib/github.mjs";
+import { marker, dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, stageOrder, sumSpend, longestSteps } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -410,6 +410,13 @@ test("#1020: calls Pendulum already knows the answer to are not made; the calls 
   noteCall(calls, "repo", 200, new Headers(), "t");
   noteCall(calls, "graphql", 200, new Headers(), "t");
   assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted (1 core, 1 GraphQL), 0 answered 304 (not counted): repo 1, graphql 1; quota left: not seen");
+});
+
+test("an unchanged marked comment needs no edit after its header is computed", () => {
+  const mark = marker(7, "plan");
+  const existing = { body: `${mark} v1\ntext` };
+  assert.equal(commentChange(existing, mark, "text", (now) => now), null);
+  assert.equal(commentChange(existing, mark, "text", " v2"), `${mark} v2\ntext`);
 });
 
 test("#1021: a stage keeps its issue's comments between reads of the issue, and lists them again at one that shows any change", async () => {
