@@ -679,6 +679,10 @@ test("#1019: with the core REST quota spent, comment edits go through GraphQL, a
   assert.equal(commentEditRoute({ id: 42, spent: true, node: "IC_kwDO" }), "graphql");
   assert.equal(commentEditRoute({ id: 42, spent: false, node: "IC_kwDO" }), "rest");
   assert.equal(commentEditRoute({ id: 42, spent: true, node: undefined }), "rest");
+  // With neither spent, the quota with more left takes the edit (#1893); one not known yet leaves it with REST.
+  const left = (core, graphql, more = {}) => commentEditRoute({ id: 42, spent: false, node: "IC_kwDO", core, graphql, ...more });
+  assert.deepEqual([left(900, 4100), left(4100, 900), left(900, 900)], ["graphql", "rest", "rest"]);
+  assert.deepEqual([left(null, 4100), left(900, null), left(900, 4100, { node: undefined }), left(900, 4100, { id: null })], ["rest", "rest", "rest", "rest"]);
 
   // `pendulum status <issue>`: the stage's step, last activity and latest commit from its own files, no GitHub call.
   const checkout = mkdtempSync(join(tmpdir(), "status-"));

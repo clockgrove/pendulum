@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppReader, READS, setAppReader } from "../scripts/lib/app-reads.mjs";
 import { readerMinter } from "../scripts/lib/app-token.mjs";
-import { callPurpose, callsLine, checkRuns, noteCall, readKey, relationsSteps, rest, tokenLacks } from "../scripts/lib/github.mjs";
+import { callPurpose, callsLine, checkRuns, graphql, noteCall, readKey, relationsSteps, rest, tokenLacks } from "../scripts/lib/github.mjs";
 import { setWriters } from "../scripts/lib/logic.mjs";
 import { sameMoment } from "../scripts/lib/moment.mjs";
+import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
 const API = "https://api.github.test";
 const HOUR = 60 * 60_000;
@@ -180,5 +181,48 @@ test("in a moment a read the App may answer is asked once, whoever answers it, a
   } finally {
     globalThis.fetch = real;
     setAppReader(null);
+  }
+});
+
+test("#1893: a comment's edit through GraphQL answers with the whole comment, and with that quota spent it goes through REST at once", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  const waits = [];
+  const sleep = OUTAGE.sleep;
+  const left = { core: 100, graphql: 4000 };
+  const comment = { id: 42, node_id: "IC_42", issue_url: `${API}/repos/acme/app/issues/7`, html_url: "https://github.com/acme/app/issues/7#issuecomment-42", user: { login: "ann", type: "User" }, body: "before", updated_at: "2026-12-29T11:00:00Z" };
+  globalThis.fetch = async (url, init) => {
+    const resource = String(url).endsWith("/graphql") ? "graphql" : "core";
+    const method = init?.method ?? "GET";
+    // Which limit is spent is read too, for free.
+    if (!String(url).endsWith("/rate_limit")) sent.push(`${method} ${resource}`);
+    const headers = { "x-ratelimit-resource": resource, "x-ratelimit-remaining": String(left[resource]), "x-ratelimit-reset": String(Math.ceil((Date.now() + HOUR) / 1000)) };
+    const body = init?.body ? JSON.parse(init.body) : null;
+    if (resource === "core") return new Response(JSON.stringify(method === "GET" ? [comment] : { ...comment, body: body.body }), { status: 200, headers });
+    if (left.graphql === 0) return new Response(JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }), { status: 200, headers });
+    return new Response(JSON.stringify({ data: { updateIssueComment: { issueComment: { body: body.variables.body, updatedAt: "2026-12-29T11:05:00Z" } }, viewer: { login: "ann" } } }), { status: 200, headers });
+  };
+  const edit = (body) => rest("repos/acme/app/issues/comments/42", { token: "edits", method: "PATCH", body: { body } });
+  try {
+    await rest("repos/acme/app/issues/7/comments", { token: "edits" });
+    await graphql("query { viewer { login } }", {}, { token: "edits" });
+    sent.length = 0;
+    assert.deepEqual(await edit("after"), { ...comment, body: "after", updated_at: "2026-12-29T11:05:00Z" });
+    assert.deepEqual(sent, ["POST graphql"]);
+    // Others spent it since this process last read it: a stage, which waits outages out, does not wait for its reset.
+    waitOutages();
+    OUTAGE.sleep = async (ms) => {
+      waits.push(ms);
+      throw new Error("waited for the reset");
+    };
+    left.graphql = 0;
+    sent.length = 0;
+    assert.equal((await edit("again")).body, "again");
+    assert.deepEqual(sent, ["POST graphql", "PATCH core"]);
+    assert.deepEqual(waits, []);
+  } finally {
+    globalThis.fetch = real;
+    OUTAGE.sleep = sleep;
+    resetNetwork();
   }
 });
