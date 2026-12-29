@@ -3722,16 +3722,15 @@ async function main() {
         if (!outbox.failed && last) pr = await publish(pr);
         if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       }
+      const moved = up.sha && !outbox.failed ? await outbox.stageUpdate(up) : null;
       if (outbox.failed) {
         // Every later push is refused (outbox.mjs), so no answer pass is spent on work that cannot go up: the exit Blocks on it.
         log(`Pendulum's update of ${branch} with ${defaultBranch} was refused (${outbox.error}); no answer pass`);
         answering = false;
-      } else if (up.sha) {
-        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
-        const moved = await outbox.stageUpdate(up);
+      } else if (moved) {
         if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error, mounts: moved.mounts });
         if (moved.warning) log(`warning: ${moved.warning}`);
-        log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) for the answer pass`);
+        log(`${branch} at ${outbox.passHead().slice(0, 7)} for the answer pass after the ${up.how} with ${defaultBranch}`);
       }
     }
     // Count only the pass's own commits (#350), between the update and any merge or person's push the outbox takes.

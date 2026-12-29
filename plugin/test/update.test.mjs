@@ -658,6 +658,32 @@ async function stagedAnswer(opts = {}) {
   return { ...t, up, pushes, moves };
 }
 
+test("#1842: without workflow write permission a person's rebased workflow is pushed before the answer", async () => {
+  const { r } = await movedMain();
+  r.put(r.work, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.work, "commit", "-q", "-m", "hand-over");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  const token = Object.assign(() => "t", { permissions: () => ({ contents: "write" }) });
+  const box = await open(r, { sandboxed: true, token, deadlineAt: 0 });
+  const up = await box.update(box.author);
+  writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\nread old new ref\necho \"$new\" > attempted\nexit 1\n", { mode: 0o755 });
+  await box.stageUpdate(up);
+  assert.equal(box.failed, true);
+  assert.equal(readFileSync(join(r.origin, "attempted"), "utf8").trim(), up.sha);
+});
+
+test("#1842: an answer with no commits leaves an unsynced merge as the answer head", async () => {
+  const { r, box } = await movedMain({ main: { ".github/workflows/ci.yml": "on: push\n", "notes.txt": "main\n" } });
+  r.put(r.work, "fix.txt", "fix\n");
+  r.run(r.work, "commit", "-q", "-m", "fix");
+  writeFileSync(join(r.work, "notes.txt"), "scratch\n");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(box.synced, false);
+  const answerFrom = box.passHead();
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(box.agentHead, answerFrom);
+});
+
 test("#1842: a reset to origin during the answer keeps the rebase and the single push leases the old head", async () => {
   const { r, box, up, head, main, pushes, moves } = await stagedAnswer();
   await box.feed();

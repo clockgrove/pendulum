@@ -1865,6 +1865,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   /** Put the answer pass on a clean update. Move the fence without adding to its scope. Every feed hands
    * the checkout this origin/<branch> until the push replaces it with the confirmed head. */
   box.stageUpdate = async ({ sha, how }) => {
+    // GitHub may refuse the update itself when it rewrites a person's workflow. Find out before paying for an answer.
+    const permissions = token.permissions?.();
+    if (permissions && typeof permissions === "object" && permissions.workflows !== "write" && (await workflowOwn(sha)).length) {
+      if (!(await box.push({ sha }))) return null;
+      return box.putOnFromMirror("rebased", box.head);
+    }
     stagedUpdate = { sha, how };
     if (fence) fence.since = sha;
     await must(["update-ref", `refs/remotes/origin/${branch}`, sha]);
@@ -1945,6 +1951,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * Put the agent's checkout on `head`, Pendulum's merge (fast-forward only, in its sandbox, no hooks), so its next
    * commits build on it. One that cannot (uncommitted edits in the way) is recorded in `unsynced`: the next push builds
    * on the merge (onUnsynced) rather than replacing it. `from`: the agent's head the merge was made from.
+   * Returns the pushed head even if the checkout could not take it.
    */
   const sync = async (head, from) => {
     try {
@@ -1959,6 +1966,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     // The default branch's media the merge brought, handed over: the merge left them as pointers, and a checkout that
     // could not take it may still merge or rebase onto the default branch itself.
     box.lfsWarning = (await box.lfsHandOver(head).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning;
+    return head;
   };
 
   /** The workflow files the branch itself changed since its merge-base with the default branch that still differ from it. */
@@ -2544,7 +2552,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (rewrite) return refuse(rewrite);
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.
-      if (onto) await sync(head, box.agentHead);
+      if (onto) box.agentHead = await sync(head, box.agentHead);
       return true;
     }
     // A new branch with no commits of its own (a Question, nothing to change, a harness that stopped early): nothing goes
