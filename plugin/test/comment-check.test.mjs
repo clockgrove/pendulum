@@ -6,9 +6,10 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COMMENT_QUESTION, INPUT_CAPS, commentInput, judgeUnread, openCommentCheck } from "../scripts/lib/comment-check.mjs";
+import { threadsOf } from "../scripts/lib/github.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { decisionsReadOf, maintainerDecisions, marker, setSelf, setWriters, unreadDecisions } from "../scripts/lib/logic.mjs";
-import { decisionWriter, progressReporter, unreadClearSteps } from "../scripts/lib/session.mjs";
+import { decisionWriter, openFindings, progressReporter, unreadClearSteps } from "../scripts/lib/session.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
@@ -159,4 +160,28 @@ test("#416: a writer comment posted or edited while the comment check runs holds
   // The issue could not be read again: the merge pass tries again, nothing recorded.
   const unreadIssue = await clear(unread, () => check, { issue: null });
   assert.deepEqual([unreadIssue.result, unreadIssue.names], ["pending", ["unread", "issue"]]);
+});
+
+test("#1864: only a push-dismissed approval keeps its thread open for answers", async () => {
+  const reviews = [review(1, "DISMISSED", ""), review(2, "DISMISSED", "")];
+  const lineComments = reviews.map(({ id }) => ({ ...writer("line", id + 10), pull_request_review_id: id }));
+  const nodes = lineComments.map((c) => ({ comments: { nodes: [{ databaseId: c.id, pullRequestReview: { databaseId: c.pull_request_review_id, state: "DISMISSED" } }] } }));
+  const timeline = [{ event: "review_dismissed", dismissed_review: { review_id: 2, state: "approved", dismissal_commit_id: "abc" } }];
+  const threads = threadsOf(nodes, { issue: 7, timeline });
+  const { result } = await runSteps(openFindings(null, { thirdParty: ["kirk"] }), { lineComments, reviews, threads, comments: [] });
+  assert.deepEqual([threads.map((t) => t.rootId), result.open.map((c) => c.id)], [[12], [12]]);
+});
+
+test("#1864: a dismissal withdraws the review and its lines unless a push dismissed an approval", () => {
+  const pair = (id) => [
+    { ...writer("r", id), kind: "review", state: "DISMISSED" },
+    { ...writer("l", id), kind: "line", pull_request_review_id: id },
+  ];
+  const events = [
+    { event: "review_dismissed", dismissed_review: { review_id: "1", state: "changes_requested" } },
+    { event: "review_dismissed", dismissed_review: { review_id: "2", state: "approved", dismissal_commit_id: "abc" } },
+    { event: "review_dismissed", dismissed_review: { review_id: "3", state: "approved" } },
+  ];
+  const decisions = maintainerDecisions([...pair(1), ...pair(2), ...pair(3), writer("c", 1)], events);
+  assert.deepEqual(unreadDecisions(decisions, {}).map((d) => d.key), ["review:2", "line:2", "comment:1"]);
 });

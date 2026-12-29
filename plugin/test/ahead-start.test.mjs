@@ -10,6 +10,7 @@ import { cleanFetch } from "../scripts/lib/seed.mjs";
 import { prTextOf, withBuiltOnLine } from "../scripts/lib/handoff.mjs";
 import { CHURN, aheadLine, aheadTime, markChurn } from "../scripts/lib/finish-card.mjs";
 import { prNotes, rebaseCostMarker, rebaseCostOf, selectReady } from "../scripts/lib/logic.mjs";
+import { branchRun } from "../scripts/lib/reds.mjs";
 import { rebaseNotice } from "../scripts/lib/session.mjs";
 
 const HEAD = "b".repeat(40);
@@ -151,4 +152,13 @@ test("#1729: a built record nothing was built on is not started from again: its 
   const facts = (more) => ({ exits: [], pr: null, ahead: { phase: "built", on: 3, pr: 30, head: HEAD, commentId: 1 }, ...more });
   assert.deepEqual(builtOnCandidate(listed(7, [[3, "open"]]), facts(), "acme/app"), { number: 3, record: null, dropped: null });
   assert.equal(builtOnCandidate(listed(7, [[3, "open"]]), facts({ pr: { number: 40 } }), "acme/app").record.head, HEAD);
+});
+
+test("#1865: a blocker and default branch run belong to the clone regardless of origin case", () => {
+  const full = "O/R";
+  const issue = listed(8, [[7, "open", "o/r"]]);
+  const run = (full_name) => branchRun({ head_branch: "main", head_repository: { full_name } }, "main", { full });
+  assert.equal(builtOnCandidate(issue, { exits: [] }, full)?.number, 7);
+  assert.equal(run("o/r"), true);
+  assert.equal(run("o/r-two"), false);
 });

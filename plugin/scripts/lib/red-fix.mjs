@@ -20,7 +20,7 @@ import { ISSUE_BODY_MAX } from "./file-plan.mjs";
 import { fileIssue, getIssue, getRepo, graphql, listIssuesByLabel, ownerIssueTypes, rest, runJobs, upsertComment, workflowFile } from "./github.mjs";
 import { sanitize } from "./handoff.mjs";
 import { LOCK_NAMESPACE, LOCK_STALE_MS, lockBase, lockStep, releaseSteps, takeSteps } from "./lock.mjs";
-import { JOB_TOKEN_LOGIN, actorUser, isPendulumAppBot, marker, markerRecord, recordLine } from "./logic.mjs";
+import { sameRepo, JOB_TOKEN_LOGIN, actorUser, isPendulumAppBot, marker, markerRecord, recordLine } from "./logic.mjs";
 import { recordAuthor } from "./reconcile.mjs";
 import { openRedIssues, vouchedActor } from "./red-hold.mjs";
 import { drive } from "./steps.mjs";
@@ -104,7 +104,7 @@ export async function readAlerts(repo, { fixLabels, objectiveLabel, skip = [] },
 }
 
 /** The newest of `runs` (GitHub's, newest first) that is the default branch's own: no PR's, whose branch may have its name, and not Pendulum's. */
-const newestOwn = (runs, repo) => (runs || []).find((r) => r.head_repository?.full_name === repo.full && !["pull_request", "pull_request_target"].includes(r.event) && r.path !== `.github/workflows/${workflowFile()}`);
+const newestOwn = (runs, repo) => (runs || []).find((r) => sameRepo(r.head_repository?.full_name, repo.full) && !["pull_request", "pull_request_target"].includes(r.event) && r.path !== `.github/workflows/${workflowFile()}`);
 
 /** The workflows whose newest finished run on `branch` failed, as GitHub reports them: `[{name, url, sha, jobs}]`, `jobs` the failed ones' names. */
 async function failedRuns(repo, branch, opts) {
