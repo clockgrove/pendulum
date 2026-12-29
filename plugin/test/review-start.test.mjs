@@ -84,15 +84,18 @@ test("a quiet review skip is quiet by the time it finishes", async () => {
   assert.deepEqual(calls, [["skipped", true]]);
 });
 
+const who = { holder: "review" };
+const stopLease = async () => {};
 const lease = {
-  beginStage: async () => ({ ok: true, who: { holder: "review" } }),
-  keepLease: () => async () => {},
+  beginStage: async () => ({ ok: true, who }),
+  keepLease: () => stopLease,
 };
 
 test("review applies the runner's Block without notification and finishes blocked even if writing it fails", async () => {
   const calls = [];
   const noTools = { exit: "blocked", reason: "tools", cause: "outage", stage: "outage", notify: null };
-  const result = await reviewBegin(job, {}, { pr }, {
+  const st = {};
+  const result = await reviewBegin(job, st, { pr }, {
     ...lease,
     runnerToolsEnd: () => noTools,
     block: async (fields) => {
@@ -103,6 +106,8 @@ test("review applies the runner's Block without notification and finishes blocke
   });
   assert.equal(result, null);
   assert.deepEqual(calls, [noTools, "blocked"]);
+  assert.equal(st.leased, who);
+  assert.equal(st.stopLease, stopLease);
 });
 
 test("a PR off the default branch ends review with the base branch Block", async () => {
