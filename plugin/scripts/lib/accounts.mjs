@@ -85,7 +85,7 @@ export function declaredLogins(home = homedir()) {
 }
 
 /** Whether `p` is `d` or under it; everything is under `/`. */
-const within = (p, d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
+export const within = (p, d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
 const real = (p) => {
   try {
     return realpathSync(p);
