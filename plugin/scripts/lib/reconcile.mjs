@@ -338,7 +338,8 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
  * lease nothing is written (`{ok: false, other}`); else a lease comment is written
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
  * holds. A lease GitHub's limit on new content holds back is taken anew from the start once that lifts, never written
- * with a stale stamp, within one call's bound outside a stage (`end`). Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
+ * with a stale stamp, unless the caller asks to give up the place at once (`holdWait: false`). Returns
+ * `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
  */
 export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false, end = callEnd() } = {}) {
   const writersKnown = await primeWriters(repo, opts);
@@ -353,7 +354,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
-  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil ? null : Promise.reject(e)));
+  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil && opts?.holdWait !== false ? null : Promise.reject(e)));
   if (!mine) {
     await contentOpen(path, opts, end);
     return takeLease(repo, issue, who, opts, { now, gone, adopt, end });
@@ -1242,7 +1243,7 @@ export function questionReady({ exits, pr, go }) {
  * Whether `lease` is `holder`'s own: it names that holder, or it is the pick (`start <stage>`) of the pass or loop
  * whose stage `holder` is (stageHolder), which that stage takes over as it begins.
  */
-const ownLease = (lease, holder) => lease.holder === holder || (String(lease.action).startsWith("start ") && holds(holder, lease.holder));
+export const ownLease = (lease, holder) => lease.holder === holder || (String(lease.action).startsWith("start ") && holds(holder, lease.holder));
 
 function held(facts) {
   const d = decide(facts);

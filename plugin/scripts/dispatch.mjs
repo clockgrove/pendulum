@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, contentHeld, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
@@ -52,7 +52,7 @@ import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, reviewRequest, self, startStage, stintOf, stoppedInReview, sweepReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
-import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
+import { CONTENT, RATE_LIMIT_SPENT, githubOrigin, limitText, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { answerSteps, openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord, reviewLost } from "./lib/relaunch.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -284,6 +284,13 @@ export function spendFields({ spentToday, unknownToday, billingToday, usageError
 /** Why a tick starts nothing while GitHub's rate limit refuses its token (a spent quota or a secondary limit; asked again at `resetAt`, ms). */
 const rateLimitLine = (resetAt) => `GitHub's API rate limit asks to wait until ${whenText(resetAt)}; no new stage starts until then`;
 
+/** A start that needs a new comment waits for the account's hold, even when this tick made no post. */
+const heldComment = (until) => ({ code: CONTENT, until, reason: limitText(CONTENT, new URL(githubOrigin()).host, whenText(until)) });
+export function commentHold(token) {
+  const until = token && contentHeld(null, token);
+  return until ? heldComment(until) : null;
+}
+
 /** The quota a tick's REST reads go against (network.mjs quotaKey): REST's core for `token`, never GraphQL's. */
 export const restQuota = (token, origin = githubOrigin()) => quotaKey(`${origin}/repos`, token);
 
@@ -362,26 +369,81 @@ export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.merge
 
 export { startOrder };
 
-/**
- * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded
- * NO_ROOM. Changes `picked` in place.
- */
-export function roomHold(picked, room, why) {
+const START_FAILED = "start-failed";
+
+/** Keep the first `room` picks and say what holds the rest. Changes `picked` in place. */
+export function roomHold(picked, room, why, code = NO_ROOM) {
   const cut = picked.ready.slice(Math.max(0, room));
   if (!cut.length) return;
   picked.ready = picked.ready.slice(0, Math.max(0, room));
-  picked.skipped = [...picked.skipped, ...cut.map((n) => ({ number: n, reason: why, code: NO_ROOM }))];
+  picked.skipped = [...picked.skipped, ...cut.map((n) => ({ number: n, reason: why, code }))];
   picked.reason = picked.reason || why;
+}
+
+/** A refusal can arrive while other picks in the batch are taking their leases. Keep the ones that landed. */
+function holdComments(picked, hold, started = new Set()) {
+  picked.ready = [...started, ...picked.ready.filter((n) => !started.has(n))];
+  roomHold(picked, started.size, hold.reason, hold.code);
+  picked.contentUntil = hold.until;
+}
+
+/**
+ * Mark a batch on the places the loop got alongside its reviews and resumes. Only successful picks keep a place.
+ * After a refusal, weigh the remaining starts again, including those beyond max_concurrent. A content hold ends
+ * the attempts, including when a post in this batch met it first.
+ */
+export async function startPicks(picked, { token, ranks, sentBack, localTake, mark, refill, stopping }) {
+  const started = new Set();
+  const failed = new Map();
+  let noRoom = [];
+  let release;
+  while (picked.ready.length > started.size && !stopping?.()) {
+    const ready = picked.ready.filter((n) => !started.has(n));
+    const stages = startOrder({ sentBack: ready.filter((n) => sentBack.includes(n)), ready, ranks });
+    const hold = commentHold(token);
+    const places = hold ? { got: 0 } : localTake?.(stages, started) ?? { got: stages.length };
+    release = places.release ?? release;
+    const batch = ready.slice(0, places.got);
+    // As many as the relation reads, for GitHub's limit on concurrent requests.
+    const results = await pooled(batch, RELATION_READS, (n) => commentHold(token) ?? mark(n));
+    const before = failed.size;
+    for (const [i, n] of batch.entries()) {
+      const result = results[i];
+      if (result.ok) started.add(n);
+      else if (result.other) failed.set(n, `${result.other.holder} holds it for ${result.other.action}`);
+      else if (result.code !== CONTENT) failed.set(n, result.reason ?? `its lease could not be taken (${String(result.error?.message || "unread").slice(0, 120)})`);
+    }
+    picked.ready = picked.ready.filter((n) => !failed.has(n));
+    const blocked = hold ?? commentHold(token) ?? results.find((r) => r.code === CONTENT);
+    if (blocked) {
+      holdComments(picked, blocked, started);
+      break;
+    }
+    if (!localTake || before === failed.size || stopping?.()) {
+      noRoom = stages.slice(places.got);
+      roomHold(picked, started.size, places.why);
+      break;
+    }
+    Object.assign(picked, await refill(failed));
+  }
+  release?.(started.size);
+  picked.ready = [...started];
+  if (failed.size) {
+    picked.skipped = picked.skipped.filter((s) => !failed.has(s.number));
+    for (const [number, reason] of failed) picked.skipped.push({ number, reason, code: START_FAILED });
+    if (!picked.contentUntil && !started.size && !noRoom.length) picked.reason = failed.values().next().value;
+  }
+  return noRoom;
 }
 
 /**
  * The starts a tick held, each `{number, reason}` of its `skipped`: every Queued Objective with no open blocker, and
- * every pick held for a slot or daily_usd, including rebases. serve's tick line names each, so none waits
+ * every pick held at start, including rebases. serve's tick line names each, so none waits
  * unsaid (local.mjs heldLines); a Waiting one's own label and comment say what it waits for.
  */
 export function heldStarts(skipped, { issues, statuses }) {
   const free = new Set(issues.filter((i) => statuses[i.number] === "Queued" && !openBlockersOf(i).count).map((i) => i.number));
-  return skipped.filter((s) => s.code === NO_ROOM || s.code === DAILY_CAP || free.has(s.number)).map(({ number, reason }) => ({ number, reason }));
+  return skipped.filter((s) => [NO_ROOM, DAILY_CAP, CONTENT, START_FAILED].includes(s.code) || free.has(s.number)).map(({ number, reason }) => ({ number, reason }));
 }
 
 /**
@@ -2488,6 +2550,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const r = recon[n];
     const was = held[n] || statuses[n] !== "Queued" || !backend().trigger.routes(issue) || issue.relationsUnread || shownState(r.decision, issue) !== "Queued" ? null : stoppedInReview(r.facts, r.decision);
     if (!was) continue;
+    const content = commentHold(token);
+    if (content) {
+      held[n] = content.reason;
+      continue;
+    }
     if (!startChecked.has(n)) {
       startChecked.add(n);
       const why = await startRefused(n);
@@ -2530,42 +2597,51 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const on = builtOnCandidate(issue, recon[n]?.facts, repo.full);
     if (on && (on.record || !blockerUnfinished(recon[on.number], { dropped: on.dropped }))) aheadOn[n] = on;
   }
-  const pick = () =>
+  const max = inputs.issue ? running + 1 : inputs.maxConcurrent;
+  const pick = (failed, maxConcurrent = max) =>
     selectReady({
       ahead: Object.fromEntries(Object.entries(aheadOn).map(([n, on]) => [n, `#${on.number}`])),
       deferred,
       ...rankBy,
-      sentBack: inputs.issue ? [] : sentBack,
+      sentBack: inputs.issue ? [] : sentBack.filter((n) => !failed.has(n)),
       running,
       held,
-      maxConcurrent: inputs.issue ? running + 1 : inputs.maxConcurrent,
+      maxConcurrent,
       dailyUsd: inputs.dailyUsd,
       spentToday,
       unknownToday,
       billingToday,
     });
-  let picked = pick();
-  // GitHub's REST quota for this token, refused in a read of this tick (answered since or not) or held spent from
-  // before it, read once: nothing starts (below), so no start is read.
   const spent = tickHoldUntil(spentFrom, token);
-  if (!spent) for (let unchecked = picked.ready.filter((n) => !startChecked.has(n)); unchecked.length; unchecked = picked.ready.filter((n) => !startChecked.has(n))) {
-    let refused = false;
-    for (const n of unchecked) {
-      startChecked.add(n);
-      const why = await startRefused(n);
-      if (why) [held[n], refused] = [why, true];
-      const on = why ? null : aheadOn[n];
-      if (!on || on.record) continue;
-      const start = await aheadStart(repo, { on: on.number, r: recon[on.number], dropped: on.dropped, ciChecks: inputs.ciChecks, protectedList: protectedPaths(inputs.protectedAdditions) }, opts).catch((e) => ({ why: `#${on.number}'s PR could not be read (${String(e?.message || e).slice(0, 120)})` }));
-      if (start.record) [on.record, on.fresh] = [start.record, true];
-      else {
-        log(`  #${n}: not started ahead of its blocker: ${start.why}`);
-        delete aheadOn[n];
-        refused = true;
-      }
+  const checked = async (failed = new Map()) => {
+    for (const [n, reason] of failed) held[n] = reason;
+    const content = !failed.size && commentHold(token);
+    let picked = pick(failed);
+    if (content) {
+      holdComments(picked, content);
+      return picked;
     }
-    if (refused) picked = pick();
-  }
+    if (!spent) for (let unchecked = picked.ready.filter((n) => !startChecked.has(n)); unchecked.length; unchecked = picked.ready.filter((n) => !startChecked.has(n))) {
+      let refused = false;
+      for (const n of unchecked) {
+        startChecked.add(n);
+        const why = await startRefused(n);
+        if (why) [held[n], refused] = [why, true];
+        const on = why ? null : aheadOn[n];
+        if (!on || on.record) continue;
+        const start = await aheadStart(repo, { on: on.number, r: recon[on.number], dropped: on.dropped, ciChecks: inputs.ciChecks, protectedList: protectedPaths(inputs.protectedAdditions) }, opts).catch((e) => ({ why: `#${on.number}'s PR could not be read (${String(e?.message || e).slice(0, 120)})` }));
+        if (start.record) [on.record, on.fresh] = [start.record, true];
+        else {
+          log(`  #${n}: not started ahead of its blocker: ${start.why}`);
+          delete aheadOn[n];
+          refused = true;
+        }
+      }
+      if (refused) picked = pick(failed);
+    }
+    return picked;
+  };
+  const picked = await checked();
   // Work daily_usd held back starts when the UTC day turns (a spend that could not be read is a retry, above).
   const capWake = dailyCapWake(picked.skipped, { usageError, now: now.getTime() });
   if (capWake) due(null, "daily-cap", capWake);
@@ -2595,11 +2671,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       );
     });
   }
-  // Siblings on the same files (#277, #340, lib/overlap.mjs): every pick starts, since each has work of its own to
-  // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
-  // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
-  const queued = picked.ready.filter((n) => !sentBack.includes(n));
-  const order = !inputs.issue && queued.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: queued, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
   const ranks = startRanks(rankBy);
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
@@ -2625,18 +2696,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // until its reset, since the new stages' first reads would meet it too. Said once. Its GraphQL quota alone holds nothing.
   const quotaWhy = quotaHold(picked, spent);
   if (quotaWhy) log(quotaWhy);
-  // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
-  // Running idle. localTake(stages): the loop reads that room, takes slots of its machine's budget now, before
-  // any pick is labelled, for the picks and its own waiting reviews in one order (logic.mjs stageOrder), and answers how
-  // many of the picks got one (`got`) and what holds the rest (`why`: the machine's budget or load, the loop's own cap, or
-  // a switch to a new pinned release). `noRoom`: the picks it had none for, which its next tick weighs against its reviews.
-  let noRoom = [];
-  if (localTake && picked.ready.length) {
-    const stages = startOrder({ sentBack: picked.ready.filter((n) => sentBack.includes(n)), ready: picked.ready, ranks });
-    const { got, why } = localTake(stages);
-    noRoom = stages.slice(got);
-    roomHold(picked, got, why);
-  }
   // The launch locks (lib/lock.mjs) a launcher left behind (a job cut off mid-call) or someone else made: released here,
   // compare-and-swap on what was read, so a live holder's lock is never dropped.
   if (sandbox && !dryRun) {
@@ -2648,8 +2707,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
 
   watch.mark("locks");
-  // The notes of the Objectives that start (overlap.mjs): only the final picks, once every later hold has had its say.
-  if (!dryRun && !inputs.issue) await announceStarts(repo, { started: picked.ready.filter((n) => !sentBack.includes(n)), issues, order }, opts, { log });
   // Mark the picked issues Running now, so the next cron tick does not pick them again
   // before their matrix jobs start; the worker's doctor step re-marks on failure.
   // A local loop told to stop (localStopping) marks no more: its picks from there on stay Queued, and it returns only
@@ -2657,15 +2714,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // leaves it the list to put back to Queued (local.mjs serve).
   // Picks labelled pendulum:local here (adopt) whose mark of that label could not be written yet (lib/local.mjs adoptLocal).
   const unmarked = [];
+  let noRoom = [];
   if (!dryRun) {
-    const unlabelled = new Set();
-    // The picks start a few at a time (#911), each its own reads and writes; as many as the relation reads, for the same
-    // cause (GitHub's secondary rate limit on concurrent requests). A loop told to stop starts no more.
-    await pooled(picked.ready, RELATION_READS, async (n) => {
-      if (localStopping?.()) {
-        unlabelled.add(n);
-        return;
-      }
+    const startOpts = localTake ? { ...opts, holdWait: false } : opts;
+    const mark = async (n) => {
+      if (localStopping?.()) return { reason: "the loop is stopping" };
       // A pick without pendulum:local where no Action runs gets the label first: one that cannot be labelled is not started.
       const issue = issues.find((x) => x.number === n);
       if (issue && adoptable(issue)) {
@@ -2674,17 +2727,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const fresh = await getIssue(repo, n, opts).catch(() => null);
         const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder, maxParts: inputs.maxParts }).then((f) => reconcile(f).state === "Queued", () => false) : false;
         if (!still) {
-          log(`#${n}: ${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}; not started this tick`);
-          unlabelled.add(n);
-          return;
+          return { reason: `${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}` };
         }
         if (!hasLocalLabel(fresh)) {
           // Pendulum's mark names the exact label event, so the scorer counts it as Pendulum's (adoptLocal).
-          const adopted = await adoptLocal(repo, n, opts).catch((e) => log(`#${n}: ${LOCAL_LABEL} could not be added (${String(e?.message || e).slice(0, 120)}); not started, next tick`));
-          if (!adopted) {
-            unlabelled.add(n);
-            return;
-          }
+          const adopted = await adoptLocal(repo, n, startOpts).catch((e) => log(`#${n}: ${LOCAL_LABEL} could not be added (${String(e?.message || e).slice(0, 120)}); not started, next tick`));
+          if (!adopted) return { reason: `${LOCAL_LABEL} could not be added` };
           if (!adopted.marked) unmarked.push(n);
           log(`#${n}: no Action runs Objectives here, so this loop takes it and labels it ${LOCAL_LABEL}${adopted.marked ? "" : `; Pendulum's mark of that label is not written yet (${adopted.why}), so a later tick of the loop that holds it writes it`}`);
         }
@@ -2694,49 +2742,49 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       // starts nothing, and the next tick sends the PR back again.
       if (notices[n]) {
         try {
-          await recordOnPr(repo, notices[n].pr, n, notices[n].line, opts);
+          await recordOnPr(repo, notices[n].pr, n, notices[n].line, startOpts);
         } catch (e) {
-          log(`#${n}: its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)}); not started this tick`);
+          if (e?.heldUntil) return heldComment(e.heldUntil);
           retry(`#${n}'s send back`);
-          unlabelled.add(n);
-          return;
+          return { reason: `its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)})` };
         }
       }
       // Built ahead: what it is built on is on the issue before its stage starts, which reads its base from there.
       // One whose blocker's PR was not read again this tick is not started.
-      if (aheadOn[n] && !aheadOn[n].record) {
-        unlabelled.add(n);
-        return;
-      }
+      if (aheadOn[n] && !aheadOn[n].record) return { reason: "its blocker's PR could not be read again" };
       let wroteAhead = null;
       if (aheadOn[n]?.fresh) {
         const { record } = aheadOn[n];
         try {
-          wroteAhead = await writeAhead(repo, n, record, opts);
+          wroteAhead = await writeAhead(repo, n, record, startOpts);
           log(`  #${n}: starts ahead of ${builtOnName(record)}, on its PR #${record.pr} at ${record.head.slice(0, 7)}`);
         } catch (e) {
-          log(`#${n}: what it is built on could not be recorded (${String(e?.message || e).slice(0, 120)}); not started this tick`);
+          if (e?.heldUntil) return heldComment(e.heldUntil);
           retry(`#${n}'s start ahead`);
-          unlabelled.add(n);
-          return;
+          return { reason: `what it is built on could not be recorded (${String(e?.message || e).slice(0, 120)})` };
         }
       }
       // Named before the write: a write whose answer is lost may still have landed.
-      localMarked?.(n);
+      const hold = commentHold(token);
+      if (!hold) localMarked?.(n);
       // The pick takes the Objective's lease for its start (reconcile.mjs takeLease): the stage this run starts (its
       // work job, this loop's stage) begins under it, and a pass that reads it meanwhile waits. On the sandbox route
       // the launch job and its stage are this run's too (reconcile.mjs holderOf). One another pass holds is not started.
-      const took = await takeLease(repo, n, { ...me, action: "start work" }, opts).catch((e) => ({ ok: false, error: e }));
+      const took = hold ?? await takeLease(repo, n, { ...me, action: "start work" }, startOpts).catch((e) => ({ ok: false, error: e }));
       if (!took.ok) {
-        log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
         // The record this pass wrote names a head no stage of its own is built on: another pass's start writes its own.
         if (wroteAhead?.id) await rest(`repos/${repo.full}/issues/comments/${wroteAhead.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`#${n}: the record of a start that did not happen could not be removed (${String(e?.message || e).slice(0, 120)})`));
-        unlabelled.add(n);
-        return;
-      }
-      await draw(n, "Running");
-    });
-    if (unlabelled.size) picked.ready = picked.ready.filter((n) => !unlabelled.has(n));
+        if (took.error?.heldUntil) return heldComment(took.error.heldUntil);
+      } else await draw(n, "Running");
+      return took;
+    };
+    noRoom = await startPicks(picked, { token, ranks, sentBack, localTake, mark, refill: checked, stopping: localStopping });
+    // Only starts that took their leases get overlap notes.
+    if (!inputs.issue && picked.ready.length) {
+      const started = picked.ready.filter((n) => !sentBack.includes(n));
+      const order = await orderSiblings(repo, { issues: factsRead, statuses, ready: started, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log });
+      await announceStarts(repo, { started, issues, order }, startOpts, { log });
+    }
   }
   // A starting marker for each stage this run names on the sandbox route, written under the record lock: a launch that
   // never runs its course (its job never starts, fails before it writes, or is cut off) leaves it with no outcome, and
@@ -3040,8 +3088,18 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
+  const contentUntil = commentHold(token)?.until ?? picked.contentUntil;
+  // A hold can arrive after the machine was weighed. Only actual starts count against max_concurrent.
+  if (contentUntil && running + picked.ready.length < max && (noRoom.length || picked.contentUntil)) {
+    const waiting = new Set(pick(new Map(), Infinity).ready);
+    const { reason } = heldComment(contentUntil);
+    for (const s of picked.skipped) if (waiting.has(s.number) && s.code !== START_FAILED) Object.assign(s, { reason, code: CONTENT });
+    if (noRoom.length) picked.reason = reason;
+    noRoom = [];
+  }
+  if (contentUntil && !localTake) due(null, "rate-limit", contentUntil);
   // The earliest moment one of this tick's decisions waits for (reconcile.mjs `until`): a lease's expiry, a pause's end.
-  const until = Math.min(...Object.values(recon).map((r) => r.decision.until ?? Infinity));
+  const until = Math.min(contentUntil ?? Infinity, ...Object.values(recon).map((r) => r.decision.until ?? Infinity));
   return { ...picked, until, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, ranks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
@@ -3454,9 +3512,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // nothing, said once, and a wake at the reset (rateLimitRetryAt) dispatches again. Picks already written stand (dispatch() marked them
     // Running): only the wake is added.
     if (e?.code === RATE_LIMIT_SPENT && Number.isFinite(e.resetAt)) {
-      log(rateLimitLine(e.resetAt));
+      const reason = e.heldUntil ? heldComment(e.heldUntil).reason : rateLimitLine(e.resetAt);
+      log(reason);
       const wake = [["wake_at", new Date(rateLimitRetryAt(e.resetAt, Date.now())).toISOString()], ["wake_kind", "rate-limit"]];
-      for (const [k, v] of picksWritten ? wake : [["issues", []], ["count", "0"], ["reason", rateLimitLine(e.resetAt)], ["queue_watch", ""], ...wake, ["image_owed", ""]]) setOutput(k, v);
+      for (const [k, v] of picksWritten ? wake : [["issues", []], ["count", "0"], ["reason", reason], ["queue_watch", ""], ...wake, ["image_owed", ""]]) setOutput(k, v);
       return;
     }
     process.stderr.write(`[pendulum] dispatch failed: ${e.message}\n`);
