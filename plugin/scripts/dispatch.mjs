@@ -44,7 +44,7 @@ import { STOPPED_LABELS, draftShows, goneShows, standingShows, stopWaiting } fro
 import { showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
 import { BLOCKER_EVENT, builtOnName, writeAhead } from "./lib/ahead.mjs";
 import { aheadStart, blockerUnfinished, builtOnCandidate } from "./lib/ahead-start.mjs";
-import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderMemo, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
@@ -2046,10 +2046,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // failed read is made again by the next pass that asks.
   let redsTick = null;
   const redIssues = () => (redsTick ??= redIssuesCited(repo, inputs.redLabels, opts).catch((e) => ((redsTick = null), Promise.reject(e))));
-  // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
-  // and each Objective's comments as its facts read them; what the tick writes is laid over them.
-  const listedBy = new Map(listed.map((i) => [i.number, i]));
-  const memo = { openPrs: () => openPrOf.all(), issue: (n) => listedBy.get(n), comments: (n) => recon[n]?.facts.read?.comments };
+  // What the merge pass decided and did on each PR, for later passes and the status it shows (reconcile.mjs prStatus).
+  const prDone = {};
   // How many order notes the tick has ended so far (overlap.mjs orderReleases): one ended while a PR waited wakes it.
   const releasedBefore = orderReleases();
   // The tick's trial merges of PR heads (overlap.mjs siblingTrials), against the default branch as read at the first one.
@@ -2061,8 +2059,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const heldOn = {};
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
-  // What the merge pass decided and did on each PR it came to, for the status its PR shows (reconcile.mjs prStatus).
-  const prDone = {};
   // Their notices not on the PR yet, by Objective (act.mjs `deferNotice`): each is posted as its rebase starts (#1642).
   const notices = {};
   try {
@@ -2075,8 +2071,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const cache = {};
     // Each In-review Objective's own reads, made a few at a time before the loop (#911): its timeline, its open PR, that
     // PR settled and its rebase markers. They read only that Objective's issue and PR, so none waits on another's; the
-    // loop below then decides and writes one Objective at a time, in order, as before (a merge pass still sees the queue
-    // entries the passes before it made). As many at once as the relation reads, for the same cause (GitHub's secondary
+    // loop below then decides and writes one Objective at a time, P0s first with a queue (orderMemo), so each pass sees
+    // the entries the passes before it made. As many at once as the relation reads, for the same cause (GitHub's secondary
     // rate limit on concurrent requests). A read that throws is made again in the loop, which says it, and so is every
     // read after a PR of this tick merged (landed).
     const owed = (issue) => backend().trigger.routes(issue) && !restarting[issue.number] && statuses[issue.number] === "In review" && !!recon[issue.number];
@@ -2085,6 +2081,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // Which PRs are as a loop's last tick read them (getPrSettled `now`): one query for all, asked only with a cache an
     // earlier tick may have filled. Unread, each PR is read.
     const prsNow = readCache && owing.length ? await openPrStates(repo, { ...opts, noRateWait: true }).catch(() => new Map()) : new Map();
+    const memo = orderMemo({ openPrOf, listed, states: prsNow, comments: (n) => recon[n]?.facts.read?.comments, objectiveLabel: inputs.objectiveLabel, done: prDone });
     await pooled(owing, RELATION_READS, async (issue) => {
       try {
         timelines[issue.number] ??= await timelineHere(issue);
@@ -2101,7 +2098,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     });
     const reviewLabelled = (pr) => (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
     for (const [n, got] of pre) if (got.marks) baseChecked.note({ issue: n, wait: got.marks.baseWait, check: got.marks.baseCheck, reviewing: reviewLabelled(got.pr) });
-    for (const issue of issues) {
+    for (const issue of queue ? memo.passes(issues) : issues) {
       // One Objective whose read or decision throws is said and read again next tick; the rest of the tick goes on.
       try {
         // A pendulum:local Objective in review whose review a local loop owes gets a Running one's day, on any route's tick.

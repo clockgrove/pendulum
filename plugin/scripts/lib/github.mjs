@@ -1910,13 +1910,25 @@ export async function getPr(repo, number, opts) {
   return rest(`repos/${repo.full}/pulls/${number}`, opts);
 }
 
+/** Queue membership at the PR head, never the queue's synthetic merge commit. */
+const QUEUE_FIELDS = "number state isDraft headRefOid isInMergeQueue mergeStateStatus";
+
 /**
- * The repository's open PRs as GitHub has them now, by number, in one GraphQL point: what prUnchanged compares. A PR
- * past the first 100 is not in it, and is read.
+ * The repository's open PRs by number. A tick asks for prUnchanged's fields on the first page (one GraphQL
+ * point) and reads any other PR itself. A standalone merge pass (`order`) has no tick's PR listing, so this
+ * replaces its REST listing, every page, with the branch and labels the order needs.
  */
-export async function openPrStates(repo, { token, noRateWait }) {
-  const d = await graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100) { nodes { number updatedAt isDraft headRefOid baseRefOid baseRefName mergeable mergeStateStatus } } } }", { owner: repo.owner, name: repo.name }, { token, noRateWait });
-  return new Map((d?.repository?.pullRequests?.nodes ?? []).filter(Boolean).map((p) => [p.number, p]));
+export async function openPrStates(repo, opts, { order = false } = {}) {
+  const fields = order ? "headRefName headRepository { nameWithOwner } labels(first: 100) { totalCount nodes { name } }" : "updatedAt baseRefOid baseRefName mergeable";
+  const states = new Map();
+  let after = null;
+  do {
+    const d = await graphql(`query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${QUEUE_FIELDS} ${fields} } } } }`, { owner: repo.owner, name: repo.name, after }, opts);
+    const page = d.repository.pullRequests;
+    for (const p of page.nodes) if (p) states.set(p.number, p);
+    after = order && page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (after);
+  return states;
 }
 
 /**
@@ -2843,9 +2855,17 @@ export async function mergeVerified(repo, number, sha, { queue, title, message, 
   return "merged";
 }
 
-/** Whether the PR is in the merge queue now. */
-export async function inMergeQueue(repo, number, opts) {
-  const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { isInMergeQueue } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
+/**
+ * Whether the PR is in the merge queue now. A dispatcher's first lower priority pass asks for any missing
+ * P0s (`siblings`) in this same repository and request, by PR number from the tick's listing.
+ */
+export async function inMergeQueue(repo, number, opts, siblings = null) {
+  const fields = (siblings?.numbers ?? []).map((n) => `p${n}: pullRequest(number: ${n}) { ${QUEUE_FIELDS} }`).join(" ");
+  const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { isInMergeQueue } ${fields} } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
+  for (const n of siblings?.numbers ?? []) {
+    const p = d?.repository?.[`p${n}`];
+    if (p) siblings.states.set(n, p);
+  }
   const queued = !!d?.repository?.pullRequest?.isInMergeQueue;
   noteWait({ kind: "pull", repo: repo.full, number, facts: { queued } });
   return queued;
