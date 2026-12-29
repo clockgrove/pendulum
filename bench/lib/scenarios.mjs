@@ -27,7 +27,7 @@ import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
-import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
+import { ghLoginToken, queueChecks, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
@@ -1377,13 +1377,13 @@ export const SCENARIOS = [
   },
   {
     name: "ci-request",
-    issues: "#1384",
+    issues: "#1384, #1873",
     minutes: 60,
     proves: "a stage's agent, which holds no GitHub credential, gets CI evidence through Pendulum on a runner: the check runs on the default branch's head (`$PENDULUM_CI/pendulum-ci checks`) and one Actions job's log (`log`), each request crossing the hand-off directory through the watcher in the agent's sandbox and answered on its pipe; the value merged is the one GitHub's own CI recorded",
     cost: "one small Objective; the setup PR's CI and queue runs",
     changes: "merges a setup PR adding test/<fn>-ci-mark.test.mjs, a test named after the CI run that runs it",
     needsText: "a merge queue on its default branch (the queue's CI run is the only one on the default branch's head)",
-    covers: ["plugin/scripts/lib/stage-requests.mjs", "plugin/scripts/lib/ci-request.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/harness.mjs"],
+    covers: ["plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stage-requests.mjs", "plugin/scripts/lib/ci-request.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/harness.mjs"],
     bases: ["ciMarkOf"],
     steps: ["merge a setup PR adding a test named `ci-mark <the CI run's id>` through the merge queue", "read the `test` check run on the default branch's head and its log with the drill's own gh login", "file the Objective: data/<fn>.json holds that check run's id and the run id its log prints", "wait for it to end; assert merged, the merged values equal the drill's own reads, and a Pendulum job log of the Objective has the CI request line for that job", "sweep"],
     objectives: ([fn], sha = "<the default branch's head>") => [{
@@ -1415,6 +1415,8 @@ export const SCENARIOS = [
         return r?.status === "completed" ? r : null;
       }, { every: 15_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!check) return c.notExercised(`no completed ${CHECK} check run on the default branch's head ${sha.slice(0, 12)}`);
+      const ci = await queueChecks(repoOf(c.repo), sha, [CHECK], { token: ghLoginToken() });
+      if (!ci.started || !(Date.parse(ci.checksAt) <= Date.parse(check.started_at))) return c.fail(`the merge queue's CI request does not cover job ${check.id}`);
       const job = await ghApi(`repos/${c.repo}/actions/jobs/${check.id}`);
       const seen = await jobLog(c.repo, check.id);
       if (!seen.includes(`ci-mark ${job.run_id}`)) return c.notExercised(`the ${CHECK} job ${check.id}'s log does not show ci-mark ${job.run_id}: the setup test did not run in it`);

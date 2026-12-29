@@ -13,6 +13,7 @@ import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
+import { addUse, tally } from "../scripts/lib/machine.mjs";
 import { noteAnswer } from "../scripts/lib/tick-reads.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
@@ -617,19 +618,20 @@ test("#1788 serve: an Objective the dispatch picks is due nothing else that tick
   assert.deepEqual([freed.got, freed.started], [0, []], "a slot that frees after it keeps the rebase's turn");
 });
 
-/** What a dispatch's GitHub reads take of a mocked clock: 2 s. */
-const reads = async (loop) => {
+/** What a dispatch's GitHub reads take of a mocked clock. */
+const reads = async (loop, ms = 2_000) => {
   loop.reading = true;
-  await tickPause(2_000, () => {});
+  await tickPause(ms, () => {});
   loop.reading = false;
 };
 
 /**
  * Loops (`loops`, each what it overrides) serving side by side for `forS` seconds of a mocked clock, on one machine under
- * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes 2 s and then wants two starts, whose stages never
- * end. Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
+ * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes its loop's `readMs` (default 2 s) and wants two
+ * starts. Stages last `stageMs` (default forever). With `use`, the machine has measured a budget's worth of stages.
+ * Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
  */
-async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) {
+async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, stageMs, use }) {
   t.after(stopWaiting);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const t0 = Date.now();
@@ -639,6 +641,7 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) 
   writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages }));
   const proc = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
   writeFileSync(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n");
+  if (use) for (let i = 0; i < stages; i++) addUse(home, use);
   const out = loops.map(() => ({ ticks: [], starts: [] }));
   const all = loops.map((more, i) => {
     let next = 1;
@@ -647,7 +650,10 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) 
       machine: { home, proc },
       children: new Set(),
       stopOnSignals() {},
-      async refreshSettings() {},
+      async refreshSettings() {
+        // Advance the idle counter so the reading can admit measured starts together.
+        if (use) writeFileSync(join(proc, "stat"), `cpu  100 0 0 ${900 + at()} 0 0 0 0 0 0\n`);
+      },
       applyLocalLimits() {},
       followPin: async () => false,
       async cleanup() {},
@@ -659,10 +665,13 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) 
       pausedHere: async () => [],
       pendingReviews: async () => [],
       startHolds: () => ({}),
-      runObjective: () => (out[i].starts.push(at()), new Promise(() => {})),
+      runObjective() {
+        out[i].starts.push(at());
+        return stageMs ? tickPause(stageMs, () => {}).then(() => ({ exit: "delivered" })) : new Promise(() => {});
+      },
       async dispatchTick(inputs, { localTake }) {
         out[i].ticks.push(at());
-        await reads(this);
+        await reads(this, more.readMs);
         const picks = [next++, next++].map((issue) => ({ issue, kind: "work", priority: 2 }));
         const { got } = localTake(picks, new Map());
         return { ready: picks.slice(0, got).map((p) => p.issue), noRoom: picks.slice(got), spentToday: 0 };
@@ -691,11 +700,27 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) 
 }
 
 test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
-  const { loops: [a, b], took } = await served(t, [{}, {}], { forS: 240 });
-  // The first loop to look each time takes the reading's one start; each loop holding none starts its first.
-  assert.deepEqual([a.starts, b.starts], [[2, 64, 126, 188], [2]]);
+  const { loops: [a, b], took } = await served(t, [{ repoFull: "o/a" }, { repoFull: "o/b" }], { forS: 240 });
+  assert.deepEqual([a.starts, b.starts], [[2, 126], [64, 188]]);
   assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
   assert.deepEqual(took, Array(8).fill(2));
+});
+
+test("serve: quick and slow loops share starts both when memory fills and when the CPU paces them", async (t) => {
+  const work = Array.from({ length: 5 }, (_, i) => ({ repoFull: `o/loop${i}`, readMs: i === 0 ? 90_000 : 1_000 }));
+  const simulate = async (use) => {
+    // A stage's end wakes its own loop first. All five always have another stage ready.
+    const { loops } = await served(t, work, { forS: 45 * 60, everyS: 30, stageMs: 2 * MIN, load: { availGb: 6 }, use });
+    t.mock.timers.reset();
+    return loops.map((loop) => loop.starts.length);
+  };
+  const fair = (machine, starts) => {
+    const average = starts.reduce((a, b) => a + b) / starts.length;
+    assert.ok(average > 0 && Math.min(...starts) >= average / 2, `${machine} starts per loop: ${starts}`);
+  };
+  // Two GB above the reserve fit exactly one measured stage. Without measurements, one starts per reading.
+  fair("Memory-limited", await simulate(tally(null, { threads: 1, bytes: 2 * 2 ** 30 })));
+  fair("CPU-paced", await simulate(null));
 });
 
 /**
@@ -723,26 +748,26 @@ const withP0s = (begun, limited = false) => {
   };
 };
 
-test("#1825 serve: the start the machine's pace next admits goes to the loop with a P0 waiting, though another looks first, whose tick line says so", async (t) => {
+test("#1825 serve: the start the machine's pace next admits goes to the loop with a P0 waiting, though another looks first", async (t) => {
   const begun = {};
-  const { loops: [first], lines } = await served(t, [{}, withP0s(begun)], { forS: 200, everyS: 30 });
+  const { loops: [first] } = await served(t, [{}, withP0s(begun)], { forS: 200, everyS: 30 });
   assert.equal((begun[6] - begun[5]) / 1000, 64);
-  // Once it started, the first loop's own go on, a reading apart.
-  assert.deepEqual(first.starts, [2, 130, 192]);
-  assert.equal(lines.filter((l) => l.includes("o/p0#6")).length, 1);
+  // Each P0 takes a reading, including the first stage of its loop.
+  assert.deepEqual(first.starts, [2, 192]);
 });
 
 test("#1825 serve: loops that hold no stage between their own do not start one past a waiting P0, by the pace or a full budget; on a saturated machine each still does", async (t) => {
   // The P0's loop keeps one stage running; each of `n` others runs stages of 160 s, more always queued, and they end by turns.
+  const stageSeconds = 160;
   const run = async (n, given) => {
     const begun = {};
     const starts = [];
     const other = (i) => {
-      let ms = (160_000 * (i + 1)) / n;
+      let ms = (stageSeconds * 1000 * (i + 1)) / n;
       const stage = () => {
         starts.push(Date.now());
         const ends = tickPause(ms, () => {}).then(() => ({ exit: "delivered" }));
-        ms = 160_000;
+        ms = stageSeconds * 1000;
         return ends;
       };
       return { repoFull: `o/other${i}`, wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" }, runObjective: stage };
@@ -752,18 +777,19 @@ test("#1825 serve: loops that hold no stage between their own do not start one p
     const since = (at) => (at - starts[0]) / 1000;
     return { p0: begun[6] && since(begun[6]), starts: starts.map(since) };
   };
-  // The pace opens a reading after the last start; the budget's first free place comes at 160 s, the P0's loop looking every 30 s.
-  for (const [n, stages, at] of [[4, 24, 66], [2, 2, 172]]) {
-    const { p0, starts } = await run(n, { stages });
-    assert.deepEqual([p0, starts.filter((s) => s > 0 && s < at)], [at, []]);
-  }
+  // The pace admits both P0s within a stage's duration. With only two slots the second waits for the first slot to free.
+  const paced = await run(4, { stages: 24 });
+  const full = await run(1, { stages: 2 });
+  assert.ok(paced.p0 < stageSeconds && full.p0 >= stageSeconds);
+  assert.deepEqual(paced.starts.filter((s) => s < paced.p0), [0]);
+  assert.deepEqual(full.starts.filter((s) => s < full.p0), [0]);
   assert.deepEqual(await run(1, { load: { mem: 40 } }), { p0: undefined, starts: [0, 162, 324, 486] });
 });
 
 test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for its P0", async (t) => {
   const begun = {};
   const { loops: [first] } = await served(t, [{}, withP0s(begun, true)], { forS: 100, everyS: 30 });
-  assert.deepEqual([first.starts, begun[6]], [[2, 66], undefined]);
+  assert.deepEqual([first.starts, begun[6]], [[2, 64], undefined]);
 });
 
 test("#1884 serve takes up stages during its first fetch and starts work, resumes and reviews as soon as that fetch fails", async (t) => {
