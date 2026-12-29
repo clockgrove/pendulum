@@ -398,40 +398,32 @@ export function pinEffort(text, harness, effort) {
 }
 
 /**
- * The paths a stage changed: those that differ between `start` and HEAD, less those the branch took from the default
- * branch by a rebase or merge. A path is taken from the default branch when HEAD has it as the default branch has it
- * (at HEAD's merge-base with origin's tip, read from the server: lfs.mjs serverBase) and the branch had not changed it
- * by `start`. `start` is the commit Pendulum read before any harness ran, so what a maintainer or an earlier stage pushed
- * is not the stage's, and commit authors play no part; a stage that reverts such a change made that change. Neither is
- * a path HEAD has exactly as git's own merge of `start` and the default branch leaves it (#1451: a file a person's
- * commit on the branch and the default branch both changed, merged cleanly by Pendulum's update, is neither side's
- * change made again); a path HEAD has any other way counts, and every path when that merge conflicts anywhere. Replace refs and grafts
- * are ignored; when the default branch cannot be read, every changed path counts.
+ * Paths changed since the stage's start. Only a newly incorporated default-branch commit can excuse
+ * an exact match to its version or to git's clean merge of the same path.
  */
 export async function stageChanges(checkout, start, env = process.env) {
-  const safe = noReplace(env);
-  const names = async (a, b) => {
-    const r = await exec("git", ["diff", "--no-renames", "--no-relative", "--name-only", "-z", a, b, "--"], { cwd: checkout, env: safe });
-    if (r.code !== 0) throw new Error(`git diff ${a} ${b} failed: ${String(r.stderr).trim().slice(0, 200)}`);
+  const git = (args) => exec("git", args, { cwd: checkout, env: noReplace(env) });
+  const names = async (from) => {
+    const r = await git(["diff", "--no-renames", "--no-relative", "--ignore-submodules=none", "--name-only", "-z", from, "HEAD", "--"]);
+    if (r.code !== 0 || r.truncated) throw new Error(`git diff ${from} HEAD failed: ${String(r.stderr).trim().slice(0, 200)}`);
     return r.stdout.split("\0").filter(Boolean);
   };
-  const changed = await names(start, "HEAD");
+  const changed = await names(start);
   if (!changed.length) return [];
-  const taken = await serverBase(checkout, env).catch(() => null);
-  const mb = taken ? await exec("git", ["merge-base", start, taken], { cwd: checkout, env: safe }) : null;
-  const startBase = mb?.code === 0 ? mb.stdout.trim() : "";
-  if (!startBase) return changed;
-  const own = new Set([...(await names(taken, "HEAD")), ...(await names(startBase, start))]);
-  const mine = changed.filter((f) => own.has(f));
-  if (!mine.length || startBase === taken) return mine;
-  // git's merge of the two sides, as a tree (written to the object store, no work tree), only when it is clean (exit
-  // 0). One with a conflict leaves some files as one side has them, with no marker (a delete against a change, a
-  // binary file), so it says nothing of what the stage chose: every such path counts.
-  const merged = await exec("git", ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${startBase}`, start, taken], { cwd: checkout, env: safe });
-  const tree = merged.code === 0 ? merged.stdout.split("\n")[0].trim() : "";
-  // No tree (a conflict, a git without merge-tree's --merge-base, or its failure): every such path counts.
-  const beyond = tree ? await names(tree, "HEAD").catch(() => null) : null;
-  return beyond ? mine.filter((f) => beyond.includes(f)) : mine;
+  try {
+    const taken = await serverBase(checkout, env);
+    if (!taken || (await git(["merge-base", "--is-ancestor", taken, start])).code !== 1) return changed;
+    // A rename must not carry an earlier edit into a protected path.
+    // Exit 1 still gives a tree. Only the named conflicts make its entries unreliable.
+    const merged = await git(["-c", "merge.renames=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", start, taken]);
+    const [tree, ...conflicts] = merged.stdout.split("\0");
+    if ((merged.code !== 0 && merged.code !== 1) || !tree || merged.truncated) return changed;
+    const differsFromMain = new Set(await names(taken));
+    const beyondMerge = new Set([...conflicts, ...(await names(tree))]);
+    return changed.filter((f) => differsFromMain.has(f) && beyondMerge.has(f));
+  } catch {
+    return changed;
+  }
 }
 
 /**
