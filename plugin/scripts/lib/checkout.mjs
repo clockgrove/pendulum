@@ -8,8 +8,8 @@ import { putFiles, readAgentTree } from "./handoff.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentUser, exec, handed } from "./proc.mjs";
-import { scrubbedEnv } from "./harness.mjs";
+import { agentUser, exec, handed, runTag } from "./proc.mjs";
+import { HARNESS_IDLE_MS, scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped, stageStopSignal } from "./stop.mjs";
 import { orChain } from "./shell.mjs";
@@ -446,17 +446,31 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
-  // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
+  // Tag the command inside srt, past the launchers and any database they started.
+  const tag = !asRunner && childEnv.PENDULUM_LOCAL_SRT ? runTag() : null;
+  const inner = [...(tag ? ["sh", "-c", 'export PENDULUM_RUN_TAG="$0"; exec "$@"', tag] : []), "bash", "-eo", "pipefail", "-c", command];
+  const [cmd, args] = asRunner ? [inner[0], inner.slice(1)] : backend(childEnv).sandbox.command(inner, childEnv, { probe });
   // In local mode's sandbox a stop ends the command with all it started, as it ends a harness pass: its memory goes back
   // at once, and nothing of it outlives the stage. Linux only, where srt's process namespace ends with the command anyway.
   const local = !asRunner && process.platform === "linux" && backend(childEnv).name === "local";
   const ends = local ? AbortSignal.any([stageStopSignal(), ...(signal ? [signal] : [])]) : signal;
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(ends ? { signal: ends } : {}), ...(group || local ? { group: true } : {}) });
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, idleMs: HARNESS_IDLE_MS, echo, signal: ends, group: tag ? { tag, reap: group || local } : group || local });
   if (r.stopped) await holdIfStopped();
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
-  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
+  return commandResult(r);
 }
+
+/** A stopped command has no exit code of its own, even if its sandbox exits zero. */
+export function commandResult(r) {
+  const code = r.idle || r.timedOut ? null : r.code;
+  return { ok: code === 0, code, timedOut: r.timedOut, ...(r.idle ? { hungMs: HARNESS_IDLE_MS } : {}), output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
+}
+
+/** A command Pendulum ended cannot prove anything about the commit. */
+export const commandInterrupted = (r) => !!(r?.hungMs || r?.timedOut);
+
+/** How a failed shell command ended, for the stage and the fix pass. */
+export const commandEnd = (r) => (r.hungMs ? `hung for ${minutesText(r.hungMs)} without output or progress` : r.timedOut ? "timed out" : `exited ${r.code ?? "on a signal"}`);
 
 /**
  * A validation command's run (sh), noted with its start and end for the stage's steps line (objective-time.mjs
@@ -580,7 +594,7 @@ export async function runValidation(checkout, commands, opts = {}) {
       return { command: group[i], ...r, output: r.output.slice(-20_000), full: withFailureLines(lines, r.output, 256 * 1024), lines, kept: opts.keepDir ? keepOutput(opts.keepDir, group[i], r.output) : null };
     });
     for (const r of done) {
-      if (group.length > 1 || !r.ok) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.sandboxStart ? "its sandbox did not start" : r.timedOut ? "timed out" : `failed (exit ${r.code})`}: ${r.command}${r.kept ? `; whole output: ${r.kept}` : ""}\n`);
+      if (group.length > 1 || !r.ok) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.sandboxStart ? "its sandbox did not start" : commandEnd(r)}: ${r.command}${r.kept ? `; whole output: ${r.kept}` : ""}\n`);
       if (r.sandboxStart && r.output) process.stdout.write(`[pendulum] the sandbox's own output:\n${r.output.split("\n").slice(-5).map((l) => `  ${l}`).join("\n")}\n`);
       if (r.lines?.length) process.stdout.write(`[pendulum] its failure lines:\n${r.lines.map((l) => `  ${l}`).join("\n")}\n`);
     }
@@ -892,19 +906,19 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     // A setup or install of the hand-over's own that fails is its red (`own`), handed to a fix pass with its output.
     const own = (command, r) => {
       const lines = failureLines(r.output || "");
-      const failed = { command: withHandover(command), plain: command, ok: false, code: r.code ?? null, timedOut: !!r.timedOut, output: String(r.output || "").slice(-20_000), full: withFailureLines(lines, String(r.output || ""), 256 * 1024), lines };
+      const failed = { command: withHandover(command), plain: command, ok: false, code: r.code ?? null, timedOut: !!r.timedOut, hungMs: r.hungMs, output: String(r.output || "").slice(-20_000), full: withFailureLines(lines, String(r.output || ""), 256 * 1024), lines };
       return { green: false, results: [failed], failed, failures: [failed], head, base: sha, ran, taken, unrun, own: true };
     };
     // A setup to run here: in the commands' sandbox, as the install and the commands are, never as the runner.
     if (ran.setup) {
       const s = await sh(tree, ran.setup, { env, timeoutMs: left(), echo: !quiet });
       if (!s.ok && took.setup !== null) return own(ran.setup, s);
-      if (!s.ok) return { skipped: `the setup \`${ran.setup}\` ${s.timedOut ? "timed out" : `exited ${s.code}`} on ${head.slice(0, 7)}`, step: "setup" };
+      if (!s.ok) return { skipped: `the setup \`${ran.setup}\` ${commandEnd(s)} on ${head.slice(0, 7)}`, step: "setup" };
     }
     if (ran.install) {
       const i = await installDeps(tree, ran.install, { env, timeoutMs: left(), tools: ran.tools, signal, group: !!signal });
       if (!i.ok && took.install !== null) return own(ran.install, { ...i, output: `${i.reason}\n${i.output || ""}` });
-      if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}`, step: "install" };
+      if (!i.ok) return { skipped: i.hungMs ? i.reason : `the install failed on ${head.slice(0, 7)}`, step: "install" };
     }
     const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir, onCommand, signal, group: !!signal });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run (#1133).
@@ -1207,7 +1221,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const red = async (r, why, facts = {}) => {
     const regeneration = { removed, unwritten: [], outside: [], stale: [], ...facts, from };
     const output = `${why ? `${why}${sources.long ? `\n${sources.long}` : ""}\n` : ""}${r?.output ?? ""}`.trim().slice(-20_000);
-    const failed = { command, ok: false, code: r?.code ?? 1, timedOut: !!r?.timedOut, output, full: output, regeneration, reason: facts.reason || "" };
+    const failed = { command, ok: false, code: r ? r.code : 1, timedOut: !!r?.timedOut, hungMs: r?.hungMs, output, full: output, regeneration, reason: facts.reason || "" };
     return { green: false, results: [failed], failed, failures: [failed], head: await headNow() };
   };
   const start = await headNow();
@@ -1232,7 +1246,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
     return { green: false, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: start, sandboxStart: [command] };
   }
   if (!r.ok) {
-    const end = r.timedOut ? "timed out" : `exited ${r.code}`;
+    const end = commandEnd(r);
     // The files it was to write and did not: the ones whose absence may be what it failed on.
     const told = removed.length ? ` Before it ran, Pendulum removed the ${removed.length} declared generated file(s) the branch's change touches, for it to write again: ${removed.join(", ")}${missing.length ? `; it did not write ${missing.length === removed.length ? "any of them" : missing.join(", ")} (${putBack}), and a command that reads one of those fails without it` : ""}.` : "";
     const where = sources.short || "declared on the default branch";
@@ -1500,7 +1514,7 @@ export const installCheck = (mode) => ({ command: `[ ! -d node_modules ] || node
 async function installGaps(checkout, opts) {
   const { command, extraEnv } = installCheck("check");
   const r = await sh(checkout, command, { ...opts, extraEnv, echo: false });
-  if (!r.ok && r.code !== 3) log(`install: the check of what it left did not run (${r.timedOut ? "timed out" : `exit ${r.code}`})`);
+  if (!r.ok && r.code !== 3) log(`install: the check of what it left did not run (${commandEnd(r)})`);
   if (r.code !== 3) return [];
   try {
     const { missing, prepared } = JSON.parse(r.output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1));
@@ -1539,7 +1553,7 @@ export async function installIntact(checkout, command, { env = process.env, tool
 
 /**
  * What a repair before validation that failed (installDeps' {ok: false, code, absent}) means for the pass, by
- * continue.mjs installEnd's rule: an install that exited non-zero on a continued stage's kept checkout may be the work's
+ * continue.mjs installEnd's rule: an install that hung or exited non-zero on a continued stage's checkout may be the work's
  * unfinished dependency change, so validation runs and its red goes to the fix pass, told so (`proceed`). Anything else
  * (not a continued stage, a program the install needs missing, a timeout, an install that exited 0 and still left files
  * missing) Blocks as setup (`block`). {} when it succeeded.
@@ -1547,7 +1561,7 @@ export async function installIntact(checkout, command, { env = process.env, tool
 export function repairEnd(result, { continued = false } = {}) {
   if (result.ok) return {};
   const exited = Number.isInteger(result.code) && result.code !== 0;
-  return continued && exited && !result.absent?.length ? { proceed: true } : { block: result.reason };
+  return continued && (exited || result.hungMs) && !result.absent?.length ? { proceed: true } : { block: result.reason };
 }
 
 /** What to do about INSTALLS entries whose program is not on PATH: each named, with its lockfile, and the fix. */
@@ -1613,7 +1627,7 @@ export const stepText = ({ met = null, up = false, proxied = false } = {}) =>
 /**
  * The repository's setup in the work and review stages: on the runner, as the runner on a clean tree of the default
  * branch (it may need sudo), else in the checkout's sandbox, through the outage wait (throughOutages). {ok} or {ok:
- * false, reason}, the reason `<head> <command> exited <code>` and stepText's. As the runner, on every harness, what
+ * false, reason}, the reason naming the command, its end and stepText's facts. As the runner, on every harness, what
  * listens on loopback before it is noted (claude-runner.mjs noteSetupStart, `listeners` its reader): only what the setup
  * starts is a service of its, which Claude Code's commands reach, and the install and validation in a cloud sandbox
  * (egress.mjs confine).
@@ -1621,7 +1635,7 @@ export const stepText = ({ met = null, up = false, proxied = false } = {}) =>
 export async function runSetup({ tree, command, env, asRunner = false, deadlineAt, head = "setup failed:", listeners }) {
   if (asRunner) noteSetupStart(listeners);
   const s = await throughOutages("setup", () => sh(tree, command, { env, asRunner, timeoutMs: remainingUntil(deadlineAt) }), { deadlineAt });
-  return s.ok ? { ok: true } : { ok: false, reason: `${head} ${command} exited ${s.timedOut ? "by timeout" : s.code}${stepText(s)}` };
+  return s.ok ? { ok: true } : { ok: false, reason: `${head} ${command} ${commandEnd(s)}${stepText(s)}` };
 }
 
 const remainingUntil = (deadlineAt) => (Number.isFinite(deadlineAt) ? Math.max(1000, deadlineAt - Date.now()) : undefined);
@@ -1659,7 +1673,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const attempt = async () => {
     // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
     const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group }), { deadlineAt, signal });
-    if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied, output: r.output };
+    if (!r.ok) return { ...r, missing: [] };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing, output: r.output };
   };
@@ -1667,14 +1681,16 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   if (first.ok) return { ok: true, repaired: false };
   // Stopped by its caller (`signal`: a review stage that ended without needing it): no repair.
   if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
-  const what = (a) => (a.timedOut ? "timed out" : a.missing.length ? `exited 0 but left ${a.missing.slice(0, 3).join(", ")}${a.missing.length > 3 ? ` and ${a.missing.length - 3} more` : ""} missing` : `exited ${a.code ?? "on a signal"}`);
+  const what = (a) => (a.missing.length ? `exited 0 but left ${a.missing.slice(0, 3).join(", ")}${a.missing.length > 3 ? ` and ${a.missing.length - 3} more` : ""} missing` : commandEnd(a));
   const infra = (detail) => `install failed (infrastructure, not a validation result; validation did not run): ${command} ${detail}`;
-  if (first.timedOut) return { ok: false, reason: infra(what(first)), missing: [], output: first.output };
+  const hung = (a) => (a.hungMs ? { hungMs: a.hungMs } : {});
+  const failure = (a) => ({ ok: false, output: a.output, missing: a.missing, ...hung(first), ...hung(a) });
+  if (first.timedOut) return { ...failure(first), reason: infra(what(first)) };
   const absent = [];
   for (const t of tools) if (!(await sh(checkout, `command -v ${t.tool} >/dev/null 2>&1`, { env, timeoutMs: left(), echo: false })).ok) absent.push(t);
-  if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool), output: first.output };
+  if (absent.length) return { ...failure(first), reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool) };
   // `once`: no clean reinstall, so what the failed try left stays (installIntact on a continued stage's kept checkout).
-  if (once) return { ok: false, reason: infra(`${what(first)}${stepText(first)}`), missing: first.missing, code: first.code ?? null, output: first.output };
+  if (once) return { ...failure(first), reason: infra(`${what(first)}${stepText(first)}`), code: first.code ?? null };
   const since = OUTAGE.now();
   const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
   let last = first;
@@ -1697,11 +1713,18 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
     cleared = await sh(checkout, clear.command, { env, extraEnv: clear.extraEnv, timeoutMs: left(), echo: false });
     last = await attempt();
     repairs += 1;
-    if (last.ok) return { ok: true, repaired: true, first: what(first), repairs };
+    if (last.ok) return { ok: true, repaired: true, first: what(first), repairs, ...hung(first) };
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   }
   const again = repairs === 1 ? "a clean reinstall" : `${repairs} clean reinstalls over ${minutesText(OUTAGE.now() - since)}`;
-  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs, code: last.timedOut ? null : (last.code ?? null), output: last.output };
+  return { ...failure(last), reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), repairs, code: last.timedOut ? null : (last.code ?? null) };
+}
+
+/** End an install step. Its first failure belongs on the card even when the repair worked. */
+export function endInstall(step, command, result, progress) {
+  step.end = Date.now();
+  if (result.hungMs) progress.note(`Install \`${command}\` ${commandEnd(result)}${result.ok ? ", then passed on retry" : ""}`, { step: "note", aside: true });
+  if (result.repaired) log(`install: ${result.first} the first time; repaired by ${result.repairs === 1 ? "a clean reinstall" : `${result.repairs} clean reinstalls`}`);
 }
 
 /**

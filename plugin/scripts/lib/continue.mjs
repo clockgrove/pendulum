@@ -289,7 +289,7 @@ export function installEnd(result, { continued, command, merging = false }) {
   if (result.absent?.length) return { block: result.reason };
   if (merging) return { later: true };
   if (!continued) return { block: result.reason };
-  return { note: `Pendulum's install (${command}) failed on this checkout, which keeps your unfinished changes: finish any dependency change, its lockfile included, and install before you validate.` };
+  return { note: `${result.hungMs ? `${result.reason}\n` : ""}Pendulum's install (${command}) failed on this checkout, which keeps your unfinished changes: finish any dependency change, its lockfile included, and install before you validate.` };
 }
 
 /**

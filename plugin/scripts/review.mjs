@@ -24,7 +24,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { placeTaken } from "./lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
-import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
+import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, endInstall, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, labelScope, labelsNow, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -2368,7 +2368,7 @@ async function main() {
     if (!s.ok) {
       await dropLabel();
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
-      await finish("blocked", "setup failed");
+      await finish("blocked", s.reason);
       return;
     }
     const wrote = runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
@@ -2397,8 +2397,7 @@ async function main() {
       const installStep = { step: "setup", span: true };
       await progress("install", installStep);
       const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
-      installStep.end = Date.now();
-      if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
+      endInstall(installStep, install, i, progress);
       return i;
     },
     { beside: !!backend().sandbox.apart },

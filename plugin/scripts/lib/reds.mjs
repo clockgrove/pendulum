@@ -10,6 +10,7 @@
 // the default branch again; neither is waited on (intermittentOn, branchRun).
 // A red the local validation commands found gets the same decision (#1103): each failing command is run on the default
 // branch's head (base-runs.mjs), and its red there, the same failure, is the base's (commandsDetail).
+import { commandEnd, commandInterrupted } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
@@ -552,17 +553,17 @@ const undecidedOf = (match) => {
 
 /**
  * What is kept of one validation command's run (checkout.mjs runValidation's result for it) to say whether another run
- * of the command fails the same way: how it ended (`ok`, `code`, `timedOut`) and, for a failure, what the same-failure
+ * of the command fails the same way: how it ended (`ok`, `code`, `timedOut`, `hungMs`) and, for a failure, what the same-failure
  * check shows of it: its failure lines and then its output's end, in triage.mjs FAILURE_WINDOW characters as a job log's window is (`window`), and its
  * failure lines (`lines`, failureSignature's). Input for that check, never a verdict of its own.
  */
 export function commandRun(r) {
   if (r.ok) return { ok: true, code: r.code ?? 0, timedOut: false };
-  return { ok: false, code: r.code ?? null, timedOut: !!r.timedOut, window: commandWindow(r), lines: failureSignature(r.command, r.full || r.output || "").lines };
+  return { ok: false, code: r.code ?? null, timedOut: !!r.timedOut, hungMs: r.hungMs, window: commandWindow(r), lines: failureSignature(r.command, r.full || r.output || "").lines };
 }
 
 /** What a decision question shows of one failed validation command (runValidation's result for it): its output's end, its failure lines first. */
-export const commandWindow = (r) => withFailureLines(r.lines || [], String(r.output || ""), FAILURE_WINDOW);
+export const commandWindow = (r) => withFailureLines(r.lines || [], `${r.output || ""}${r.hungMs ? `\n[pendulum] ${commandEnd(r)}` : ""}`, FAILURE_WINDOW);
 
 /**
  * The lines of a failed validation command that mark and locate its failure: the runner's own marks (`lines`,
@@ -584,7 +585,7 @@ export const commandSide = (command, run, label) => ({ name: command, step: "", 
  * `base`: {sha, runs}, the default branch's commit and each command's run on it (a Map by command of commandRun's
  * values, `recorded` on one read from the machine's record: base-runs.mjs); `branch`: the default branch's name.
  * A command is the base's when its run there failed the same way. Structure says only that it did not: no run there, a
- * run that passed or timed out, or another exit code. What structure leaves open, `same` judges (triage.mjs openTriage
+ * run that passed, hung or timed out, or another exit code. What structure leaves open, `same` judges (triage.mjs openTriage
  * `same`, the check a required check's base failure gets): the base's run is one independent red beside the head's
  * (baseMatch, need 1). With no such check, a red there with the same exit is not called the same: the scratch clone the
  * base runs in can fail a command for its own reasons (base-runs.mjs), and nothing else would tell that from the
@@ -601,9 +602,10 @@ export async function commandsDetail({ failures, base, branch, same = null }) {
     if (ours) continue;
     const head = commandRun(f);
     const there = base.runs.get(f.command) ?? null;
-    if (!there) job.there = `not run on ${at}`;
+    if (commandInterrupted(head)) job.there = `${commandEnd(head)} on the branch`;
+    else if (!there) job.there = `not run on ${at}`;
     else if (there.ok) (job.there = `passes on ${at}`), (job.passes = true);
-    else if (head.timedOut || there.timedOut) job.there = `timed out ${there.timedOut ? `on ${at}` : "on the branch"}`;
+    else if (commandInterrupted(there)) job.there = `${commandEnd(there)} on ${at}`;
     else if (there.code !== head.code) job.there = `exits ${there.code} on ${at}, ${head.code} on the branch`;
     else if (!same) job.there = `fails on ${at} too, with no same-failure check to say whether the same way`;
     else {

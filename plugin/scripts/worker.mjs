@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
-import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, branchSettings, endInstall, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { githubNow, ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, labelScope, repoOf } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -1022,7 +1022,7 @@ async function main() {
     const installStep = { step: "setup", first, span: true };
     await progress(first ? "install (first time on this machine)" : "install", installStep);
     const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-    installStep.end = Date.now();
+    endInstall(installStep, install, i, progress);
     // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs, and only
     // from a clean fetch of the default branch's lockfiles (seed.mjs cleanFetch), since every later job restores it.
     // An install that wrote no store (its managers' caches named elsewhere) is said, so a cache that never saves is explained.
@@ -1031,7 +1031,6 @@ async function main() {
     // never saved under this lockfile's key.
     if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
     else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
-    if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
     // With Pendulum's merge of the default branch waiting for its conflict pass, this install ran on the branch's own
     // tree: one that failed runs again on the resolved merge (installOnMerge, #1499), which may hold the default branch's fix.
     const ended = installEnd(i, { continued: !!continued, command: install, merging: !!(rebaseDraft || firstDraft) });
@@ -1458,7 +1457,7 @@ async function main() {
       const step = { step: "setup", span: true };
       await progress("install on Pendulum's merge", step);
       const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-      step.end = Date.now();
+      endInstall(step, install, i, progress);
       return installEnd(i, { continued: false, command: install });
     })());
   const installOnMerge = async () => {
