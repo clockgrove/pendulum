@@ -135,10 +135,10 @@ A running stage edits its progress comment in place.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Every 30 minutes, a running harness silent that long is killed as hung and retried once, only when:
+Pendulum checks after at least 30 minutes of silence, sometimes nearly an hour.
 
-- **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker, a remote build) counts as no progress.
-- **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
+- **Install, setup, validation and open harness commands** stop as hung only if their processes show no CPU or I/O progress. Waiting solely on database queries, another process's lock, Docker or remote builds counts as idle. Unreadable runs continue. Hung commands fail.
+- **Without open commands**, silence signals a hang on Claude Code and Copilot. Codex detects stalls itself. Pendulum retries hung harnesses once.
 
 State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 

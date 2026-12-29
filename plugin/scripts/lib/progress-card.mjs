@@ -160,7 +160,7 @@ export function stepOf(step, t, line = "") {
       // `red`: a red of the commands that is the default branch's, or could not be judged (#1103); it is no run of them.
       Object.assign(e, { commands: count(s.commands), red: code(s.red), counts: !s.red, ...baseWaitFields(s) });
       // One command the stage ran on the machine (#1221, session.mjs validationLoop localStep): a row of its own.
-      Object.assign(e, { command: clean(s.command, 200), regeneration: s.regeneration === true, outcome: code(s.outcome) });
+      Object.assign(e, { command: clean(s.command, 200), hungMs: count(s.hungMs), regeneration: s.regeneration === true, outcome: code(s.outcome) });
       break;
     case "triage":
       Object.assign(e, { outcome: code(s.outcome), jobs: Array.isArray(s.jobs) ? s.jobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10) : [], counts: true });
@@ -407,8 +407,8 @@ function rowDetail(r, { at, max, data }) {
     case "commands": {
       const n = last((e) => e.commands)?.commands;
       if (n) w.push(many(n, "command"));
-      const outcome = last((e) => e.command)?.outcome;
-      if (outcome) w.push({ passed: "passed", failed: "failed", "timed-out": "timed out", stopped: "stopped" }[outcome] ?? "");
+      const { outcome, hungMs } = last((e) => e.command) ?? {};
+      if (outcome) w.push(hungMs ? `hung for ${minutesText(hungMs)}` : ({ passed: "passed", failed: "failed", "timed-out": "timed out", stopped: "stopped" }[outcome] ?? ""));
       // The red's end when the default branch shares it (#1103), in the CI row's words.
       const red = last((e) => e.red);
       if (red?.red === "base") w.push(BASE_RED(red));

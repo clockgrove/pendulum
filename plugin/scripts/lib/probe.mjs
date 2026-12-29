@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { INSTALLS } from "./checkout.mjs";
+import { INSTALLS, commandEnd, commandInterrupted } from "./checkout.mjs";
 import { isSandboxHost, pendulumDir } from "./local.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { redactSecrets } from "./inputs.mjs";
@@ -121,10 +121,10 @@ export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = []
 }
 
 /**
- * How a probed command ended: passed, timed out, its exit code, or "failed" with none (installDeps gives its reason,
+ * How a probed command ended: passed, hung, timed out, its exit code, or "failed" with none (installDeps gives its reason,
  * which is the command's tail, and no code).
  */
-export const commandStatus = (c) => (c.ok ? "passed" : c.timedOut ? "timed out" : c.code === null || c.code === undefined ? "failed" : `exited ${c.code}`);
+export const commandStatus = (c) => (c.ok ? "passed" : commandInterrupted(c) || c.code != null ? commandEnd(c) : "failed");
 
 /** The gap kinds that hold serve's new starts: the sandbox's own, which no Objective can get past. */
 export const HOLDING_GAPS = ["host", "socket", "secret"];

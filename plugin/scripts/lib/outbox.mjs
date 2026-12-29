@@ -13,7 +13,7 @@ import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
+import { INSTALLS, chooseInstalls, commandEnd, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { borrow, freshGitStore, gitStoreDir } from "./git-store.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
@@ -1239,7 +1239,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     for (const { path, command } of relock) {
       const timeoutMs = () => (Number.isFinite(Number(deadlineAt)) ? Math.max(1, Number(deadlineAt) - Date.now()) : undefined);
       const r = await throughOutages(`regenerating ${path}`, () => sh(checkout, command, { env: agentEnv, timeoutMs: timeoutMs(), echo: false }), { deadlineAt });
-      if (!r.ok) return { problem: `Pendulum could not regenerate the lockfile ${path} on the merged manifests: \`${command}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
+      if (!r.ok) return { problem: `Pendulum could not regenerate the lockfile ${path} on the merged manifests: \`${command}\` ${commandEnd(r)}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
     }
     const next = await buildOn(draft, relock.map((r) => r.path));
     if (next.problem) return next;

@@ -9,7 +9,7 @@
 // failure is reds.mjs commandsDetail's decision; nothing here reads a command's output.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { scratchRun } from "./checkout.mjs";
+import { commandInterrupted, scratchRun } from "./checkout.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { commandRun } from "./reds.mjs";
 
@@ -76,7 +76,7 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
     const kept = commandRun(r);
     runs.set(r.command, kept);
     memo.set(key(r.command), kept);
-    if (!kept.timedOut) finished.set(r.command, redactSecrets(kept));
+    if (!commandInterrupted(kept)) finished.set(r.command, redactSecrets(kept));
   }
   if (file && finished.size) keepBaseRuns(file, sha, finished);
   return { sha, runs, ran: missing, skipped: null };

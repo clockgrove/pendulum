@@ -31,7 +31,7 @@ import { postReply, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
-import { runValidation } from "./checkout.mjs";
+import { commandEnd, commandInterrupted, runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { agentGitCommand } from "./lfs.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -489,6 +489,14 @@ export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env
 export const redOnHead = ({ head, run, code, output, headGreen }) =>
   headGreen ? { unchecked: `\`${run}\` failed on ${short(head)}, where the full validation passed, so its arguments failed, not the test` } : { failed: true, head, run, code, output };
 
+/** The same evidence is required with and without the fix. */
+export function namedTestResult(line, r) {
+  if (r.error) return { unchecked: `\`${line}\` could not start (${r.error})` };
+  if (r.sandboxStart?.length) return { unchecked: `\`${line}\` did not start: its sandbox failed to start` };
+  if (commandInterrupted(r.failed)) return { unchecked: `\`${line}\` ${commandEnd(r.failed)}` };
+  return { green: !!r.green, code: r.green ? 0 : r.failed?.code, output: r.failed?.output ?? "" };
+}
+
 const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key, Promise.resolve().then(read)), memo.get(key)));
 
 /**
@@ -514,7 +522,7 @@ const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key
  * since `before` (dependencyFile: an npm lockfile changed in what an install puts in place, logic.mjs lockfileChanged,
  * or any other lockfile; a package.json a lockfile records as a project where what no lockfile records changed, one
  * with none where a field an install reads changed: governingLock, packageOutsideLockChanged, packageInstallChanged),
- * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
+ * a checkout not at the head or not clean, a run that hung, timed out or changed tracked files, a `before` the checkout lacks,
  * too little time. Once the checkout cannot be put back on the head, no further test runs.
  */
 export function namedTestRunner({ checkout, commands = [], env = process.env, head = null, knownGreen = async () => false, timeoutMs = () => 10 * 60_000, reserveMs = TEST_RESERVE_MS, minMs = TEST_MIN_MS }) {
@@ -550,10 +558,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const cap = timeoutMs() - reserveMs;
     if (cap < minMs) return { unchecked: "too little of the stage's time is left to run it" };
     const r = await runValidation(checkout, [line], { timeoutMs: cap, env }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
-    if (r.error) return { unchecked: `\`${line}\` could not start (${r.error})` };
-    if (r.sandboxStart?.length) return { unchecked: `\`${line}\` did not start: its sandbox failed to start` };
-    if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
-    return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
+    return namedTestResult(line, r);
   };
   const withFix = async (line) => {
     const after = await run(line);

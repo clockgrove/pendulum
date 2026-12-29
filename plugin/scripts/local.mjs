@@ -6064,8 +6064,8 @@ export class Local {
    * fresh clone of the default branch in the sandbox a work stage gets, with what the work stage runs them with: its
    * settings (stageEnv, prepareClone), the worker's shell secrets (openWorkerSecrets, packShellSecrets, as the harness's
    * own runs of the commands hold them), setup through the outage wait with what it wrote to GITHUB_PATH and GITHUB_ENV
-   * after it (runnerFileEnv), install through installDeps (its repair and outage wait), and the stage's wall clock as the
-   * only bound. Each command runs through srt's library so the hosts its proxy refused are read (lib/probe-srt.mjs).
+   * after it (runnerFileEnv), install through installDeps (its repair and outage wait), and the stage's wall clock and
+   * hang check. Each command runs through srt's library so the hosts its proxy refused are read (lib/probe-srt.mjs).
    * Every run has a directory of its own under .pendulum (doctor's and serve's never touch each other's). Each gap gets
    * the setting that fixes it (lib/probe.mjs gapFixes); `hold` says whether one is a sandbox gap. A launcher that cannot
    * run is the probe's own error (`error`), never a gap. The result is kept as this clone's probe record, which serve's
@@ -6122,7 +6122,7 @@ export class Local {
         const lines = existsSync(file) ? jsonLines(readFileSync(file, "utf8")) : [];
         const own = violationGaps(lines);
         log(`probe: ${kind}: ${commandStatus(r)}${own.hosts.length ? `; refused ${own.hosts.join(", ")}` : ""}`);
-        commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
+        commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, hungMs: r.hungMs, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
         return r;
       };
       if (env.PENDULUM_SETUP) {

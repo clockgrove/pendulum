@@ -544,10 +544,10 @@ function fileStdio(limit) {
  * file past `maxBytes` kills the run (`truncated`), and a read that fails mid-run kills it too (`readError`, its code),
  * rather than leaving a live run that looks silent.
  * `idleMs`: the window a silent run is checked over, and `openItems` (a function) the count of command items its own
- * stream shows started and not yet ended. Silence alone kills nothing: a run that printed nothing across a whole window
- * is killed only when hangVerdict finds it hung (its open command made no progress, or with none open a harness that
- * prints its answer as it arrives, `answerStreams`, printed nothing), and reported `idle`, with `idleOpen` the items
- * open at the kill. `dropLine`: stdout lines that count as output for that check and are not kept, teed or handed to
+ * stream shows started and not yet ended. Without a stream of items the run itself is one open command.
+ * A run that printed nothing across a whole window is killed only when hangVerdict finds it hung (its open command
+ * made no progress, or with none open a streaming harness, `answerStreams`, printed nothing), and reported `idle`,
+ * with `idleOpen` the items open at the kill. `dropLine`: stdout lines that count as output for that check and are not kept, teed or handed to
  * `onLine` (a harness's answer deltas).
  * A launch of srt that fails with ENOENT while srt is off the launch's PATH (a reinstall relinks it) waits for srt
  * (SRT_GONE), then launches again with what is left of `timeoutMs`. A launch whose `args` carry SANDBOX_START has its
@@ -681,6 +681,13 @@ export function startFifo(dir) {
  */
 export const SRT_GONE = { wait: null };
 
+/** A command needs its own group to stop the whole tree on a hang. Only reap on normal exit where requested:
+ * setup can leave services running. An inner tag starts at the command inside srt, past its launchers. */
+function launchGroup(group, env, command) {
+  const tag = group?.tag ?? (group ? runTag() : null);
+  return { tag, detached: !!group || command, reap: group?.reap ?? group, env: tag && !group.tag ? { ...env, PENDULUM_RUN_TAG: tag } : env };
+}
+
 function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, encoding = "utf8", maxBytes = 512 * 1024 * 1024, killPastMax = false, onLine = null, dropLine = null, idleMs = 0, openItems = null, answerStreams = false, harnessHome = null, agentExtra = [], group = false, record = null, signal = null, fileStdio: toFiles = false } = {}) {
   // In the agent's home, as the agent (with its own env), whoever asked; the directory is entered as the agent.
   if (inAgentHome(cwd)) {
@@ -696,26 +703,25 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
   if (isSudo(cmd)) env = sudoEnv(args, env ?? process.env);
   else if (AGENT && !String(cmd).includes("/")) [cmd, env] = runnerCommand(cmd, env ?? process.env);
   return new Promise((resolve, reject) => {
-    // `group`: the child leads a process group, and the whole group is killed when it exits (local mode's harness:
-    // nothing it or its sandboxed commands started outlives the run, before Pendulum reads what it left).
-    // Every process the run starts inherits a tag, so one that left the group (setsid, a double fork) is still found.
+    // `group`: reap the whole process group on exit. A tag inherited by the command finds even a double fork.
+    // For a local command `group` holds the tag placed inside the sandbox and whether to reap on exit.
     // A signal that stops this process stops the group first (stopGroups); `record` names the run in a file for as long
     // as it lives (a file in the `record` directory), so a later start can stop it should this process die unsignalled
     // (reapRecorded).
-    const tag = group ? randomBytes(12).toString("hex") : null;
+    const launch = launchGroup(group, env ?? process.env, idleMs > 0 && !openItems);
     const files = toFiles ? fileStdio(maxBytes) : null;
     // A harness in its own process group never gets a terminal's signal, so this process stops it first: trapped
     // before the spawn, a stop signal from then on always goes through stopGroups, never the default exit.
-    if (group) trapStops();
+    if (launch.detached) trapStops();
     let child;
     try {
-      child = spawn(cmd, args, { cwd, env: tag ? { ...(env ?? process.env), PENDULUM_RUN_TAG: tag } : env ?? process.env, stdio: ["pipe", ...(files ? files.stdio : ["pipe", "pipe"])], detached: group });
+      child = spawn(cmd, args, { cwd, env: launch.env, stdio: ["pipe", ...(files ? files.stdio : ["pipe", "pipe"])], detached: launch.detached });
     } catch (e) {
       files?.drop();
       throw e;
     }
     files?.spawned();
-    if (group && child.pid) trackGroup(child.pid, tag, record);
+    if (launch.detached && child.pid) trackGroup(child.pid, launch.tag, record);
     const out = [];
     const err = [];
     let outBytes = 0;
@@ -727,7 +733,7 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
     const kill = () => {
       const sig = (s) => {
         try {
-          if (group) process.kill(-child.pid, s);
+          if (launch.detached) process.kill(-child.pid, s);
           else child.kill(s);
         } catch {
           // gone
@@ -758,7 +764,7 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
     let exited = false;
     let baseline = null;
     if (idleMs > 0 && child.pid) {
-      const opts = { group, tag, agent: agentRoute(args), streamFd: files ? files.streamFd : null, harnessHome };
+      const opts = { group: group === true, tag: launch.tag, agent: isSudo(cmd) || openItems ? agentRoute(args) : null, streamFd: files ? files.streamFd : null, harnessHome };
       const read = () => runReading(child.pid, opts).catch(() => null);
       let before = null;
       let ticking = false;
@@ -769,12 +775,14 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
         heard = false;
         try {
           const after = await read();
-          if (exited) return;
-          const open = openItems?.() ?? 0;
-          if (hangVerdict(before, after, { heard: !silent, open, streams: answerStreams }) === true) {
+          if (exited || stopped || timedOut) return;
+          const open = openItems ? openItems() : 1;
+          if (hangVerdict(before, after, { heard: !silent || heard, open, streams: answerStreams }) === true) {
             idle = true;
             idleOpen = open;
             clearInterval(check);
+            // systemd-run's unit is outside the client's process group and holds the output pipes.
+            if (!openItems && opts.agent?.unit) void runOut("/usr/bin/sudo", ["-n", FIXED_TOOL("systemctl"), "kill", "--signal=SIGKILL", `${opts.agent.unit.name}.service`]);
             kill();
           } else if (after) before = after;
         } catch {
@@ -823,6 +831,10 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
       }
     };
     const onErr = (chunk) => {
+      if (!openItems) {
+        heard = true;
+        baseline?.();
+      }
       err.push(chunk);
       if (echo) process.stderr.write(chunk);
     };
@@ -867,18 +879,18 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
       signal?.removeEventListener("abort", stop);
       reject(e);
     });
-    // When the run itself exits (not when its pipes close: a leftover holding them would keep them open), its group
-    // and every tagged process go.
-    if (group) {
+    // Reap on exit, before waiting on pipes a leftover can keep open.
+    if (launch.detached) {
       child.on("exit", () => {
+        untrackGroup(child.pid);
+        if (!launch.reap && !idle) return;
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch {
           // the group is gone already
         }
-        const left = killTagged(tag);
+        const left = killTagged(launch.tag);
         if (left) process.stdout.write(`[pendulum] ${left} process(es) the run left outside its group were killed\n`);
-        untrackGroup(child.pid);
       });
     }
     child.on("close", async (code, sig) => {
@@ -912,6 +924,8 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
 }
 
 // ------------------------------------------------------------------ group runs and stop signals
+
+export const runTag = () => randomBytes(12).toString("hex");
 
 /** The files in a stage's usage directory that name its live harness runs (exec's `record`), for a later start to reap. */
 export const groupRecordName = (pid) => `harness-group-${pid}.json`;
@@ -1116,6 +1130,7 @@ async function procIo(pids, streamFd, privileged) {
   await Promise.all(
     pids.map(async (p) => {
       io.set(p, ioCounts(await readFile(`/proc/${p}/io`, "utf8").catch(() => null)));
+      if (streamFd === null) return;
       fd1.set(p, await stat(`/proc/${p}/fd/1`).then(id, () => null));
       exe.set(p, await readlink(`/proc/${p}/exe`).catch(() => null));
     }),
@@ -1125,8 +1140,8 @@ async function procIo(pids, streamFd, privileged) {
     // Each line names its file, so a pid gone meanwhile fails alone. Pendulum's own descriptor goes by its pid.
     const ours = streamFd !== null ? `/proc/${process.pid}/fd/${streamFd}` : null;
     const grep = await runOut("/usr/bin/sudo", ["-n", "/usr/bin/grep", "-H", "-E", "^(rchar|wchar):", ...missed.map((p) => `/proc/${p}/io`)]);
-    const st = await runOut("/usr/bin/sudo", ["-n", "/usr/bin/stat", "-L", "-c", "%n %d %i", ...(ours ? [ours] : []), ...missed.map((p) => `/proc/${p}/fd/1`)]);
-    const found = await runOut("/usr/bin/sudo", ["-n", "/usr/bin/find", ...missed.map((p) => `/proc/${p}/exe`), "-maxdepth", "0", "-printf", "%p\t%l\n"]);
+    const st = !ours ? null : await runOut("/usr/bin/sudo", ["-n", "/usr/bin/stat", "-L", "-c", "%n %d %i", ours, ...missed.map((p) => `/proc/${p}/fd/1`)]);
+    const found = !ours ? null : await runOut("/usr/bin/sudo", ["-n", "/usr/bin/find", ...missed.map((p) => `/proc/${p}/exe`), "-maxdepth", "0", "-printf", "%p\t%l\n"]);
     const exes = new Map();
     for (const l of String(found || "").split("\n")) {
       const m = /^\/proc\/(\d+)\/exe\t(.+)$/.exec(l);
@@ -1151,7 +1166,7 @@ async function procIo(pids, streamFd, privileged) {
   }
   streams.delete(null);
   for (const [p, v] of fd1) if (v !== null && streams.has(v)) fd1.set(p, "stream");
-  return { io, fd1, exe };
+  return streamFd === null ? { io } : { io, fd1, exe };
 }
 
 /** Elsewhere (no /proc): each pid's stdout and executable, from `lsof` with the run's stream read beside them; no I/O counts. */
@@ -1184,12 +1199,34 @@ async function lsofFiles(pids, streamFd) {
 }
 
 /**
+ * A systemd unit belongs to one run. A namespace cgroup belongs to a lane, so take only this launcher's
+ * descendants in it. For a command tagged inside srt, start at the tag, past the launcher's own activity.
+ */
+export function runMembers(pid, rows, { group, tagged, agent, cgroup }) {
+  if (agent?.unit) return new Set(cgroup.filter((p) => rows.has(p)));
+  const children = new Map();
+  for (const [p, r] of rows) {
+    if (!children.has(r.ppid)) children.set(r.ppid, []);
+    children.get(r.ppid).push(p);
+  }
+  const walk = [...(tagged ?? [])];
+  if (!tagged || group) walk.push(pid);
+  if (group) for (const [p, r] of rows) if (r.pgid === pid) walk.push(p);
+  const members = new Set();
+  while (walk.length) {
+    const p = walk.pop();
+    if (!rows.has(p) || members.has(p)) continue;
+    members.add(p);
+    walk.push(...(children.get(p) || []));
+  }
+  return agent ? new Set(cgroup.filter((p) => members.has(p))) : members;
+}
+
+/**
  * One reading of a run's processes: a Map of "<pid>:<start>" to {pid, ppid, cpu, io: {rchar, wchar} | null, role},
  * with `ioRead` whether this platform gives I/O counts at all (Linux /proc does; elsewhere `ps` and `lsof` give CPU
- * and stdout only). The run's processes: on an agent route (`agent`, agentRoute) its systemd unit's or the namespace's
- * cgroup; otherwise `pid` and its descendants, with `group` its process group, and with `tag` every process carrying
- * PENDULUM_RUN_TAG=`tag` (a setsid or double fork) and their descendants. `streamFd`: Pendulum's descriptor of the run's
- * stdout file (exec's fileStdio).
+ * and stdout only). runMembers picks the run's processes, including those carrying PENDULUM_RUN_TAG=`tag` (a setsid
+ * or double fork) and their descendants. `streamFd`: Pendulum's descriptor of a harness's stdout file (fileStdio).
  * Role: the harness and its launchers (sudo, systemd-run's unit, srt, bwrap) write the run's stdout and pass it on
  * unchanged, so a process is `harness` when it is a root of the run (its parent outside it) whose stdout is the run's
  * stream (or `pid` itself), or a child of a `harness` with its parent's stdout; every other process is a `command` the
@@ -1201,37 +1238,26 @@ async function lsofFiles(pids, streamFd) {
 export async function runReading(pid, { group = false, tag = null, agent = null, streamFd = null, harnessHome = null, procfs = process.platform === "linux" } = {}) {
   const rows = procfs ? await procRows() : await psRows();
   if (!rows) return null;
-  let members;
-  if (agent) {
-    const dir = agent.unit ? await unitCgroup(agent.unit) : agent.cgroup;
-    const pids = dir ? await cgroupPids(dir) : null;
-    if (!pids?.length) return null;
-    members = new Set(pids.filter((p) => rows.has(p)));
-    if (!members.size) return null;
-  } else {
-    if (!rows.has(pid)) return null;
-    const children = new Map();
-    for (const [p, r] of rows) {
-      if (!children.has(r.ppid)) children.set(r.ppid, []);
-      children.get(r.ppid).push(p);
-    }
-    const walk = [pid];
-    if (group) for (const [p, r] of rows) if (r.pgid === pid) walk.push(p);
-    if (tag) walk.push(...(await taggedPidsAsync(tag, procfs)));
-    members = new Set();
-    while (walk.length) {
-      const p = walk.pop();
-      if (!rows.has(p) || p === process.pid || members.has(p)) continue;
-      members.add(p);
-      walk.push(...(children.get(p) || []));
-    }
-  }
+  rows.delete(process.pid);
+  if (!agent?.unit && !rows.has(pid)) return null;
+  const dir = agent?.unit ? await unitCgroup(agent.unit) : agent?.cgroup;
+  const cgroup = dir ? await cgroupPids(dir) : null;
+  if (agent && !cgroup?.length) return null;
+  const tagged = tag && !agent ? await taggedPidsAsync(tag, procfs) : null;
+  const members = runMembers(pid, rows, { group, tagged, agent, cgroup });
+  if (!members.size) return null;
   const pids = [...members];
-  const { io, fd1, exe } = procfs ? await procIo(pids, streamFd, !!agent) : { io: new Map(), ...(await lsofFiles(pids, streamFd)) };
+  const counts = procfs ? await procIo(pids, streamFd, !!agent) : streamFd === null ? {} : await lsofFiles(pids, streamFd);
+  return processReading(pid, rows, members, { ...counts, agent, harnessHome });
+}
+
+/** Processes with no harness stream are the command itself, even when they share stdout with the launcher. */
+export function processReading(pid, rows, members, { io, fd1, exe, agent, harnessHome }) {
   const home = harnessHome ? `${harnessHome.replace(/\/+$/, "")}/` : null;
   // Roles, parents first. An unread stdout (null) leaves the role unknown, unless it is the run's own stream.
   const role = new Map();
   const roleOf = (p) => {
+    if (!fd1) return "command";
     if (role.has(p)) return role.get(p);
     const parent = rows.get(p).ppid;
     const own = fd1.get(p) ?? null;
@@ -1249,11 +1275,11 @@ export async function runReading(pid, { group = false, tag = null, agent = null,
     return r;
   };
   const procs = new Map();
-  for (const p of pids) {
+  for (const p of members) {
     const r = rows.get(p);
-    procs.set(`${p}:${r.start}`, { pid: p, ppid: r.ppid, cpu: r.cpu, io: io.get(p) ?? null, role: roleOf(p) });
+    procs.set(`${p}:${r.start}`, { pid: p, ppid: r.ppid, cpu: r.cpu, io: io?.get(p) ?? null, role: roleOf(p) });
   }
-  return { procs, ioRead: procfs };
+  return { procs, ioRead: !!io };
 }
 
 /**

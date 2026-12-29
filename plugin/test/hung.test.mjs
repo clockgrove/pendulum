@@ -5,9 +5,14 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { baseOutcome } from "../scripts/lib/base-proofs.mjs";
+import { commandInterrupted, commandResult, repairEnd } from "../scripts/lib/checkout.mjs";
+import { namedTestResult } from "../scripts/lib/finding-check.mjs";
+import { HARNESS_IDLE_MS } from "../scripts/lib/harness.mjs";
 import { reviewUnread } from "../scripts/lib/handoff.mjs";
 import { harnessActivity } from "../scripts/lib/logic.mjs";
-import { agentRoute, cpuTimeMs, hangVerdict, harnessHome, runReading } from "../scripts/lib/proc.mjs";
+import { agentRoute, cpuTimeMs, hangVerdict, harnessHome, processReading, runMembers, runReading } from "../scripts/lib/proc.mjs";
+import { commandRun } from "../scripts/lib/reds.mjs";
 
 // A silent run is judged from its own state, never the silence (#388): the verdict from two readings of the run's
 // processes, and the count of command items the harness's stream has open.
@@ -65,6 +70,42 @@ test("runReading and hangVerdict: what cannot be read decides nothing", async ()
   assert.equal(agentRoute(["-n", "/usr/bin/env", "codex", "--", "--unit=pendulum-agent-x"]), null, "only systemd-run's own options name a unit");
   assert.deepEqual(agentRoute(["-n", "/usr/bin/unshare", "/bin/bash", "-c", "…", "pendulum-agent-wrap", "/home/a", "/home/a/tmp", "/home/a", "a", "/usr/bin", "/sys/fs/cgroup/pendulum-agent/main", "codex"]), { cgroup: "/sys/fs/cgroup/pendulum-agent/main" });
   assert.deepEqual(["00:01:02", "1:02.03", "1-00:00:00", "0:00.5", "x"].map(cpuTimeMs), [62_000, 62_030, 86_400_000, 500, null]);
+});
+
+test("a silent shell alone can be hung", () => {
+  const rows = new Map([[1, { ppid: 0, start: 1, cpu: 5 }]]);
+  const r = processReading(1, rows, new Set([1]), {});
+  assert.equal(hangVerdict(r, r, { open: 1 }), true);
+});
+
+test("the local command starts at its tag inside the sandbox and includes untagged children", () => {
+  const rows = new Map([[1, { ppid: 0 }], [2, { ppid: 1 }], [3, { ppid: 2 }]]);
+  assert.deepEqual(runMembers(1, rows, { tagged: [2] }), new Set([2, 3]));
+});
+
+test("parallel namespace commands share a cgroup but only their own work counts", () => {
+  const rows = new Map([[1, { ppid: 0 }], [2, { ppid: 1 }], [3, { ppid: 0 }]]);
+  assert.deepEqual(runMembers(1, rows, { agent: { cgroup: "/lane" }, cgroup: [2, 3] }), new Set([2]));
+});
+
+test("a hung command whose sandbox exits zero proves nothing on the starting commit", () => {
+  const r = commandResult({ code: 0, idle: true, timedOut: false, stdout: "", stderr: "" });
+  assert.equal(baseOutcome(r, "passed"), "unrun");
+  assert.deepEqual([r.ok, r.code, r.timedOut, r.hungMs], [false, null, false, HARNESS_IDLE_MS]);
+});
+
+test("a hung named test leaves the finding unchecked with or without the fix", () => {
+  const failed = { code: null, hungMs: HARNESS_IDLE_MS };
+  assert.ok(namedTestResult("npm test", { green: false, failed }).unchecked);
+});
+
+test("a hung command stays interrupted for base comparisons", () => {
+  const run = commandRun({ command: "npm test", ok: false, code: null, hungMs: HARNESS_IDLE_MS });
+  assert.equal(commandInterrupted(run), true);
+});
+
+test("a hung repair on a continued checkout proceeds like a failed install", () => {
+  assert.equal(repairEnd({ ok: false, code: null, hungMs: HARNESS_IDLE_MS }, { continued: true }).proceed, true);
 });
 
 test("#1595: a resolution's review whose pass ended no tool call ran no command in the checkout and is not accepted as one; any other review is", () => {

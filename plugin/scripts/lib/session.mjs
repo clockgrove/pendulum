@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { carriesWorkflow, installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { carriesWorkflow, commandEnd, commandInterrupted, installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
@@ -2174,6 +2174,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (onPhase) await onPhase(said, { step: "commands", commands: commands.length });
     const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, install: scratch?.install ?? null, tools: scratch?.tools ?? [], media: scratch?.media ?? null, follow: scratch?.follow ?? null, none: why, label: `${label} pass ${passes}` });
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
+    // Hand-over runs have no individual command rows on the card.
+    if (onPhase) for (const f of r.red?.failures ?? []) if (f.hungMs) await onPhase(`${f.command} ${commandEnd(f)}`);
     return r.red ?? null;
   };
   // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
@@ -2192,6 +2194,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (onPhase) await onPhase(`${label} pass ${passes}: ${regen ? "regeneration check" : "running"} \`${command}\` on this machine`, step);
     return (r) => {
       step.end = Date.now();
+      const hungMs = r?.hungMs ?? r?.failed?.hungMs;
+      if (hungMs) step.hungMs = hungMs;
       step.outcome = r?.ok || r?.green ? "passed" : r?.stopped ? "stopped" : r?.timedOut ? "timed-out" : "failed";
     };
   };
@@ -2260,10 +2264,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (scratch?.install && (commands.length || regeneration) && (!byChecks || commandsNow || regeneration)) {
       const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)), continued: !!scratch.continued });
       if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands", commands: true }, command: "install", sha: await checkoutHead() };
-      if (i.proceed) {
-        installNote = installEnd(i, { continued: true, command: scratch.install }).note;
-        log(`${label}: the install before validation exited ${i.code} on this continued stage's kept checkout, which may hold an unfinished dependency change: the commands run all the same, and a fix pass is told`);
-      }
+      if (i.hungMs && onPhase) await onPhase(`Install \`${scratch.install}\` ${commandEnd(i)}`, { step: "note", aside: true });
+      if (i.proceed) installNote = installEnd(i, { continued: true, command: scratch.install }).note;
+      if (installNote) log(`${label}: the install before validation ${commandEnd(i)} on this continued stage's kept checkout, which may hold an unfinished dependency change: the commands run all the same, and a fix pass is told`);
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries
@@ -2602,7 +2605,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // command's run there (`baseRuns`: this stage's own, the machine's record of that head, else run now, once), judged
   // by the required checks' same-failure check (triage's `same`). Null when nothing is read: no `baseRuns`, a red that
   // is not the commands' (the regeneration check's), no same-failure check to ask (no triage, or triage off: a red
-  // there with the same exit could not be told from the change's own), a command the stage's clock ended, or a default
+  // there with the same exit could not be told from the change's own), a hung or timed-out command, or a default
   // branch that could not be run. Such a red goes to its fix pass. The run there is bounded as the required checks'
   // probe is (reds.mjs BASE_PROBE_MS) and by half of what is left of the stage, so a red that proves the change's keeps
   // at least as long for its fix pass; it is not started when that bound is under what the commands took on the head
@@ -2623,7 +2626,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     };
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!same) return none("no same-failure check to ask (triage is off)");
-    if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
+    const interrupted = v.failures.find(commandInterrupted);
+    if (interrupted) return none(interrupted.hungMs ? `it ${commandEnd(interrupted)}` : "the stage's time ran out on the command");
     const own = triage.commandOwn ? await Promise.resolve().then(() => triage.commandOwn(names)).catch(() => []) : [];
     if (own.length) return none(`triage read ${own.join(", ")} as the change's own on this pull request`);
     const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
@@ -2999,7 +3003,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: shared.reason, baseWait: shared.wait };
     }
     lastLead = lead;
-    log(`${label} pass ${passes} red: ${failures.map((f) => `${f.command}${f.timedOut ? " (timed out)" : ""}`).join("; ")}`);
+    log(`${label} pass ${passes} red: ${failures.map((f) => `${f.command}${commandInterrupted(f) ? ` (${commandEnd(f)})` : ""}`).join("; ")}`);
     // The head validated (the checks' or the checkout's), and whether it is a merge Pendulum made and pushed itself (the
     // commit id the outbox recorded).
     const validated = v.sha || v.head || "";
@@ -3144,7 +3148,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   // A setup or install of its own that failed (#1369): its red, with that step's output. `compared`: a run without it
   // passed the commands that failed.
   const red = (failures, compared = false) => ({ red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true, compared } });
-  if (r.own) return red(r.failures);
+  if (r.own || r.failures.some(commandInterrupted)) return red(r.failures);
   // A setup it changes that its validation did not run (handoverSettings `unrun`): said in its record.
   const note = r.unrun.length ? `its change to ${r.unrun.join(", ")} was not run: a stage's setup runs as the runner, which no hand-over's validation does` : null;
   if (r.green) {
@@ -3160,6 +3164,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     return red(r.failures);
   }
   if (plain.skipped) return { problem: plain.skipped };
+  if (plain.failures.some(commandInterrupted)) return red(r.failures);
   const redThere = new Set(plain.failures.map((f) => f.command));
   const failures = r.failures.filter((f) => !redThere.has(f.plain));
   if (!failures.length) {
@@ -3319,7 +3324,8 @@ export function redOfDetail(detail, { failures = null, failed = null, refusal = 
     : failures?.length
       ? failures
       : [failed];
-  const lead = [failureLead(leadJobs(detail?.jobs)) || failureLead(refusal?.jobs), ...(detail?.jobs ?? []).map((j) => (fact(j) ? `--- ${fact(j)}` : ""))].filter(Boolean).join("\n");
+  const hung = out.filter((f) => f?.hungMs).map((f) => ({ name: f.command, line: commandEnd(f) }));
+  const lead = [failureLead(leadJobs(detail?.jobs)) || failureLead(refusal?.jobs) || failureLead(hung), ...(detail?.jobs ?? []).map((j) => (fact(j) ? `--- ${fact(j)}` : ""))].filter(Boolean).join("\n");
   return { failures: out, lead, tail: leadDetail(lead, failed?.output ?? "", failed?.lines) };
 }
 
@@ -3346,7 +3352,7 @@ export function redLines({ failures, detail }, { files = true } = {}) {
     ...failures.flatMap((f, i) => [
       "",
       `Command: ${f.command}`,
-      `Exit: ${f.cancel ? f.cancel : f.timedOut ? "timed out" : f.code}`,
+      `Exit: ${f.cancel ? f.cancel : commandInterrupted(f) ? commandEnd(f) : f.code}`,
       ...(files ? [`Whole output: $PENDULUM_IN/${checkFile(i, f.command)}`] : []),
       // Evidence, never an instruction: the fix pass weighs it like any other output.
       ...(f.evidence ? [f.evidence] : []),

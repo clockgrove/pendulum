@@ -27,6 +27,7 @@
 // way when a sibling Objective's stage fails it the same way (shared-reds.mjs, its record naming them: `shared`), or when
 // the Objective's own fix pass, fenced to its files, left it as it was: until that head moves, with no check of the new
 // head, since it passed there already.
+import { commandEnd, commandInterrupted } from "./checkout.mjs";
 import { project } from "./reconcile.mjs";
 import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch, workflowFile } from "./github.mjs";
 import { log } from "./inputs.mjs";
@@ -132,7 +133,9 @@ export function newestRecord(comments, mark, read) {
 const codesOf = (codes, jobs) => Object.fromEntries(jobs.filter((j) => codes && typeof codes === "object" && Object.hasOwn(codes, j) && (codes[j] === null || Number.isInteger(codes[j]))).map((j) => [j, codes[j]]));
 
 /** One command's run on a commit as a base check keeps it (reds.mjs commandRun's): passed, its exit, its bound ended. */
-const checkRun = (r) => ({ ok: r?.ok === true, code: Number.isInteger(r?.code) ? r.code : null, timedOut: r?.timedOut === true });
+const checkRun = (r) => ({ ok: r?.ok === true, code: Number.isInteger(r?.code) ? r.code : null, timedOut: r?.timedOut === true, ...(r?.hungMs > 0 ? { hungMs: r.hungMs } : {}) });
+
+const checkEnd = (c, r) => `${c} ${r.ok ? "passes" : commandInterrupted(r) ? commandEnd(r) : `exits ${r.code ?? "on a signal"}`}`;
 
 /**
  * The record of a check of the default branch's head for the Objectives waiting on a red of the local commands
@@ -143,8 +146,7 @@ const checkRun = (r) => ({ ok: r?.ok === true, code: Number.isInteger(r?.code) ?
 export function baseCheckBody(issue, { branch, sha, jobs, codes = null, runs = null, skipped = null }) {
   const data = recordJson({ branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(codes ? { codes: checkCodesOf(codes, jobs) } : {}), ...(runs ? { runs: Object.fromEntries([...runs].map(([c, r]) => [c, checkRun(r)])) } : {}), ...(skipped ? { skipped: String(skipped).slice(0, 300) } : {}) });
   const at = `\`${branch}\` (${String(sha).slice(0, 7)})`;
-  const ended = (c, r) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code ?? "on a signal"}`}`;
-  const said = runs ? `ran on ${at}: ${[...runs].map(([c, r]) => ended(c, r)).join(", ")}` : skipped ? `could not run ${jobs.join(", ")} on ${at}: ${skipped}` : `runs ${jobs.join(", ")} on ${at} first in this PR's stage`;
+  const said = runs ? `ran on ${at}: ${[...runs].map(([c, r]) => checkEnd(c, r)).join(", ")}` : skipped ? `could not run ${jobs.join(", ")} on ${at}: ${skipped}` : `runs ${jobs.join(", ")} on ${at} first in this PR's stage`;
   return `${CHECK_MARK(issue)}${data} -->\nPendulum ${said}, for every Objective waiting on that red, which reads this rather than start a stage of its own.`;
 }
 
@@ -193,7 +195,7 @@ export async function baseCheckRun({ repo, issue, pr, comments, baseRuns, comman
     log(`base check of ${check.branch}@${sha.slice(0, 7)}: its record could not be written on PR #${pr.number} (${String(e?.message || e).slice(0, 120)})`);
     return null;
   }
-  log(`base check of ${check.branch}@${sha.slice(0, 7)} for the Objectives waiting on its red: ${done.runs ? [...done.runs].map(([c, r]) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code}`}`).join(", ") : `nothing ran (${done.skipped})`}`);
+  log(`base check of ${check.branch}@${sha.slice(0, 7)} for the Objectives waiting on its red: ${done.runs ? [...done.runs].map(([c, r]) => checkEnd(c, r)).join(", ") : `nothing ran (${done.skipped})`}`);
   return { sha, ...done, ends: baseCheckEnds({ jobs: check.jobs, codes: check.codes, ...done }) };
 }
 
@@ -209,7 +211,7 @@ export function baseCheckEnds({ jobs, codes = null, runs = null, skipped = null 
   return jobs.some((j) => {
     const r = runs.get(j);
     const had = codes?.[j];
-    return !r || r.ok || r.timedOut || !Array.isArray(had) || !had.length || had.some((c) => c === null || c !== r.code);
+    return !r || r.ok || commandInterrupted(r) || !Array.isArray(had) || !had.length || had.some((c) => c === null || c !== r.code);
   });
 }
 
@@ -296,7 +298,7 @@ export function baseChecks() {
       const there = runs.get(k);
       if (there && wait.jobs.every((j) => there.has(j))) {
         const codes = wait.codes ?? {};
-        const ended = (j, r) => (r.ok ? `${j} passes there` : r.timedOut ? `${j} timed out there` : !Object.hasOwn(codes, j) || r.code !== codes[j] ? `${j} exits ${r.code ?? "on a signal"} there, not ${codes[j] ?? "as it did"}` : null);
+        const ended = (j, r) => (r.ok || commandInterrupted(r) ? `${checkEnd(j, r)} there` : !Object.hasOwn(codes, j) || r.code !== codes[j] ? `${checkEnd(j, r)} there, not ${codes[j] ?? "as it did"}` : null);
         const differ = wait.jobs.map((j) => ended(j, there.get(j))).filter(Boolean);
         return differ.length ? { resume: "moved", tip, why: `${on}: ${differ.join(", ")}` } : { adopt: tip, why: `${names} still ${wait.jobs.length > 1 ? "fail" : "fails"} on ${on} with the same exit` };
       }
