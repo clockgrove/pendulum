@@ -777,6 +777,16 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
 }
 
 /**
+ * `holders` (slotHolders) with the memory each measured stage holds at this moment, by the host its slot names
+ * (`use.host`): cpuRoom adds it to the memory left at this moment, and what a stage let go of since its last measure
+ * would count in both (#1839). One whose host ended holds nothing. As written where /proc cannot be read.
+ */
+export function holdingNow(holders, { root = "/proc" } = {}) {
+  const look = treeUse(holders.map((h) => h.use?.host).filter(Boolean), { root });
+  return !look ? holders : holders.map((h) => (h.use?.host ? { ...h, use: { ...h.use, bytes: look.hosts.get(h.use.host)?.bytes ?? 0 } } : h));
+}
+
+/**
  * What each stage took between two looks (treeUse), those running at both, by its host's pid: `{threads, bytes}`. Of
  * the machine's own ticks, which stand still while it sleeps, over its `all` threads. A stage whose count fell (a
  * process below it left its tree) is left out.
