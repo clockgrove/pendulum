@@ -721,7 +721,7 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
       Object.assign(source, { appFrom: taken.appFrom, appWhy: taken.appWhy, appNotId: taken.appNotId });
       if (stop) throw stop;
     }
-    if (app !== null) setPendulumApp(app);
+    setPendulumApp(app);
     const mine = ownPredicate(app, self, authors);
     const isIssue = (i) => i && !i.pull_request && Number.isSafeInteger(i.number);
     if (named) {
