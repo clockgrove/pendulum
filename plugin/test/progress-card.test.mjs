@@ -483,10 +483,16 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   // worker.mjs says so where it learns it is a send-back's rebase, and notes the account line it writes before it can
   // know. Its card is posted before that (#1072, the checkout step), naming no kind for a stage that has a PR.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
-  const [before, after] = src.split("\n      st.rebaseStage = { conflict: rebaseConflict };\n");
+  const [before, after] = src.split("\n      st.rebaseStage = { conflict: rebase.conflict };\n");
   assert.match(after, /^ {6}\/\/[^\n]*\n {6}st\.progress\.rebaseStage\(\);\n/);
-  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) st\.progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(st\.progress\), [^\n]*\]\);\n(?![^]*await st\.progress\()/, "no write names the stage before it knows");
-  assert.ok(before.includes("\n  async function run() {\n"));
+  const start = before.indexOf("export async function workBranch(");
+  assert.ok(start > 0 && before.indexOf("export async function workSendBack(") > start);
+  assert.match(before.slice(start), /\n {2}if \(prNow\) st\.progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[on\.checkoutStep\(st\.progress\), [^\n]*\]\);\n(?![^]*await st\.progress\()/, "no write names the stage before it knows");
+  const run = src.indexOf("\n  async function run() {\n");
+  const branch = src.indexOf("await workBranch(", run);
+  const sendBack = src.indexOf("await workSendBack(", branch);
+  assert.ok(run > 0 && branch > run && sendBack > branch);
+  assert.doesNotMatch(src.slice(branch, sendBack), /await st\.progress\(/);
   assert.match(before, /\n {2}if \(acct\.note\) st\.progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
   assert.match(before, /\n {2}const planned = await on\.planGate\(\{[^\n]*, check: editCheck, progress: st\.progress\.note \}\);\n/);
 });
