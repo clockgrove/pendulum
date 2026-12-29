@@ -161,8 +161,9 @@ async function main() {
   // The key that opens an earlier stage's sealed session (lib/seal.mjs): the one a sandbox stage's launcher handed over,
   // else derived from the App's private key.
   const sealKey = stageSealKey({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
-  let checkout = resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd());
-  const usageDir = resolve(args.usage_dir || process.env.PENDULUM_USAGE_DIR || join(checkout, "..", `pendulum-usage-${issue}`));
+  // What the stage's end reads, whichever path ends it (its finish, a stop, a cancelled job): every variable the stage sets as it goes.
+  const st = { checkout: resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd()) };
+  const usageDir = resolve(args.usage_dir || process.env.PENDULUM_USAGE_DIR || join(st.checkout, "..", `pendulum-usage-${issue}`));
   mkdirSync(usageDir, { recursive: true });
   const eventsFile = join(usageDir, "events.jsonl");
   const deadlineAt = deadline(jobStartMs, inputs.timeoutMinutes);
@@ -185,47 +186,47 @@ async function main() {
   SRT_GONE.wait = srtBack;
   const protectedList = protectedPaths(inputs.protectedAdditions);
   const records = [];
-  let passes = 0;
-  let pr = null;
-  let credentialBasis = "none";
+  st.passes = 0;
+  st.pr = null;
+  st.credentialBasis = "none";
   // What the stage's dollars are (usage.mjs BILLING), from its credential (credentialEnv): null until one is read.
-  let credentialBilling = null;
-  let cred = { env: {} };
+  st.credentialBilling = null;
+  st.cred = { env: {} };
   // The early decision calls' own credential read (readyDecisionEnv), masked like `cred` in everything the stage saves.
-  let decisionCred = {};
+  st.decisionCred = {};
   // The credential of a project's reader on another harness than the work's (its compare): masked as the stage's own.
-  let readerCred = {};
+  st.readerCred = {};
   // The worker secrets' values (lib/worker-secrets.mjs), masked in the uploaded stream like every other secret.
-  let shellSecretValues = [];
+  st.shellSecretValues = [];
   // The gateway relay for an opted-in Vercel AI Gateway or OpenRouter key (lib/worker-relay.mjs), closed and booked when the stage ends.
-  let relay = null;
+  st.relay = null;
   // The stage's listener for the agent's requests (stage-requests.mjs), stopped when the stage ends; its routes for Git
   // LFS files (lfs-request.mjs, its records kept) and CI results (ci-request.mjs), each null when not open.
-  let requests = null;
-  let lfsAsked = null;
-  let ciAsked = null;
+  st.requests = null;
+  st.lfsAsked = null;
+  st.ciAsked = null;
   // The stage's progress comment (its key names the usage record), set once the App's token is read.
-  let progress = null;
-  let reentry = null;
+  st.progress = null;
+  st.reentry = null;
   // What this stage runs again after a Block (#517): the Blocked notice it is the first stage after, read at its start
   // (objective-cap.mjs rerunAfter), and whether the Objective's PR existed then. Its record (usage.mjs rerunRead) names
   // the worker's prompt as run again when it ran in a fresh session over that PR; resumed or continued, nothing is.
-  let afterBlock = null;
-  let prBefore = false;
-  const rerunRecord = () => (afterBlock ? { afterBlock, repeated: prBefore && !reentry?.resumed && !reentry?.continued ? ["work"] : [] } : null);
+  st.afterBlock = null;
+  st.prBefore = false;
+  const rerunRecord = () => (st.afterBlock ? { afterBlock: st.afterBlock, repeated: st.prBefore && !st.reentry?.resumed && !st.reentry?.continued ? ["work"] : [] } : null);
   // The harness and model labels this Objective runs on (objective-trust.mjs choiceGate), recorded with its usage.
-  let chosenLabels = [];
-  let access;
+  st.chosenLabels = [];
+  st.access = undefined;
   // Every secret the stage holds, masked in what it uploads.
-  const heldSecrets = () => [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...(access?.keeper.issued ?? []), inputs.githubToken, inputs.appPrivateKey];
+  const heldSecrets = () => [...Object.values(st.cred.env), ...Object.values(st.decisionCred), ...Object.values(st.readerCred), ...st.shellSecretValues, ...(st.access?.keeper.issued ?? []), inputs.githubToken, inputs.appPrivateKey];
   // A cancelled job (the runner's stop signal) still leaves the stage's own usage record (session.mjs onCancel).
   onCancel((sig) =>
     cancelledEnd(sig, {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: heldSecrets(),
-      fields: () => cancelFields({ progress, inputs, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), passes, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), relay }),
-      sessionOf: (recs) => ({ harness: inputs.harness, sessionId: recs.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(recs), checkout }),
+      fields: () => cancelFields({ progress: st.progress, inputs, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), passes: st.passes, credentialBasis: st.credentialBasis, billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), relay: st.relay }),
+      sessionOf: (recs) => ({ harness: inputs.harness, sessionId: recs.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(recs), checkout: st.checkout }),
     }),
   );
 
@@ -233,22 +234,22 @@ async function main() {
   // job (an installation token lives an hour; a job may run six) and the children
   // read it from a file, so a six-hour harness session never holds a stale token.
   // The write token in memory; on Actions the agent uid, its read-only token and its own clone (session.mjs openAccess).
-  const pendulumTree = checkout;
+  const pendulumTree = st.checkout;
   try {
-    access = await openAccess({ inputs, repo, args, given: pendulumTree });
+    st.access = await openAccess({ inputs, repo, args, given: pendulumTree });
   } catch (e) {
     // Its token's mint could not reach GitHub (lib/app-token.mjs): the outage's end, before any other.
     if (!unreachable(e)) throw e;
     await earlyOutageEnd(e, { local, usageDir, harness: inputs.harness, model: inputs.model, deadlineAt });
     return;
   }
-  const { keeper } = access;
-  checkout = access.checkout;
+  const { keeper } = st.access;
+  st.checkout = st.access.checkout;
   // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
-  const token = { token: keeper.getter, notice: access.notice, cache: reads };
+  const token = { token: keeper.getter, notice: st.access.notice, cache: reads };
   async function applyWork(fields) {
     await settleExit();
-    const exit = workExit({ issue, pr, inputs }, fields);
+    const exit = workExit({ issue, pr: st.pr, inputs }, fields);
     // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
     const result = await applyExitNow(repo, { ...exit, card: false, rebase: rebasing }, token);
     lastApplied = appliedExit(exit, result);
@@ -257,37 +258,37 @@ async function main() {
   const gateExit = (_repo, fields) => applyWork(fields);
   const writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
   const app = keeper.app;
-  progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
-  progress.commits(checkout);
+  st.progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
+  st.progress.commits(st.checkout);
 
   // While the work pass runs on the local route (not a send-back's): the pause's record a usage limit leaves for the next
   // work stage to continue (lib/continue.mjs), read as the stage ends on it.
-  let pauseNow = null;
+  st.pauseNow = null;
   // The stage's hand-off ($PENDULUM_IN and $PENDULUM_OUT), once opened: its exit record's last write starts the stage's
   // idle time (#686).
-  let handoff = null;
+  st.handoff = null;
   // The watch on the issue for a person's stop (stop.mjs), from the moment the stage has checked the issue.
-  let watch = null;
+  st.watch = null;
   // A send-back's rebase stage ({conflict}): its end writes the rebase line and this Objective's rebases so far (#277).
-  let rebaseStage = null;
+  st.rebaseStage = null;
   // Automatic account choice on GitHub Actions and the cloud sandbox (lib/route-holds.mjs routeLimits, #268): a usage
   // limit holds this stage's account in Pendulum's records on GitHub, and the Objective goes on on a free one.
-  let limits = null;
+  st.limits = null;
   // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
-  let leased = null;
-  let stopLease = async () => {};
+  st.leased = null;
+  st.stopLease = async () => {};
   // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
-  let quiet = false;
+  st.quiet = false;
   // The stage's sandbox check (faults.mjs openSandboxCheck), once its decision calls' stage is known: a stage that ends before
   // then has no decider for its faults, and records any failed command's fault as unjudged.
-  let sandboxCheck = null;
+  st.sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
-    watch?.stop();
+    st.watch?.stop();
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
   };
-  const pauseRead = async () => (local && pauseNow ? pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
+  const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     keeper.stop();
     // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
@@ -295,30 +296,30 @@ async function main() {
     // passes (the relay's endPass lookups, up to ENDPASS_LOOKUP_MS), archives and writes its spend line. Its usage record
     // still holds the final totals: it is written below as before.
     // Only once that record reads back (act.mjs endLease): else the lease stays and expires into the lost-stage rule.
-    const handedOn = !!leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
+    const handedOn = !!st.leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
     if (handedOn) {
-      await stopLease();
-      await endLease(repo, issue, leased, token, { exit: { kind: exit, stage: "work" } });
+      await st.stopLease();
+      await endLease(repo, issue, st.leased, token, { exit: { kind: exit, stage: "work" } });
     }
     // Its loop's pause for the machine's memory: the work pass's record goes with it, as with a usage limit's, for the next work stage.
     const memory = wait?.event === MEMORY_PAUSE ? { ...stagePause(), continue: await pauseRead() } : null;
     // Totals once the relay has closed: every call in flight is priced by then.
-    await closeWorkerRelay(relay);
-    requests?.stop();
-    const workerKey = relay ? relay.totals() : null;
+    await closeWorkerRelay(st.relay);
+    st.requests?.stop();
+    const workerKey = st.relay ? st.relay.totals() : null;
     // The raw harness stream is uploaded for 90 days: every secret this job held is masked in it first.
-    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(st.cred.env), ...Object.values(st.decisionCred), ...Object.values(st.readerCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
-    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(st.cred.env), ...Object.values(st.decisionCred), ...Object.values(st.readerCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
     let usage;
     try {
       // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
-      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout: st.checkout, secrets: [...Object.values(st.cred.env), ...Object.values(st.decisionCred), ...Object.values(st.readerCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
       // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
       // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
-      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: st.sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
         log(`faults: ${String(e?.message || e).slice(0, 120)}`);
         return null;
       });
@@ -333,47 +334,47 @@ async function main() {
       } catch {
         // No harness pass wrote a stream: no time record.
       }
-      const exitAt = handoff ? await handoff.exitWritten().catch(() => null) : null;
+      const exitAt = st.handoff ? await st.handoff.exitWritten().catch(() => null) : null;
       let time = null;
       try {
-        time = stageTime(events, { harness: inputs.harness, exitAt, checkout, home: homedir() });
+        time = stageTime(events, { harness: inputs.harness, exitAt, checkout: st.checkout, home: homedir() });
       } catch (e) {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, memory, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
+      usage = writeUsage(usageDir, { time, lfsRequests: st.lfsAsked?.records() ?? [], progressRun: st.progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes: st.passes, exit, reason, outage, usageLimit, memory, credentialBasis: st.credentialBasis, billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
     }
     log(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}; basis ${usage.basis}`);
-    progress.models(usage.ran);
+    st.progress.models(usage.ran);
     // Blocked on its account's usage limit with no reset reported: automatic account choice passes the account over a while.
-    if (limits && exit === "blocked" && usage.limitRefused) await limits.spent(usage.limitRefused).catch((e) => log(`the account's guess could not be written (${String(e?.message || e).slice(0, 120)})`));
+    if (st.limits && exit === "blocked" && usage.limitRefused) await st.limits.spent(usage.limitRefused).catch((e) => log(`the account's guess could not be written (${String(e?.message || e).slice(0, 120)})`));
     // The provider's quota reading for the account, kept on the holds issue for automatic account choice (#391).
-    if (limits && (usage.quota || servedSilent(usage))) await limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
+    if (st.limits && (usage.quota || servedSilent(usage))) await st.limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
     // Every stage, on every route, writes its spend line: what daily_usd, the finish card and max_objective_usd count.
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
-    if (spendInProgress() && !quiet) {
+    if (spendInProgress() && !st.quiet) {
       const line = stageSpendLine(usage);
-      progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
+      st.progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
     // A rebase's dollars on every route, with the spend line's bound marks: 0 when no harness pass ran, else its passes'
     // (a conflict pass, fix passes).
     let rebaseText = "";
-    if (rebaseStage) {
+    if (st.rebaseStage) {
       const cost = rebaseCost(usage, { records });
       // The earlier rebases are read from the issue, but not through an outage this stage is ending on; unread, the
       // line names this rebase alone. The rebase line is set before that read, so a stop's write carries it.
       const read = outage ? null : () => listComments(repo, issue, token);
       const passesRan = records.filter((r) => r && !r.noRun && !r.decision).length;
-      rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, restack: rebaseStage.restack, passes: passesRan }, read)}`;
+      rebaseText = `; ${await rebaseExitLine(st.progress, issue, { cost, conflict: st.rebaseStage.conflict, restack: st.rebaseStage.restack, passes: passesRan }, read)}`;
     }
     // `whole`: the Question whether a project is done, open again after a comment that decides nothing (answerGuard).
     const lastStep = endStep({ issue, exit, reason, whole, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
-    if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
+    if (!st.quiet) await st.progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
-    await progress.settled?.();
+    await st.progress.settled?.();
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, whole: lastStep.whole === true, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
@@ -382,23 +383,23 @@ async function main() {
     // here, the state drawn from it, and the lease released once the record reads back (act.mjs endLease); an exit with
     // no record (an outage's) leaves the lease to expire into the lost-stage rule. A stage that never began holds
     // nothing and records nothing.
-    if (leased && !handedOn) {
-      await stopLease();
+    if (st.leased && !handedOn) {
+      await st.stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, rebase: rebasing, whole, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
-        await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: st.pr?.number ?? null, reason, delivers, rebase: rebasing, whole, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: st.leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
-      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "work" } : null });
+      await endLease(repo, issue, st.leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "work" } : null });
     }
     setOutput("exit", exit);
     setOutput("reason", reason || "");
-    setOutput("pr", pr ? String(pr.number) : "");
+    setOutput("pr", st.pr ? String(st.pr.number) : "");
     setOutput("usd", usage.usd === null ? "" : String(usage.usd));
     // The runs of unknown cost beside it (usage.mjs UNKNOWN_WHY), never in `usd`.
     setOutput("usd_unknown", String(unknownRuns(usage)));
     if (process.env.GITHUB_STEP_SUMMARY) {
       const { appendFileSync } = await import("node:fs");
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Pendulum #${issue}: ${exit}\n\n${redactSecrets(reason || "")}\n\nPR: ${pr ? `#${pr.number}` : "none"} · USD: ${usdText(usage)} (${usage.basis}) · passes: ${passes}\n`);
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Pendulum #${issue}: ${exit}\n\n${redactSecrets(reason || "")}\n\nPR: ${st.pr ? `#${st.pr.number}` : "none"} · USD: ${usdText(usage)} (${usage.basis}) · passes: ${st.passes}\n`);
     }
   };
 
@@ -407,7 +408,7 @@ async function main() {
   try {
     await run();
   } catch (e) {
-    if (await stageFailed(e, { stage: "work", issue, local, records, deadlineAt, goOn: limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish })) throw e;
+    if (await stageFailed(e, { stage: "work", issue, local, records, deadlineAt, goOn: st.limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish })) throw e;
   }
 
   async function run() {
@@ -452,11 +453,11 @@ async function main() {
   if (stop) {
     const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : stop === "blocked" ? stopText(stop) : `not an open ${inputs.objectiveLabel} issue`;
     log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : stop === "blocked" ? `#${issue} is ${skip}; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
-    leased = await takePick(repo, issue, "work", stop, token).catch((e) => {
+    st.leased = await takePick(repo, issue, "work", stop, token).catch((e) => {
       log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
       return null;
     });
-    if (leased) await stoppedEnd({ cause: stop, label: inputs.objectiveLabel, repo, issue, finish, opts: token });
+    if (st.leased) await stoppedEnd({ cause: stop, label: inputs.objectiveLabel, repo, issue, finish, opts: token });
     else await finish("skipped", skip);
     return;
   }
@@ -469,13 +470,13 @@ async function main() {
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
     if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
     else {
-      quiet = begun.quiet === true;
+      st.quiet = begun.quiet === true;
       await finish("skipped", begun.skip);
     }
     return;
   }
-  leased = begun.who;
-  pr = startPr;
+  st.leased = begun.who;
+  st.pr = startPr;
   // Built ahead, its blockers or its records not read: whether the one it is built on is still open, or what it is
   // built on, is unknown, so the stage does nothing, on that blocker's code or off it, and leaves no fact; the next
   // pick reads them again. Under its lease, which the end gives back.
@@ -491,7 +492,7 @@ async function main() {
     const comments = await listComments(repo, issue, token);
     return { restart: restartedAt(comments), running: epochIn(issueData, comments), stack };
   };
-  stopLease = keepLease(repo, issue, leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  st.stopLease = keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
 
   // The dispatcher's admission can be stale by the time a queued job begins. The timeline this stage began on (read
   // again after a wait for the lease) serves for admission and for the plan clock, before reading the text's author and starting any work.
@@ -514,8 +515,8 @@ async function main() {
   }
 
   // No agent uid on this runner (no sudo, no systemd): an admitted run Blocks here.
-  if (access.agentError) {
-    const block = doctorBlock([access.agentError]);
+  if (st.access.agentError) {
+    const block = doctorBlock([st.access.agentError]);
     await applyWork(block);
     await finish("blocked", block.reason);
     return;
@@ -526,12 +527,12 @@ async function main() {
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
-    const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...Object.values(readerCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
+    const secrets = [...Object.values(st.cred.env), ...Object.values(st.decisionCred), ...Object.values(st.readerCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs, rebaseStage.restack);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
-    progress.flushNow();
+    if (st.rebaseStage) stoppedRebase(st.progress, st.rebaseStage.conflict, recs, st.rebaseStage.restack);
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: st.progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes: st.passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: st.credentialBasis, billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), workerKey: st.relay ? st.relay.totals() : null });
+    st.progress.flushNow();
   };
   const stopNow = async (cause) => {
     let took = true;
@@ -552,8 +553,8 @@ async function main() {
   const readObjective = objectiveReader({ read: () => readWatched(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
   // With it, under the lease now: the people who vouch for the issue's text, and the Objective's open PR (`prNow`).
   const [, textTrust, prNow] = await Promise.all([readObjective.prime(), trustedIssue(repo, issue, issueData, token), findPr(repo, `pendulum/${issue}`, token).catch(() => null)]);
-  pr = prNow;
-  watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
+  st.pr = prNow;
+  st.watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
 
   const labeledAt = await startTime(events, inputs.objectiveLabel, goTrust(events, issue, mayGo), issueData);
@@ -578,7 +579,7 @@ async function main() {
     return;
   }
   Object.assign(inputs, chosen.inputs);
-  chosenLabels = chosen.labels;
+  st.chosenLabels = chosen.labels;
   const readerChoice = compareReader({ args, choice: chosen.choice });
   // A foundation Objective (`pendulum:foundation`): its rebased PR keeps its review only when that covers the foundation pass.
   const foundation = !!chosen.foundation;
@@ -598,19 +599,19 @@ async function main() {
     await finish("blocked", acct.reason);
     return;
   }
-  progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"));
-  limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "work", harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
-  if (limits) LIMIT.elsewhere = limits.elsewhere;
-  if (limits) LIMIT.hold = limits.hold;
+  st.progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"));
+  st.limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "work", harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
+  if (st.limits) LIMIT.hold = st.limits.hold;
   // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
-  LIMIT.moves = stageMoves({ local, limits, pinned: acct.pinned });
+  LIMIT.moves = stageMoves({ local, limits: st.limits, pinned: acct.pinned });
   // An account label with no accounts declared for this route does nothing: the progress says so, once.
   // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
-  if (acct.note) progress.note(acct.note, { step: "setup", account: acct.note });
+  if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
   if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
 
   // 2. Doctor's job checks, for the harness this Objective runs on: a misconfigured repository Blocks with one line, not a run.
-  const checks = await jobChecks({ inputs, repo, token: keeper.token, app, checkout: pendulumTree, notice: !!access.notice });
+  const checks = await jobChecks({ inputs, repo, token: keeper.token, app, checkout: pendulumTree, notice: !!st.access.notice });
   const failed = checks.filter((c) => c.status === "FAIL");
   for (const c of checks) log(`${c.status} ${c.name}${c.detail ? `: ${c.detail}` : ""}${c.fix && c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
   if (failed.length) {
@@ -623,9 +624,9 @@ async function main() {
   // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
   // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, this stage starts nothing and the
   // Objective Blocks naming the cap and the total.
-  const capped = await stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: gateExit, stage: "work", self: `work:${progress.runId}` });
-  afterBlock = capped.afterBlock;
-  prBefore = !!prNow;
+  const capped = await stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: gateExit, stage: "work", self: `work:${st.progress.runId}` });
+  st.afterBlock = capped.afterBlock;
+  st.prBefore = !!prNow;
   if (!capped.ok) {
     log(capped.reason);
     await finish("blocked", capped.reason);
@@ -639,7 +640,7 @@ async function main() {
   // starts from with a credential read of their own (readyDecisionEnv), only when one asks the harness.
   let decisionEnv = null;
   const decisionStage = { harness: inputs.harness, model: inputs.model, env: () => decisionEnv ?? {}, record: (r) => records.push(r) };
-  sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
+  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
   // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
   carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });
@@ -649,11 +650,11 @@ async function main() {
   const readyDecisionEnv = async () => {
     if (decisionEnv) return;
     const early = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
-    decisionCred = early.env;
-    credentialBilling ??= early.billing;
-    progress.billing(credentialBilling);
-    for (const v of Object.values(decisionCred)) mask(v);
-    decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...decisionCred };
+    st.decisionCred = early.env;
+    st.credentialBilling ??= early.billing;
+    st.progress.billing(st.credentialBilling);
+    for (const v of Object.values(st.decisionCred)) mask(v);
+    decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: st.access.agent ? st.access.agent.tmp : tmp.agent }), ...st.decisionCred };
   };
   // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
   const editCheck = async () => {
@@ -671,7 +672,7 @@ async function main() {
   // this text. An edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
   // The edit check's line goes out with the stage's first write (progress.note): the stage does not know yet whether it is
   // a send-back's rebase.
-  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: gateExit, stage: "work", check: editCheck, progress: progress.note });
+  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: gateExit, stage: "work", check: editCheck, progress: st.progress.note });
   if (!planned.ok) {
     log(planned.reason);
     await finish("blocked", planned.reason);
@@ -720,16 +721,16 @@ async function main() {
   // branch and a Git LFS download can take many minutes, and an Objective marked Running showed nothing meanwhile.
   // A stage whose Objective has a PR may be a send-back's rebase, which only the mirror says: its card names no kind
   // until then (progress.kindPending), so none of its writes says Work before Rebase (#617).
-  if (prNow) progress.kindPending();
-  const [preparing, repoData, identity] = await Promise.all([checkoutStep(progress), getRepo(repo, token), gitIdentity(app, keeper.getter)]);
+  if (prNow) st.progress.kindPending();
+  const [preparing, repoData, identity] = await Promise.all([checkoutStep(st.progress), getRepo(repo, token), gitIdentity(app, keeper.getter)]);
   const defaultBranch = repoData.default_branch || "main";
   const branch = `pendulum/${issue}`;
   // The env every child starts from, sandbox settings included. No GitHub token reaches a child: on Actions the agent
   // reads with its own read-only token; locally nothing.
-  const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
+  const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: st.access.agent ? st.access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   let outbox;
   try {
-    outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, stack, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+    outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, stack, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: st.access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
@@ -754,7 +755,7 @@ async function main() {
   // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
   // and what its setup and install run is guarded beside the default branch's.
   // #1481: a job whose workflow file is not the default branch's runs the default branch's setup, or, unreadable, none.
-  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
+  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [st.checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
   if (branchSet.block) {
     preparing.end();
     await applyWork({ reason: branchSet.block.reason, cause: branchSet.block.cause, stage: "branch" });
@@ -764,7 +765,7 @@ async function main() {
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
-  await configureGit(checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
+  await configureGit(st.checkout, { ...identity, protectedList, credentialHelper: st.access.readHelper || null, env: childBase });
   await outbox.feed();
   // Local mode, the one decision on the reused clone (lib/continue.mjs enterStage): continue the work pass a usage limit
   // paused here, on its kept checkout, when the branch on GitHub, the newest restart record, the run of stages and the
@@ -787,7 +788,7 @@ async function main() {
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
   // later `git add -A` could push it, so the stage Blocks (setup) rather than run on such a clone.
   const clean = () =>
-    prepareClone(checkout, [], (inner) => exec(...backend(childBase).sandbox.git(inner, childBase), { env: childBase }), { fresh: true, strict: true }).catch((e) => {
+    prepareClone(st.checkout, [], (inner) => exec(...backend(childBase).sandbox.git(inner, childBase), { env: childBase }), { fresh: true, strict: true }).catch((e) => {
       log(`the clone's leftovers could not be removed: ${String(e?.message || e).slice(0, 200)}`);
       throw Object.assign(new Error(CLEAN_REFUSED), { code: "clone-clean" });
     });
@@ -803,7 +804,7 @@ async function main() {
           holds: (pause) => checkoutHolds((args) => outbox.agentGit(args), branch, pause),
           putOn,
           clean,
-          restore: (from) => restoreTranscript({ checkout, workDir: join(usageDir, ".."), harness: inputs.harness, only: from }),
+          restore: (from) => restoreTranscript({ checkout: st.checkout, workDir: join(usageDir, ".."), harness: inputs.harness, only: from }),
         })
       : await putOn();
   } catch (e) {
@@ -825,7 +826,7 @@ async function main() {
   backend(childBase).sandbox.pinGitState(childBase);
   // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's
   // install and validation run as the agent outside the harness's sandbox.
-  if (access.agent) await pinRunnerGit(checkout, childBase);
+  if (st.access.agent) await pinRunnerGit(st.checkout, childBase);
   if (lfs.used) log(!lfs.ok ? lfs.reason : lfs.warning ? `warning: ${lfs.warning}; the run goes on with pointer files` : "Git LFS: filters set up in the checkout, objects handed over");
   if (!lfs.ok) {
     await applyWork({ reason: lfs.reason, cause: "setup", stage: "lfs" });
@@ -833,7 +834,7 @@ async function main() {
     return;
   }
   const openPr = resumed ? await findPr(repo, branch, token).catch(() => null) : null;
-  if (resumed) pr = openPr;
+  if (resumed) st.pr = openPr;
   // Rebase mode: the dispatcher sent an In-review PR back because its branch fell behind the default
   // branch (no merge queue). Pendulum rebases in its own mirror, with no model; only a conflict goes to the harness.
   let rebaseMode = false;
@@ -850,7 +851,7 @@ async function main() {
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
-  if (openPr) await progress.self();
+  if (openPr) await st.progress.self();
   // Read once: the covered record on it says what Pendulum's review covers (session.mjs coveredHead).
   const prComments = openPr ? await listComments(repo, openPr.number, token).catch(() => []) : [];
   // Only a notice naming the PR's head now (updates.mjs sentBackAt): an older one was answered by its stage's push, and a
@@ -861,7 +862,7 @@ async function main() {
   // (Pendulum's update before the pass, its merge as it pushes, a pass's own merge) the default branch the PR had fallen
   // behind.
   const sendBack = sentBack ? (sendBacksOf(prComments, issue).filter((s) => s.from === openPr.head.sha).at(-1) ?? sendBacksOf(prComments, issue).at(-1) ?? null) : null;
-  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? openPr?.number ?? null, waited: () => (rebaseMode ? sendBack : null), notify: inputs.notify, log }, token);
+  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress: st.progress, prOf: () => st.pr?.number ?? openPr?.number ?? null, waited: () => (rebaseMode ? sendBack : null), notify: inputs.notify, log }, token);
   // A conflict of Pendulum's merge in a protected path, or one the agent's sandbox cannot write (#928): a person's to
   // resolve, never the agent's. The hand-over notice on the issue names the paths, and the stage Blocks. So does a
   // conflict no pass can resolve by editing text (outbox.mjs draft `person`: a binary file, a symlink, a rename).
@@ -927,11 +928,11 @@ async function main() {
       rebaseConflict = !rebasedTo;
       // A refused update is no clean rebase on the stage card either.
       if (rebasedTo && !(await takeRebase(up))) return;
-      rebaseStage = { conflict: rebaseConflict };
+      st.rebaseStage = { conflict: rebaseConflict };
       // Its card is a Rebase's from its next write on; posted at the stage's start (#1072), it named no kind before.
-      progress.rebaseStage();
+      st.progress.rebaseStage();
       // Built ahead: this rebase is the move onto the default branch, counted apart from a send-back's (finish-card.mjs).
-      rebaseStage.restack = !!since;
+      st.rebaseStage.restack = !!since;
       log(`rebase mode: ${behind} commit(s) behind ${defaultBranch}; ${rebaseConflict ? `Pendulum's merge conflicts in ${conflictFiles(draftFiles(up.draft))}, ${up.draft.conflicts.length ? "the harness resolves them" : "lockfiles Pendulum regenerates"}` : `${up.how === "rebase" ? "rebased" : "merged"} cleanly to ${rebasedTo.slice(0, 7)} in Pendulum's mirror, no harness run${outbox.took ? `; not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the stage goes on from, and a later stage updates it` : ""}`}`);
       if (rebaseConflict && (await protectedConflict(up.draft))) return;
       if (rebaseConflict) {
@@ -944,7 +945,7 @@ async function main() {
     }
   }
   // The mirror has said: a stage that is no send-back's rebase is a Work stage from its next write (#1072).
-  if (!rebaseMode) progress.kindPending(false);
+  if (!rebaseMode) st.progress.kindPending(false);
   // #1206: a work pass on a branch the default branch has moved past starts on it brought up to date by Pendulum
   // (outbox.mjs update, pushed), never by the agent, which runs no git history command. A conflict gets Pendulum's
   // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
@@ -970,7 +971,7 @@ async function main() {
     log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
   });
   if (entry?.source && rebaseMode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
-  const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: inputs.reviewerModel }, env: childBase });
+  const written = await installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await holdIfStopped();
 
@@ -981,16 +982,16 @@ async function main() {
   const first = Number.isFinite(firstMs) && firstMs >= 0;
   // Pendulum's own resume of a Block (reconcile.mjs ownResume) is said on the stage's card, by its record's cause.
   const resumedBy = rebaseMode ? null : (exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? []).at(-1);
-  if (resumedBy?.kind === "resumed" && resumeReason(resumedBy.cause)) await progress(resumeReason(resumedBy.cause), { step: "setup", resumeCause: resumedBy.cause });
-  if (first) await progress(`first-time setup: cloned in ${Math.round(firstMs / 1000)} s`, { step: "setup", first: true, start: Date.now() - firstMs, end: Date.now() });
+  if (resumedBy?.kind === "resumed" && resumeReason(resumedBy.cause)) await st.progress(resumeReason(resumedBy.cause), { step: "setup", resumeCause: resumedBy.cause });
+  if (first) await st.progress(`first-time setup: cloned in ${Math.round(firstMs / 1000)} s`, { step: "setup", first: true, start: Date.now() - firstMs, end: Date.now() });
   if (inputs.setup) {
     log(`setup: ${inputs.setup}`);
     const setupStep = { step: "setup", span: true };
-    await progress("setup", setupStep);
+    await st.progress("setup", setupStep);
     // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
     // One that fails while this machine's network is down runs once more after it is back (checkout.mjs runSetup).
-    const tree = access.agent ? await outbox.defaultTree() : checkout;
-    const s = await runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed:" });
+    const tree = st.access.agent ? await outbox.defaultTree() : st.checkout;
+    const s = await runSetup({ tree, command: inputs.setup, env: st.access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!st.access.agent, deadlineAt, head: "setup failed:" });
     if (!s.ok) {
       const reason = s.reason;
       await applyWork({ reason, cause: "setup", commands: commandsDigest(inputs), stage: "setup" });
@@ -1003,7 +1004,7 @@ async function main() {
     allowAgentEnv(Object.keys(wrote));
   }
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
-  const installTree = access.agent ? pendulumTree : checkout;
+  const installTree = st.access.agent ? pendulumTree : st.checkout;
   const install = installCommand(installTree, inputs.install);
   // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
   // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
@@ -1019,8 +1020,8 @@ async function main() {
   if (install) {
     log(`install: ${install}`);
     const installStep = { step: "setup", first, span: true };
-    await progress(first ? "install (first time on this machine)" : "install", installStep);
-    const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+    await st.progress(first ? "install (first time on this machine)" : "install", installStep);
+    const i = await installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
     installStep.end = Date.now();
     // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs, and only
     // from a clean fetch of the default branch's lockfiles (seed.mjs cleanFetch), since every later job restores it.
@@ -1028,8 +1029,8 @@ async function main() {
     const fetched = cleanFetch({ stacked, resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) });
     // `store_kept` gates the work job's save: a job that kept nothing saves nothing, so a store restore-keys fell back to is
     // never saved under this lockfile's key.
-    if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
-    else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
+    if (fetched && st.access.agent) await keepStore(st.access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
+    else if (i.ok && st.access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
     if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
     // With Pendulum's merge of the default branch waiting for its conflict pass, this install ran on the branch's own
     // tree: one that failed runs again on the resolved merge (installOnMerge, #1499), which may hold the default branch's fix.
@@ -1055,7 +1056,7 @@ async function main() {
     }
     if (ended.note) {
       log(`${i.reason}; the continued pass finishes its dependency change on the kept checkout`);
-      await progress("install failed on the kept checkout; the continued pass finishes it", { step: "setup", installFailed: true });
+      await st.progress("install failed on the kept checkout; the continued pass finishes it", { step: "setup", installFailed: true });
       installNote = ended.note;
     }
   }
@@ -1071,37 +1072,37 @@ async function main() {
   // 5. The prompt, the hand-off and the harness.
   // Codex through the Vercel AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
   const gatewayId = inputs.harness === "codex" && inputs.codexVercelAiGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
-  cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
-  credentialBasis = cred.basis;
-  credentialBilling = cred.billing;
-  progress.billing(credentialBilling);
+  st.cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
+  st.credentialBasis = st.cred.basis;
+  st.credentialBilling = st.cred.billing;
+  st.progress.billing(st.credentialBilling);
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage, so no record from an earlier attempt speaks for this one.
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
-  handoff = io;
+  st.handoff = io;
   // What the agent's sandbox holds no credential for, on its request, read with Pendulum's own token: Git LFS files the
   // repository's .lfsconfig leaves out (#1074, its helper in $PENDULUM_LFS) and CI results on GitHub (#1384, $PENDULUM_CI).
-  const lfsRoute = lfs.used && lfs.ok ? lfsRequests({ io, outbox, progress, deadlineAt }) : null;
+  const lfsRoute = lfs.used && lfs.ok ? lfsRequests({ io, outbox, progress: st.progress, deadlineAt }) : null;
   const ciRoute = ciRequests({ io, repo, branch, base: defaultBranch, token: token.token, actionsToken: inputs.githubToken || token.token, secrets: heldSecrets });
-  requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
-  lfsAsked = lfsRoute && requests?.has(lfsRoute) ? lfsRoute : null;
-  ciAsked = requests?.has(ciRoute) ? ciRoute : null;
+  st.requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
+  st.lfsAsked = lfsRoute && st.requests?.has(lfsRoute) ? lfsRoute : null;
+  st.ciAsked = st.requests?.has(ciRoute) ? ciRoute : null;
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
   // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir });
-  relay = opened.relay;
+  st.relay = opened.relay;
   const shellSecrets = opened.shell;
   // The token, the other values, and the key itself (which the shell no longer holds): masked in what the stage saves.
-  shellSecretValues = [...Object.values(shellSecrets), ...opened.masked];
+  st.shellSecretValues = [...Object.values(shellSecrets), ...opened.masked];
   if (opened.blocked) {
     await applyWork({ reason: opened.blocked, cause: "setup" });
     await finish("blocked", opened.blocked);
     return;
   }
-  const harnessEnv = { ...childBase, ...cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl, ...packShellSecrets(shellSecrets) };
+  const harnessEnv = { ...childBase, ...st.cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl, ...packShellSecrets(shellSecrets) };
   // The decision calls' env from here on: the harness's own (decisionStage, above).
   decisionEnv = harnessEnv;
   // The drift advisory (lib/drift.mjs): a line on the progress comment, never an action.
-  const drift = openDrift({ inputs, progress, stage: decisionStage });
+  const drift = openDrift({ inputs, progress: st.progress, stage: decisionStage });
   // The fence check (lib/fence-check.mjs): a fix pass's toolchain change outside its scope goes only on its yes.
   if (outbox) outbox.fenceCheck = openFenceCheck({ inputs, stage: decisionStage });
   // The Git LFS refusal check (lib/lfs.mjs): a refused upload whose status names no cause.
@@ -1116,14 +1117,14 @@ async function main() {
   // The same check answers the Question about an acceptance entry no stage here can prove (lib/proofs.mjs); an answer
   // found once is recorded with the decision that gave it (planDecidedOf) and never judged again.
   const ownComments = rebaseMode ? [] : await listComments(repo, issue, token).catch(() => []);
-  const askedAt = rebaseMode ? {} : planAskedOf(ownComments, { issue, self: await progress.self() });
+  const askedAt = rebaseMode ? {} : planAskedOf(ownComments, { issue, self: await st.progress.self() });
   const planCheck = openPlanAnswerCheck({ inputs, stage: decisionStage });
   const proofEntries = acceptanceEntries(issueData.body);
-  const recorded = planDecidedOf(ownComments, { issue, self: await progress.self() });
+  const recorded = planDecidedOf(ownComments, { issue, self: await st.progress.self() });
   const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck, entries: proofEntries, decided: recorded });
   if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered.keys()].join(", ")}`);
   // Only what this run judged is recorded: a recorded answer is already on a progress comment.
-  await progress.planDecided(new Map([...answered].filter(([k, d]) => recorded[k] !== d)));
+  await st.progress.planDecided(new Map([...answered].filter(([k, d]) => recorded[k] !== d)));
   // The mid-run stop counts any maintainer decision since the ask: until the harness has re-planned with the answer, its
   // plan.md (a copy of the plan comment, a first draft) may still carry the line, and stopping there would ask again
   // what the owner just answered. The end of the run decides with `answered` alone. With the check off no reply can
@@ -1155,7 +1156,7 @@ async function main() {
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
-    services: inputs.harness === "claude" && access.agent ? agentServicePorts(access.agent) : [],
+    services: inputs.harness === "claude" && st.access.agent ? agentServicePorts(st.access.agent) : [],
     shellSecrets: Object.keys(shellSecrets),
     issue,
     issueTitle: issueData.title,
@@ -1172,8 +1173,8 @@ async function main() {
     protectedList,
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
     setupGuard: outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null,
-    lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null,
-    ciOpen: !!ciAsked,
+    lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null,
+    ciOpen: !!st.ciAsked,
   });
   writeOwn(join(usageDir, "task-card.md"), prompt.split("\n---\n")[0]);
   const session = { id: null, canResume: true };
@@ -1182,23 +1183,23 @@ async function main() {
   let restored = null;
   // A continued pause resumes its own session when it carries over (enterStage restored it), whatever the policy.
   if (continued) restored = continued.session ?? { id: null, from: continued.from, reason: continued.carry };
-  else if (inputs.resumePolicy === "fix-passes" && rebaseConflict) restored = await restoreTranscript({ repo, issue, token: inputs.githubToken || token.token, checkout, workDir: join(usageDir, ".."), harness: inputs.harness, seal: usageSeal({ key: sealKey, publish: inputs.publishTranscripts, payload: eventPayload(), readRepo: () => getRepo(repo, { token: inputs.githubToken || token.token, noRateWait: true }) }) });
+  else if (inputs.resumePolicy === "fix-passes" && rebaseConflict) restored = await restoreTranscript({ repo, issue, token: inputs.githubToken || token.token, checkout: st.checkout, workDir: join(usageDir, ".."), harness: inputs.harness, seal: usageSeal({ key: sealKey, publish: inputs.publishTranscripts, payload: eventPayload(), readRepo: () => getRepo(repo, { token: inputs.githubToken || token.token, noRateWait: true }) }) });
   if (restored?.id) session.id = restored.id;
   // Every stage says how it entered, resumed or fresh and why, in its progress and in result.json: a continued pause
   // (`continued`), or a pause not continued, naming the guards that changed (`changed`).
-  reentry = continued
+  st.reentry = continued
     ? { resumed: !!restored.id, continued: true, from: continued.from, reason: restored.id ? null : continued.carry }
     : entry?.reason
       ? { resumed: false, from: entry.from, reason: entry.reason, changed: entry.changed }
       : restored
         ? { resumed: !!restored.id, from: restored.from ?? null, reason: restored.id ? null : restored.reason }
         : { resumed: false, from: null, reason: inputs.resumePolicy !== "fix-passes" ? "resume policy is fresh" : rebaseMode ? "a clean rebase runs no session" : "a new run" };
-  const entered = continued ? `continued the paused work pass from ${reentry.from} on its kept checkout, ${reentry.resumed ? `resumed session ${restored.id.slice(0, 8)}` : `fresh session (${reentry.reason})`}` : reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
-  await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
+  const entered = continued ? `continued the paused work pass from ${st.reentry.from} on its kept checkout, ${st.reentry.resumed ? `resumed session ${restored.id.slice(0, 8)}` : `fresh session (${st.reentry.reason})`}` : st.reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${st.reentry.from}` : `fresh (${st.reentry.reason})`;
+  await st.progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!st.reentry.resumed });
   const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelAiGatewayKey });
   if (unpriced) {
     log(`warning: ${unpriced}`);
-    await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
+    await st.progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
   }
   const budgetLeft = () => (passCap() > 0 ? Math.max(0, passCap() - sumSpend(records).usd) : 0);
   // The passes that died, each one's record as decideExit names it; `died` is their count.
@@ -1236,10 +1237,10 @@ async function main() {
   // One judging read of this stage (a project's compare, a linked set's judgement): a session of its own on the work
   // harness, its answer by `schema`, its cost in this stage's records.
   const judgeCall = async (prompt, schema, label) => {
-    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
-    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: checkout, env: readEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+    const live = liveActivity(st.progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.work, prompt, freshPrompt: prompt, maxUsd: budgetLeft(), cwd: st.checkout, env: readEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
     records.push(pass);
-    passes += 1;
+    st.passes += 1;
     return pass.structured ?? null;
   };
   // A linked set this Objective was named to judge (lib/project-group.mjs): whether it and the Objectives its
@@ -1252,7 +1253,7 @@ async function main() {
       if (group && !group.verdict) {
         let found = { verdict: "none" };
         try {
-          await progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+          await st.progress(`reading whether ${group.members.length} linked Objectives are one project`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
           const members = (await Promise.all(group.members.map((n) => (n === issue ? { number: n, title: issueData.title, body: issueData.body } : vouched(n))))).filter(Boolean);
           const answer = members.length > 1 ? await judgeCall(judgePrompt({ members, tag: randomBytes(8).toString("hex") }), JUDGE_SCHEMA, "group") : null;
           const draft = draftOf(answer);
@@ -1270,7 +1271,7 @@ async function main() {
     }
   }
   if (kids.open > 0) {
-    await progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
+    await st.progress(`compare: ${kids.open} of ${kids.total} sub-issues open; comparing this project's list with its goal`, { step: COMPARE_STEP, harness: inputs.harness, model: inputs.model || null });
     // The reader runs on the reviewer's harness and model as a review stage would choose them (choice.mjs
     // compareReader), not the work's: a list by the model that wrote the first one shares its blind spots. On another
     // harness than the work's it needs that harness's own credential, read here as the review stage reads it and
@@ -1279,11 +1280,11 @@ async function main() {
     const otherCred = readerChoice && readerChoice.harness !== inputs.harness ? await credentialEnv({ harness: readerChoice.harness, credential: inputs.credential, inputs, env: reviewerStageEnv(process.env) }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) })) : null;
     const reader = { env: readEnv, ...readerPick({ chosen: readerChoice, work: { harness: inputs.harness, model: inputs.workReviewerModel || inputs.model || "", effort: efforts.work }, cred: otherCred }) };
     if (reader.cred) {
-      readerCred = reader.cred;
+      st.readerCred = reader.cred;
       for (const v of Object.values(reader.cred)) mask(v);
       const readerBase = scrubbedEnv(reviewerStageEnv(childBase, process.env));
       // What that harness is launched with (its agents, skills and instructions), as a review stage sets its reviewer up.
-      await installPlugin(checkout, PLUGIN_ROOT, { harness: reader.harness, models: { reviewer: reader.model }, env: readerBase });
+      await installPlugin(st.checkout, PLUGIN_ROOT, { harness: reader.harness, models: { reviewer: reader.model }, env: readerBase });
       reader.env = { ...readerBase, ...reader.cred, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }) };
     }
     if (reader.stoodIn) log(`compare: read on ${inputs.harness}, the work's harness: ${reader.stoodIn}`);
@@ -1294,10 +1295,10 @@ async function main() {
     let readBy = reader.model;
     const call = async (prompt, schema, label, { same = false } = {}) => {
       if (same && !readerSession) return null;
-      const live = liveActivity(progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
-      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, fallback: true, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
+      const live = liveActivity(st.progress, { harness: reader.harness, model: reader.model, tick: () => io.tick() });
+      const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: reader.harness, model: reader.model, effort: reader.effort, fallback: true, prompt, ...(same ? { resume: readerSession } : { freshPrompt: prompt }), maxUsd: budgetLeft(), cwd: st.checkout, env: reader.env, timeoutMs: remainingMs(deadlineAt), eventsFile, label, schema });
       records.push(pass);
-      passes += 1;
+      st.passes += 1;
       readerSession = pass.sessionId ?? null;
       if (readBy) readBy = pass.model ?? readBy;
       return pass.structured ?? null;
@@ -1317,7 +1318,7 @@ async function main() {
       // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
       const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(checkout, p)), call, tag: randomBytes(8).toString("hex") });
+      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(st.checkout, p)), call, tag: randomBytes(8).toString("hex") });
       if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
@@ -1393,9 +1394,9 @@ async function main() {
     // A deferred install first: the regeneration command runs on the merge's install, never on the one that failed.
     // One that fails again is the stage's install Block (blockedOnMerge), not the generated files'.
     if (deferredInstall && (await mergeInstall()).block) return "the install on Pendulum's merge failed";
-    const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
+    const g = await validationLoop({ onPhase: st.progress, progress: st.progress, outbox, checkout: st.checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
-    passes += g.passes || 0;
+    st.passes += g.passes || 0;
     conflictPass = lastPass(g.usage) ?? conflictPass;
     if (g.died) death(g.harness);
     if (g.harness?.timedOut) rec.timedOut = true;
@@ -1415,8 +1416,8 @@ async function main() {
   };
   const conflictRerun = async (brief) => {
     const resume = session.canResume ? session.id : null;
-    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
-    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.conflict, prompt: brief, freshPrompt: brief, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+    const live = liveActivity(st.progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.conflict, prompt: brief, freshPrompt: brief, maxUsd: budgetLeft(), resume, cwd: st.checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
     await live.finish();
     records.push(pass);
     conflictPass = pass;
@@ -1435,7 +1436,7 @@ async function main() {
   // check found says so on the card), whether one more may run, and the pass's exit record, cleared before each pass.
   const merging = {
     run: async (brief, { again = false } = {}) => {
-      if (again) await progress("conflict: one more pass on what Pendulum's check found in the merge", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
+      if (again) await st.progress("conflict: one more pass on what Pendulum's check found in the merge", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
       return conflictRerun(brief);
     },
     more: rerunnable,
@@ -1455,8 +1456,8 @@ async function main() {
   const mergeInstall = () =>
     (mergeInstalled ??= (async () => {
       const step = { step: "setup", span: true };
-      await progress("install on Pendulum's merge", step);
-      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+      await st.progress("install on Pendulum's merge", step);
+      const i = await installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
       step.end = Date.now();
       return installEnd(i, { continued: false, command: install });
     })());
@@ -1483,7 +1484,7 @@ async function main() {
   if (firstDraft) {
     // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: resolveMerge builds it.
     if (firstDraft.conflicts.length) {
-      await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
+      await st.progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
     }
     firstUnresolved = await resolveMerge({ outbox, draft: firstDraft, branch, defaultBranch, cause: "since its last stage", ...merging, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
     if (await blockedOnMerge()) return;
@@ -1512,7 +1513,7 @@ async function main() {
       if (local && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
     }
   }
-  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, dropped: droppedNow(), commits: doneCommits, why: lastWhy, passStart } });
+  if (local && !rebaseMode) st.pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, dropped: droppedNow(), commits: doneCommits, why: lastWhy, passStart } });
   // #1498: a send-back whose draft conflicts only in lockfiles Pendulum regenerates runs no pass: resolveMerge builds it.
   const relockOnly = !!rebaseDraft && !rebaseDraft.conflicts.length;
   // A first draft of lockfiles only runs no pass either; when its merge then stops the stage, no work pass sets `rec`.
@@ -1537,7 +1538,7 @@ async function main() {
     passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     // A send-back's conflict pass names the conflicted files and the branch they conflict with, for its card's row.
-    await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts.slice(0, 100), count: rebaseDraft.conflicts.length, effort: efforts.work || null } : {}) });
+    await st.progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts.slice(0, 100), count: rebaseDraft.conflicts.length, effort: efforts.work || null } : {}) });
     await io.render();
     // The plan.md and plan.json this pass wrote, read on the hand-off's tick: once the plan needs another repository, or
     // states a proof no stage here can run, the harness is stopped there, so the Question costs the plan and not the work.
@@ -1566,14 +1567,14 @@ async function main() {
         stoppedProofs = planJson;
         planStop.abort();
       });
-    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick, drift: drift?.watch({ stage: `work-${attempt}`, goal: GOALS.work, root: checkout, plan: io.plan }) });
+    const live = liveActivity(st.progress, { harness: inputs.harness, model: inputs.model, tick, drift: drift?.watch({ stage: `work-${attempt}`, goal: GOALS.work, root: st.checkout, plan: io.plan }) });
     const full = !(attempt === 1 && restored?.id) && (attempt === 1 || !session.id);
     // Recorded before the run: a comment posted while it works is unread, and the review's answer pass applies it.
     // Only the decisions that fit the card are recorded; those cut for length stay unread.
     // A continued session's resumed pass reads them all again from $PENDULUM_IN/decisions.md (continue.mjs decisionsFed).
     const fed = fedDecisions ? null : decisionsFed({ decisions, full, continued: !!continued, rebaseConflict });
     if (fed) {
-      await progress.decisionsRead(decisionsRead(fed));
+      await st.progress.decisionsRead(decisionsRead(fed));
       fedDecisions = true;
     }
     rec = await runHarness({
@@ -1588,7 +1589,7 @@ async function main() {
       freshPrompt: (attempt === 1 && restored?.id && !continued) || rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt,
       maxUsd: attempt === 1 && !firstDraft ? passCap() : budgetLeft(),
       resume: (attempt > 1 || restored?.id) && session.canResume ? session.id : null,
-      cwd: checkout,
+      cwd: st.checkout,
       env: harnessEnv,
       timeoutMs: remainingMs(deadlineAt),
       eventsFile,
@@ -1602,7 +1603,7 @@ async function main() {
     // The restored session ran fresh instead (harness.mjs runHarness: the provider refused its resume, or it could not start).
     if (rec.resumeRefused && attempt === 1 && restored?.id) {
       restored = { ...restored, id: null, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
-      reentry = { ...reentry, resumed: false, from: restored.from ?? null, reason: restored.reason };
+      st.reentry = { ...st.reentry, resumed: false, from: restored.from ?? null, reason: restored.reason };
     }
     // Claude enforces max_usd inside the run; Codex and Copilot are checked here after it, on the known dollars: a run
     // of unknown cost (a Copilot run with no priced credits among them, usage.mjs UNKNOWN_WHY) adds none, and the stage
@@ -1621,7 +1622,7 @@ async function main() {
         granted += 1;
         firstWhy = sanitize(record.reason || "", { max: 400 });
         log(`the work pass stopped blocked with nothing done (no commit, plan item or question): one more pass from the same base; it said: ${firstWhy || "no reason"}`);
-        await progress(`work pass stopped blocked with nothing done; one more pass. It said: ${firstWhy || "no reason given"}`, { step: "work", freshAfterCauseless: true, pass: false });
+        await st.progress(`work pass stopped blocked with nothing done; one more pass. It said: ${firstWhy || "no reason given"}`, { step: "work", freshAfterCauseless: true, pass: false });
         // The first pass's note and records are not the second's; its note is kept for a Block.
         firstNote = String(io.files()["note.md"] || "").trim();
         await io.clear(["exit.json", "note.md"]);
@@ -1643,7 +1644,7 @@ async function main() {
         lastWhy = why;
         brief = continueBrief({ why, carried, commits: doneCommits, planText: io.files()[PLAN_FILE], parse: parsePlan }).text;
         log(`the work pass stopped blocked after progress (${commits || 0} commit(s)${carried.length ? `; items ${carried.join(", ")} claimed so far` : ""}): another pass on the same branch; it said: ${why || "no reason"}`);
-        await progress(`work pass stopped with plan items open after progress; another pass on the same branch. It said: ${why || "no reason given"}`, { step: "work", continuedAfterProgress: true, pass: false });
+        await st.progress(`work pass stopped with plan items open after progress; another pass on the same branch. It said: ${why || "no reason given"}`, { step: "work", continuedAfterProgress: true, pass: false });
         await io.clear(["exit.json", "note.md"]);
         session.id = null;
         if (restored?.id) restored = { ...restored, id: null, reason: "a further pass after progress" };
@@ -1661,9 +1662,9 @@ async function main() {
     // A resumed session the CLI could not continue falls back to a fresh run with the full prompt.
     if (attempt === 1 && restored?.id) {
       log(`resumed session ${restored.id.slice(0, 8)} failed (${rec.error}); running fresh`);
-      await progress("re-entry: resume failed; running fresh", { step: "work", freshAfterFail: true, pass: false });
+      await st.progress("re-entry: resume failed; running fresh", { step: "work", freshAfterFail: true, pass: false });
       restored = { ...restored, id: null, reason: "resume failed" };
-      reentry = { ...reentry, resumed: false, from: restored.from ?? null, reason: "resume failed" };
+      st.reentry = { ...st.reentry, resumed: false, from: restored.from ?? null, reason: "resume failed" };
       session.id = null;
     }
     death(rec);
@@ -1671,7 +1672,7 @@ async function main() {
     if (died >= 2) break;
   }
   // Every pass after the work pass (a conflict, a validation fix, the exit record's ask) starts fresh after a pause.
-  pauseNow = null;
+  st.pauseNow = null;
   // A send-back's conflict pass is this stage's pass (rec), then its one more pass or any regeneration fix pass after it.
   if (rebaseConflict) conflictPass = rec;
   // The plan items the PR delivers include those a pass before a further one claimed (#1047), whatever the last pass's
@@ -1726,7 +1727,7 @@ async function main() {
     let redo = null;
     if (rerunnable()) {
       log(`${what}: the harness redoes them on it`);
-      await progress(`conflict with a push to ${branch}: harness ${inputs.harness} redoes ${lostTook.lost.length} commit(s) on it`, { step: "conflict", files: [...new Set(lostTook.lost.flatMap((d) => d.paths))].slice(0, 100), count: lostTook.lost.length, model: inputs.model || null, effort: efforts.conflict || null });
+      await st.progress(`conflict with a push to ${branch}: harness ${inputs.harness} redoes ${lostTook.lost.length} commit(s) on it`, { step: "conflict", files: [...new Set(lostTook.lost.flatMap((d) => d.paths))].slice(0, 100), count: lostTook.lost.length, model: inputs.model || null, effort: efforts.conflict || null });
       await conflictRerun(droppedBrief({ branch, took: lostTook }));
       redo = conflictPass;
       pushed = await outbox.push();
@@ -1762,7 +1763,7 @@ async function main() {
           // #1498: only lockfiles Pendulum regenerates conflict: no pass, resolveMerge builds the merge.
           const pass = draft.conflicts.length > 0;
           log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draftFiles(draft))}; ${pass ? "the harness resolves them" : "Pendulum regenerates them"}`);
-          if (pass) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
+          if (pass) await st.progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
           // The work pass's exit record stays the stage's: the conflict pass's Question is one written after it.
           const own = await exitSince({ written: () => io.exitWritten(), read: async () => exitFromOut(await io.collect()) });
           why = await resolveMerge({ outbox, draft, branch, defaultBranch, cause, ...merging, ...own, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null });
@@ -1784,7 +1785,7 @@ async function main() {
   // PR's records carry. With no ledger yet (the first stage writes it at its exit), or comments that could not be read,
   // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
   const priorComments = await listComments(repo, issue, token).catch(() => null);
-  const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
+  const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (st.pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
   // only once validated with its change applied (#1105): every publish holds back one not yet validated.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
@@ -1801,9 +1802,9 @@ async function main() {
       return e.pr || current;
     });
   if (found || (delta.count > 0 && !hits.length)) found = await publish(found);
-  pr = found;
-  if (pr) io.set({ prNumber: pr.number });
-  if (pr?.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
+  st.pr = found;
+  if (st.pr) io.set({ prNumber: st.pr.number });
+  if (st.pr?.html_url) st.progress.link(`PR #${st.pr.number}`, st.pr.html_url);
 
   /**
    * Whether this stage's rebase keeps the PR's review, asked once. Only Pendulum's own clean one of the head that review
@@ -1829,7 +1830,7 @@ async function main() {
   // How many people's pushes the outbox had taken when validation ended (#1348): one taken after is on no validated head.
   let takenAfter = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
-  const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, ...pushFields(outbox, unresolved), conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+  const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: st.pr ? { exists: true, draft: st.pr.draft, body: st.pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, ...pushFields(outbox, unresolved), conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   // A Block or a conflict pass's Question (logic.mjs questionAsked) ends the stage here: nothing is validated.
   if (early.exit !== "blocked" && early.exit !== "question" && !planHeld && !firstStop) {
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
@@ -1837,8 +1838,8 @@ async function main() {
     // send-back's clean rebase, which changes no line of the branch's own (the merge queue runs the repository's CI on the
     // integrated head).
     const crossSet = crossOs(inputs);
-    const cross = pr && !(rebaseMode && !rebaseConflict) && (crossSet.setting || crossSet.problem)
-      ? { problem: crossSet.problem, checks: crossSet.setting ? crossOsChecks({ setting: crossSet.setting, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) : null }
+    const cross = st.pr && !(rebaseMode && !rebaseConflict) && (crossSet.setting || crossSet.problem)
+      ? { problem: crossSet.problem, checks: crossSet.setting ? crossOsChecks({ setting: crossSet.setting, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) : null }
       : null;
     // Path checks (lib/path-checks.mjs), when the repository declares any and there is a PR: on each head this stage
     // validates, those whose paths the change touches, as the default branch's .gitattributes names them (read against the
@@ -1846,18 +1847,18 @@ async function main() {
     // workflow's checks wait as cross-OS CI's legs do, within the stage's own time. A head handed off with its required
     // checks running gets none here: the review stage validates that head, path checks included.
     const pathSet = pathChecks(inputs);
-    const paths = pr && (pathSet.checks.length || pathSet.problem)
-      ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
+    const paths = st.pr && (pathSet.checks.length || pathSet.problem)
+      ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
       : null;
-    const toReview = await handsToReview({ ok: rec.ok, pr, rebase: rebaseMode, cross, keeps: keepsReview });
+    const toReview = await handsToReview({ ok: rec.ok, pr: st.pr, rebase: rebaseMode, cross, keeps: keepsReview });
     validation = await workValidation({
       usageDir,
       regeneration,
-      onPhase: progress,
-      progress,
-      checks: inputs.ciChecks.length && pr ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null,
+      onPhase: st.progress,
+      progress: st.progress,
+      checks: inputs.ciChecks.length && st.pr ? { repo, issue, prNumber: st.pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null,
       outbox,
-      checkout,
+      checkout: st.checkout,
       commands: inputs.validationRun,
       harness: inputs.harness,
       // A send-back's rebase stage's fix passes are rebase work (stageEfforts).
@@ -1873,16 +1874,16 @@ async function main() {
       io,
       // Red-check triage (lib/triage.mjs), asked through the stage's decider. Jobs are read and rerun with the job token on
       // Actions (actions: write), the repository token locally.
-      triage: pr ? openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }) : null,
+      triage: st.pr ? openTriage({ inputs, repo, issue, prNumber: st.pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: st.progress, stage: decisionStage, goal: triageGoal(issueData) }) : null,
       drift,
       // Whether a fix pass moved the red closer to green, where the exact checks cannot tell (lib/fix-progress.mjs).
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: st.pr ? openBaseRuns({ checkout: st.checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223,
       // lib/shared-reds.mjs): kept on the PR, so only with one.
-      sharedReds: pr ? openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify }) : null,
+      sharedReds: st.pr ? openSharedReds({ repo, issue, prNumber: st.pr.number, token: () => token.token, notify: inputs.notify }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
       // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A pass
       // whose harness erred waits here (green checks are what outweigh its error).
@@ -1892,27 +1893,27 @@ async function main() {
       handoverLeg: handover, scratch,
     }, { cross, paths });
     records.push(...validation.usage);
-    passes += validation.passes;
+    st.passes += validation.passes;
     if (validation.died) death(validation.harness);
     // A hand-over validated here goes out now with its record, fix passes or not.
     const handoverNews = await handover.news();
     takenAfter = outbox.taken.length;
     if (validation.usage.length) {
       await outbox.push();
-      ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
+      ({ pr: st.pr, delta } = await observe(repo, outbox, { branch, prNumber: st.pr?.number }, token));
     }
-    if ((validation.usage.length || handoverNews) && (pr || delta.count > 0)) pr = await publish(pr);
+    if ((validation.usage.length || handoverNews) && (st.pr || delta.count > 0)) st.pr = await publish(st.pr);
   }
   // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
   // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
   let handoverRed = "";
-  if (!outbox.failed && !firstStop && !pr && !delta.count && !planHeld && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+  if (!outbox.failed && !firstStop && !st.pr && !delta.count && !planHeld && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
-    const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
+    const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(st.checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
-    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true });
+    const v = await validationLoop({ usageDir, onPhase: st.progress, progress: st.progress, outbox, checkout: st.checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true });
     records.push(...v.usage);
-    passes += v.passes;
+    st.passes += v.passes;
     if (v.died) death(v.harness);
     if (!v.green) handoverRed = `the hand-over fails the repository's validation with its change applied${v.command ? ` (${v.command})` : ""}${v.stalled ? `: ${v.stalled}` : v.stuck ? `: ${v.stuck.reason}` : ""}`;
     // The whole change is the hand-over: a fix pass that committed to the branch made it something else, unvalidated.
@@ -1924,32 +1925,32 @@ async function main() {
   // the guard's and validation's, decide. A provider's refusal is not asked again.
   const refusal = rec?.refusal || validation?.harness?.refusal || null;
   // A conflict pass before the work pass that stopped the stage (#1321) leaves no work pass to ask: its cause decides.
-  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstStopWhy, questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planHeld ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
+  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstStopWhy, questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planHeld ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: st.checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
   records.push(...asked.usage);
   if (asked.usage.length) log(`exit record asked from the harness: ${asked.record.exit}`);
   if (carried.length && asked.record) asked.record = { ...asked.record, delivers: claimWith(asked.record.delivers || []) };
   // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
   if (asked.checked) {
     await io.collect();
-    if (pr) pr = await publish(pr);
+    if (st.pr) st.pr = await publish(st.pr);
   }
   // The path checks the validation ended green with, named in the PR body (#1106); a later publish keeps the line.
-  if (validation?.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
+  if (validation?.green && !outbox.failed) st.pr = await pathChecksOnPr(repo, st.pr, { issue, line: validation.pathChecks }, token);
   // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure, a pass its provider
   // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
   // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death
   // that leaves its red standing (exitValidation); a deadline or budget reached during it is that cap.
-  const evidenceOk = !!pr && validationOutweighs(validation, inputs.validation.length);
+  const evidenceOk = !!st.pr && validationOutweighs(validation, inputs.validation.length);
   // A PR that started conflicting during validation is not red: every other gate still decides, and a delivered exit
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;
   // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
   // One an open hand-over PR carries (handoverChecker `carried`, #1181) is no less the whole change: the Block names that PR.
-  const handoverLeft = !outbox.failed && !pr && !delta.count ? await handoverNow() : undefined;
+  const handoverLeft = !outbox.failed && !st.pr && !delta.count ? await handoverNow() : undefined;
   // A Question about a red that waits for the hand-over carries Pendulum's way on; none standing, its Block (#1455).
   const decision = awaitedExit(validation, (v) => decideExit({
     harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
-    pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null,
+    pr: st.pr ? { exists: true, draft: st.pr.draft, body: st.pr.body } : null,
     commits: delta.count,
     validation: exitValidation(v),
     protectedHits: protectedTouched(delta.files, protectedList),
@@ -1963,7 +1964,7 @@ async function main() {
     ciChecks: inputs.ciChecks,
     answered: decided.map((d) => d.entry),
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
-    handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
+    handoverOnly: !st.pr && !delta.count && (!!handoverLeft || !!handover.carried()),
     handoverCarried: handover.carried()?.number ?? null,
     parent: kids.total > 0 && !kids.open,
   }));
@@ -1993,7 +1994,7 @@ async function main() {
   let planEnd = null;
   let lateUnproved = [];
   let lateAsked = false;
-  if (pr && !rebaseMode && !planHeld) {
+  if (st.pr && !rebaseMode && !planHeld) {
     const read = await exitStep(decision, PLAN_LEDGER_FAILED, async () => {
       const comments = await listComments(repo, issue, token);
       return { exits: exitsOf(comments, issue).records ?? [], ledger: planOf(comments, issue)?.ledger ?? null };
@@ -2007,9 +2008,9 @@ async function main() {
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
         const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
-        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, ledger, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
+        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: st.pr.number, issue, merged: await donePrs(repo, planText, ledger, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
       };
-      const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
+      const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: st.checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       const reask = async (prompt) => {
         log("plan ledger: the plan or claim cannot stand; asking the harness to fix plan.json or exit.json");
         const git = (args) => outbox.agentGit(args);
@@ -2071,11 +2072,11 @@ async function main() {
   if (planEnd && (!planEnd.write || (await exitStep(decision, PLAN_LEDGER_FAILED, writeNow)))) {
     const ended = planEnd;
     delivers = ended.delivers;
-    const claim = delivers ?? claimOf(ended.exits, pr.number);
-    const closes = closesWith(ended.ledger, ended.exits, pr.number, claim);
+    const claim = delivers ?? claimOf(ended.exits, st.pr.number);
+    const closes = closesWith(ended.ledger, ended.exits, st.pr.number, claim);
     const refoot = async () => {
-      pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: !closes, pr }, token);
-      log(closes ? `plan: PR #${pr.number} delivers the rest of the plan (${claim.join(", ")})` : `plan: PR #${pr.number} claims ${claim.join(", ") || "nothing"}; ${ended.ledger ? `item(s) ${leftAfter(ended.ledger, claim).join(", ")} left for a later part` : "no ledger"}`);
+      st.pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: !closes, pr: st.pr }, token);
+      log(closes ? `plan: PR #${st.pr.number} delivers the rest of the plan (${claim.join(", ")})` : `plan: PR #${st.pr.number} claims ${claim.join(", ") || "nothing"}; ${ended.ledger ? `item(s) ${leftAfter(ended.ledger, claim).join(", ")} left for a later part` : "no ledger"}`);
     };
     // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst);
     // a Block already keeps its own reason.
@@ -2087,35 +2088,35 @@ async function main() {
   // draft it is, and the stage ends waiting for its blockers (reconcile.mjs: the send-back that follows their close).
   // The one rule before a PR of this stage is marked ready or labelled for review: its branch, as pushed, holds no
   // head it was built ahead on that the default branch lacks (box.carried, from the commits).
-  const stillOn = pr ? await outbox.carried() : null;
-  if (pr && aheadNow === "built" && !stillOn && !stacked && outbox.expected()) await aheadPhase("landed", since && (rebaseDraft || firstDraft) ? "conflict" : "rebase").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
+  const stillOn = st.pr ? await outbox.carried() : null;
+  if (st.pr && aheadNow === "built" && !stillOn && !stacked && outbox.expected()) await aheadPhase("landed", since && (rebaseDraft || firstDraft) ? "conflict" : "rebase").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
   if (stillOn) await aheadPhase("built").catch((e) => log(`what the Objective was built on: ${String(e?.message || e).slice(0, 120)}`));
-  if (endsBuiltAhead({ exit: decision.exit, pr, carried: stillOn })) {
+  if (endsBuiltAhead({ exit: decision.exit, pr: st.pr, carried: stillOn })) {
     decision.exit = "waiting";
     decision.builtOn = builtOnName(builtOn);
-    decision.reason = `built on ${decision.builtOn}'s pull request #${builtOn.pr} at ${stillOn.slice(0, 7)}, before it merged; PR #${pr.number} stays a draft until every Blocked-by issue has closed`;
+    decision.reason = `built on ${decision.builtOn}'s pull request #${builtOn.pr} at ${stillOn.slice(0, 7)}, before it merged; PR #${st.pr.number} stays a draft until every Blocked-by issue has closed`;
   }
   // Its PR says what it is built on and what it waits for only while that holds (handoff.mjs builtOnPr).
-  if (pr && builtOn) pr = await builtOnPr(repo, pr, { issue, record: stillOn ? { ...builtOn, head: stillOn } : null }, token);
-  if (decision.exit === "delivered" && pr && conflict) {
+  if (st.pr && builtOn) st.pr = await builtOnPr(repo, st.pr, { issue, record: stillOn ? { ...builtOn, head: stillOn } : null }, token);
+  if (decision.exit === "delivered" && st.pr && conflict) {
     // Ready, unvalidated and unlabelled: the dispatcher sends a ready In-review PR that conflicts back to a worker.
-    pr = await markReady(repo, pr, token);
-    decision.reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
+    st.pr = await markReady(repo, st.pr, token);
+    decision.reason = `PR #${st.pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
     log(decision.reason);
-  } else if (decision.exit === "delivered" && pr) {
+  } else if (decision.exit === "delivered" && st.pr) {
     // Delivered means an open, non-draft PR (Pendulum opens it as a draft until its own validation is green);
     // the review label goes on first, because the App applying it is what fires the review job.
     // The PR's comments, which its records' write reads (session.mjs recordOnPr), are read with the PR.
     const head = await sameMoment(async () => {
-      askAhead([() => getPr(repo, pr.number, token), () => listComments(repo, pr.number, token)]);
-      const at = (await observe(repo, outbox, { branch, prNumber: pr.number }, token)).pr.head.sha;
+      askAhead([() => getPr(repo, st.pr.number, token), () => listComments(repo, st.pr.number, token)]);
+      const at = (await observe(repo, outbox, { branch, prNumber: st.pr.number }, token)).pr.head.sha;
       // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
       // postHandedOff, read back by review.mjs).
-      if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, at, token);
+      if (validation?.handedOff) await postHandedOff(repo, st.pr.number, issue, at, token);
       // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
       // review stage validates it before its review.
       else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${at.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
-      else await postValidated(repo, pr.number, issue, at, token);
+      else await postValidated(repo, st.pr.number, issue, at, token);
       return at;
     });
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
@@ -2123,19 +2124,19 @@ async function main() {
     // the review is told nothing else was written (session.mjs conflictOnly); unrecorded, that it may have been.
     // Only the head Pendulum pushed: one GitHub shows after someone else's push is not the stage's resolution.
     if (rebaseMode && rebaseOnto && head !== outbox.expected()) log(`resolution record: ${head.slice(0, 7)} is not the head this stage pushed; its review is told other work may be in it`);
-    else if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; its review is told other work may be in it`));
-    pr = await markReady(repo, pr, token);
+    else if (rebaseMode && rebaseOnto) await recordResolution(repo, st.pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; its review is told other work may be in it`));
+    st.pr = await markReady(repo, st.pr, token);
     // A conflicting PR gets no pull_request runs at all (GitHub cannot build its merge ref), so it may reach
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and
     // it merges once its required checks are green (the dispatcher's next tick). Not yet reviewed: relabel (remove,
     // then add) so the review job fires now.
     // A head the harness made since (a validation fix) goes back to the reviewer, and nothing of it is recorded mergeable.
-    let reviewed = !validation?.handedOff && outbox.expected() === rebasedTo && (await keepsReview(pr));
+    let reviewed = !validation?.handedOff && outbox.expected() === rebasedTo && (await keepsReview(st.pr));
     // A maintainer's comment no pass has read (a change asked for after the review) has not reached the code: no merge.
     // The review job runs instead (relabel below) and its answer pass applies it. Unreadable comments Block.
     if (rebaseMode && reviewed) {
       await exitStep(decision, "the maintainers' comments could not be read before the merge", async () => {
-        const { unread } = await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token);
+        const { unread } = await unreadNow(repo, { issue, prNumber: st.pr.number, self: await st.progress.self() }, token);
         if (unread.length) {
           log(`${unread.length} maintainer decision(s) no pass has read; the review job applies them before any merge`);
           reviewed = false;
@@ -2144,27 +2145,27 @@ async function main() {
     }
     if (decision.exit === "delivered" && rebaseMode && reviewed && inputs.autoMerge) {
       await exitStep(decision, "the rebased head could not be recorded for the merge", async () => {
-        await recordMergeable(repo, pr.number, issue, rebasedTo, token);
-        log(`PR #${pr.number} rebased onto ${defaultBranch} as ${outbox.expected().slice(0, 7)}; it merges once its required checks are green`);
+        await recordMergeable(repo, st.pr.number, issue, rebasedTo, token);
+        log(`PR #${st.pr.number} rebased onto ${defaultBranch} as ${outbox.expected().slice(0, 7)}; it merges once its required checks are green`);
       });
     }
     // Remove, then add: a label already present (a harness applied it early) fires no labeled event.
     if (decision.exit === "delivered") {
-      if (!(rebaseMode && reviewed)) await removeLabel(repo, pr.number, REVIEW_LABEL, token).catch(() => {});
+      if (!(rebaseMode && reviewed)) await removeLabel(repo, st.pr.number, REVIEW_LABEL, token).catch(() => {});
       // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge waits, in the merge order
       // (overlap.mjs orderSteps).
-      await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
     }
   }
   // A provider refused a relayed call for its own budget or credits: a Block names it first.
-  if (decision.exit === "blocked" && relay) {
-    decision.reason = stageBlockReason(decision.reason, relay.totals());
-    decision.cause = stageBlockCause(decision.cause, relay.totals());
+  if (decision.exit === "blocked" && st.relay) {
+    decision.reason = stageBlockReason(decision.reason, st.relay.totals());
+    decision.cause = stageBlockCause(decision.cause, st.relay.totals());
   }
   const askedAtPlan = decision.exit === "question" && (!!planNeeds || lateAsked);
   // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
   const askedKeys = [...(needs.repos ?? []), ...[...unprovedList, ...(lateAsked ? lateUnproved : [])].map((u) => askKey(u))];
-  if (askedAtPlan && askedKeys.length) await progress.planAsked(askedKeys);
+  if (askedAtPlan && askedKeys.length) await st.progress.planAsked(askedKeys);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.
   const fixes = decision.exit === "blocked" ? [decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null, decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null].filter(Boolean) : [];
@@ -2178,7 +2179,7 @@ async function main() {
     return;
   }
   if (decision.exit === "waiting") {
-    const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: decision.baseWait, work: true, token: token.token });
+    const end = await baseWaitEnd({ repo, issue, pr: st.pr, head: outbox.expected() || st.pr.head.sha, wait: decision.baseWait, work: true, token: token.token });
     if (end.ok) {
       const reason = `${decision.reason}; waiting for ${baseWaitFor(decision.baseWait)}`;
       log(`${reason}; the review starts when the dispatcher puts the review label on`);
@@ -2191,7 +2192,7 @@ async function main() {
   // A Block that came from an outage (an exit step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); any other Block stands.
   outageFirst(decision);
-  const applied = await applyWork({ pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? validation?.lastOutput : "", stage: "work", askOnIssue: askedAtPlan || decision.whole === true, whole: decision.whole === true, fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true, next: decision.next ?? null, delivers });
+  const applied = await applyWork({ pr: st.pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? validation?.lastOutput : "", stage: "work", askOnIssue: askedAtPlan || decision.whole === true, whole: decision.whole === true, fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true, next: decision.next ?? null, delivers });
   await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }
