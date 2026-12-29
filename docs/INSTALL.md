@@ -194,7 +194,7 @@ The caps count every figure whatever its billing.
 | `claim_pause_hours` | `24`: how long a local loop may stay away from its paused Objective before the dispatcher Blocks it ([LOCAL.md](LOCAL.md#the-lease-and-deadlines)). 2 to 720; keep it above `PENDULUM_LOCAL_OUTAGE_HOURS`. |
 | `max_parts` | `6`: the most sequential PRs one Objective splits into. A plan that needs more Blocks before any is built. Each part's jobs get their own `max_usd`. 1 to 50. |
 | `step_stall_factor`, `step_stall_floor_minutes` | `3` and `15`: a required check's step has hung once it runs past the factor times its longest recent green duration and past that duration plus the floor. On the queue, Pendulum then requeues the PR once. |
-| `queue_stall_minutes` | `10`: how long a queue commit may wait with no CI started before Pendulum requeues the PR once. |
+| `queue_stall_minutes` | `10` minutes without CI while building a queue entry before Pendulum requeues it once. |
 | `resume_policy` | `fresh`: fix, answer and rebase passes start fresh sessions. `fix-passes` resumes the worker's session, which cost three to seven times more at equal outcomes on 30-turn Objectives. |
 | `publish_transcripts` | `false`: a public repository's artifacts carry sealed sessions; `true` makes them readable ([PRIVACY.md](PRIVACY.md#what-goes-to-github)). File. |
 | `prompt_cache_ttl` | Claude Code only. `off`: the CLI's own. `auto`: one hour when billing an API key, which otherwise rewrites the cache after each CI wait. `1h` or `5m` force one. |

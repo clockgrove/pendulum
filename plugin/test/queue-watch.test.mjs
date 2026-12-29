@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { watchStep } from "../scripts/dispatch.mjs";
-import { HUNG_CODE, QUEUE_CLEARED_MAX, hungOutcome, queueHangs, queueSince, queueStall, setSelf, setVerified, stepKey } from "../scripts/lib/logic.mjs";
+import { ACTIONS_APP_ID, HUNG_CODE, QUEUE_CLEARED_MAX, STALL_DEFAULTS, hungOutcome, queueGate, queueHangs, queueSince, queueStall, setSelf, setVerified, stepKey } from "../scripts/lib/logic.mjs";
 import { mergeBlockReason, queueRedBody, queueRedKind, queueRedMarker, queueRedRecords, queueRedSteps, queueTryEnd, requeueBody, slowHangSteps } from "../scripts/lib/session.mjs";
 import { exitRecord, exitsBody, lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
@@ -55,6 +55,16 @@ test("queue watch: a PR out of the queue ticks whatever its checks did; a stalle
   assert.equal(watchStep({ state: "AWAITING_CHECKS", head: "b".repeat(40), waitMs: 1000 }), "watch");
 });
 
+test("#1873: the queue's checks can be seconds old after an hour in line", () => {
+  const at = (time) => `2026-12-28T${time}Z`;
+  const entry = { state: "AWAITING_CHECKS", head: HEAD, headAt: at("04:38:58") };
+  const first = queueStall(entry, { started: false, checksAt: at("05:52:41"), now: Date.parse(at("05:52:42")) });
+  const suite = { app: { id: ACTIONS_APP_ID }, created_at: at("06:50:12") };
+  const check = { checks: [], headAt: at("05:52:48"), ...queueGate(["ci"], [], [suite]) };
+  const second = queueHangs({ ...check, now: Date.parse(at("06:50:14")) });
+  assert.deepEqual([first.waitMs, second.length, Date.parse(check.checksAt)], [STALL_DEFAULTS.queueMs - 1000, 0, Date.parse(suite.created_at)]);
+});
+
 test("queue drop: the merge pass enqueues a dropped PR again once, said on the issue as the queue's drop, and has it watched (#2683)", async () => {
   const report = {};
   const r = await mergeOf({ report }, dropped([queueDrop(ago(5 * MIN), "CHECKS_TIMED_OUT")]));
@@ -65,7 +75,7 @@ test("queue drop: the merge pass enqueues a dropped PR again once, said on the i
   assert.deepEqual(writes(r, "label"), [], "a drop of another kind than a red run is never handed to the review stage");
   // Still in the queue, the PR is watched until it leaves, whatever its checks show.
   const again = {};
-  const q = await mergeOf({ report: again }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "b".repeat(40), headAt: ago(MIN), waitMs: 1000 } });
+  const q = await mergeOf({ report: again }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "b".repeat(40), checksAt: ago(MIN), waitMs: 1000 } });
   assert.equal(q.value, "in-queue");
   assert.equal(again.watch, true);
 });
@@ -73,13 +83,13 @@ test("queue drop: the merge pass enqueues a dropped PR again once, said on the i
 test("hung queue check: a setup step normally ~1 min is left at 15 min and stalled past 16; the merge pass takes it out, puts it back once naming the step, then Blocks naming it (#2683)", async () => {
   const head = "d".repeat(40);
   const job = (since) => ({ id: 77, name: "Quality", status: "in_progress", started_at: ago(since + 1000), steps: [{ name: "Set up job", number: 1, status: "completed", started_at: ago(since + 1000), completed_at: ago(since) }, { name: "Run scripts/ci/setup.sh", number: 2, status: "in_progress", started_at: ago(since) }] });
-  const hangs = (since) => queueHangs({ names: ["Quality"], checks: [{ id: 77, name: "Quality", status: "in_progress", started_at: ago(since + 1000), app: 15368 }], jobs: new Map([[77, job(since)]]), baselines: new Map([[stepKey(job(since), "Run scripts/ci/setup.sh"), 60_000]]), headAt: ago(since + 2000) });
+  const hangs = (since) => queueHangs({ names: ["Quality"], checks: [{ id: 77, name: "Quality", status: "in_progress", started_at: ago(since + 1000), app: 15368 }], jobs: new Map([[77, job(since)]]), baselines: new Map([[stepKey(job(since), "Run scripts/ci/setup.sh"), 60_000]]), checksAt: ago(since + 2000) });
   // max(3 x ~1 min, ~1 min + 15 min): not stalled at 15 minutes, stalled at 16.2.
   assert.deepEqual(hangs(15 * MIN), []);
   const hung = hangs(16.2 * MIN);
   assert.deepEqual(hung.map((h) => [h.name, h.step, h.job, h.number]), [["Quality", "Run scripts/ci/setup.sh", 77, 2]]);
-  const entry = { state: "AWAITING_CHECKS", head, headAt: ago(17 * MIN), enqueuedAt: ago(17 * MIN) };
-  assert.deepEqual(queueStall(entry, { started: true, hung }), { stalled: true, hung });
+  const entry = { state: "AWAITING_CHECKS", head, checksAt: ago(17 * MIN), enqueuedAt: ago(17 * MIN) };
+  assert.deepEqual(queueStall(entry, { started: true, checksAt: entry.checksAt, hung }), { stalled: true, hung });
   assert.equal(watchStep({ ...entry, stalled: true, hung }), "stalled", "the watch ticks");
 
   // The merge pass takes it out (CI restarts on the new queue commit) and puts it back once, naming the stuck step.
@@ -156,7 +166,7 @@ test("hung queue check: a hung removal whose step and job then finished green in
 
 test("hung queue check: Pendulum's removal has the PR watched before the enqueue, so an enqueue that then fails still brings the next pass (#2683 F3)", async () => {
   const report = {};
-  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "4".repeat(40), headAt: ago(52 * MIN), stalled: true }, "removal-record": null, dequeue: null, ...dropped([]), merge: new Error("HTTP 502"), "pr-settled": new Error("HTTP 502") });
+  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "4".repeat(40), checksAt: ago(52 * MIN), stalled: true }, "removal-record": null, dequeue: null, ...dropped([]), merge: new Error("HTTP 502"), "pr-settled": new Error("HTTP 502") });
   assert.ok(r.error, "the enqueue failed");
   assert.equal(report.watch, true, "the caller has it watched, so its next pass comes without a cron");
   assert.equal(watchStep(null), "left", "the watch's first read sees it out and ticks");

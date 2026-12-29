@@ -27,9 +27,9 @@ import {
   checksOn,
   collaboratorPermission,
   getCommit,
-  checksStarted,
   tokenLacks,
   queueCommitChecks,
+  queueChecks,
   stepDurations,
   dequeuePr,
   inMergeQueue,
@@ -53,6 +53,7 @@ import {
   workflowFile,
   getPrSettled,
   listComments,
+  markedComment,
   listReviewComments,
   listReviews,
   listTimeline,
@@ -86,7 +87,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -2358,7 +2359,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         s.read === "timeout"
           ? queueCheckTimeout(checks.repo, { token: checks.token, cache: rulesRead })
           : s.read === "hangs"
-            ? hangsOn(checks.repo, sha, { names: checks.names, checks: runs, headAt: new Date(waitedFrom).toISOString(), hungMs: s.hungMs, actionsToken: backend().name === "local" ? null : checks.actionsToken || checks.token, cache: hangCache, stall: checks.stall ?? STALL_DEFAULTS }, { token: checks.token })
+            ? hangsOn(checks.repo, sha, { names: checks.names, checks: runs, checksAt: new Date(waitedFrom).toISOString(), hungMs: s.hungMs, actionsToken: backend().name === "local" ? null : checks.actionsToken || checks.token, cache: hangCache, stall: checks.stall ?? STALL_DEFAULTS }, { token: checks.token })
             : listComments(checks.repo, checks.prNumber, { token: checks.token }),
       );
     // What is left of the checks' own bound on this head (checks.boundMs), counted from the head's first wait.
@@ -5472,7 +5473,7 @@ export function jobReadDue({ target, kept, now, soonest, actionsToken }) {
  * its last reading in `cache` is that old, judges it stalled now, or is past `hungMs`: until then no step it moved on to
  * could be stalled, so that reading stands.
  */
-export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hungMs = QUEUE_HUNG_MS, actionsToken = null, cache = {}, checks: given = null, stall = STALL_DEFAULTS }, opts) {
+export async function hangsOn(repo, sha, { names, checksAt, now = Date.now(), hungMs = QUEUE_HUNG_MS, actionsToken = null, cache = {}, checks: given = null, stall = STALL_DEFAULTS }, opts) {
   const checks = given ?? (await queueCommitChecks(repo, sha, opts));
   const aopts = { ...opts, token: actionsToken || opts.token };
   const jobs = new Map();
@@ -5490,9 +5491,11 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
     if (b !== null) baselines.set(key, b);
     return b;
   };
+  // Even with no running job, a missing check can come due.
+  noteMoment(Date.parse(firstCheckAt(checks, { fallback: checksAt })) + hungMs, now);
   for (const t of queueTargets(names, checks).targets) {
     // The time bound judges a check whose job is not read.
-    for (const from of [t.started_at, headAt]) noteMoment(Date.parse(from) + hungMs, now);
+    noteMoment(Date.parse(t.started_at) + hungMs, now);
     const kept = cache.read.get(t.id);
     if (!jobReadDue({ target: t, kept, now, soonest, actionsToken })) continue;
     let job = kept?.job && within(kept.at, soonest - 1) && within(kept.job.started_at, hungMs) && within(t.started_at, hungMs) && !jobStall(kept.job, { baselineMs: await baseline(kept.job), fallbackMs: hungMs, now, checkStartedAt: t.started_at, stall }) ? kept.job : null;
@@ -5504,7 +5507,7 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
     }
     jobs.set(t.id, job);
   }
-  return queueHangs({ names, checks, jobs, baselines, headAt, now, hungMs, stall });
+  return queueHangs({ names, checks, jobs, baselines, checksAt, now, hungMs, stall });
 }
 
 /**
@@ -5578,24 +5581,31 @@ export function* slowHangSteps({ issue, prNumber, removals, since, names = [], a
  * (github.mjs mergeQueueEntry) with queueStall's answer for its merge_group commit (`stalled` with `hung` for a required
  * check that made no progress, or `waitMs` until it could be judged). `gate` is the required checks
  * (github.mjs requiredCheckSpecs): CI from their integration on the commit is the gate starting, code scanning's runs
- * are not (logic.mjs gateStarted). `hungMs` is the pass's or the watch's one fallback bound (queueBoundMs), `cache`
+ * are not (logic.mjs queueGate). `hungMs` is the pass's or the watch's one fallback bound (queueBoundMs), `cache`
  * its one cache of step history (hangsOn), so both judge a check alike; `stall` the repository's stall limits.
  */
 export async function queueEntryState(repo, prNumber, opts, now = Date.now(), gate = [], { hungMs = QUEUE_HUNG_MS, actionsToken = null, cache = {}, stall = STALL_DEFAULTS } = {}) {
   const entry = await mergeQueueEntry(repo, prNumber, opts);
   if (!entry) return null;
-  const checking = !!entry.head && entry.state === "AWAITING_CHECKS";
-  const started = checking ? await checksStarted(repo, entry.head, gate, opts) : true;
+  let checksAt = null;
+  let observe = null;
+  let started = false;
   let hung = null;
-  const at = Date.parse(entry.headAt ?? entry.enqueuedAt);
-  // No step on the commit can be stalled before the commit is `stall.floorMs` old: only then are its checks read.
-  if (checking && started && Number.isFinite(at) && now - at >= stall.floorMs) {
-    const names = (gate || []).map((g) => (typeof g === "string" ? g : g?.name)).filter(Boolean);
-    hung = await hangsOn(repo, entry.head, { names, headAt: entry.headAt ?? entry.enqueuedAt, now, hungMs, actionsToken, cache, stall }, opts);
+  if (queueBuilding(entry)) {
+    const ci = await queueChecks(repo, entry.head, gate, { ...opts, actionsToken });
+    ({ started, checksAt } = ci);
+    if (!checksAt) {
+      // A different process may make the next pass. GitHub dates the first sighting of this build on the PR.
+      const mark = marker(prNumber, "queue-build", `${entry.head}:${entry.enqueuedAt}`);
+      const seen = await markedComment(repo, prNumber, mark, opts);
+      checksAt = seen?.created_at ?? null;
+      if (!seen) observe = mark;
+    }
+    if (started && checksAt) hung = await hangsOn(repo, entry.head, { names: ci.names, checksAt, checks: ci.checks, now, hungMs, actionsToken, cache, stall }, opts);
   }
-  const judged = queueStall(entry, { started, now, hung, stall });
+  const judged = queueStall(entry, { started, checksAt, now, hung, stall });
   if (judged.waitMs) noteMoment(now + judged.waitMs, now);
-  return { ...entry, ...judged };
+  return { ...entry, checksAt, observe, ...judged };
 }
 
 /**
@@ -7015,6 +7025,12 @@ async function mergeMoment(repo, ctx, opts) {
   // The PR's node id, which the enqueue names it by, as read with the PR.
   let node = null;
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message, node }, opts);
+  // The build is observed on the PR. Its removal and retry history belongs to the Objective.
+  const queueNote = (s) => {
+    if (s.write === "queue-build") return upsertComment(repo, prNumber, s.mark, `Pendulum first saw the merge queue waiting for checks on ${s.head}.`, opts);
+    const mark = s.write === "requeue-wait" ? requeueWaitMarker(issue) : marker(issue, "requeue", s.key ?? String(s.tryNo));
+    return upsertComment(repo, issue, mark, s.body, opts);
+  };
   // The issue's own read cache for this call ("issue"): never a page kept from before it.
   const unkept = new Map();
   const perform = async (s) => {
@@ -7023,7 +7039,7 @@ async function mergeMoment(repo, ctx, opts) {
     if (lease && mergeStepWrites(s) && !(await lease())) throw LEASE_HELD;
     return step(s);
   };
-  const step = (s) => {
+  const step = async (s) => {
     if ("wait" in s) return waitOut(() => RETRY.sleep(s.wait));
     switch (s.read ?? s.write) {
       case "pr":
@@ -7048,7 +7064,7 @@ async function mergeMoment(repo, ctx, opts) {
       case "recorded":
         return recordedMergeable(repo, prNumber, issue, opts);
       case "in-queue":
-        return inMergeQueue(repo, prNumber, opts);
+        return inMergeQueue(repo, prNumber, opts, await ctx.memo?.siblings?.(issue));
       case "queue-checks":
         return requiredCheckSpecs(repo, opts);
       case "queue-timeout":
@@ -7092,8 +7108,6 @@ async function mergeMoment(repo, ctx, opts) {
         return readRecoveryEpoch(repo, issue, objectiveLabel, opts, { blocked: true, events: s.events });
       case "slow":
         return clearSlowHangs(repo, { issue, prNumber, removals: s.removals, since: s.since, names: s.names, actionsToken }, opts);
-      case "requeue-wait":
-        return upsertComment(repo, issue, requeueWaitMarker(issue), s.body, opts);
       case "queue":
         return mergeQueueHeads(repo, s.base, opts);
       case "strict":
@@ -7136,9 +7150,10 @@ async function mergeMoment(repo, ctx, opts) {
       case "pr-settled":
         return getPrSettled(repo, prNumber, opts);
       case "requeue-notice":
-        return upsertComment(repo, issue, marker(issue, "requeue", String(s.tryNo)), s.body, opts);
+      case "requeue-wait":
       case "removal-record":
-        return upsertComment(repo, issue, marker(issue, "requeue", s.key), s.body, opts);
+      case "queue-build":
+        return queueNote(s);
       default:
         throw new Error(`no such merge step: ${JSON.stringify(s)}`);
     }
@@ -7161,7 +7176,7 @@ async function mergeMoment(repo, ctx, opts) {
       () => step({ read: "threads", thirdParty: answeredReviewers(thirdParty) }),
       () => step({ read: "pr-timeline" }),
       ...(!queue && strict === undefined ? [() => step({ read: "strict" })] : []),
-      () => step({ read: "open-prs" }),
+      () => step({ read: "open-prs", enqueue: queue }),
     ]);
   }
   try {
@@ -7250,7 +7265,6 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // When this pass took the PR out of the queue for review threads (queuedThreadSteps), null when it did not.
   let threadsAt = null;
   let hung = null;
-  let bound = hungMs;
   // The queue's own check timeout in minutes, null when unread: the caller's, read with its bound, else read here once.
   let timeout = queueTimeout;
   let queued = false;
@@ -7289,13 +7303,13 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     }
     // The pass's one bound: the caller's (the dispatcher reads it once per tick), else read here once.
     if (timeout === undefined) timeout = yield { read: "queue-timeout" };
-    bound ??= queueHungMs(timeout);
     let st = null;
     try {
-      st = yield { read: "entry", gate: specs, hungMs: bound };
+      st = yield { read: "entry", gate: specs, hungMs: hungMs ?? queueHungMs(timeout) };
     } catch (e) {
       log(`#${issue}: PR #${prNumber}'s merge queue entry is unreadable (${errCode(e)}); next tick`);
     }
+    if (st?.observe) yield { write: "queue-build", mark: st.observe, head: st.head };
     report.entry = st && { state: st.state, head: st.head, position: st.position ?? null };
     // Still in the queue: the caller has it watched until it merges or leaves (dispatch.mjs watchQueue), so a drop is
     // seen by a run nothing holds for approval, not only by the `dequeued` event's (#2683).
@@ -7327,7 +7341,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       // A stalled step of a job read gets the queue's own deadline for its commit (none with the timeout unread), so a
       // later pass can tell whether it then finished green in time (clearSlowHangs).
       if (took?.some((h) => h.job)) {
-        const by = queueDeadline(st.headAt ?? st.enqueuedAt, timeout);
+        const by = queueDeadline(st.checksAt, timeout);
         took = took.map((h) => ({ ...h, head: st.head, by }));
       }
       const at = new Date().toISOString();
@@ -7578,7 +7592,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, objectiveLabel, tends, kind: "merge", labels: issueNow.labels, log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, enqueue: queue, objectiveLabel, tends, kind: "merge", labels: issueNow.labels, log });
   report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;
