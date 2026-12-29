@@ -332,6 +332,9 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
   return { drop: drop.map((l) => l.commentId), held, own, adopted, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
 }
 
+/** Only a caller willing to wait takes the lease anew after a content hold. */
+export const retryLease = (error, opts) => !!error?.heldUntil && opts?.holdWait !== false;
+
 /**
  * Take the Objective's lease for `who` (`{holder, route, action}`) as leaseTake says: a gone holder's live lease is
  * deleted; its own live lease, or one adopted, is renewed in place with the new action; with another holder's live
@@ -354,7 +357,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
-  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil && opts?.holdWait !== false ? null : Promise.reject(e)));
+  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (retryLease(e, opts) ? null : Promise.reject(e)));
   if (!mine) {
     await contentOpen(path, opts, end);
     return takeLease(repo, issue, who, opts, { now, gone, adopt, end });

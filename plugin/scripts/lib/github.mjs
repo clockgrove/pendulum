@@ -780,6 +780,7 @@ export function contentGate(what, url, token, wait) {
       if (!githubLimit(e) || e.code === RATE_LIMIT_SPENT) return void had?.store.leave(had.hold);
       const store = of();
       const hold = store.refused(sentAt, e.waitMs ?? null, OUTAGE.now());
+      noteLimit(store.key, hold.until, { asked: e.waitMs > 0 });
       had?.store.leave(had.hold);
       if (!wait) throw thrown(store.key, hold.until, e);
       return true;

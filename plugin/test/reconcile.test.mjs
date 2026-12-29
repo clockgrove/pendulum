@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, retryLease, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -809,6 +809,12 @@ test("a split at max_parts with work left Blocks on its last part's merge; a fol
 });
 
 // ---------------------------------------------------------------- the lease
+
+test("a held lease post waits by default and gives up at once with holdWait false", () => {
+  const refusal = { heldUntil: NOW };
+  assert.equal(retryLease(refusal, {}), true);
+  assert.equal(retryLease(refusal, { holdWait: false }), false);
+});
 
 test("#1766: a paused stage shows that it waits, under a lease that holds the Objective as a running one's does", () => {
   const shows = (action, more = {}) => {

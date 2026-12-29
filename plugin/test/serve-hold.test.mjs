@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, tickWakeAt, unstartStep } from "../scripts/local.mjs";
 import { LEASE_PAUSE_MS, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { commentHold, heldStarts, jobMayReview, roomHold, startOrder, startPicks, stopStep } from "../scripts/dispatch.mjs";
@@ -598,18 +598,31 @@ test("a content hold leaves no turn for a review or a resume needing a new lease
   assert.deepEqual(loop.ableStarts([...due.values()]), [resume]);
 });
 
+test("a loop spreads its wake past the shared content hold", () => {
+  const until = Date.now();
+  const wake = tickWakeAt(null, until);
+  assert.ok(wake > until && wake <= until + OUTAGE.quotaJitterMs);
+});
+
+test("a GitHub failure ends the tick's attempts to refill a place", async () => {
+  const picked = { ready: [1, 2], skipped: [] };
+  const mark = () => ({ error: { status: 502 } });
+  const left = await startPicks(picked, { ranks: new Map(), sentBack: [], localTake: () => ({ got: 1 }), mark, refill: assert.fail });
+  assert.deepEqual(left.map((x) => x.issue), [2]);
+});
+
 test("a pick another holder owns gives its place to the next pick within both caps", async () => {
-  const loop = bareLoop({ machine: { home: tmpdir() }, machineBox: (running) => ({ room: 1 - running, budget: 1, dir: tmpdir() }) });
+  const loop = bareLoop({ machine: { home: tmpdir() }, machineBox: (running) => ({ room: 2 - running, budget: 2, dir: tmpdir() }) });
   const slots = loop.takeSlots(loop.machineBox(0), new Map());
-  const issues = [1, 2, 3].map((number) => ({ number }));
-  const refill = (failed) => selectReady({ issues, maxConcurrent: 2, held: Object.fromEntries(failed) });
+  const issues = [1, 2, 3, 4].map((number) => ({ number }));
+  const refill = (failed) => selectReady({ issues, maxConcurrent: 3, held: Object.fromEntries(failed) });
   const picked = refill([]);
-  const results = [{ other: { holder: other, action: "work" } }, { ok: true }];
+  const mark = (n) => n === 2 ? { other: { holder: other, action: "work" } } : { ok: true };
   const localTake = (stages, started) => slots.picks(stages, started, new Map());
-  const left = await startPicks(picked, { ranks: startRanks({ issues }), sentBack: [], localTake, mark: (n) => results[n - 1], refill });
-  assert.deepEqual(picked.ready, [2]);
-  assert.deepEqual(left.map((x) => x.issue), [3]);
-  assert.deepEqual(picked.skipped.filter((s) => s.code === NO_ROOM).map((s) => s.number), [3]);
+  const left = await startPicks(picked, { ranks: startRanks({ issues }), sentBack: [], localTake, mark, refill });
+  assert.deepEqual(picked.ready, [1, 3]);
+  assert.deepEqual(left.map((x) => x.issue), [4]);
+  assert.deepEqual(picked.skipped.filter((s) => s.code === NO_ROOM).map((s) => s.number), [4]);
   slots.spare();
 });
 

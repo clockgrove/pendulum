@@ -35,7 +35,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { OUTAGE, causeCode, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
+import { OUTAGE, causeCode, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
@@ -6382,7 +6382,7 @@ export class Local {
       const slots = this.takeSlots(box, running);
       if (this.urgentSaid?.ready && commentHold(this.token)) this.sayReady();
       const pauseFor = async (ready, opens, took) => {
-        const next = Math.min(opens ?? Infinity, was?.contentUntil ?? Infinity);
+        const next = tickWakeAt(opens, was?.contentUntil);
         const ms = ended ? 0 : Math.min(intervalMs, Math.max(0, next - Date.now()));
         // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
         // Even after a quiet round, taking a place needs a whole dispatch.
@@ -6648,6 +6648,9 @@ export function tickAgain(result, seen = new Set()) {
   const keys = ["landed", "checksResumed", "thirdPartyResumed", "accountResumed", "reviewResumed"];
   return [...new Set([...closes, ...keys.flatMap((k) => (Array.isArray(result?.[k]) ? result[k] : []))])].sort((a, b) => a - b);
 }
+
+/** Wake at the next CPU opening or just after the shared content hold lifts. */
+export const tickWakeAt = (opens, contentUntil) => Math.min(opens ?? Infinity, Number.isFinite(contentUntil) ? quotaWakeAt(contentUntil) : Infinity);
 
 /**
  * serve's pause between ticks: `ms`, or until a stage it started ends (`onWake` is handed the function that ends it

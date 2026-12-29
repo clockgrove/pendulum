@@ -19,6 +19,7 @@ import { imageOwedNow } from "./lib/image.mjs";
 import { CHECKS_APPEAR_MS, contentHeld, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
+import { contentHold } from "./lib/content-hold.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { applyWaitingWrites, endWaitingNote, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { closedParentLines, wholeStands } from "./lib/project-review.mjs";
@@ -309,6 +310,17 @@ export function tickLimit(since, tokens) {
   return first && { at: first.resetAt, asked: first.asked };
 }
 
+/** Actions wakes for a content hold as for a quota. A local loop waits for it itself. */
+export function tickDeadlines(deadlines, { spentFrom, token, jobToken, localTake, contentUntil }, now = Date.now()) {
+  let limit = tickLimit(spentFrom, [token, jobToken]);
+  if (!localTake) {
+    const [met] = limitsSince(spentFrom, [contentHold(githubOrigin(), token).key]);
+    const at = contentUntil ?? met?.resetAt;
+    if (Number.isFinite(at) && (!limit || at < limit.at)) limit = { at, asked: met?.resetAt === at && met.asked };
+  }
+  return rateLimitDeadlines(deadlines, limit?.at ?? null, now, { untimed: limit?.asked === false });
+}
+
 /**
  * Until when (ms) a tick starts nothing, or null: the time still ahead its token's REST quota was refused with since the
  * tick's mark `since`, answered since or not (limitsSince), or is held spent until from before it. Its GraphQL quota
@@ -371,6 +383,8 @@ export { startOrder };
 
 const START_FAILED = "start-failed";
 
+const startError = (error, what) => ({ error, reason: `${what} (${String(error?.message || error).slice(0, 120)})` });
+
 /** Keep the first `room` picks and say what holds the rest. Changes `picked` in place. */
 export function roomHold(picked, room, why, code = NO_ROOM) {
   const cut = picked.ready.slice(Math.max(0, room));
@@ -389,8 +403,7 @@ function holdComments(picked, hold, started = new Set()) {
 
 /**
  * Mark a batch on the places the loop got alongside its reviews and resumes. Only successful picks keep a place.
- * After a refusal, weigh the remaining starts again, including those beyond max_concurrent. A content hold ends
- * the attempts, including when a post in this batch met it first.
+ * Only a pick's own refusal gives its place to another, including one beyond max_concurrent.
  */
 export async function startPicks(picked, { token, ranks, sentBack, localTake, mark, refill, stopping }) {
   const started = new Set();
@@ -419,7 +432,7 @@ export async function startPicks(picked, { token, ranks, sentBack, localTake, ma
       holdComments(picked, blocked, started);
       break;
     }
-    if (!localTake || before === failed.size || stopping?.()) {
+    if (!localTake || before === failed.size || results.some((r) => r.error || r.unread) || stopping?.()) {
       noRoom = stages.slice(places.got);
       roomHold(picked, started.size, places.why);
       break;
@@ -2724,15 +2737,18 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       if (issue && adoptable(issue)) {
         // Read again just before: one that left Queued or the Objectives meanwhile (the Action, turned on mid-tick, took
         // it) is not started; one a person labelled pendulum:local meanwhile is this loop's without a label of its own.
-        const fresh = await getIssue(repo, n, opts).catch(() => null);
-        const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder, maxParts: inputs.maxParts }).then((f) => reconcile(f).state === "Queued", () => false) : false;
-        if (!still) {
-          return { reason: `${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}` };
+        let fresh;
+        try {
+          fresh = await getIssue(repo, n, opts);
+          const facts = fresh && !stopCause(fresh, inputs.objectiveLabel) && await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder, maxParts: inputs.maxParts });
+          if (!facts || reconcile(facts).state !== "Queued") return { reason: `no longer a Queued Objective just before it was labelled ${LOCAL_LABEL}` };
+        } catch (e) {
+          return startError(e, `could not be read again just before it was labelled ${LOCAL_LABEL}`);
         }
         if (!hasLocalLabel(fresh)) {
           // Pendulum's mark names the exact label event, so the scorer counts it as Pendulum's (adoptLocal).
-          const adopted = await adoptLocal(repo, n, startOpts).catch((e) => log(`#${n}: ${LOCAL_LABEL} could not be added (${String(e?.message || e).slice(0, 120)}); not started, next tick`));
-          if (!adopted) return { reason: `${LOCAL_LABEL} could not be added` };
+          const adopted = await adoptLocal(repo, n, startOpts).catch((e) => startError(e, `${LOCAL_LABEL} could not be added`));
+          if (adopted.error) return adopted;
           if (!adopted.marked) unmarked.push(n);
           log(`#${n}: no Action runs Objectives here, so this loop takes it and labels it ${LOCAL_LABEL}${adopted.marked ? "" : `; Pendulum's mark of that label is not written yet (${adopted.why}), so a later tick of the loop that holds it writes it`}`);
         }
@@ -2746,7 +2762,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         } catch (e) {
           if (e?.heldUntil) return heldComment(e.heldUntil);
           retry(`#${n}'s send back`);
-          return { reason: `its send-back's notice could not be posted (${String(e?.message || e).slice(0, 120)})` };
+          return startError(e, "its send-back's notice could not be posted");
         }
       }
       // Built ahead: what it is built on is on the issue before its stage starts, which reads its base from there.
@@ -2761,7 +2777,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         } catch (e) {
           if (e?.heldUntil) return heldComment(e.heldUntil);
           retry(`#${n}'s start ahead`);
-          return { reason: `what it is built on could not be recorded (${String(e?.message || e).slice(0, 120)})` };
+          return startError(e, "what it is built on could not be recorded");
         }
       }
       // Named before the write: a write whose answer is lost may still have landed.
@@ -3085,9 +3101,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
-  // again waits for the earliest (rateLimitDeadlines), not for the cron.
-  const limit = tickLimit(spentFrom, [token, jobToken]);
   const contentUntil = commentHold(token)?.until ?? picked.contentUntil;
   // A hold can arrive after the machine was weighed. Only actual starts count against max_concurrent.
   if (contentUntil && running + picked.ready.length < max && (noRoom.length || picked.contentUntil)) {
@@ -3097,10 +3110,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     if (noRoom.length) picked.reason = reason;
     noRoom = [];
   }
-  if (contentUntil && !localTake) due(null, "rate-limit", contentUntil);
   // The earliest moment one of this tick's decisions waits for (reconcile.mjs `until`): a lease's expiry, a pause's end.
   const until = Math.min(contentUntil ?? Infinity, ...Object.values(recon).map((r) => r.decision.until ?? Infinity));
-  return { ...picked, until, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, ranks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, until, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], held: heldStarts(picked.skipped, { issues: wanted, statuses }), deadlines: tickDeadlines(deadlines, { spentFrom, token, jobToken, localTake, contentUntil }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, noRoom, ranks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, reviewResumed, landed, closed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
