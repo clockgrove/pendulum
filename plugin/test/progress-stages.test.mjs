@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { objectiveStages } from "../scripts/lib/finish-card.mjs";
 import { localSpendOf } from "../scripts/lib/github.mjs";
-import { decisionsReadMarker, decisionsReadOf, ledgerMarker, ledgerOfComment, marker, rebaseCostMarker, recordLine, selfLogin, setSelf, spendMarker, spendParts, stageSections } from "../scripts/lib/logic.mjs";
+import { decisionsReadMarker, decisionsReadOf, ledgerMarker, ledgerOfComment, marker, rebaseCostMarker, recordLine, selfLogin, setPendulumApp, setSelf, spendMarker, spendParts, stageSections } from "../scripts/lib/logic.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
 import { PROGRESS_LEDGER_ROOM, foldedStage, latestProgress, progressHistory, progressReporter } from "../scripts/lib/session.mjs";
@@ -49,6 +49,16 @@ test("a running stage from another release keeps its separate card", (t) => {
   const shared = card();
   const active = { ...shared, body: `${marker(7, "progress", "work:other")}\n${spendMarker(1, { running: true })}` };
   assert.equal(latestProgress([shared, active], 7, marker(7, "progress", "work:3")), shared);
+});
+
+test("a stage whose section stands under the login and the App counts once, by its newest", (t) => {
+  asOwner(t);
+  t.after(() => setPendulumApp(null));
+  setPendulumApp(7);
+  const section = (usd, updated, by) => ({ created_at: start, updated_at: updated, body: `${work}\n${spendMarker(usd, { exit: "delivered" })}`, ...by });
+  const login = section(4, start, { id: 1, user: { type: "User", login: "owner" } });
+  const app = section(5, next, { id: 2, user: { type: "Bot", login: "x[bot]" }, performed_via_github_app: { id: 7, slug: "x" } });
+  assert.deepEqual(stageSections([login, app], 7).map((c) => spendParts(c.body).usd), [5]);
 });
 
 test("an edit after midnight leaves yesterday's dollars on yesterday", () => {

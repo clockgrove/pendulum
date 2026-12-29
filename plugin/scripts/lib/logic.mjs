@@ -3656,7 +3656,8 @@ function expandStages(comments, issue, mixed) {
       const posted = lastRecord(body, "posted");
       const updated_at = Number.isFinite(Date.parse(posted?.updated)) ? posted.updated : c.updated_at;
       const created_at = Number.isFinite(Date.parse(posted?.at)) ? posted.at : c.created_at;
-      const key = `${loginKey(c.user?.login)}:${body.split(/\r?\n/, 1)[0]}`;
+      // The App and the login are one writer: a stage's section may stand in a comment of each.
+      const key = `${ownRecord(c) ? "" : loginKey(c.user?.login)}:${body.split(/\r?\n/, 1)[0]}`;
       const prior = result.get(key);
       const newer = (Date.parse(updated_at ?? created_at) || 0) - (Date.parse(prior?.updated_at ?? prior?.created_at) || 0);
       if (prior && !(newer > 0 || (!newer && c.id > prior.id))) continue;

@@ -31,7 +31,7 @@ import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { codeSpan, durationText, many } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { withStageSections, VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding, throughApp } from "./logic.mjs";
+import { setPendulumApp, withStageSections, VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding, throughApp } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
@@ -718,11 +718,10 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
       }
       const taken = reportAppId(v, { localCopy, envAppId, log });
       app = taken.app;
-      source.appFrom = taken.appFrom;
-      source.appWhy = taken.appWhy;
-      source.appNotId = taken.appNotId;
+      Object.assign(source, { appFrom: taken.appFrom, appWhy: taken.appWhy, appNotId: taken.appNotId });
       if (stop) throw stop;
     }
+    if (app !== null) setPendulumApp(app);
     const mine = ownPredicate(app, self, authors);
     const isIssue = (i) => i && !i.pull_request && Number.isSafeInteger(i.number);
     if (named) {
