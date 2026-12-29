@@ -27,7 +27,7 @@ import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
-import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
+import { ghLoginToken, queueChecks, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { redFixAlerts } from "../../plugin/scripts/lib/red-fix.mjs";
@@ -1377,13 +1377,13 @@ export const SCENARIOS = [
   },
   {
     name: "ci-request",
-    issues: "#1384",
+    issues: "#1384, #1873",
     minutes: 60,
     proves: "a stage's agent, which holds no GitHub credential, gets CI evidence through Pendulum on a runner: the check runs on the default branch's head (`$PENDULUM_CI/pendulum-ci checks`) and one Actions job's log (`log`), each request crossing the hand-off directory through the watcher in the agent's sandbox and answered on its pipe; the value merged is the one GitHub's own CI recorded",
     cost: "one small Objective; the setup PR's CI and queue runs",
     changes: "merges a setup PR adding test/<fn>-ci-mark.test.mjs, a test named after the CI run that runs it",
     needsText: "a merge queue on its default branch (the queue's CI run is the only one on the default branch's head)",
-    covers: ["plugin/scripts/lib/stage-requests.mjs", "plugin/scripts/lib/ci-request.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/harness.mjs"],
+    covers: ["plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stage-requests.mjs", "plugin/scripts/lib/ci-request.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/harness.mjs"],
     bases: ["ciMarkOf"],
     steps: ["merge a setup PR adding a test named `ci-mark <the CI run's id>` through the merge queue", "read the `test` check run on the default branch's head and its log with the drill's own gh login", "file the Objective: data/<fn>.json holds that check run's id and the run id its log prints", "wait for it to end; assert merged, the merged values equal the drill's own reads, and a Pendulum job log of the Objective has the CI request line for that job", "sweep"],
     objectives: ([fn], sha = "<the default branch's head>") => [{
@@ -1415,6 +1415,8 @@ export const SCENARIOS = [
         return r?.status === "completed" ? r : null;
       }, { every: 15_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!check) return c.notExercised(`no completed ${CHECK} check run on the default branch's head ${sha.slice(0, 12)}`);
+      const ci = await queueChecks(repoOf(c.repo), sha, [CHECK], { token: ghLoginToken() });
+      if (!ci.started || !(Date.parse(ci.checksAt) <= Date.parse(check.started_at))) return c.fail(`the merge queue's CI request does not cover job ${check.id}`);
       const job = await ghApi(`repos/${c.repo}/actions/jobs/${check.id}`);
       const seen = await jobLog(c.repo, check.id);
       if (!seen.includes(`ci-mark ${job.run_id}`)) return c.notExercised(`the ${CHECK} job ${check.id}'s log does not show ci-mark ${job.run_id}: the setup test did not run in it`);
@@ -1921,13 +1923,13 @@ export const SCENARIOS = [
   {
     name: "conflict-pass",
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/update.mjs"],
-    issues: "#740, #906, #1206, #1595",
+    issues: "#740, #906, #1206, #1595, #1830",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch, its conflict pass finishes the merge, and Pendulum pushes the merge it builds from the pass's working tree once it holds no conflict marker, with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review-trigger before that merge (only its merge queue entry waits)",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch, its conflict pass finishes the merge, and Pendulum pushes the merge it builds from the pass's working tree once it holds no conflict marker, with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review-trigger before that merge. The P1 stays outside the queue while the P0 is in it",
     cost: "two small Objectives, the second's rebase stage and the review of its resolution; the setup PR's CI and queue run",
     changes: `merges a setup PR that writes ${PENDING}; both Objectives start from the same main (its repository's PENDULUM_MAX_CONCURRENT lets every Objective of it run at once)`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review-trigger before the first merged`],
+    steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives, promote the first to P0 and wait for both to end", "check both PR timelines for a P1 enqueue while the P0 was queued", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review-trigger before the first merged`],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -1941,6 +1943,7 @@ export const SCENARIOS = [
       const filed = [];
       for (const o of os) filed.push(await c.file(o));
       c.evidence.issues = filed.map((f) => f.number);
+      await c.gh("issue", "edit", String(filed[0].number), "-R", c.repo, "--add-label", "P0", "--remove-label", "P1");
       const ends = [];
       for (const f of filed) ends.push(await c.ended(f.number));
       const prs = [];
@@ -1961,6 +1964,16 @@ export const SCENARIOS = [
       // #1206: Pendulum merges only when its rebase conflicts; a send-back whose rebase went clean commit by commit (GitHub
       // read the PR as conflicting) never reached the conflict pass.
       if (c.evidence.merges.every((m) => !m.length)) return c.notExercised(`PR ${sent.map((p) => `#${p.number}`).join(", ")} was sent back but holds no merge commit: Pendulum's rebase was clean, so no conflict pass ran`);
+      // #1830: a P1 that went in before the P0 was ready is free to merge first. Compare each entry
+      // with the P0's actual stays in the queue, including a stay that ended in a drop.
+      const [p0, p1] = await Promise.all(pulls.map((p) => ghApi(`repos/${c.repo}/issues/${p.number}/timeline?per_page=100`, { paginate: true })));
+      const entries = (events) => events.filter((e) => e.event === "added_to_merge_queue").map((e) => Date.parse(e.created_at));
+      const [starts, lower] = [entries(p0), entries(p1)];
+      if (c.queueRule && (!starts.length || !lower.length)) return c.notExercised("a PR's timeline has no merge queue entry");
+      for (const start of starts) {
+        const end = p0.find((x) => x.event === "removed_from_merge_queue" && Date.parse(x.created_at) >= start);
+        if (lower.some((t) => t > start && t < Date.parse(end?.created_at ?? pulls[0].merged_at))) return c.fail(`P1 PR #${pulls[1].number} entered the queue while P0 PR #${pulls[0].number} was in it`);
+      }
       // #906: the second to merge is reviewed when it is ready, not once the first merged.
       const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
       const events = await c.prEvents(second.number);

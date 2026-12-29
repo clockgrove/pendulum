@@ -44,7 +44,7 @@ import { STOPPED_LABELS, draftShows, goneShows, standingShows, stopWaiting } fro
 import { showStatus, showsActive, statusOwed, tidyActive } from "./lib/active.mjs";
 import { BLOCKER_EVENT, builtOnName, writeAhead } from "./lib/ahead.mjs";
 import { aheadStart, blockerUnfinished, builtOnCandidate } from "./lib/ahead-start.mjs";
-import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderMemo, orderReleases, orderSiblings, orderWaitOn, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
@@ -2046,10 +2046,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // failed read is made again by the next pass that asks.
   let redsTick = null;
   const redIssues = () => (redsTick ??= redIssuesCited(repo, inputs.redLabels, opts).catch((e) => ((redsTick = null), Promise.reject(e))));
-  // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
-  // and each Objective's comments as its facts read them; what the tick writes is laid over them.
-  const listedBy = new Map(listed.map((i) => [i.number, i]));
-  const memo = { openPrs: () => openPrOf.all(), issue: (n) => listedBy.get(n), comments: (n) => recon[n]?.facts.read?.comments };
+  // What the merge pass decided and did on each PR, for later passes and the status it shows (reconcile.mjs prStatus).
+  const prDone = {};
   // How many order notes the tick has ended so far (overlap.mjs orderReleases): one ended while a PR waited wakes it.
   const releasedBefore = orderReleases();
   // The tick's trial merges of PR heads (overlap.mjs siblingTrials), against the default branch as read at the first one.
@@ -2061,8 +2059,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const heldOn = {};
   // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
   const sendBacks = {};
-  // What the merge pass decided and did on each PR it came to, for the status its PR shows (reconcile.mjs prStatus).
-  const prDone = {};
   // Their notices not on the PR yet, by Objective (act.mjs `deferNotice`): each is posted as its rebase starts (#1642).
   const notices = {};
   try {
@@ -2075,8 +2071,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const cache = {};
     // Each In-review Objective's own reads, made a few at a time before the loop (#911): its timeline, its open PR, that
     // PR settled and its rebase markers. They read only that Objective's issue and PR, so none waits on another's; the
-    // loop below then decides and writes one Objective at a time, in order, as before (a merge pass still sees the queue
-    // entries the passes before it made). As many at once as the relation reads, for the same cause (GitHub's secondary
+    // loop below then decides and writes one Objective at a time, P0s first with a queue (orderMemo), so each pass sees
+    // the entries the passes before it made. As many at once as the relation reads, for the same cause (GitHub's secondary
     // rate limit on concurrent requests). A read that throws is made again in the loop, which says it, and so is every
     // read after a PR of this tick merged (landed).
     const owed = (issue) => backend().trigger.routes(issue) && !restarting[issue.number] && statuses[issue.number] === "In review" && !!recon[issue.number];
@@ -2085,6 +2081,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // Which PRs are as a loop's last tick read them (getPrSettled `now`): one query for all, asked only with a cache an
     // earlier tick may have filled. Unread, each PR is read.
     const prsNow = readCache && owing.length ? await openPrStates(repo, { ...opts, noRateWait: true }).catch(() => new Map()) : new Map();
+    const memo = orderMemo({ openPrOf, listed, states: prsNow, comments: (n) => recon[n]?.facts.read?.comments, objectiveLabel: inputs.objectiveLabel, done: prDone });
     await pooled(owing, RELATION_READS, async (issue) => {
       try {
         timelines[issue.number] ??= await timelineHere(issue);
@@ -2101,7 +2098,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     });
     const reviewLabelled = (pr) => (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
     for (const [n, got] of pre) if (got.marks) baseChecked.note({ issue: n, wait: got.marks.baseWait, check: got.marks.baseCheck, reviewing: reviewLabelled(got.pr) });
-    for (const issue of issues) {
+    for (const issue of queue ? memo.passes(issues) : issues) {
       // One Objective whose read or decision throws is said and read again next tick; the rest of the tick goes on.
       try {
         // A pendulum:local Objective in review whose review a local loop owes gets a Running one's day, on any route's tick.
@@ -2151,7 +2148,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           // The bounds the stage's own wait had: a required check that made no progress (hangsOn, with the merge queue
           // rule's check timeout as the stage reads it), read only while one is running.
           hangMs ??= checkHungMs(await queueCheckTimeout(repo, opts).catch(() => null));
-          const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, headAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
+          const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, checksAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
           // A PR made conflicting meanwhile (a sibling merged) keeps its head, and checks that never started stay missing:
           // the review stage takes it up, which gives the conflict to the send-back (GitHub's settled `mergeable`).
           const resume = checksWaitResume({ wait: checksWait, head, done: on?.done ?? false, conflict: pr?.mergeable === false, hung, missing: !!on?.missing?.length });
@@ -3072,9 +3069,9 @@ export const watchOutput = (list) => (list?.length ? JSON.stringify([...new Set(
 /**
  * What the queue watch does with one PR's entry as read (session.mjs queueEntryState, `{unread: true}` for a failed
  * read): "left" (null: out of the queue, merged or dropped, whatever its checks did: a tick), "stalled" (a tick),
- * "unread" (watched again) or "watch" (still in the queue, watched until it leaves).
+ * "observe" (a tick to record an undated build), "unread" (watched again) or "watch" (still in the queue).
  */
-export const watchStep = (st) => (st?.unread ? "unread" : !st ? "left" : st.stalled ? "stalled" : "watch");
+export const watchStep = (st) => (st?.unread ? "unread" : !st ? "left" : st.stalled ? "stalled" : st.observe ? "observe" : "watch");
 
 /**
  * The queue watch (workflow-template.yml queue-watch): the PRs the dispatcher left in the merge queue (`prs`), read every
@@ -3112,6 +3109,8 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
         log(`queue watch: PR #${pr}: out of the merge queue; the dispatcher's merge pass runs`);
         return { tick: true, pr, left: true };
       }
+      // Only the merge pass can record a build GitHub has not dated. Have it do so while the watch stays read-only.
+      if (step === "observe") return { tick: true, pr };
       if (step === "stalled") {
         log(`queue watch: PR #${pr}: its queue commit ${String(st.head).slice(0, 7)} ${st.hung ? `has ${hungChecks(st.hung)}, with no progress` : "started no check run"}; the dispatcher's merge pass runs`);
         return { tick: true, pr, stalled: true };

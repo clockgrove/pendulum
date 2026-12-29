@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, windowBase, working } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId, processRecord, processStopped } from "../scripts/lib/proc.mjs";
@@ -528,6 +528,22 @@ test("#1784: what a stage takes is learned from whole stages that ended, as many
   assert.deepEqual(stageUse(homeDir, 4).threads, { mean: 5, variance: 0 });
 });
 
+test("#1872: use the past day's comparable peaks, reaching back just far enough to fill the budget", (t) => {
+  const dir = home(2);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const stage = tally(null, { threads: 1, bytes: GB });
+  writeFileSync(useFile(dir), `${JSON.stringify({ ...stage, at: Date.now(), peak: 4 * GB })}\n`, { flag: "a" });
+  addUse(dir, stage);
+  assert.equal(stageUse(dir, 2), null);
+  addUse(dir, { ...stage, peak: 5 * GB });
+  t.mock.timers.tick(24 * 3600_000);
+  addUse(dir, stage);
+  assert.equal(stageUse(dir, 2)?.bytes.mean, 3 * GB);
+  addUse(dir, { ...stage, peak: 4 * GB });
+  addUse(dir, { ...stage, peak: 7 * GB });
+  assert.equal(stageUse(dir, 2).bytes.mean, 4 * GB);
+});
+
 test("#1784: as many stages start as the threads, the memory and the loop's own limit carry; with nothing measured, one per reading", () => {
   // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that never varies is carried 24 times.
   assert.deepEqual([carries(24, { mean: 1, variance: 1 }), carries(24, { mean: 1, variance: 0 }), carries(0, { mean: 1, variance: 1 }), carries(-5, { mean: 1, variance: 1 })], [16, 24, 0, 0]);
@@ -555,6 +571,18 @@ test("#1784: as many stages start as the threads, the memory and the loop's own 
   assert.deepEqual([fits(15), fits(16)], [true, false], "a loop that read before another's starts takes no slot past what the machine carries");
 });
 
+test("an empty machine starts one stage even when the reserve leaves less than its average peak", () => {
+  const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: 1.8 * GB, variance: 0 } };
+  const empty = (available) => {
+    const cpu = cpuRoom({ busy: 0, idle: 24, from: 0, at: CPU_WINDOW_MS }, 0, 0, { use, cpus: 24, memory: { available, keep: 4 * GB } });
+    return machineRoom({ running: 0, held: 0, cap: 4, budget: 4, pressure: { ...calm, memAvailable: available }, cpu });
+  };
+  const small = empty(5.5 * GB);
+  assert.equal(small.room, 1);
+  assert.equal(cpuFits(small.cpu, 0)([]), true);
+  assert.equal(empty(3 * GB).room, 1, "even below the reserve");
+});
+
 test("#1833: past what fits at once, a stage starts only while memory holds each at the average of the most one held; short of threads alone, one per reading", () => {
   const at = CPU_WINDOW_MS;
   // One in two holds 1 GB at its most, the other 5; each held here takes 1 now.
@@ -573,7 +601,7 @@ test("#1833: past what fits at once, a stage starts only while memory holds each
   const fits = (n) => cpuFits(room(7, { available: 23 }), at)(Array.from({ length: n }, () => ({ since: new Date(0).toISOString() })));
   assert.deepEqual([fits(7), fits(8)], [true, false]);
   const box = (running) => machineRoom({ running, cap: 24, budget: 24, held: 8, pressure: calm, cpu: room(8, { available: 22, running }) });
-  assert.deepEqual([box(8).room, box(8).places, box(0).room, box(0).force], [0, 0, 1, true], "a loop holding none starts one");
+  assert.deepEqual([box(8).room, box(8).places, box(0).room, box(0).force], [0, 0, 0, false]);
 });
 
 test("#1784: the memory left to a loop is its lowest limit's, less what is used and not only cached", () => {
@@ -647,36 +675,67 @@ const twoLoops = (stages, runs, load = {}) => {
 };
 const P0 = { issue: 5, kind: "work", priority: 0 };
 
+test("#1874: a quick loop leaves the next paced start to a ready loop whose tick spans more than a reading", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { a: slow, b: quick } = twoLoops(6, { "o/a": 1, "o/b": 1 });
+  stat(100, 2300, slow.loop.machine.proc);
+  const ready = ({ loop, slots }, tickMs) => {
+    loop.noRoom = [{ issue: 3, priority: 1 }];
+    loop.sayReady(loop.readyLeft({ due: [] }), slots, tickMs);
+  };
+  ready(slow, 2.5 * CPU_WINDOW_MS);
+  t.mock.timers.tick(CPU_WINDOW_MS);
+  assert.equal(quick.slots.take(1), 1);
+  quick.slots.start(2, "work", () => new Promise(() => {}));
+  ready(quick, CPU_WINDOW_MS);
+  t.mock.timers.tick(CPU_WINDOW_MS);
+  const again = quick.slots.take(1);
+  t.mock.timers.tick(CPU_WINDOW_MS / 2);
+  assert.deepEqual([again, slow.slots.take(1)], [0, 1]);
+});
+
+test("a hung loop keeps just one place for at most its measured tick", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { a: slow, b: quick } = twoLoops(4, { "o/a": 1, "o/b": 1 });
+  const tickMs = 90_000;
+  quick.loop.lastStart = Date.now();
+  slow.loop.sayReady([{ issue: 3, priority: 1 }], slow.slots, tickMs);
+  t.mock.timers.tick(tickMs - 1);
+  assert.equal(quick.slots.left(), 1);
+  t.mock.timers.tick(2);
+  assert.equal(quick.slots.left(), 2);
+});
+
 test("#1825: the next free place goes to a P0 waiting in another loop, though a loop holding none looks first; a P0 of its own is never held for it", async () => {
   const { a, b } = twoLoops(2, { "o/a": 1, "o/b": 1 });
-  a.loop.sayUrgent([P0], a.slots);
+  a.loop.sayReady([P0], a.slots);
   await b.end();
   assert.deepEqual([b.slots.take(1), b.slots.box().leaves, b.slots.box().why.includes("o/a#5")], [0, true, true]);
   // Both wait with a P0: whichever looks first has the place.
-  b.loop.sayUrgent([{ ...P0, issue: 8 }], b.slots);
+  b.loop.sayReady([{ ...P0, issue: 8 }], b.slots);
   assert.deepEqual([b.slots.left([P0]), a.slots.left([P0]), a.slots.left()], [1, 1, 0]);
   assert.equal(a.slots.take(1, { urgent: [P0] }), 1);
   // A loop's own P0 takes a place, and its other work leaves one for the other loop's.
   const roomy = twoLoops(5, { "o/a": 1, "o/b": 1 });
-  roomy.a.loop.sayUrgent([P0], roomy.a.slots);
+  roomy.a.loop.sayReady([P0], roomy.a.slots);
   assert.deepEqual([roomy.b.slots.left(), roomy.b.slots.take(3, { urgent: [{ ...P0, issue: 8 }] })], [2, 2]);
 });
 
 test("#1825: a P0 that cannot start keeps no place: its loop gone, stopping, at its own cap or on a spent account", () => {
   const { a, b, dir } = twoLoops(3, { "o/a": 1, "o/b": 1 });
   const left = (more, stages = [P0]) => {
-    a.loop.sayUrgent([P0], a.slots);
+    a.loop.sayReady([P0], a.slots);
     assert.equal(b.slots.left(), 0);
     const was = { ...a.loop };
     Object.assign(a.loop, more);
-    a.loop.sayUrgent(stages, a.slots);
+    a.loop.sayReady(stages, a.slots);
     Object.assign(a.loop, { stopping: false, wf: was.wf, limitHold: was.limitHold });
     return b.slots.left();
   };
   assert.deepEqual([left({}, []), left({ stopping: true }), left({ wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" } }), left({ limitHold: () => "spent" })], [1, 1, 1, 1]);
   // What a loop said ends with its process: another process has its pid now.
-  noteUrgent({ dir, repo: "o/a", issues: [5] });
-  assert.deepEqual(urgentElsewhere({ dir, repo: "o/b" }), [{ repo: "o/a", issue: 5, now: true }]);
+  noteUrgent({ dir, repo: "o/a", issues: [5], until: Date.now() + CPU_WINDOW_MS });
+  assert.deepEqual(urgentElsewhere({ dir, repo: "o/b" }), [{ repo: "o/a", issue: 5, now: true, last: null }]);
   const [file] = readdirSync(join(dir, "urgent"));
   writeFileSync(join(dir, "urgent", file), JSON.stringify({ pid: process.pid, start: "1", boot: bootId(), repo: "o/a", issues: [5] }));
   assert.deepEqual([b.slots.left(), readdirSync(join(dir, "urgent"))], [1, []]);
@@ -687,7 +746,7 @@ test("#1825: a stopped loop's P0 keeps no place", async (t) => {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e6)"]);
   t.after(() => child.kill("SIGKILL"));
   mkdirSync(join(dir, "urgent"));
-  writeFileSync(join(dir, "urgent", `${child.pid}.o%2Fc.json`), JSON.stringify({ ...processRecord(child.pid), repo: "o/c", issues: [5], own: null }));
+  writeFileSync(join(dir, "urgent", `${child.pid}.o%2Fc.json`), JSON.stringify({ ...processRecord(child.pid), repo: "o/c", issues: [5], own: null, until: Date.now() + CPU_WINDOW_MS }));
   assert.equal(b.slots.left(), 0);
   child.kill("SIGSTOP");
   while (!processStopped(child.pid)) await new Promise(setImmediate);
@@ -696,26 +755,33 @@ test("#1825: a stopped loop's P0 keeps no place", async (t) => {
 
 test("#1825: on a saturated machine, where a waiting P0 finds no place either, a loop holding no stage starts its one", () => {
   const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, { mem: 40 });
-  a.loop.sayUrgent([P0], a.slots);
+  a.loop.sayReady([P0], a.slots);
   assert.deepEqual([a.slots.left([P0]), b.slots.take(1)], [0, 1]);
   // Held through a dispatch that did not start its pick, the slot goes to the loop's due review.
   b.slots.reclaim();
   assert.equal(b.slots.left(), 1);
 });
 
+test("#1874: on a saturated machine that runs no stage, the loops still take turns for the first one", () => {
+  const { a, b } = twoLoops(4, { "o/a": 0, "o/b": 0 }, { mem: 40 });
+  b.loop.lastStart = 1;
+  a.loop.sayReady([{ ...P0, labels: [] }], a.slots);
+  assert.deepEqual([b.slots.left(), a.slots.left()], [0, 1]);
+});
+
 test("#1825: the place left for a P0 comes off the machine's free ones, not off what the loop's own cap leaves it", () => {
   const { a, b } = twoLoops(6, { "o/a": 1, "o/b": 1 });
-  a.loop.sayUrgent([P0], a.slots);
+  a.loop.sayReady([P0], a.slots);
   b.loop.wf = { PENDULUM_LOCAL_MAX_CONCURRENT: "2" };
   assert.equal(b.slots.left(), 1);
 });
 
 test("#1825: a P0 that has its slot keeps no second place", () => {
   const { a, b } = twoLoops(5, { "o/a": 1, "o/b": 1 });
-  a.loop.sayUrgent([P0, { ...P0, issue: 6 }], a.slots);
+  a.loop.sayReady([P0, { ...P0, issue: 6 }], a.slots);
   assert.equal(b.slots.left(), 1);
   a.slots.take(1, { urgent: [P0] });
-  assert.deepEqual([b.slots.left(), b.loop.machineBox(1).waiting], [1, [{ repo: "o/a", issue: 6, now: true }]]);
+  assert.deepEqual([b.slots.left(), b.loop.machineBox(1).waiting], [1, [{ repo: "o/a", issue: 6, now: true, last: a.loop.lastStart }]]);
 });
 
 test("#1825: a loop with no room under its own memory limit keeps a place only while the pace would give it one", () => {
@@ -725,7 +791,7 @@ test("#1825: a loop with no room under its own memory limit keeps a place only w
   const cpu = (newer, left = 2.2) => cpuRoom({ busy: 2, idle: 22, from: 0, at: CPU_WINDOW_MS }, 2, newer, { use, cpus: 24, memory: { available: 14 * GB, keep: 4 * GB }, mine: { running: 1, left: left * GB, files: new Set() } });
   assert.deepEqual([cpu(1).own, cpu(1).starts, cpu(1).carried], [0, 0, 5]);
   const now = (left) => {
-    a.loop.sayUrgent([P0], { look: () => ({ capLeft: 4, cpu: cpu(1, left) }) });
+    a.loop.sayReady([P0], { look: () => ({ capLeft: 4, cpu: cpu(1, left) }) });
     return [1, 0].map((newer) => urgentElsewhere({ dir, repo: "o/b", cpu: cpu(newer) })[0].now);
   };
   assert.deepEqual([now(2.2), now(1)], [[false, true], [false, false]]);
@@ -733,7 +799,7 @@ test("#1825: a loop with no room under its own memory limit keeps a place only w
 
 test("#1825: a loop started again in its process keeps no place while its start waits", async () => {
   const { a, b } = twoLoops(3, { "o/a": 1, "o/b": 1 });
-  a.loop.sayUrgent([P0], a.slots);
+  a.loop.sayReady([P0], a.slots);
   let left;
   a.loop.startVariables = async () => {
     left = b.slots.left();
@@ -743,17 +809,17 @@ test("#1825: a loop started again in its process keeps no place while its start 
   assert.equal(left, 1);
 });
 
-test("#1833: with no memory for one more stage, a loop starts none and waits for no CPU reading; one holding none starts its one, whatever P0 waits elsewhere", () => {
+test("#1833: with no memory for one more stage, even a loop holding none waits and no CPU reading can open a place", () => {
   const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, { availGb: 5 });
   const { home: homeDir, proc: root } = a.loop.machine;
   for (let i = 0; i < 4; i++) addUse(homeDir, tally(null, { threads: 1, bytes: 3 * GB }));
   stat(100, 2300, root);
   const now = Date.now();
   saveCpu(homeDir, [{ at: now - CPU_WINDOW_MS - 1000, busy: 0, idle: 0, nice: 0, boot: bootId() }], { starts: 1 }, { from: 0, at: 0 });
-  a.loop.sayUrgent([P0], a.slots);
+  a.loop.sayReady([P0], a.slots);
   // One of the 5 GB is the stages' own, and one takes 3.
   assert.deepEqual([a.slots.take(1, { urgent: [P0] }), a.slots.opens(), a.slots.box().cpu.full], [0, null, "memory"]);
-  assert.equal(b.slots.take(1), 1);
+  assert.equal(b.slots.take(1), 0);
   // 10 GB hold three: the reading paces the third.
   fakeProc(root, { availGb: 14 });
   const roomy = a.loop.machineBox(1);

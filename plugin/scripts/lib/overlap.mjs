@@ -10,17 +10,18 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, openPrStates, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
-import { sameRepo, REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, priorityOf, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { sameRepo, HOLD_LABEL, REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, priorityOf, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
 import { trialMerges } from "./outbox.mjs";
 import { drive } from "./steps.mjs";
 import { waitOut } from "./moment.mjs";
+import { noteWait } from "./tick-reads.mjs";
 
 /** At most this many paths are kept per Objective: a plan or a PR past it is read as its first ones. */
 export const FILES_MAX = 200;
@@ -353,7 +354,8 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 // conflict or not, since any merge puts every other PR behind.
 //
 // A merge waits only for a sibling ahead that can merge now (canMerge, #1657): Pendulum's own record says it is merging
-// it at its current head, or that it waits for one that no longer can. Two PRs that conflict cost one rebase whichever
+// it at its current head, or that it waits for one that no longer can. For an enqueue behind a P0, its queue
+// entry is also current evidence on every route (#1830). Two PRs that conflict cost one rebase whichever
 // goes first, so a finished PR gains nothing by waiting for one that is red, in review, being fixed or rebased, or that
 // itself waits for a third: each of those is overtaken, and one rebase later takes in everything merged meanwhile. An
 // overtaken PR keeps its place, and that rebase does not count toward rebase_limit (session.mjs rebaseSeen), so being
@@ -587,8 +589,39 @@ function* finishedFromSteps(old, head) {
 }
 
 /**
+ * A merge, close, Block or maintainer hold ends either reason to wait for a P0. Its queue entry alone suffices
+ * across routes, even before its review time or merge note is visible. Once it leaves, only canMerge can hold
+ * the enqueue, until it goes back to work or its route ends the note (including a person's dequeue).
+ */
+function enqueueSibling({ pr, queued, how }, issue, objectiveLabel) {
+  if (!moving({ pr, issue }, objectiveLabel) || [pr, issue].some((x) => labelNames(x).includes(HOLD_LABEL))) return false;
+  if (queued) return true;
+  // A pass waiting for the queue ahead is still merging. Without a decision, a conflict with
+  // the base rules out the merging note, but "blocked" can just mean checks are running again.
+  return how ? MERGING_ANSWERS.includes(how) : pr.mergeable_state !== "dirty";
+}
+
+/** The siblings in merge order. Only equal priorities need this PR's place. */
+function* placesOf(others, me, { prNumber, kind, enqueue, objectiveLabel }) {
+  const issues = yield { all: others.map((s) => ({ read: "sibling", n: s.issue, label: objectiveLabel })) };
+  const known = [];
+  for (const [i, { value: data }] of issues.entries()) {
+    if (!data) continue;
+    const priority = priorityOf(data);
+    if (kind !== "rebase" && priority > me.priority) continue;
+    const s = others[i];
+    const protect = enqueue && priority === 0 && me.priority > priority;
+    if (protect && !enqueueSibling(s, data, objectiveLabel)) continue;
+    known.push({ ...s, data, priority, queued: protect && s.queued });
+  }
+  if (me.ready === undefined && known.some((s) => s.priority === me.priority)) me.ready = yield { read: "ready", issue: me.issue, pr: prNumber };
+  const places = yield { all: known.map((s) => ({ read: "ready", issue: s.issue, pr: s.pr.number })) };
+  return known.map((s, i) => ({ ...s, ready: places[i].value ?? null })).filter((s) => s.ready !== null || s.queued).sort((a, b) => (ahead(a, b) ? -1 : 1));
+}
+
+/**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
- * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "sibling",
+ * (Pendulum's open PRs, each `{issue, pr, queued, how}`: objectiveOfPr, orderMemo), then with any other open and not a draft, `{read: "sibling",
  * n}` (issue n as GitHub has it, for its priority and its state; its own unless its `labels` are given) and `{read:
  * "ready", issue, pr}` (placeAt of that PR; its own unless `ready` is given), each kind for every sibling together. The siblings ahead of it (ahead) are
  * taken in that order: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
@@ -600,20 +633,14 @@ function* finishedFromSteps(old, head) {
  * sibling that conflicts (`trial`) and is in the merge queue (`{read: "sibling-queued", pr}`) or can merge now holds it,
  * `why` "merging": it lands first, and the rebase takes it in. `note`
  * is this PR's own order note (overlapOf), which bounds that wait. A read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
- * holds nothing, and so does one whose ready time or labels cannot be read; only this PR's own reads ("open-prs", its
- * "ready", its issue) throw, for the caller to wait on. A sibling that is a draft or was never handed to review is ahead of nothing.
+ * holds nothing on that evidence. Only this PR's own reads ("open-prs", its
+ * "ready", its issue) throw, for the caller to wait on. Only a queued P0 can hold an `enqueue` without a ready time.
  */
-export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone, note = null, labels = undefined }) {
-  const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
+export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, enqueue = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone, note = null, labels = undefined }) {
+  const others = (yield { read: "open-prs", enqueue }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
-  const me = { issue, priority: priorityOf(labels ? { labels } : yield { read: "sibling", n: issue }), ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
-  // Its place or its priority unread: a sibling is ahead of nothing. One of lower priority is ahead of no merge whenever
-  // it was ready, so its place is not read; a rebase weighs those too.
-  const issues = yield { all: others.map((s) => ({ read: "sibling", n: s.issue, label: objectiveLabel })) };
-  const known = others.map((s, i) => ({ ...s, data: issues[i].value, priority: issues[i].value ? priorityOf(issues[i].value) : null })).filter((s) => s.data && (kind === "rebase" || s.priority <= me.priority));
-  const places = yield { all: known.map((s) => ({ read: "ready", issue: s.issue, pr: s.pr.number })) };
-  const placed = known.map((s, i) => ({ ...s, ready: places[i].value ?? null })).filter((s) => s.ready !== null);
-  placed.sort((a, b) => (ahead(a, b) ? -1 : 1));
+  const me = { issue, priority: priorityOf(labels ? { labels } : yield { read: "sibling", n: issue }), ready };
+  const placed = yield* placesOf(others, me, { prNumber, kind, enqueue, objectiveLabel });
   // `says` (driving, finished) of sibling `s`: at its head, or at the one Pendulum's note names where GitHub's update of
   // the branch made its head since (act.mjs, a base wait's resume). `asker`: this Objective, for one ahead of it. A read that fails is no.
   function* evidence(s, says, asker = null) {
@@ -628,9 +655,10 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
       return null;
     }
   }
-  // Sibling `s`'s evidence if it can merge now, else null: finished, and not itself waiting for one ahead of it that can. That one's merge
-  // would send `s` back for a rebase, so nothing waits for `s` meanwhile.
+  // A queue entry holds until the PR merges or leaves. Otherwise it must be finished and not itself
+  // waiting for one ahead that can merge: that merge would send it back for a rebase.
   function* canMerge(s, asker = null) {
+    if (s.queued) return true;
     const at = yield* evidence(s, finished, asker);
     if (at?.note?.kind !== "mergewait") return at;
     const on = placed.find((o) => o.issue === at.note.on && ahead(o, s));
@@ -665,7 +693,8 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
         const since = at ? finishedSince(at, at.head) : null;
         if (since === null || since > waiting.since) continue;
       }
-      if ((yield { read: "sibling-queued", pr: s.pr.number }) || (yield* canMerge(s))) return { on: s.issue, pr: s.pr.number, why: "merging", files: t.files || [] };
+      const queued = yield { read: "sibling-queued", pr: s.pr.number };
+      if (yield* canMerge({ ...s, queued })) return { on: s.issue, pr: s.pr.number, why: "merging", files: t.files || [] };
     } catch {
       continue;
     }
@@ -794,6 +823,52 @@ export function* orderSettleSteps({ issue, prNumber, head, how, merging = MERGIN
 // Each PR's place (placeAt), across calls of one process: GitHub keeps its events and reviews, so once known it never changes.
 const readyCache = new Map();
 
+/** Queue membership and the PR head GitHub reported with it, in the shape the merge order reads. */
+function queuePr(p, listed = null) {
+  const head = listed?.head ?? { ref: p.headRefName, repo: { full_name: p.headRepository?.nameWithOwner } };
+  return { ...listed, number: p.number, state: p.state.toLowerCase(), draft: p.isDraft, labels: listed?.labels ?? p.labels?.nodes, head: { ...head, sha: p.headRefOid }, mergeable_state: p.mergeStateStatus?.toLowerCase(), queued: p.isInMergeQueue };
+}
+
+/**
+ * The dispatcher's one PR listing and its reads of the queue. Include every eligible P0 in the first lower
+ * priority PR's own queue read. A later pass in this tick sees what an earlier one actually did, including
+ * an enqueue or a dequeue. Nothing carries into the next tick.
+ */
+export function orderMemo({ openPrOf, listed, comments, objectiveLabel, done, states }) {
+  const byNumber = new Map(listed.map((i) => [i.number, i]));
+  const issue = (n) => byNumber.get(n);
+  const p0 = new Set(listed.filter((i) => priorityOf(i) === 0).map((i) => i.number));
+  // A missing review record, another pass's lease, a failed read or pending checks tell us
+  // nothing about queue membership. Keep GitHub's answer and let canMerge check the note.
+  const decided = (result) => result && !["not-recorded", "lease", "pending"].includes(result.how);
+  let asked = false;
+  async function siblings(n) {
+    if (asked || !p0.size || p0.has(n)) return null;
+    asked = true;
+    const numbers = [];
+    for (const { issue: other, pr } of await openPrOf.all()) {
+      if (!p0.has(other) || decided(done[other]?.[1]) || states.has(pr.number)) continue;
+      if (enqueueSibling({ pr }, issue(other), objectiveLabel)) numbers.push(pr.number);
+    }
+    return { numbers, states };
+  }
+  const openPrs = async (enqueue) => (await openPrOf.all()).map((s) => {
+    if (!enqueue || !p0.has(s.issue)) return s;
+    const result = done[s.issue]?.[1];
+    if (decided(result)) {
+      const sha = result.report?.prHead ?? s.pr.head.sha;
+      const pr = { ...s.pr, head: { ...s.pr.head, sha } };
+      return { ...s, pr, queued: ["queued", "in-queue"].includes(result.how), how: result.how ?? result.action };
+    }
+    const now = states.get(s.pr.number);
+    return now ? { ...s, pr: queuePr(now, s.pr), queued: now.isInMergeQueue } : s;
+  });
+  // With a queue, settle P0s first so a later enqueue sees today's readiness, including a drop,
+  // even when both PRs first turn green this tick. Keep the order within each group.
+  const passes = (issues) => issues.toSorted((a, b) => Number(p0.has(b.number)) - Number(p0.has(a.number)));
+  return { openPrs, issue, comments, siblings, passes };
+}
+
 /**
  * The reads and writes of gateSteps and orderSettleSteps on GitHub, for repository `repo`: `trials()` gives the siblingTrials
  * the trial merges run in (opened by the caller, who closes it). `memo`, the caller's reads of this tick (the
@@ -813,8 +888,9 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
     if (s.write === "overlap") return say(repo, s.issue, s.old, s.kind, s.text, opts, log);
     switch (s.read) {
       case "open-prs": {
-        const open = await (memo.openPrs ? memo.openPrs() : openPrsOf(repo, opts));
+        const open = await (memo.openPrs ? memo.openPrs(s.enqueue) : openPrsOf(repo, opts, s.enqueue));
         heads = open.map((x) => x.pr?.head?.sha).filter(Boolean);
+        for (const { pr, queued } of open) if (queued) noteWait({ kind: "pull", repo: repo.full, number: pr.number, facts: { queued } });
         return open;
       }
       case "ready": {
@@ -854,7 +930,12 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
 }
 
 /** Pendulum's open PRs on GitHub, each `{issue, pr}` (objectiveOfPr): gateSteps' "open-prs" answer. */
-export const openPrsOf = async (repo, opts) => ((await rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true })) || []).map((pr) => ({ issue: objectiveOfPr(pr, repo.full), pr })).filter((x) => x.issue);
+export async function openPrsOf(repo, opts, enqueue = false) {
+  const prs = enqueue
+    ? [...(await openPrStates(repo, opts, { order: true })).values()].filter((p) => p.labels.totalCount === p.labels.nodes.length).map((p) => queuePr(p))
+    : await rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true });
+  return (prs || []).map((pr) => ({ issue: objectiveOfPr(pr, repo.full), pr, queued: pr.queued })).filter((x) => x.issue);
+}
 
 /**
  * gateSteps on GitHub for Objective `issue`'s PR (act.mjs: a branch update, a send-back): its trial merges in the
