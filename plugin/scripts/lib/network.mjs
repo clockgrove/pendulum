@@ -13,6 +13,7 @@
 // host, the quota GitHub counts the request against, the token: quotaKey): a process that waits outages out sends nothing
 // more against that quota until the reset (plus a little jitter), one sleep and two log lines for all its callers, no
 // probe. Its other quotas, and other tokens, go on.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns";
 import http from "node:http";
@@ -164,6 +165,12 @@ export const serverWait = (pauses) => Math.min(OUTAGE.serverResumeMaxMs, OUTAGE.
  */
 export const lostText = (host, code, endpoint = null) => (serverDown(code) ? `${host} answered ${code} to every try${endpoint ? ` of ${endpoint}` : ""}` : `this machine could not reach ${host} (${code})`);
 
+/** A GitHub wait's reason, without the account key. */
+export function githubWaitText({ host, code, quota, resetAt }, at = whenText) {
+  if (!quota) return `waiting for GitHub · ${lostText(host, code)}`;
+  return `${quota === CONTENT ? "waiting to post" : "waiting for GitHub"} · ${limitText(quota, host, at(resetAt))}`;
+}
+
 /**
  * The bounds. `stageWaitMs`: how long a local stage waits in place for the network before it ends `paused` for its serve
  * to resume (fifteen minutes by default: a DNS flap or a router restart passes, and a longer outage costs the stage no
@@ -279,6 +286,9 @@ export class NetworkDown extends Error {
 
 // null: the process does not wait outages out (the client's own retry bound applies). Else {until(since) -> ms, limited}.
 let MODE = null;
+// Card traffic can wait alongside a stage request without reporting a wait of its own.
+const card = new AsyncLocalStorage();
+export const cardRequest = (fn, edit = null) => card.run({ edit }, fn);
 let STOPPED = false;
 const EPISODES = new Map();
 // The outages this process met that have ended, newest last ({origin, code, since, back, kind}, ms; the last 20): a host
@@ -306,7 +316,7 @@ let GEN = 0;
  * `until(since)` (ms; Infinity for serve). Called by the stages and serve; every other command keeps the client's bound.
  * `limited`: the same bound for a secondary limit of GitHub's, which a stage waits out to its deadline (#1585): ending on
  * it would run again what the refused write is the result of. Null (serve, which writes again at a later tick): a call's
- * own retry bound. `onWait`: called each time a request of this process begins to wait.
+ * own retry bound. `onWait` receives the wait and may return a function to call when this request stops waiting.
  */
 export function waitOutages({ until = () => Infinity, limited = null, onWait = null } = {}) {
   MODE = { until, limited, onWait };
@@ -609,7 +619,8 @@ export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt
     throw new NetworkDown({ origin, code, since, resetAt, ...(Number.isFinite(resetAt) ? { key } : {}) });
   }
   const ep = episode(origin, code, resetAt, key, check, limit);
-  MODE.onWait?.();
+  const request = card.getStore();
+  const resumed = !request && MODE.onWait?.({ origin, host: hostOf(origin), code: ep.code, quota: Number.isFinite(ep.resetAt) ? quotaName(key) : null, since: ep.since, resetAt: ep.resetAt ?? null });
   // The caller's own end of the wait, raced in each wait below; its listener goes once the wait is over.
   let cut = null;
   const done = signal ? Promise.race([ep.done, new Promise((_, no) => signal.addEventListener("abort", (cut = () => no(signal.reason)), { once: true }))]) : ep.done;
@@ -622,9 +633,12 @@ export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt
     } else back = await done;
   } finally {
     sleepEnd.abort();
+    if (typeof resumed === "function") resumed();
     if (cut) signal.removeEventListener("abort", cut);
   }
   if (!back) throw new NetworkDown({ origin, code: ep.code, since: ep.since, resetAt: ep.resetAt, key: ep.key ?? null });
+  // The editor rebuilds the body from GitHub before retrying.
+  request?.edit?.abort();
 }
 
 /** The outage under way on `origin` (or on quota `key`), if any: a request to it waits (networkBack) instead of being sent. */

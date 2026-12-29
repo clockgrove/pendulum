@@ -84,21 +84,22 @@ import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs
 import { input, log, postedError, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { resumeHow } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
-import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
+import { clockText, lineClock, logTime, timeZone, whenText } from "./clock.mjs";
+import { cellCost } from "./card-kit.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
+import { progressStage, stageRecords, stageSections, lastRecord, spendParts as stageSpend, noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseCostOf, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
-import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
+import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, githubWaitText, heldDuring, cardRequest, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { answersOf } from "./answers.mjs";
 import { DIFF_FILE, checkFile, handoverPosted, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
-import { blockUnsaid, questionUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
+import { stageCardOf, blockUnsaid, questionUnsaid, closesWith, exitsOf, lateBlockMark, ledgerOf, partCap, recordAuthor, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
@@ -1173,14 +1174,14 @@ export function scopeTurnResult({ first, out, verdict = null, rec, exitBefore, e
  * {timedOut|budgetExceeded|died}, freshPass?: the head given a fresh worker pass}.
  */
 /**
- * One progress comment per run on the issue, edited in place at each phase with a clock in the repository's zone
+ * One section per stage on the issue’s progress card, edited in place at each phase with a clock in the repository's zone
  * (clock.mjs lineClock: the time as people read it, its UTC minute in a hidden stamp),
  * so a job's state is readable from outside while it runs (Actions exposes no log of a running
  * composite step). A phase that has not changed past its usual duration is a stuck job.
  */
 /**
- * The progress comment's key for this run: its run id, and its attempt from the second on, so a re-run never overwrites
- * an earlier attempt's comment (and the spend line in it, which the daily sum counts).
+ * The progress section’s key for this run: its run id, and its attempt from the second on, so a re-run never overwrites
+ * an earlier attempt’s spend line.
  */
 export const progressRunId = (env = process.env) =>
   // A stage in a cloud sandbox is keyed by the launcher (launch.mjs stageProgressKey), which books its vendor cost there.
@@ -1264,25 +1265,57 @@ export const PROGRESS_LEDGER_ROOM = 60_000;
 /** GitHub's limit on a comment's body, in characters. */
 export const GITHUB_COMMENT_MAX = 65_536;
 
-/**
- * The progress comment on GitHub as progressReporter writes it: `write(body)` puts `body` under `key` (upsertComment:
- * it lists the issue's comments to find its own) and resolves to the comment (its id, when it was made); `post(body)`
- * posts it as a new comment (a card moved below a newer one, #1018), resolving to the comment; `patch(id, body)` writes
- * comment `id` by that id alone (#911), resolving to it; `remove(id)` deletes comment `id`, and `removeNow(id)` at once;
- * `held()` is until when GitHub's limit on new content holds a create (github.mjs contentHeld), or null; `write` and
- * `post` with `wait` false throw it at once; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is stopping) and returns restSync's
- * answer.
- */
-export const progressWriter = (repo, issue, key, { token }) => ({
-  write: async (body, { wait = true } = {}) => upsertComment(repo, issue, key, body, { token, holdWait: wait }),
-  post: (body) => rest(`repos/${repo.full}/issues/${issue}/comments`, { method: "POST", body: { body: `${key}\n${body}` }, token, holdWait: false }),
-  held: () => contentHeld(`repos/${repo.full}/issues/${issue}/comments`, token),
-  remove: (id) => rest(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }),
-  removeNow: (id) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }, { ms: STOP_WRITE_MS }),
-  spent: () => restSpent(`repos/${repo.full}/issues/${issue}/comments`, token),
-  patch: async (id, body) => (await rest(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }))?.id ?? id,
-  writeNow: (id, body) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }, { ms: STOP_WRITE_MS }),
-});
+/** A signal's read and write share the same stop budget. */
+export function progressWriter(repo, issue, key, { token }) {
+  const comments = `repos/${repo.full}/issues/${issue}/comments`;
+  const comment = (id) => `repos/${repo.full}/issues/comments/${id}`;
+  const keyed = (body) => ({ body: `${key}\n${body}` });
+  return {
+    read: () => listComments(repo, issue, { token, fresh: true }),
+    write: (body, { wait = true } = {}) => rest(comments, { method: "POST", body: keyed(body), token, holdWait: wait }),
+    held: () => contentHeld(comments, token),
+    spent: () => restSpent(comments, token),
+    patch: (id, body, stopSignal) => rest(comment(id), { method: "PATCH", body: keyed(body), token, stopSignal }),
+    restore: (id, body, stopSignal) => rest(comment(id), { method: "PATCH", body: { body }, token, stopSignal }),
+    readNow: (id) => restSync(comment(id), { token }, { ms: STOP_WRITE_MS }),
+    writeNow: (id, body, ms) => restSync(id === null ? comments : comment(id), { method: id === null ? "POST" : "PATCH", body: keyed(body), token }, { ms }),
+  };
+}
+
+/** The work marker also covers rebases. */
+export const foldedStage = (body) => rebaseCostOf(body) ? "rebase" : progressStage(body);
+
+/** Freeze GitHub's last edit when the next stage takes the top of the card. */
+function previousStage(c, env) {
+  const posted = lastRecord(c.body, "posted");
+  const at = c.created_at;
+  const updated = c.updated_at ?? at;
+  const spend = stageSpend(c.body);
+  const stage = foldedStage(c.body);
+  const exit = posted?.exit ?? spend?.exit;
+  const summary = [stage, `${clockText(at, { env, date: true })} – ${clockText(updated, { env, date: true })}`, exit, spend && cellCost(spend.usd, spend.usdUnknown)].filter(Boolean).join(" · ");
+  const stamp = recordLine("posted", { ...posted, at, updated });
+  const body = posted ? c.body.replace(/^<!-- pendulum:posted .* -->$/m, () => stamp) : `${c.body}\n${stamp}`;
+  const fold = (text) => `\n\n<details><summary>${summary}</summary>\n\n${text}\n\n</details>`;
+  // The summary replaces the headline and its times. Keep the log, action lines and records.
+  const content = body.replace(/^([^\n]+\n)\*\*[^\n]*\*\*[^\n]*\n(?!<!--)[^\n]*\n/, "$1");
+  return { body, full: fold(content), records: fold(stageRecords(body)) };
+}
+
+/** Earlier stages stay whole while they fit, then retain every record. Null leaves them on their own card. */
+export function progressHistory(comments, issue, key, env = process.env) {
+  const earlier = stageSections(comments, issue).reverse().filter((c) => !c.body.startsWith(key)).map((c) => previousStage(c, env));
+  const full = earlier.map((s) => s.full).join("");
+  const records = earlier.map((s) => s.records).join("");
+  const original = earlier.length ? earlier[0].body + earlier.slice(1).map((s) => s.full).join("") : "";
+  return {
+    fit(body) {
+      const room = PROGRESS_LEDGER_ROOM - key.length - 1 - body.length;
+      return !earlier.length || full.length <= room ? body + full : records.length <= room ? body + records : null;
+    },
+    original: original.length <= GITHUB_COMMENT_MAX ? original : stageRecords(earlier[0].body) + earlier.slice(1).map((s) => s.records).join(""),
+  };
+}
 
 /**
  * The latest commit in checkout `dir` made since `since` (ms), read from the clone with no GitHub call (#1018):
@@ -1299,14 +1332,144 @@ export function latestCommit(dir, since) {
   }
 }
 
-/**
- * Whether a comment with `body`, new on Objective `issue`, moves the stage's live card (marker `key`) below it: one a
- * person reads does (the plan, a notice), and neither the card itself nor a comment that only holds a record does: the
- * exit records, the merge-order note, the answer rounds.
- */
-export function movesCard(body, issue, key) {
-  const held = ["exits", "overlap", "answer-rounds"].map((kind) => marker(issue, kind).replace(/ -->$/, ""));
-  return ![key, ...held].some((mark) => String(body ?? "").startsWith(mark));
+/** Only a review's merge pass can share a running stage's card. */
+export function latestProgress(comments, issue, key, id = null) {
+  return comments.findLast((c) => {
+    if (!ownRecord(c) || !c.body?.startsWith(`<!-- pendulum:${issue}:progress:`)) return false;
+    if (id !== null && c.id !== id) return false;
+    if (c.body.startsWith(key)) return true;
+    const sections = stageSections([c], issue);
+    const top = sections.at(-1);
+    if (!top) return false;
+    if (id !== null) return progressStage(top.body) === "merge" && sections.some((s) => s.body.startsWith(key));
+    const posted = lastRecord(top.body, "posted");
+    if (progressStage(key) === "merge" && progressStage(top.body) === "review" && Object.hasOwn(posted ?? {}, "exit")) return true;
+    return posted?.exit || stageSpend(top.body)?.exit;
+  });
+}
+
+/** The lease protects ordinary edits. A wait, exit or stop can follow another writer's edit. */
+function progressEdits(out, issue, key, env) {
+  const empty = progressHistory([], issue, key, env);
+  let history = empty;
+  let id = null;
+  let landed = null;
+  let separate = false;
+  let stale = true;
+  let edit = null;
+  const lost = () => {
+    separate = true;
+    edit?.abort();
+    id = landed = null;
+    history = empty;
+  };
+  const refresh = async () => {
+    stale = false;
+    let card;
+    try {
+      card = latestProgress(await out.read(), issue, key, id);
+    } catch (e) {
+      stale = true;
+      throw e;
+    }
+    if (separate) return;
+    if (!card) {
+      if (id !== null) lost();
+      return;
+    }
+    id = card.id;
+    history = progressHistory([card], issue, key, env);
+  };
+  const writeNow = (section) => {
+    const end = Date.now() + STOP_WRITE_MS;
+    if (id !== null && out.readNow) {
+      const r = out.readNow(id);
+      const card = r.ok && latestProgress([r.data], issue, key, id);
+      if (!card) lost();
+      else history = progressHistory([card], issue, key, env);
+    }
+    const body = history.fit(section);
+    const ms = end - Date.now();
+    if (ms <= 0) return { ok: false, error: "no time left after reading the card" };
+    return out.writeNow(body === null ? null : id, body ?? section, ms);
+  };
+  // A new card can wait to post. Remove our old section only from the card we left.
+  const restore = async (before, controller) => {
+    const card = latestProgress(await out.read(), issue, key, before);
+    if (!card || controller.signal.aborted) return;
+    const { original } = progressHistory([card], issue, key, env);
+    if (original) await cardRequest(() => out.restore(before, original, controller.signal), controller);
+  };
+  const send = async (section, wait) => {
+    for (;;) {
+      if (stale && out.read && !separate) await refresh();
+      const body = history.fit(section);
+      if (body !== null && body === landed) return;
+      const before = id;
+      const patch = body !== null && id !== null && out.patch;
+      const controller = new AbortController();
+      edit = controller;
+      let got;
+      try {
+        // Rebuild a delayed edit before the client retries the old body.
+        got = patch ? await cardRequest(() => out.patch(id, body, controller.signal), controller) : await out.write(body ?? section, { wait });
+      } catch (e) {
+        if (patch && e?.status === 404) lost();
+        if (!controller.signal.aborted) throw e;
+        stale = true;
+        continue;
+      }
+      if (controller.signal.aborted && separate) continue;
+      const landedId = typeof got === "object" ? got?.id : got;
+      if (Number.isInteger(landedId)) id = landedId;
+      if (body === null) {
+        history = empty;
+        if (landed !== null) await restore(before, controller).catch((e) => log(`progress: ${e.message.slice(0, 120)}`));
+      }
+      if (id !== null) landed = body ?? section;
+      return;
+    }
+  };
+  return {
+    get id() { return id; },
+    get needsRead() { return out.read && !separate && (stale || id === null); },
+    get started() { return id !== null || separate; },
+    lost,
+    writeNow,
+    send,
+    refresh,
+    changed() { stale = true; },
+  };
+}
+
+function deferredCard(repo, issue, out, queued) {
+  // GitHub takes no new comment now (#1585): the card not posted yet goes up once, as it then stands, when that lifts and
+  // after the writes that decide state (contentHeld). Said once.
+  let lift = null;
+  let liftSaid = false;
+  let stopLift = null;
+  const defer = (until) => {
+    if (!liftSaid) log(`progress: GitHub takes no new comment until ${logTime(until)}; this stage's card goes up after that`);
+    liftSaid = true;
+    stopLift ??= onCommentPosted(repo, issue, () => {
+      if (!out.held?.() && !out.spent?.()) queued();
+    });
+    clearTimeout(lift);
+    lift = setTimeout(() => {
+      lift = null;
+      queued();
+    }, Math.max(0, until - Date.now()) + OUTAGE.quotaJitterMs);
+    lift.unref?.();
+    return false;
+  };
+  return {
+    defer,
+    clear() {
+      clearTimeout(lift);
+      stopLift?.();
+      stopLift = null;
+    },
+  };
 }
 
 /**
@@ -1345,14 +1508,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   const started = Date.now();
   const key = marker(issue, "progress", `${stage}:${runId}`);
   const out = writer ?? progressWriter(repo, issue, key, { token });
-  // While the stage runs, its card stays the issue's last comment that a person reads (#1018): one this process posts on
-  // the issue (movesCard) has the next write post the card again below it. Its exit line ends that.
-  const stopMoving = live && out.post && out.remove ? onCommentPosted(repo, issue, (c) => {
-    // Not before the card's first write was sent: it lands below the comment anyway.
-    if (ended !== null || lastWrite === 0 || !movesCard(c?.body, issue, key)) return;
-    moveDue = true;
-    ask();
-  }) : null;
+  let posted = null;
+  const edits = progressEdits(out, issue, key, env);
   let status = "";
   let spend = null;
   let spendParts = null;
@@ -1360,10 +1517,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let ledger = null;
   // The stage's faults line (faults.mjs faultsMarker), written with the final spend line (progress.spend).
   let faults = null;
-  let read = null;
-  let triage = null;
-  let asked = null;
-  let decided = null;
+  const records = {};
   let rebase = null;
   // The moves of the PR's branch onto the default branch this stage pushed (progress.moved, updates.mjs movedLine).
   let moves = [];
@@ -1387,24 +1541,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let chain = Promise.resolve();
   let pending = 0;
   let liveQueued = false;
-  // The comment as the last write that landed left it: its id and the spend its line shows.
-  let commentId = null;
-  // The body the last write that landed sent: a write that would send it again sends nothing (#899).
-  let landed = null;
   // How many lines the last write that landed carried: a stop writes the ones after them (stopWrite).
   let landedLines = 0;
-  // Lines or a move asked since the last write began, waiting for the stage's next wait (ask).
+  // Lines asked since the last write began, waiting for the stage's next wait (ask).
   let due = false;
   // The next line is written at once, as the card's first is (progress.nextAtOnce).
   let atOnce = false;
-  // When the card was first posted (#1018), and whether it has been posted again since, below a newer comment of
-  // Pendulum's: a write then posts it anew (moveDue) and deletes the one above, and it records its first post, which
-  // the readers take for the stage's start (logic.mjs firstPostedAt). `stale`: the cards above not deleted yet, deleted
-  // again at each write and at a stop, so no reader ever counts a stage twice for long.
-  let firstPosted = null;
-  let moved = false;
-  let moveDue = false;
-  const stale = new Set();
   // The spans GitHub held this card's writes (#1019): a write that landed HELD_MS or more after the first one that did
   // not, or after an outage or a spent quota began holding it (network.mjs heldDuring, which also says what held it),
   // which the card names at once.
@@ -1470,7 +1612,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // The stage's steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps so far, on
     // every write, so the Objective's time roll-up reads a running stage too. A merge pass's record runs nothing.
     const steps = live ? stepsMarker(stepsRecord(lines, stageCommandRuns(), started)) : null;
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings, steps })}${carried}`;
+    const tailOf = (l) => `\n${recordLine("posted", { at: posted, exit: ended ?? (live ? null : "recorded") })}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, ...records, findings, steps })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
@@ -1504,8 +1646,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   const stopWrite = () => {
     stopping = true;
-    for (const id of stale) if (out.removeNow?.(id)?.ok) stale.delete(id);
-    if (spend !== null || commentId === null) return;
+    if (spend !== null || !edits.started) return;
     // Lines said since the last write that landed (one waiting for the stage's next wait, or one that failed).
     const behind = lines.length > landedLines;
     let live;
@@ -1519,108 +1660,84 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const withRebase = rebase !== null;
     if (!more && !(withRebase && !rebaseShown) && !behind) return;
     const count = lines.length;
-    const r = out.writeNow(commentId, bodyOf(more ? interimOf(live, { stopped: true }) : shownInterim));
+    const r = edits.writeNow(bodyOf(more ? interimOf(live, { stopped: true }) : shownInterim));
     if (!r.ok) log(`progress: the stopped stage's ${more ? `spend line ($${live.usd})` : withRebase && !rebaseShown ? "rebase line" : "last lines"} ${r.sent ? "may not have landed" : "was not written"}: ${r.error}`);
     if (r.ok) landedLines = count;
     if (r.ok && withRebase) rebaseShown = true;
     if (more && (r.ok || r.sent)) live.commit?.();
   };
-  // GitHub takes no new comment now (#1585): the card not posted yet goes up once, as it then stands, when that lifts and
-  // after the writes that decide state (contentHeld). Said once.
-  let lift = null;
-  let liftSaid = false;
-  const afterLift = (until) => {
-    if (!liftSaid) log(`progress: GitHub takes no new comment until ${logTime(until)}; this stage's card goes up after that`);
-    liftSaid = true;
-    clearTimeout(lift);
-    lift = setTimeout(() => {
-      lift = null;
-      if (commentId === null) queued();
-    }, Math.max(0, until - Date.now()) + OUTAGE.quotaJitterMs);
-    lift.unref?.();
-    arm();
-    return false;
-  };
+  const lift = deferredCard(repo, issue, out, () => {
+    if (!pending && !stopping && !ended) queued();
+  });
   const write = async () => {
-    const heldUntil = out.held?.() ?? null;
-    // The stage's last write waits for the lift instead: its card carries the stage's spend.
-    if (heldUntil !== null && commentId === null && ended === null) return afterLift(heldUntil);
-    // A newer comment of Pendulum's on the issue (#1018): the card is posted again below it, then the one above deleted.
-    // Not while the core quota is spent: a post has no GraphQL route here, an edit has (github.mjs commentEditRoute).
-    const moving = moveDue && commentId !== null && !out.spent?.() && heldUntil === null ? commentId : null;
-    // A first post lands below every comment made before it: no move is due for those.
-    if (commentId === null) moveDue = false;
-    if (moving !== null) {
-      moveDue = false;
-      moved = true;
+    try {
+      if (edits.needsRead) await edits.refresh();
+    } catch (e) {
+      log(`progress: ${e.message.slice(0, 120)}`);
+      if (!ended) return false;
+      edits.lost();
     }
-    const live = spend === null && soFar ? await soFar().catch(() => null) : null;
-    const counted = spend === null && Number.isFinite(live?.usd);
-    const interim = counted ? interimOf(live) : { spend, spendParts };
-    const body = bodyOf(interim);
+    const heldUntil = out.held?.() ?? null;
+    const wait = !live || ended !== null;
+    if (heldUntil !== null && edits.id === null && !wait) return lift.defer(heldUntil);
+    const reading = spend === null && soFar ? await soFar().catch(() => null) : null;
+    const counted = spend === null && Number.isFinite(reading?.usd);
+    const interim = counted ? interimOf(reading) : { spend, spendParts };
+    posted ??= new Date(githubNow()).toISOString();
+    const section = bodyOf(interim);
     const count = lines.length;
     const withRebase = rebase !== null;
     lastWrite = Date.now();
     due = false;
-    // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
-    const edit = () => out.patch(commentId, body);
-    const send = () => (moving !== null ? out.post(body).catch((e) => (e?.heldUntil && out.patch ? ((moveDue = true), edit()) : Promise.reject(e))) : commentId !== null && out.patch ? edit().catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body, { wait: ended !== null }));
     const sentAt = Date.now();
-    const wrote = await (body === landed && commentId !== null && moving === null ? Promise.resolve(commentId) : send()).then(
-      (got) => {
-        const from = heldSince ?? sentAt;
-        const failed = heldSince !== null;
-        heldSince = null;
-        // Held: an earlier write failed, or an outage or a spent quota this process met spans the wait; a slow answer is no hold.
-        const h = Date.now() - from >= HELD_MS ? heldDuring(from, Date.now()) : null;
-        if (Date.now() - from >= HELD_MS && (failed || h)) {
-          held.push({ from, to: Date.now(), why: h?.code === RATE_LIMIT_SPENT ? (h.quota === SECONDARY ? "GitHub's secondary rate limit" : `${h.quota === "core" ? "REST" : h.quota} quota spent`) : h ? "GitHub unreachable" : null });
-          // The card says so at once, not at the next step.
-          queued();
-        }
-        const id = got && typeof got === "object" ? got.id : got;
-        if (moving !== null && Number.isInteger(id) && id !== moving) stale.add(moving);
-        if (Number.isInteger(id)) commentId = id;
-        if (firstPosted === null && typeof got?.created_at === "string") firstPosted = got.created_at;
-        landed = body;
-        landedLines = Math.max(landedLines, count);
-        shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
-        shownInterim = interim;
-        if (withRebase) rebaseShown = true;
-        return true;
-      },
-      (e) => {
-        if (e?.heldUntil && commentId === null) return afterLift(e.heldUntil);
-        log(`progress: ${e.message.slice(0, 120)}`);
-        // A move that did not land is asked again at the next write.
-        if (moving !== null) moveDue = true;
-        heldSince ??= sentAt;
-        return false;
-      },
-    );
-    for (const id of stale) await out.remove(id).then(() => stale.delete(id), (e) => (e?.status === 404 ? stale.delete(id) : log(`progress: the card above could not be deleted yet: ${String(e?.message || e).slice(0, 120)}`)));
+    try {
+      await edits.send(section, wait);
+    } catch (e) {
+      if (!wait && e?.heldUntil) return lift.defer(e.heldUntil);
+      log(`progress: ${e.message.slice(0, 120)}`);
+      heldSince ??= sentAt;
+      arm();
+      return false;
+    }
+    const from = heldSince ?? sentAt;
+    const failed = heldSince !== null;
+    heldSince = null;
+    // Held: an earlier write failed, or an outage or a spent quota this process met spans the wait; a slow answer is no hold.
+    const h = Date.now() - from >= HELD_MS ? heldDuring(from, Date.now()) : null;
+    if (Date.now() - from >= HELD_MS && (failed || h)) {
+      held.push({ from, to: Date.now(), why: h?.code === RATE_LIMIT_SPENT ? (h.quota === SECONDARY ? "GitHub's secondary rate limit" : `${h.quota === "core" ? "REST" : h.quota} quota spent`) : h ? "GitHub unreachable" : null });
+      // The card says so at once, not at the next step.
+      queued();
+    }
+    lift.clear();
+    landedLines = Math.max(landedLines, count);
+    shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
+    shownInterim = interim;
+    if (withRebase) rebaseShown = true;
     // Only a line that landed says what was counted: the session totals it counted are recorded after it, never before.
-    if (wrote && counted) live.commit?.();
-    if (wrote && soFarNow && commentId !== null) stopHook ??= atStop(stopWrite);
+    if (counted) reading.commit?.();
+    if (soFarNow && edits.started) stopHook ??= atStop(stopWrite);
     // Lines said after this write and not landed when the process exits (a crash, a signal) are written then (flushCards),
     // the signal's exit included (proc.mjs trapStops: it exits through process.exit).
-    if (wrote && commentId !== null && !CARD_FLUSHES.has(flushLines)) {
+    if (edits.started && !CARD_FLUSHES.has(flushLines)) {
       CARD_FLUSHES.add(flushLines);
       trapStops();
       if (!exitHooked) process.once("exit", flushCards);
       exitHooked = true;
     }
     arm();
-    return wrote;
+    return true;
   };
+  let waiting = null;
   // A line and its step (progress-card.mjs STEPS: `{step, ...fields}`; none is a `note`), sanitised like all harness
   // text since a phase can quote the harness (an exit reason, the tool it ran last).
   const addLine = (phase, step) => {
     const text = sanitize(phase, { max: 2000 });
     // The step object is kept as the stage passed it: an end or a result it gets later shows at the next write.
     if (step?.step === "exit" && typeof step.exit === "string") {
+      if (waiting) waiting.end = Date.now();
       ended = step.exit;
-      stopMoving?.();
+      edits.changed();
       stopQuiet?.();
     }
     lines.push([Date.now(), text, step && typeof step === "object" ? step : null]);
@@ -1641,7 +1758,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     n.p = chain.then(() => {
       if (next === n) next = null;
       for (const b of n.befores) b();
-      return write();
+      return cardRequest(write);
     });
     next = n;
     chain = n.p.then(
@@ -1652,7 +1769,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     return n.p;
   };
   /**
-   * A line or a move to write (#1021): at once for the card's first write or with `batch` off; else with the write under
+   * A line to write (#1021): at once for the card's first write or with `batch` off; else with the write under
    * way's successor when one is asked (#911), or at the stage's next wait on GitHub (onQuiet), a pass's start or its end.
    */
   const ask = () => {
@@ -1667,7 +1784,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   }) : null;
   // The last lines, if they have not landed, written at once (flushCards): as the process exits.
   const flushLines = () => {
-    if (commentId !== null && lines.length > landedLines) progress.flushNow();
+    if (edits.started && lines.length > landedLines) progress.flushNow();
   };
   // A line goes out with the next write, which the stage does not wait for (#911): `progress.settled()` waits for every
   // write asked so far, where the stage hands on or ends.
@@ -1675,6 +1792,20 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     addLine(phase, step);
     status = "";
     ask();
+  };
+  progress.lost = (other) => {
+    edits.lost();
+    log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`);
+  };
+  // Only idle spans count toward Took. The request may have begun waiting during another step.
+  progress.wait = (wait) => {
+    if (ended !== null || !lines.length) return;
+    edits.changed();
+    if (waiting) waiting.end = Date.now();
+    waiting = wait && { ...wait, step: "github", start: Date.now() };
+    if (waiting) addLine(githubWaitText(wait), waiting);
+    else atOnce = true;
+    if (edits.started) queued();
   };
   /** Every write asked so far, landed or failed, the lines waiting for the stage's next wait among them. */
   progress.settled = () => {
@@ -1776,9 +1907,9 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const withRebase = rebase !== null;
     const differs = spend !== shown.usd || (spendParts?.usdUnknown ?? 0) !== shown.unknown;
     const behind = lines.length > landedLines;
-    if (commentId === null || (!differs && !(withRebase && !rebaseShown) && !behind)) return;
+    if (!edits.started || (!differs && !(withRebase && !rebaseShown) && !behind)) return;
     const count = lines.length;
-    const r = out.writeNow(commentId, bodyOf({ spend, spendParts }));
+    const r = edits.writeNow(bodyOf({ spend, spendParts }));
     if (r.ok) {
       landedLines = count;
       shown = { usd: spend, unknown: spendParts?.usdUnknown ?? 0 };
@@ -1833,7 +1964,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    * lands without the line that explains it; a failed write leaves them unread, which costs an answer pass, not a merge.
    */
   progress.decisionsRead = async (r, phase = null, step = null) => {
-    read = mergeRead(read, r);
+    records.read = mergeRead(records.read, r);
     if (phase) {
       addLine(phase, step);
       status = "";
@@ -1860,7 +1991,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   progress.planAsked = async (repos) => {
     const now = new Date().toISOString();
-    asked = mergeRead(asked, Object.fromEntries((repos || []).map((r) => [String(r).toLowerCase(), now])));
+    records.asked = mergeRead(records.asked, Object.fromEntries((repos || []).map((r) => [String(r).toLowerCase(), now])));
     await queued();
   };
   /**
@@ -1870,15 +2001,15 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   progress.planDecided = async (answered) => {
     if (!answered?.size) return;
-    decided = { ...(decided || {}), ...Object.fromEntries(answered) };
+    records.decided = { ...(records.decided || {}), ...Object.fromEntries(answered) };
     await queued();
   };
   /** The heads and failure signatures this run's triage reran (triage.mjs), for later jobs; written with the next line. */
   progress.triage = (rec) => {
-    triage = mergeTriage(triage, rec);
+    records.triage = mergeTriage(records.triage, rec);
   };
   /** What this run's triage recorded so far (progress.triage), for another triage of the same stage. */
-  progress.triaged = () => triage;
+  progress.triaged = () => records.triage ?? null;
   /**
    * A review stage's findings record (#546; logic.mjs mergeFindings `update`): the reviews its reviewer posted, the
    * findings it listed and each outcome the finding check found. Written with the next write, or now with `write`.
@@ -4144,14 +4275,14 @@ export function noticePost({ notice, token, what, post }) {
  * after the first, under their own marker (`question-part`), each part in a code block so every character reads as
  * written; the first says how many.
  */
-export function questionComments({ issue, runId, at = "", stage = "work", reason, question = "", pr = null, askOnIssue = false, whole: done = false }) {
+export function questionComments({ issue, runId, progressUrl = null, at = "", stage = "work", reason, question = "", pr = null, askOnIssue = false, whole: done = false }) {
   const form = questionForm({ pr, askOnIssue });
   const strip = (t) => String(t || "").replace(/^question:\s*/i, "");
   const whole = strip(sanitize(question || reason, { max: Infinity }));
   const how = questionAnswer({ pr, askOnIssue });
   // Its record last: the stage and the short form, which `pendulum status` reads (status.mjs questionOf) beside the comment's link.
   const record = `\n${recordLine("question", { stage, text: strip(reason), ...(done === true ? { whole: true } : {}) })}`;
-  const tail = `${how ? `\n\n${how}` : ""}${record}`;
+  const tail = `${how ? `\n\n${how}` : ""}${progressLink(progressUrl)}${record}`;
   const first = questionMarker(issue, { stage, runId, form });
   const fits = (mark, body) => mark.length + 1 + body.length <= GITHUB_COMMENT_MAX;
   const one = `${at}Question (${stage}): ${whole}${tail}`;
@@ -4301,10 +4432,11 @@ export function doctorBlock(rows) {
  */
 /** Who a notice tells, `notify` as its first words, or nothing. */
 const mention = (notify) => (notify ? `@${notify} ` : "");
+const progressLink = (url) => url ? `\n\n[Progress card](${url})` : "";
 
 /** A Blocked notice's text after its marker (applyExit, sayBlock): who it tells, blockedLine, the last output, the cause line. */
-export function blockedBody({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false, key = null }, now = new Date()) {
-  const body = `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+export function blockedBody({ issue, progressUrl = null, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false, key = null }, now = new Date()) {
+  const body = `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${progressLink(progressUrl)}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
   // Status orders repeated Blocks by the notice's last edit.
   return key ? `${body}\n<!-- ${now.toISOString()} -->` : body;
 }
@@ -4316,10 +4448,11 @@ export function blockedBody({ issue, pr = null, stage, reason, detail = "", fix 
  */
 export async function sayBlock(repo, issue, notify, { token, notice = null }) {
   const writersKnown = await primeWriters(repo, { token });
-  const r = blockUnsaid(await listComments(repo, issue, { token, fresh: true }), issue, { writersKnown });
+  const comments = await listComments(repo, issue, { token, fresh: true });
+  const r = blockUnsaid(comments, issue, { writersKnown });
   if (!r) return false;
   const { stage, reason = "", cause = "pendulum", next = null } = r;
-  const body = blockedBody({ issue, pr: r.pr ? { number: r.pr } : null, stage, reason, cause, next, repo, notify: cause === "outage" ? null : notify, commands: !!r.commands, unjudged: r.unjudged });
+  const body = blockedBody({ issue, progressUrl: stageCardOf(comments, issue)?.url, pr: r.pr ? { number: r.pr } : null, stage, reason, cause, next, repo, notify: cause === "outage" ? null : notify, commands: !!r.commands, unjudged: r.unjudged });
   await noticePost({ notice, token, what: "Blocked notice", post: (o) => upsertComment(repo, issue, lateBlockMark(issue, r), body, o) });
   await stateCard(repo, issue, { exit: "blocked", reason, next: next || nextOf(cause), cause }, { token });
   return true;
@@ -4328,14 +4461,15 @@ export async function sayBlock(repo, issue, notify, { token, notice = null }) {
 /** sayBlock for a Question asked on the issue whose record stands without its notice (reconcile.mjs questionUnsaid), whole as the record holds it. */
 export async function sayQuestion(repo, issue, notify, { token, notice = null }) {
   const writersKnown = await primeWriters(repo, { token });
-  const r = questionUnsaid(await listComments(repo, issue, { token, fresh: true }), issue, { writersKnown });
+  const comments = await listComments(repo, issue, { token, fresh: true });
+  const r = questionUnsaid(comments, issue, { writersKnown });
   if (!r) return false;
-  for (const { mark, body } of lateQuestion(issue, r, notify)) await noticePost({ notice, token, what: "Question notice", post: (o) => upsertComment(repo, issue, mark, body, o) });
+  for (const { mark, body } of lateQuestion(issue, r, notify, stageCardOf(comments, issue)?.url)) await noticePost({ notice, token, what: "Question notice", post: (o) => upsertComment(repo, issue, mark, body, o) });
   await stateCard(repo, issue, { exit: "question", reason: r.reason, form: r.form, whole: r.whole === true }, { token });
   return true;
 }
 /** The notice (questionComments) of the Question record `r`, one per record whichever pass posts it. */
-export const lateQuestion = (issue, r, notify) => questionComments({ issue, runId: String(Date.parse(r.at)), at: mention(notify), stage: r.stage, reason: r.reason, question: r.question, pr: r.pr ? { number: r.pr } : null, askOnIssue: !!r.pr || r.whole === true, whole: r.whole === true });
+export const lateQuestion = (issue, r, notify, progressUrl = null) => questionComments({ issue, progressUrl, runId: String(Date.parse(r.at)), at: mention(notify), stage: r.stage, reason: r.reason, question: r.question, pr: r.pr ? { number: r.pr } : null, askOnIssue: !!r.pr || r.whole === true, whole: r.whole === true });
 
 /** How long a Blocked or Question end waits on its finish card (stateCard) before it goes on without it. */
 export const STATE_CARD_MS = 20_000;
@@ -4417,9 +4551,9 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
     const say = async () => {
-      await draw();
+      const progressUrl = (await draw())?.facts?.progress?.url;
       // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged, key });
+      const body = blockedBody({ issue, progressUrl, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged, key });
       // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
       const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
         const last = exitsOf(list, issue).records?.at(-1);
@@ -4448,7 +4582,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
     await questionWrites({ pr, record: () => record({ form, whole, question: sanitize(question, { max: Infinity }) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
-    await draw();
+    const progressUrl = (await draw())?.facts?.progress?.url;
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));
     // The Question goes on the issue when it is asked there (no PR carries it, or `askOnIssue`: a question the PR body
@@ -4456,7 +4590,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // mode: then the App's comment says it.
     if (form === "issue" || (notice && notify && pr.user?.login?.toLowerCase() === notify.toLowerCase())) {
       // In order: a question past one comment goes on in the comments after the first.
-      for (const { mark, body } of questionComments({ issue, runId, at, stage, reason, question, pr, askOnIssue, whole })) {
+      for (const { mark, body } of questionComments({ issue, progressUrl, runId, at, stage, reason, question, pr, askOnIssue, whole })) {
         const posted = await postNotice("Question notice", (o) => upsertComment(repo, issue, mark, body, o)).then(
           () => true,
           (e) => log(`Question notice: ${e.message.slice(0, 120)}`),
@@ -6817,36 +6951,35 @@ function* reviewOwedSteps({ issue, prNumber, pr }) {
   return true;
 }
 
-/** The progress run id and marker that say a merge pass's wait for a person, `runId` naming what it waits on (personWaitSteps). */
-const mergeWaitKey = (issue, runId) => ({ runId, key: marker(issue, "progress", `merge:${runId}`) });
+/** The marker that says a merge pass's wait for a person, `runId` naming what it waits on (personWaitSteps). */
+const mergeWaitKey = (issue, runId) => marker(issue, "progress", `merge:${runId}`);
 
-/** The progress run id and marker that say the merge pass's wait for the person-started threads `waits` (personWaitSteps). */
+/** The marker that says the merge pass's wait for the person-started threads `waits` (personWaitSteps). */
 export const personWaitKey = (issue, waits) => mergeWaitKey(issue, `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120));
 
 /**
- * The merge pass's wait for a person, said once per wait (`{runId, key}`, mergeWaitKey): the threads a person started
- * (conversationSteps, #752, personWaitKey), a maintainer's hold (heldSteps, #1194) or a red default branch (redWaitSteps,
- * #1242). `logLine` in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`)
- * under that key, so a dispatcher tick or a poll
- * that finds the same wait says nothing. Steps: `{read: "comments"}` (the issue's), then `{write: "progress", runId,
- * line}`. A read or write that fails says the wait in the log; the wait holds either way.
+ * A wait for a person gets its own comment so GitHub notifies subscribers once per wait.
+ * The hold stands even if the notice fails.
  */
-function* personWaitSteps(issue, { runId, key }, logLine, line) {
+function* personWaitSteps(issue, key, logLine, line) {
   const ours = (c) => ownComment(c) && String(c.body ?? "").startsWith(key);
   try {
-    if ((yield { read: "comments" }).some(ours)) return;
+    if (stageSections(yield { read: "comments" }, issue).some(ours)) return;
     log(logLine);
-    yield { write: "progress", runId, line };
+    yield { write: "progress", mark: key, line };
   } catch (e) {
     log(`${logLine} (not said on the issue: ${errCode(e)})`);
   }
 }
 
 /**
- * Where the merge pass says an edit it judged wording only (objective-trust.mjs editedSincePlan): a progress comment of
- * its own on the issue, stage `merge`, one line, no spend.
+ * Where the merge pass says an edit it judged wording only (objective-trust.mjs editedSincePlan): a `merge` section, one line, no spend.
  */
-const keptSaid = (repo, issue, opts) => (line, step = { step: "edit" }) => progressReporter(repo, issue, opts, { stage: "merge", soFar: null })(line, step);
+const keptSaid = (repo, issue, opts) => async (line, step = { step: "edit" }) => {
+  const progress = progressReporter(repo, issue, opts, { stage: "merge", soFar: null });
+  await progress(line, step);
+  await progress.settled();
+};
 
 /**
  * Whether the unread writer comments (`unread`) let the merge go on: the comment check (comment-check.mjs judgeUnread,
@@ -7122,7 +7255,7 @@ async function mergeMoment(repo, ctx, opts) {
       case "rounds-record":
         return upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts);
       case "progress":
-        return progressReporter(repo, issue, opts, { stage: "merge", runId: s.runId, soFar: null })(s.line, { step: "note" });
+        return upsertComment(repo, issue, s.mark, s.line, opts);
       case "ledger":
         // Read under the lease, from GitHub: a kept copy may miss the record of the stage that just released it.
         return listComments(repo, issue, s.leased ? { ...opts, fresh: true } : opts).then((c) => ({ ledger: ledgerOf(c, issue), exits: exitsOf(c, issue).records ?? [] }));

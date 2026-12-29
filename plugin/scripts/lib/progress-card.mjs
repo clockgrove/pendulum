@@ -14,6 +14,8 @@
 // byte for byte: its header, its `- <time> <text>` lines with their hidden UTC stamps). The card itself never writes a
 // line that starts `- ` and a clock, nor "min at the last line".
 import { clockText, timeZone, zoneDay } from "./clock.mjs";
+import { githubWaitText } from "./network.mjs";
+import { less } from "./stage-time.mjs";
 import { resumeHow } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
@@ -30,6 +32,7 @@ export const ROWS = Object.freeze({
   rebased: ["Resolved conflicts", "resolving conflicts"],
   conflict: ["Resolved a conflict", "resolving a conflict"],
   drift: ["Drift advisory", "checking for drift"],
+  github: ["Waited for GitHub", "waiting for GitHub"],
   ci: ["Waited for CI", "waiting for CI"],
   proven: ["Used CI's result", "reading CI's result"],
   commands: ["Validated locally", "validating locally"],
@@ -52,7 +55,7 @@ export const ROWS = Object.freeze({
 /** The rows whose steps are AI runs: each open until an ended run of its kind closes it. */
 const AI = new Set(["build", "compare", "rebased", "conflict", "review", "answer", "fix", "scope"]);
 /** A line's step (the stage's `step` code) to its row's kind. */
-export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", compare: "compare", conflict: "conflict", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
+export const ROW_OF = Object.freeze({ github: "github", setup: "setup", edit: "edit", work: "build", compare: "compare", conflict: "conflict", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
 /** Rows whose count shows (×N) when more than one of their steps happened. */
 const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "pathChecks", "flake", "fix", "review", "answer"]);
 /** The CI waits' rows: each wait runs from the line that began its round, and its chart section says how it ended. */
@@ -115,6 +118,13 @@ function baseWaitFields(s) {
   return { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha), waitCommands: s.waitCommands === true, ...(outside ? { waitOutside: outside, waitShared: shared } : {}) };
 }
 
+function checkoutFields(e, s) {
+  Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, resumeCause: resumeReason(s.resumeCause) ? s.resumeCause : null, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
+  // The stage's first step (#1072, session.mjs checkoutStep): its checkout prepared, and the Git LFS download's
+  // bytes done of its total once known (null before; a total of 0: nothing to download).
+  Object.assign(e, { checkout: s.checkout === true, lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
+}
+
 /**
  * A line's step as the card reads it, at `t` (the line's time): its kind (ROW_OF; none or an unknown step is a `note`
  * with `line` as its words) and its fields, each checked as its kind. Its span: `start` (else `t`) to `end`, when set.
@@ -125,16 +135,14 @@ export function stepOf(step, t, line = "") {
   // or the required checks' result already green on the head, used as its validation (`proven`, #1222).
   const kind = s.step === "ci" && s.crossOs === true ? "crossOs" : s.step === "ci" && s.pathCheck === true ? "pathChecks" : s.step === "ci" && s.proven === true ? "proven" : s.step === "work" && s.rebase === true ? "rebased" : ROW_OF[s.step];
   // `aside`: a line the stage wrote beside a step that runs (a drift advisory mid-pass, a CI result while the reviewer
-  // runs), never the Now row itself.
+  // runs). A GitHub wait can take the Now row without splitting the step it interrupted.
   const e = { kind, t, start: time(s.start) ?? t, end: time(s.end), sha: sha7(s.sha), pass: s.pass !== false, aside: s.aside === true };
   // Git LFS files the agent asked for during the step (#1074, lfs-request.mjs): files, and bytes downloaded of the total.
   if (count(s.lfsAsked) > 0) Object.assign(e, { lfsAsked: count(s.lfsAsked), lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
+  if (s.step === "github") return { ...e, aside: true, host: text(s.host), code: text(s.code), quota: text(s.quota), resetAt: time(s.resetAt), since: time(s.since) ?? e.start };
   switch (s.step) {
     case "setup":
-      Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, resumeCause: resumeReason(s.resumeCause) ? s.resumeCause : null, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
-      // The stage's first step (#1072, session.mjs checkoutStep): its checkout prepared, and the Git LFS download's
-      // bytes done of its total once known (null before; a total of 0: nothing to download).
-      Object.assign(e, { checkout: s.checkout === true, lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
+      checkoutFields(e, s);
       break;
     case "edit":
       e.kept = s.kept === true;
@@ -207,6 +215,28 @@ export function passRow(p, { rebase = false } = {}) {
   return kind ?? "wrapup";
 }
 
+function currentStep(steps, ended, snap, stageRebase) {
+  // The AI step whose run the live snapshot shows running (session.mjs liveActivity: its pass started, not yet ended),
+  // open whatever earlier pass of it ended: a rerun after a usage limit, a busy provider, a refused resume, a background
+  // command.
+  const rerun = snap?.snap && snap.snap.ended === false ? steps.findLast((e) => AI.has(e.kind) && e.pass !== false) : null;
+  const timed = (e) => e.kind === "github" || e.step?.wait === true || e.step?.span === true;
+  // When a step closed: an AI step at its run's recorded end, a wait or a span at its own; null while it is open, or
+  // for a step that is no span at all.
+  const closedAt = (e) => {
+    if (e === rerun) return null;
+    if (AI.has(e.kind)) {
+      const p = e.pass !== false ? ended.find((x) => passRow(x, { rebase: stageRebase }) === e.kind && Date.parse(x.started) >= e.t - 1000) : null;
+      return p ? Date.parse(p.ended) : null;
+    }
+    return timed(e) && Number.isFinite(e.end) ? e.end : null;
+  };
+  const open = (e) => (AI.has(e.kind) ? e.pass !== false && closedAt(e) === null : timed(e) && !Number.isFinite(e.end));
+  const inProgress = (c) => !!c && !c.aside && closedAt(c) === null;
+  const last = steps.findLast((e) => e.kind !== "github");
+  return steps.findLast((e) => e.kind === "github" && open(e)) ?? steps.findLast(open) ?? (inProgress(last) ? last : null);
+}
+
 /**
  * The card's data (pure): `{stage, name, subject, issue, started, now, crosses, zone, exit, live, rows, current, snap,
  * snapNow, spend, parts, unknown}`. `name` is null while a work stage's kind is `pending`. `current` is the Now row's step, with `since`, the time its row shows: its own, or
@@ -227,23 +257,7 @@ export function progressData({ stage, subject = null, issue, started, now, lines
   // A rebase stage: the stage says so (progress.rebaseStage), or its conflict pass's step does (a send-back's, worker.mjs).
   const stageRebase = rebase || steps.some((e) => e.kind === "rebased");
   const ended = (passes || []).filter((p) => p && !p.noRun && Number.isFinite(Date.parse(p.ended)));
-  // The AI step whose run the live snapshot shows running (session.mjs liveActivity: its pass started, not yet ended),
-  // open whatever earlier pass of it ended: a rerun after a usage limit, a busy provider, a refused resume, a background
-  // command.
-  const rerun = snap?.snap && snap.snap.ended === false ? steps.findLast((e) => AI.has(e.kind) && e.pass !== false) : null;
-  // When a step closed: an AI step at its run's recorded end, a wait or a span at its own; null while it is open, or
-  // for a step that is no span at all.
-  const closedAt = (e) => {
-    if (e === rerun) return null;
-    if (AI.has(e.kind)) {
-      const p = e.pass !== false ? ended.find((x) => passRow(x, { rebase: stageRebase }) === e.kind && Date.parse(x.started) >= e.t - 1000) : null;
-      return p ? Date.parse(p.ended) : null;
-    }
-    return (e.step?.wait === true || e.step?.span === true) && Number.isFinite(e.end) ? e.end : null;
-  };
-  const open = (e) => (AI.has(e.kind) ? e.pass !== false && closedAt(e) === null : (e.step?.wait === true || e.step?.span === true) && !Number.isFinite(e.end));
-  const inProgress = (c) => !!c && !c.aside && closedAt(c) === null;
-  const current = live && !exit && steps.length ? (steps.findLast(open) ?? (inProgress(steps.at(-1)) ? steps.at(-1) : null)) : null;
+  const current = live && !exit ? currentStep(steps, ended, snap, stageRebase) : null;
   // The rows, ordered by their first time (a step's line, else its first AI run's start): steps of one kind fold into
   // one row only while consecutive, and one written after a step of another kind opens a row of its own, at its own
   // time (a line beside a step, `aside`, opens none and ends no run). The AI judge's calls and the wrap-up, which no
@@ -291,10 +305,12 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     r.passes.push(p);
   }
   const all = rows.sort((a, b) => a.t - b.t);
+  const waits = steps.filter((e) => e.kind === "github" && e.end !== null).map((e) => [e.start, e.end]);
   for (const r of all) {
     r.count = r.kind === "judge" ? r.passes.reduce((n, p) => n + (count(p.calls) || 1), 0) : r.events.filter((e) => e.counts).length;
     // Took: AI runs from their records; any other step from its own recorded span. Nothing recorded: null.
     r.spans = (r.passes.length ? r.passes.map((p) => [Date.parse(p.started), Date.parse(p.ended)]) : r.events.map((e) => [e.start, e.end])).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a);
+    if (waits.length && r.kind !== "github") r.spans = r.spans.flatMap(([a, b]) => less(a, b, waits));
     r.took = r.kind === "judge" || !r.spans.length ? null : unionMs(r.spans);
     const priced = r.passes.filter((p) => typeof p.usd === "number");
     r.usd = r.passes.length ? priced.reduce((s, p) => s + p.usd, 0) : null;
@@ -327,7 +343,7 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     endStep: end?.step ?? null,
     live,
     rows: all,
-    current: current ? { ...current, row: current.kind, since: began[0]?.t ?? current.t } : null,
+    current: current ? { ...current, row: current.kind, since: current.since ?? began[0]?.t ?? current.t } : null,
     snap,
     // The running AI step's own activity: a snapshot only while its run has not ended, and only for an AI step.
     snapNow: current && AI.has(current.kind) && snap?.snap && !snap.snap.ended ? snap : null,
@@ -345,6 +361,18 @@ export function progressData({ stage, subject = null, issue, started, now, lines
 const BASE_RED = (e) => (e.waitOutside ? `${outsideFailure(e.waitJobs, e.waitShared, codeSpan)}; waiting for the default branch's head to move` : e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
 const UNJUDGED_RED = "could not tell whether the default branch fails the same way";
 
+function setupDetails(ev) {
+  const w = [];
+  // Pendulum's own resume of a Block (reconcile.mjs ownResume): why this stage started with no person's go, by the
+  // `resumed` record's cause (logic.mjs RESUME_REASONS).
+  if (ev.some((e) => e.resumeCause)) w.push(resumeReason(ev.findLast((e) => e.resumeCause).resumeCause));
+  if (ev.some((e) => e.first)) w.push("first clone on this machine");
+  // What the stage's checkout step downloaded (#1072): all of it, or how much of it when the download ended short.
+  if (ev.some((e) => e.checkout && e.lfsTotal > 0)) w.push(`${lfsWords(ev.findLast((e) => e.checkout && e.lfsTotal > 0))} of Git LFS files downloaded`);
+  if (ev.some((e) => e.installFailed)) w.push("install failed; the agent finishes it");
+  return w;
+}
+
 /** What a row's events say, in one clause (at most `max` characters), the stage's own words cut, never rewritten. */
 function rowDetail(r, { at, max, data }) {
   const ev = r.events;
@@ -352,13 +380,7 @@ function rowDetail(r, { at, max, data }) {
   const w = [];
   switch (r.kind) {
     case "setup":
-      // Pendulum's own resume of a Block (reconcile.mjs ownResume): why this stage started with no person's go, by the
-      // `resumed` record's cause (logic.mjs RESUME_REASONS).
-      if (ev.some((e) => e.resumeCause)) w.push(resumeReason(last((e) => e.resumeCause).resumeCause));
-      if (ev.some((e) => e.first)) w.push("first clone on this machine");
-      // What the stage's checkout step downloaded (#1072): all of it, or how much of it when the download ended short.
-      if (ev.some((e) => e.checkout && e.lfsTotal > 0)) w.push(`${lfsWords(last((e) => e.checkout && e.lfsTotal > 0))} of Git LFS files downloaded`);
-      if (ev.some((e) => e.installFailed)) w.push("install failed; the agent finishes it");
+      w.push(...setupDetails(ev));
       break;
     case "build":
     case "answer":
@@ -480,6 +502,9 @@ function rowDetail(r, { at, max, data }) {
       w.push(`${parts.join(", ")}${open.length ? `; still open: ${open.map((p) => codeSpan(p)).join(", ")}` : ""}${not ? `; ${not} not judged` : ""}`);
       break;
     }
+    case "github":
+      w.push(ev.map((e) => `${at(e.start)} – ${at(e.end)}`).join(", "));
+      break;
     case "comments":
       w.push("nothing asked; the merge goes on");
       break;
@@ -593,7 +618,7 @@ function merged(spans) {
  * `CI · red`, `CI · passed`; an AI row's model), and its bars, one per recorded span (overlapping spans as one): an AI
  * run amber (`active`) with its cost, a wait or any other step grey (`done`), a CI wait that ended red red (`crit`).
  */
-function chartRow(r) {
+function chartRow(r, waits) {
   const end = WAITS.has(r.kind) ? waitEnd(r) : null;
   const name = WAITS.has(r.kind) ? WAIT_NAMES[r.kind] : `${ROWS[r.kind][0]}${COUNTED.has(r.kind) && r.count > 1 ? ` ×${r.count}` : ""}`;
   const tail = WAITS.has(r.kind) ? (end ? ` · ${end}` : "") : r.model && AI.has(r.kind) ? ` · ${clip(modelName(r.model), SECTION_MODEL_MAX)}` : "";
@@ -607,7 +632,9 @@ function chartRow(r) {
   } else {
     bars = merged(r.spans).map(([start, end]) => ({ start, end, tag: "done" }));
   }
-  return { name, tail, bars: bars.filter((b) => Number.isFinite(b.start) && Number.isFinite(b.end) && b.end > b.start) };
+  bars = bars.filter((b) => Number.isFinite(b.start) && Number.isFinite(b.end) && b.end > b.start);
+  if (waits.length && WAITS.has(r.kind)) bars = bars.flatMap((b) => less(b.start, b.end, waits).map(([start, end]) => ({ ...b, start, end })));
+  return { name, tail, bars };
 }
 
 /**
@@ -615,7 +642,8 @@ function chartRow(r) {
  * ("CI 1 · red", "Fixed CI 2 · Opus 5.5": Mermaid merges sections of one name), cut to SECTION_MAX.
  */
 function chartSections(rows) {
-  const drawn = rows.map(chartRow).filter((r) => r.bars.length);
+  const waits = rows.find((r) => r.kind === "github")?.spans ?? [];
+  const drawn = rows.map((r) => chartRow(r, waits)).filter((r) => r.bars.length);
   const seen = new Map();
   for (const r of drawn) seen.set(r.name + r.tail, (seen.get(r.name + r.tail) ?? 0) + 1);
   const n = new Map();
@@ -645,6 +673,7 @@ export const stageRecord = (kind) => (kind ? `\n${recordLine("stage", { kind })}
 /** The words of the Now row's step, its model and what its agent last reported. */
 function nowWords(d) {
   const c = d.current;
+  if (c.kind === "github") return githubWaitText(c, (t) => clockText(t, { zone: d.zone, date: zoneDay(t, d.zone) !== zoneDay(d.now, d.zone) }));
   // The stage's first step names itself: its checkout is prepared, with the Git LFS download's size once known (#1072).
   const lfs = c.checkout ? lfsWords(c) : null;
   // A conflict pass names the branch it merged and how many files conflicted, and its effort beside its model.

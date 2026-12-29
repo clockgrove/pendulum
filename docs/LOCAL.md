@@ -44,7 +44,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
    A token GitHub refuses (expired, revoked) stops new work, and `serve` says where it comes from.
    The next tick takes a new token from the file; a new `PENDULUM_LOCAL_TOKEN` needs a restart.
 
-   Local loops, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
+   `serve`, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
 
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
@@ -148,7 +148,7 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 Pendulum saves reviews that judge at least one acceptance entry, plus foundation answers, in the stage's usage directory.
 After an interruption the next review here posts any missing answer if the PR head, Objective text, decisions, scope, policy, harness, model and effort match.
 Otherwise the log explains the rerun.
-On reuse, the progress comment and `result.json` name the original stage, which bears the cost.
+The progress comment and `result.json` then name the original stage, which bears the cost.
 
 ### Stopping one Objective
 
@@ -248,7 +248,7 @@ The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
 
-Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
+Each stage records its dollars on the progress card, so `daily_usd` counts local and Actions spend together.
 Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 
@@ -670,7 +670,7 @@ Every sandbox hides your home, except:
 - **The Objective's clone**, caches, usage and temp directories.
 - **Resolved tools** (read-only) include Node, the project's pnpm or yarn, and validation, setup and install tools (including `package.json` scripts and mise, asdf, Volta, pyenv and rbenv pins).
   - If PATH's Node falls outside `engines.node` in the default branch's root `package.json`, stages use the newest match installed by nvm, Volta, mise, asdf or fnm. Pendulum keeps its Node.
-    Without a match, `doctor` and each tick say what to install. Objectives stay Queued meanwhile.
+    Without one, `doctor` and each tick say what to install. Objectives stay Queued.
   - A tool's own install (pyenv version, Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
   - Never a harness, `pendulum`, `srt`, `bwrap` or anything sandbox-writable.
   - `serve` names any unresolved word, rustup's proxies among them.

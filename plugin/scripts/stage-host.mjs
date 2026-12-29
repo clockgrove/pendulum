@@ -26,6 +26,8 @@ const HOST = fileURLToPath(import.meta.url);
 export const STAGE_EXIT = "stage-exit.json";
 /** There while a stage only waits for its required checks: its loop does not count its slot meanwhile (machine.mjs working). */
 export const STAGE_IDLE = "stage-idle";
+/** A local stage's current GitHub wait, for status and the tick line. */
+export const STAGE_WAIT = "stage-wait.json";
 /** The file in a stage's usage directory that names its host's process while it runs (proc.mjs processRecord), with its card. */
 export const STAGE_RECORD = "stage-process.json";
 /**

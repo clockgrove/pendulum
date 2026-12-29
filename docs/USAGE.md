@@ -124,14 +124,14 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet`. `pendulum
 
 ## What you see on the issue
 
-A running stage edits its progress comment in place.
+The progress card folds earlier stages below the current one. Blocked and Question notices link to it.
 
-<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
+<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum’s plan, ledger and stage progress.">
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never $0. A finish card also names your worker key's relayed spend.
-- **What to do:** for a Blocked, Question, paused or waiting stage.
-- **Step table:** each step (Built the change, Waited for CI, Reviewed the change) with time and cost. Consecutive steps of one kind share a row (×N); `—` means no AI ran. The last row is in progress.
-- **At the end:** Other time, Total, and a collapsed timeline chart.
+- **Next steps** when blocked, paused or waiting for you.
+- **Step table:** time and cost per step (×N for repeats, `—` without AI). **Now** shows idle GitHub waits, their cause, start and known reset. One row totals them.
+- **Totals** and a folded timeline at the end.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
@@ -201,7 +201,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
 - **Test proof (local route, not `--here`):** beside the reviewer, changed acceptance tests run on the starting commit. A new behaviour's passing is a finding. A runner's test code could read the reviewer's credential.
-- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
+- **On Actions, review waits for work’s final spend write** and can overlap CI. The answer pass starts when the review posts. It handles failures known then. Later failures get a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.

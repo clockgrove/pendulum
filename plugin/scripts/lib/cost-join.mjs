@@ -24,7 +24,7 @@
 // dollars, never into them: `usd` stays the harness's, `vendorUsd` the sandboxes', `totalUsd` both.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { decisionSpendEntries } from "./logic.mjs";
+import { progressStage, stageSections, decisionSpendEntries } from "./logic.mjs";
 import { BILLING_WORDS, CODEX_NO_TOKENS, UNKNOWN_WHY, addBilling, billingCode, billingRead, priceStage, priceTokens, streamSessions, unknownOf, unknownRuns, unknownText } from "./usage.mjs";
 
 /** The one Codex price table, the worker's own (codex-prices.json beside this file). */
@@ -466,6 +466,7 @@ export function stageSpendRecords(n, stages = [], vendors = [], { all = false } 
   let harness = null;
   let model = null;
   const out = [];
+  stages = stageSections(stages, n).filter((c) => ["work", "review"].includes(progressStage(c.body)));
   for (const c of [...stages, ...vendors.filter((v) => !stages.some((p) => keyOf(p.body, "progress") === keyOf(v.body, "vendor")))]) {
     const own = (c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`);
     const booked = own ? c : vendors.find((v) => keyOf(v.body, "vendor") === keyOf(c.body, "progress"));

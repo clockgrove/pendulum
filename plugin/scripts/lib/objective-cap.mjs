@@ -10,7 +10,7 @@ import { downloadArtifactResult, listComments, rest } from "./github.mjs";
 import { objectiveRecords, objectiveSpend, objectiveWindow, pendulumOwn, unlinedStages } from "./finish-card.mjs";
 import { log } from "./inputs.mjs";
 import { logTime } from "./clock.mjs";
-import { marker, spendText } from "./logic.mjs";
+import { withStageSections, marker, spendText } from "./logic.mjs";
 
 /** What fixes a cap Block: the setting raised or unset in the workflow file (a variable may only lower it), then the label. */
 export const CAP_FIX = "Fix by raising `max_objective_usd` above the total in the workflow file (`PENDULUM_MAX_OBJECTIVE_USD` in .github/workflows/pendulum.yml's env block on the default branch, or a re-render with setup's `--max-objective-usd <dollars>`), or by unsetting it there, and deleting any `PENDULUM_MAX_OBJECTIVE_USD` repository variable, which can only lower it; then resume. A `pendulum:restart` starts the count over.";
@@ -31,7 +31,7 @@ export const capReason = (spent, cap) =>
  * other progress comment of Pendulum's was written after it; else null.
  */
 export function rerunAfter(comments, n, { self = null, mine, timeline = [] }) {
-  const own = comments.filter((c) => mine(c));
+  const own = withStageSections(comments, n).filter((c) => mine(c));
   const since = objectiveWindow(own, timeline);
   const at = (c) => Date.parse(c.created_at);
   const blocked = marker(n, "blocked", "").replace(/ -->$/, ":");
@@ -57,7 +57,7 @@ export async function capGate({ repo, issue, cap, pr = null, notify, opts, apply
   if (!(Number(cap) > 0)) return { ok: true, spent: null };
   const n = Number(issue);
   const own = self ? [`<!-- pendulum:${n}:progress:${self} -->`, `<!-- pendulum:${n}:vendor:${self} -->`] : [];
-  const all = (comments ?? (await listComments(repo, n, opts))).filter((c) => !own.some((m) => (c.body || "").startsWith(m)));
+  const all = withStageSections(comments ?? (await listComments(repo, n, opts)), n).filter((c) => !own.some((m) => (c.body || "").startsWith(m)));
   const mine = pendulumOwn(appId);
   const events = timeline ?? ((await rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true })) || []);
   const since = objectiveWindow(all.filter((c) => mine(c)), events);

@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { STAGE_WAIT, writeWhole } from "../stage-host.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { backend } from "./backend.mjs";
 import { ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
@@ -6,10 +8,55 @@ import { USAGE_LIMIT, srtBack, stageLimits } from "./harness.mjs";
 import { log, postedError } from "./inputs.mjs";
 import { refusalExit, stageReadsFile } from "./local.mjs";
 import { protectedPaths } from "./logic.mjs";
-import { OUTAGE, unreachable, waitOutages } from "./network.mjs";
-import { SRT_GONE } from "./proc.mjs";
+import { OUTAGE, isGithubOrigin, unreachable, waitOutages } from "./network.mjs";
+import { SRT_GONE, onCommandActivity } from "./proc.mjs";
 import { stageSealKey } from "./seal.mjs";
 import { deadline, outageExit, usageLimitExit } from "./session.mjs";
+
+/** The oldest request still waiting, only while no command or harness runs. */
+export function stageWaits(show) {
+  const open = new Set();
+  let busy = false;
+  let shown = null;
+  const update = () => {
+    const next = busy ? null : open.values().next().value ?? null;
+    if (next === shown) return;
+    shown = next;
+    show(next);
+  };
+  return {
+    activity(running) {
+      busy = running;
+      update();
+    },
+    onWait(wait) {
+      if (!isGithubOrigin(wait.origin)) return;
+      open.add(wait);
+      update();
+      return () => {
+        open.delete(wait);
+        update();
+      };
+    },
+  };
+}
+
+function stageWaiting(local) {
+  let report = null;
+  const waits = stageWaits((wait) => {
+    report?.(wait);
+    if (!local || !process.env.PENDULUM_USAGE_DIR) return;
+    const file = join(process.env.PENDULUM_USAGE_DIR, STAGE_WAIT);
+    try {
+      if (wait) writeWhole(file, JSON.stringify(wait));
+      else rmSync(file, { force: true });
+    } catch {
+      // The tick can still name the stage.
+    }
+  });
+  onCommandActivity(waits.activity);
+  return { onWait: waits.onWait, watch: (progress) => (report = progress.wait) };
+}
 
 /** What both stages set up from their inputs before they read GitHub. */
 export async function stageSetup(inputs, args, startedAt) {
@@ -27,7 +74,8 @@ export async function stageSetup(inputs, args, startedAt) {
   const reads = keepStageReads(new ReadCache({ keptMs: Infinity }), { file: local ? stageReadsFile(repo) : null });
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
-  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
+  const { onWait, watch } = stageWaiting(local);
+  waitOutages({ onWait, until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
   // Locally this stage writes as a person: Pendulum's App id (serve's read, or the local copy) lets it know the App's
   // own plan comment and records (app-id.mjs primePendulumApp). On Actions it writes as the App itself.
   if (local) await primePendulumApp(repo);
@@ -37,7 +85,7 @@ export async function stageSetup(inputs, args, startedAt) {
   // else derived from the App's private key.
   const sealKey = stageSealKey({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
   const protectedList = protectedPaths(inputs.protectedAdditions);
-  return { repo, checkout, sealKey, deadlineAt, local, reads, protectedList };
+  return { repo, checkout, watch, sealKey, deadlineAt, local, reads, protectedList };
 }
 
 /** What a stage does with a failure its run let through. Returns whether to throw it again (a crash). */

@@ -33,7 +33,7 @@ import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
 import { GATEWAY, UNJUDGED_OUTAGE, hostedOf } from "./adapters/decider.mjs";
 import { checkAnnotations, cleanLog, commitStatuses, failedStep, failingStep, jobLog, listComments, logWindow, newestCheckRun, rest, stepLines, tokenLacks, transientError, unseenWhy } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { ACTIONS_APP, acceptanceEntries, ownRecord, latestByName } from "./logic.mjs";
+import { stageSections, ACTIONS_APP, acceptanceEntries, ownRecord, latestByName } from "./logic.mjs";
 import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -579,10 +579,9 @@ export function mergeTriage(...recs) {
 
 /** Every triage record on the issue: only from Pendulum's own progress comments, as decisionsReadOf reads. */
 export function triageOf(comments, { issue }) {
-  const progress = `<!-- pendulum:${issue}:progress:`;
   const recs = [];
-  for (const c of comments || []) {
-    if (!ownRecord(c) || !(c.body || "").startsWith(progress)) continue;
+  for (const c of stageSections(comments, issue)) {
+    if (!ownRecord(c)) continue;
     const m = TRIAGE.exec(c.body || "");
     if (!m) continue;
     try {

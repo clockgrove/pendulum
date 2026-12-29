@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
+import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { drive } from "./steps.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
@@ -936,7 +936,7 @@ export function prFact(pr, { reviewLabel = "pendulum:review-trigger" } = {}) {
  */
 export function stageCardOf(comments, issue) {
   const stageOf = (c) => ["work", "review"].find((stage) => String(c?.body || "").startsWith(`<!-- pendulum:${issue}:progress:${stage}:`)) ?? null;
-  const c = sinceRestartOf(comments)
+  const c = sinceRestartOf(withStageSections(comments, issue))
     .filter((x) => stageOf(x) && recordAuthor(x) && Number.isFinite(Date.parse(x.created_at)))
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
     .at(-1);

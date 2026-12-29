@@ -14,6 +14,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 import { findFile } from "./gh.mjs";
+import { stageSections } from "../../plugin/scripts/lib/logic.mjs";
 import { ownRunArtifact } from "../../plugin/scripts/lib/github.mjs";
 import { parseUsageText, sessionsOf } from "./cost.mjs";
 import { DRAFT_LABEL } from "../../plugin/scripts/lib/activation.mjs";
@@ -131,7 +132,7 @@ async function listArtifacts(api, repoFull, issue, foreign = []) {
  */
 export function usagePending(issue, comments, artifacts, { self }) {
   const latest = {};
-  for (const c of comments || []) {
+  for (const c of stageSections(comments, issue)) {
     const kind = new RegExp(`^<!-- pendulum:${issue}:progress:(work|review)[:\\s-]`).exec(c.body || "")?.[1];
     if (kind && bySelf(c, self) && !(Date.parse(latest[kind]) >= Date.parse(c.created_at))) latest[kind] = c.created_at;
   }
@@ -353,7 +354,7 @@ export async function collectObjective(api, repoFull, issue, { download = null, 
   if (!labelNames(issueData).includes("pendulum:local")) {
     stageRuns = {};
     const self = pendulumLogin(issueTimeline, app);
-    const ids = new Set(issueComments.filter((c) => bySelf(c, self)).map((c) => new RegExp(`^<!-- pendulum:${issue}:progress:work:(\\d{1,20})(?:-|\\s)`).exec(c.body || "")?.[1]).filter(Boolean));
+    const ids = new Set(stageSections(issueComments, issue).filter((c) => bySelf(c, self)).map((c) => new RegExp(`^<!-- pendulum:${issue}:progress:work:(\\d{1,20})(?:-|\\s)`).exec(c.body || "")?.[1]).filter(Boolean));
     for (const id of ids) {
       try {
         const r = await api(`${base}/actions/runs/${id}`);

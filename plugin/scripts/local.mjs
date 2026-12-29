@@ -35,7 +35,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { OUTAGE, causeCode, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
+import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
@@ -101,7 +101,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, holdingNow, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, noteUrgent, onlyNames, paceOpens, placesBeside, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, urgentElsewhere, working } from "./lib/machine.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, liveStage, stageReadsApp, usageDirs, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, STAGE_WAIT, liveStage, stageReadsApp, usageDirs, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -450,7 +450,20 @@ const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
  * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
  */
-export const flightName = (h) => (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
+export function flightName(h) {
+  const name = (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
+  return h.wait ? `${name}, ${h.wait}` : name;
+}
+
+function stageWait(dir) {
+  try {
+    const wait = JSON.parse(readFileSync(join(dir, STAGE_WAIT), "utf8"));
+    const what = wait.quota === CONTENT ? "waiting to post" : githubWaitText(wait);
+    return `${what} since ${whenText(wait.since)}`;
+  } catch {
+    return null;
+  }
+}
 /**
  * What serve's own process does at a tick about a new pinned release (followPin, #1125): "switch" (start again on it now)
  * once it is fetched (`ready`) and every stage in flight here (`running`, by Objective) runs in its own process
@@ -1525,7 +1538,7 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   if (last === null && text) last = statSync(join(ws, dir, "events.jsonl")).mtimeMs;
   at = now;
   const snap = tracker.snapshot();
-  const doing = !snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working";
+  const doing = (live && stageWait(join(ws, dir))) || (!snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working");
   return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, release: live?.release ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
 }
 
@@ -3061,7 +3074,7 @@ export class Local {
       (this.stageChecks ??= new Set()).add(check);
       try {
         // Its log and events are written there all the time: only the stage's own marks are looked at.
-        watcher = watch(usageDir, (_, name) => void ((!name || [STAGE_EXIT, STAGE_RECORD, STAGE_IDLE].includes(name)) && check()));
+        watcher = watch(usageDir, (_, name) => void ((!name || [STAGE_EXIT, STAGE_RECORD, STAGE_IDLE, STAGE_WAIT].includes(name)) && check()));
         watcher.on("error", () => {});
       } catch {
         // no watch on this directory: serve's tick checks it
@@ -3098,7 +3111,7 @@ export class Local {
   stageEnded(usageDir, rec) {
     const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
     try {
-      for (const f of [STAGE_RECORD, STAGE_EXIT, STAGE_IDLE]) rmSync(join(usageDir, f), { force: true });
+      for (const f of [STAGE_RECORD, STAGE_EXIT, STAGE_IDLE, STAGE_WAIT]) rmSync(join(usageDir, f), { force: true });
     } catch {
       // left: liveStage finds its process gone
     }
@@ -4565,6 +4578,7 @@ export class Local {
   inFlightAs(issue, stage, pr = null) {
     const h = this.stagesHere?.get(issue);
     if (!h || h.stage === stage) return;
+    delete h.wait;
     delete h.kind;
     delete h.sendBack;
     Object.assign(h, { stage, since: Date.now(), pr: pr ?? h.pr ?? null });
@@ -5680,6 +5694,7 @@ export class Local {
   /** Whether the stage in `usageDir` only waits for its checks (STAGE_IDLE), on its slot for every loop here to read. */
   noteIdle(usageDir, issue) {
     const mine = this.stagesHere?.get(issue);
+    if (mine) mine.wait = stageWait(usageDir);
     const idle = existsSync(join(usageDir, STAGE_IDLE));
     if (!mine || !!mine.idle === idle) return;
     mine.idle = idle;

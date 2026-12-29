@@ -578,6 +578,14 @@ export async function exec(cmd, args, opts = {}) {
   }
 }
 
+// Stage commands and harnesses share this launch path, including runs on parallel lanes.
+let commands = 0;
+let activity = null;
+export const onCommandActivity = (fn) => {
+  activity = fn;
+  fn(commands > 0);
+};
+
 /**
  * Launch `args` through `launch(args, again)` (exec's, outbox.mjs pipeToFile's), its start marked when `args` carry
  * SANDBOX_START: the result then has `started`, and when its sandbox never started it, `mounts` (SANDBOX_START's, for
@@ -591,9 +599,13 @@ export async function launchMarked(args, launch, { replayable = true } = {}) {
     const mark = tag ? startFifo(tag.dir) : null;
     let r;
     let started = null;
+    commands += 1;
+    if (commands === 1) activity?.(true);
     try {
       r = await launch(mark ? markedArgs(args, mark.path) : args, relaunched);
     } finally {
+      commands -= 1;
+      if (!commands) activity?.(false);
       if (mark) started = mark.started();
     }
     if (relaunchUnstarted({ ...r, started, relaunched, replayable })) {

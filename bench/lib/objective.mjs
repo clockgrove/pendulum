@@ -24,7 +24,7 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds, showsOnly } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { doneLines, prNotes, BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { stageSections, withStageSections, doneLines, prNotes, BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
@@ -144,9 +144,8 @@ export function decisionsOf(actions) {
  *     run's window. Removing it is Pendulum's only when it is Pendulum's drop: inside a run's window, and either that
  *     comment carries no patch (Pendulum replaced it with "carries none") or Pendulum applied the label again later.
  *     Any other removal is the person's mark that they applied it, which Pendulum takes as applied.
- *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window: Pendulum's progress
- *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a card posted again below a newer
- *     comment, also at its end, keeps that time in its `posted` record) to its last edit, with two minutes' slack.
+ *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window, from the progress
+ *     section’s first posting (firstPostedAt) to its last edit, with two minutes' slack.
  * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) leaves its `done` record before
  * it removes a closed Objective's state labels: each label the record names, removed by the record's author
  * after the record while the issue is closed, is Pendulum's (#2668). No upper bound: a removal that failed waits for a
@@ -186,7 +185,7 @@ export function localPendulumActions(collected, { label = OBJECTIVE_LABEL, app =
     return !!name && closedAt(at) && done.some((r) => r.login === (actor?.login ?? actor?.name) && r.labels.has(name) && ms(at) >= r.at);
   };
   if (!login) return tidied;
-  const progress = (collected.issueComments || []).filter((c) => /^<!-- pendulum:\d+:progress/.test(c.body || "") && mine(c));
+  const progress = stageSections(collected.issueComments, collected.issue?.number).filter(mine);
   const slack = 2 * 60_000;
   const windows = progress.map((c) => [ms(firstPostedAt(c)) - slack, ms(c.updated_at || c.created_at) + slack]);
   const labels = (collected.issueTimeline || []).filter((e) => e.event === "labeled").sort((a, b) => ms(a.created_at) - ms(b.created_at));
@@ -259,7 +258,7 @@ export function localLogin(collected) {
   if (!labels.includes("pendulum:local")) return null;
   const n = collected.issue?.number;
   const running = (collected.issueTimeline || []).find((e) => e.event === "labeled" && e.label?.name === RUNNING_LABEL && isHuman(e.actor));
-  return running?.actor.login ?? (collected.issueComments || []).find((c) => isHuman(c.user) && (c.body || "").startsWith(`<!-- pendulum:${n}:progress:`))?.user?.login
+  return running?.actor.login ?? stageSections(collected.issueComments, n).find((c) => isHuman(c.user))?.user?.login
     ?? branchPulls(collected).find((pr) => isHuman(pr.user))?.user.login ?? null;
 }
 
@@ -345,8 +344,8 @@ export function humanRuns(collected, since, end, { bots = new Set(), app = null 
 function triageReruns(collected, mine) {
   const n = collected.issue.number;
   const out = new Set();
-  for (const c of collected.issueComments || []) {
-    if (!mine(c) || !(c.body || "").startsWith(`<!-- pendulum:${n}:progress:`)) continue;
+  for (const c of stageSections(collected.issueComments, n)) {
+    if (!mine(c)) continue;
     const m = /^<!-- pendulum:triage (\{[^\n]*\}) -->$/m.exec(c.body || "");
     if (!m) continue;
     try {
@@ -567,7 +566,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
   const n = collected.issue.number;
   // The Waiting label is a projection of an open blocker, no work of Pendulum's: its going off is not a start (idleStall holds the span it was on).
   for (const e of collected.issueTimeline || []) if (e.label?.name !== PROJECTION.Waiting.label && !showsOnly(e)) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
-  for (const c of collected.issueComments || []) {
+  for (const c of withStageSections(collected.issueComments, n)) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
       const start = ms(firstPostedAt(c));
@@ -689,7 +688,7 @@ function vendorComments(collected, { app = null } = {}) {
 function pendulumStages(collected, { app = null } = {}) {
   const n = collected.issue.number;
   const mine = recordOwner(collected, app);
-  return (collected.issueComments || []).filter((c) => new RegExp(`^<!-- pendulum:${n}:progress:(work|review)[:\\s-]`).test(c.body || "") && mine(c)).sort((a, b) => ms(a.created_at) - ms(b.created_at));
+  return stageSections(collected.issueComments, n).filter((c) => new RegExp(`^<!-- pendulum:${n}:progress:(work|review)[:\\s-]`).test(c.body || "") && mine(c)).sort((a, b) => ms(a.created_at) - ms(b.created_at));
 }
 
 /**

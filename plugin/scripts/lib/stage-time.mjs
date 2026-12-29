@@ -152,7 +152,7 @@ function union(list) {
 /** `list` within [a, b]. */
 const within = (list, a, b) => list.map(([x, y]) => [Math.max(x, a), Math.min(y, b)]).filter(([x, y]) => y > x);
 /** [a, b] less the merged intervals `cut`. */
-function less(a, b, cut) {
+export function less(a, b, cut) {
   const out = [];
   let from = a;
   for (const [x, y] of union(within(cut, a, b))) {

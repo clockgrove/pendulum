@@ -31,7 +31,7 @@ import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { codeSpan, durationText, many } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding, throughApp } from "./logic.mjs";
+import { withStageSections, VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding, throughApp } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
@@ -445,7 +445,7 @@ export function lastCard(n, own) {
 export function summaryFor(n, comments, scope, { mine, pushed, by = [], stages = false } = {}) {
   if (typeof mine !== "function" || typeof pushed !== "function") throw new TypeError("summaryFor needs whose comments are Pendulum's (mine) and whose count as unknown cost (pushed)");
   if (stages || (by || []).some((b) => STAGE_DETAIL.includes(b))) return null;
-  const on = (comments || []).filter((c) => markerIssue(c) === n);
+  const on = withStageSections((comments || []).filter((c) => markerIssue(c) === n), n);
   let found = null;
   for (const c of on.filter((x) => mine(x) && (x.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at))) {
     const summary = readSummary(c.body, n);
@@ -550,6 +550,7 @@ export const pullsStopEarly = (items, floor) => !!floor && ms(items.at(-1)?.upda
  * as the finish card reads it (finish-card.mjs modellessStages), unless its local record names it.
  */
 export function wantedArtifacts(issues, comments, { summaries = new Map(), scope, mine, localOf }) {
+  comments = withStageSections(comments);
   const stageKey = (c) => /^<!-- pendulum:\d+:progress:(?:work|review):([A-Za-z0-9-]{1,100}) -->/.exec(c.body || "")?.[1] ?? null;
   const needs = (n) => !summaries.has(n) && comments.some((c) => markerIssue(c) === n && mine(c) && /^<!-- pendulum:\d+:progress:(?:work|review):/.test(c.body || "") && inWindow(c.created_at, scope) && (!spendParts(c.body) || (!Array.isArray(ledgerOfComment(c.body)?.ledger) && !Array.isArray(localOf(n).get(stageKey(c))?.ledger))));
   // Dollars before ledgers: a budget that runs out costs per-pass detail before it costs a dollar figure.
@@ -1590,7 +1591,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     if (counted && !counted.has(n)) continue;
     const summary = summaries.get(n)?.summary ?? null;
     // An Objective read from its summary: the summary stands for its stage comments, Pendulum's and anyone's who can push.
-    const { own: ownAll = [], vouched: vouchedAll = [] } = byIssue.get(n) ?? {};
+    const [ownAll, vouchedAll] = [byIssue.get(n)?.own, byIssue.get(n)?.vouched].map((list) => withStageSections(list, n));
     // Records by an author whose permission was not read (unverifiedBy): runs of unknown cost at most, and said why.
     for (const c of vouchedAll.filter(unverifiedBy(read.authors))) missing[read.authors.get(loginKey(c.user?.login)) === "unchecked" ? "authorUnchecked" : "authorUnverifiable"].add(n);
     const isStage = (c) => new RegExp(`^<!-- pendulum:${n}:(?:progress|vendor):`).test(c.body || "");
@@ -2246,7 +2247,7 @@ function perMergedOf(read, objectives, opts) {
     const body = c.body || "";
     return n !== null && (new RegExp(`^<!-- pendulum:${n}:(?:progress|vendor):(?:work|review):`).test(body) || decisionSpendEntries(body).length > 0 || (mine(c) && body.startsWith(finishMarker(n)) && !!readSummary(body, n)));
   };
-  const recorded = new Set((comments || []).filter((c) => pushed(c) && costed(c)).map(markerIssue));
+  const recorded = new Set(withStageSections(comments).filter((c) => pushed(c) && costed(c)).map(markerIssue));
   const whyNot = (n) => (source.cut?.has(n) || !source.threadsWhole?.has(n) ? "comments-stopped" : !recorded.has(n) ? "no-records" : null);
   const whole = ns.filter((n) => !whyNot(n));
   // The same reads, the Objectives whole: no period, and their finish card summaries for that scope.
@@ -2308,7 +2309,7 @@ const zeroOutcomes = () => Object.fromEntries(FINDING_OUTCOMES.map((o) => [o, 0]
 /** Objective `n`'s review stages with a findings record (logic.mjs findingsOf), from Pendulum's own comments `own`, in their order. */
 function findingRecords(n, own) {
   const head = new RegExp(`^<!-- pendulum:${n}:progress:review:`);
-  return own
+  return sorted(withStageSections(own, n))
     .filter((c) => head.test(c.body || ""))
     .map((c) => ({ body: c.body, at: c.created_at, written: c.updated_at ?? c.created_at, rec: findingsOf(c.body) }))
     .filter((s) => s.rec);

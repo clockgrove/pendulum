@@ -3628,14 +3628,47 @@ export function movedIn(body) {
 export const moveKey = (m) => (m.from ? `${m.from}>${m.to ?? m.how}` : m.at);
 /** The moves of `lists` (movedIn's), each once by moveKey, oldest first. */
 export const movesUnion = (...lists) => [...new Map(lists.flat().map((m) => [moveKey(m), m])).values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-/**
- * When a progress comment was first posted: its `posted` record when the running card was posted again below a newer
- * comment of Pendulum's (#1018, session.mjs progressReporter), else its `created_at`. The stage's start for every reader.
- */
+/** The stage's own start, including when its card has been edited or posted again. */
 export const firstPostedAt = (c) => {
   const at = lastRecord(c?.body, "posted")?.at;
   return typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : (c?.created_at ?? null);
 };
+
+const PROGRESS = /^<!-- pendulum:(\d+):progress:(\w+)/;
+export const progressStage = (body) => PROGRESS.exec(body)?.[2] ?? null;
+/** A section's marker and records survive even when its displayed steps no longer fit. */
+export const stageRecords = (body) => body.split(/\r?\n/).filter((line, i) => i === 0 || RECORD_LINE.test(line)).join("\n");
+
+/** One virtual comment per stage, oldest first within a card. A detached writer may leave an older copy behind. */
+function expandStages(comments, issue, mixed) {
+  const result = new Map();
+  for (const c of comments || []) {
+    const n = PROGRESS.exec(c?.body)?.[1];
+    if (!n || (issue != null && n !== String(issue))) {
+      if (mixed) result.set(c, c);
+      continue;
+    }
+    const sections = c.body.split(new RegExp(`\\r?\\n(?=<!-- pendulum:${n}:progress:)`));
+    for (let i = sections.length - 1; i >= 0; i--) {
+      const text = sections[i];
+      const part = text.replace(/\r?\n\r?\n<details><summary>[^\n]*<\/summary>\r?\n$/, "");
+      const body = i ? part.replace(/\r?\n\r?\n<\/details>$/, "") : part;
+      const posted = lastRecord(body, "posted");
+      const updated_at = Number.isFinite(Date.parse(posted?.updated)) ? posted.updated : c.updated_at;
+      const created_at = Number.isFinite(Date.parse(posted?.at)) ? posted.at : c.created_at;
+      const key = `${loginKey(c.user?.login)}:${body.split(/\r?\n/, 1)[0]}`;
+      const prior = result.get(key);
+      const newer = (Date.parse(updated_at ?? created_at) || 0) - (Date.parse(prior?.updated_at ?? prior?.created_at) || 0);
+      if (prior && !(newer > 0 || (!newer && c.id > prior.id))) continue;
+      result.set(key, body === c.body && created_at === c.created_at && updated_at === c.updated_at ? c : { ...c, body, created_at, updated_at });
+    }
+  }
+  return [...result.values()];
+}
+
+export const stageSections = (comments, issue) => expandStages(comments, issue, false);
+/** Expand cards before filtering a mixed list by time, run or stage. */
+export const withStageSections = (comments, issue) => expandStages(comments, issue, true);
 
 /**
  * The author associations that say only that a person belongs to the repository's organization or was added to it: an
@@ -4016,10 +4049,9 @@ export function planAskedOf(comments, { issue, self }) {
 /** The JSON objects a `marker` line holds in Pendulum's own progress comments, oldest first. */
 function ownRecords(comments, { issue, self }, marker) {
   const login = loginKey(self);
-  const progress = `<!-- pendulum:${issue}:progress:`;
   const out = [];
-  for (const c of comments || []) {
-    if (!ownRecord(c, { self: login }) || !(c.body || "").startsWith(progress)) continue;
+  for (const c of stageSections(comments, issue)) {
+    if (!ownRecord(c, { self: login })) continue;
     const m = marker.exec(c.body || "");
     if (!m) continue;
     try {
@@ -4238,7 +4270,7 @@ export function rebaseTally(comments, issue, mine = trustedAuthor) {
     if (parts) vendor.set(key, parts);
   }
   const head = `<!-- pendulum:${issue}:progress:work`;
-  for (const c of comments || []) {
+  for (const c of stageSections(comments, issue)) {
     if (!mine(c) || !(c.body || "").startsWith(head)) continue;
     const r = rebaseCostOf(c.body);
     if (!r) continue;
