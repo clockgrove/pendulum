@@ -1896,7 +1896,8 @@ export async function reviewCapacity({ repo, issue, token, inputs, args, local, 
   return { reviewerBaseEnv, split };
 }
 
-export async function reviewPlanGate({ repo, issue, token, inputs, progress, records, access, tmp }, st, { trusted, issueData, split, reviewsNow }, on) {
+export async function reviewPlanGate({ repo, issue, token, inputs, progress, records, access, tmp }, st, { trusted, split, reviewsNow }, on) {
+  const { issueData } = trusted;
   // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
   // harness on its login, on the reviewer's model (the independent one); either way each call's spend is in the stage's
   // usage, and the drift advisory spends only its own reserve of max_usd. Their env is the harness env (no
@@ -2438,7 +2439,7 @@ async function main() {
   const capacity = await reviewCapacity(job, st, gates, { ...ends, credentialChecks, credentialEnv, harnessVersion, applyExit, stageStart });
   if (!capacity) return;
   const { reviewerBaseEnv, split } = capacity;
-  const plan = await reviewPlanGate(job, st, { trusted, issueData, split, reviewsNow }, { ...ends, credentialEnv, planGate });
+  const plan = await reviewPlanGate(job, st, { trusted, split, reviewsNow }, { ...ends, credentialEnv, planGate });
   if (!plan) return;
   const { decision: planDecision, decisionStage, editCheck, planned, carry } = plan;
   let { covered } = plan;

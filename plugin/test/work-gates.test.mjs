@@ -109,7 +109,7 @@ test("work passes capacity with the prior Block and no previous PR", async () =>
 });
 
 const planned = { ok: true, state: "same", record: { sha256: "kept" } };
-const found = { issueData: trusted.issueData, prNow, trusted };
+const found = { prNow, trusted };
 
 test("a changed plan blocks work before the answer check", async () => {
   const { st, on, calls } = stage();
@@ -124,7 +124,7 @@ test("a declared repository asks on the issue with the freshly read PR", async (
   const { st, on, calls } = stage();
   const asking = { number: 9 };
   const issueData = { body: "Pendulum-Repository: o/other" };
-  const result = await workPlanGate(job(), st, { ...found, issueData }, { ...on, planGate: async () => planned, findPr: async () => asking });
+  const result = await workPlanGate(job(), st, { ...found, trusted: { ...trusted, issueData } }, { ...on, planGate: async () => planned, findPr: async () => asking });
   assert.equal(result, null);
   assert.equal(st.sandboxCheck.off, "route-off");
   assert.deepEqual(calls, [{ exit: "question", stage: "work", askOnIssue: true, pr: asking, reason: calls[0].reason }, ["question", calls[0].reason]]);

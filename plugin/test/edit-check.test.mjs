@@ -182,7 +182,11 @@ test("edit check: every stage hands the edit check only text the trust check rea
     const planAt = src.indexOf("await on.planGate(");
     assert.ok(gateAt > 0 && planAt > gateAt, `${file}: planGate only after the trust check`);
     assert.match(src.slice(planAt, planAt + 300), /planGate\(\{ repo, issue, sha: trusted\.sha, text: \{ title: issueData\.title, body: issueData\.body, labels: trusted\.labels \}/, `${file}: the trust check's text`);
-    assert.match(src.slice(gateAt, planAt), /issueData = trusted\.issueData|const \{ issueData \} = trusted;/, `${file}: issueData is the trust check's`);
+    const own = src.slice(src.indexOf(`export async function ${stage}PlanGate(`), planAt);
+    assert.match(own, /^[^\n]*\n {2}const \{ issueData \} = trusted;\n/, `${file}: planGate's issueData is the trust check's`);
+    const after = src.slice(gates, src.indexOf(`await ${stage}PlanGate(`));
+    assert.match(after, /issueData = gates\.issueData;|\bissueData\b[^\n]*\} = gates;/, `${file}: what the stage uses from then on is too`);
+    assert.match(src.slice(gateAt, planAt), /issueData = trusted\.issueData|const \{ issueData \} = trusted;/, `${file}: the gates give back the trust check's`);
   }
   const local = readFileSync(join(SCRIPTS, "local.mjs"), "utf8");
   for (const m of local.matchAll(/planStateNow\((\w+\.repo|repo), issue, (\w+),/g)) assert.ok(["t", "trusted"].includes(m[2]), `local.mjs planStateNow on the trust check's answer, not ${m[2]}`);

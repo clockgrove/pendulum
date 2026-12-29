@@ -151,7 +151,7 @@ test("a split review hands on the environment used for its version and records i
   assert.equal(st.afterBlock, afterBlock);
 });
 
-const found = { trusted, issueData: trusted.issueData, split: true, reviewsNow: [] };
+const found = { trusted, split: true, reviewsNow: [] };
 
 test("a changed plan drops the review label and blocks", async () => {
   const { job, st, on, calls } = stage({ decisionRoute: "off" });

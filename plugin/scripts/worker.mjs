@@ -310,7 +310,8 @@ export async function workCapacity({ inputs, repo, issue, token, keeper, app, pe
   return true;
 }
 
-export async function workPlanGate({ repo, issue, token, inputs, records, tmp }, st, { issueData, prNow, labeledAt, trusted }, on) {
+export async function workPlanGate({ repo, issue, token, inputs, records, tmp }, st, { prNow, labeledAt, trusted }, on) {
+  const { issueData } = trusted;
   // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
   // harness on its login; either way each call's spend is in the stage's usage, and the drift advisory spends only its
   // own reserve of max_usd: one decision stage for all of them. Their env is the harness's own once the stage
@@ -1110,7 +1111,7 @@ async function main() {
   issueData = gates.issueData;
   const { labeledAt, trusted, readerChoice, foundation } = gates;
   if (!(await workCapacity(job, st, { prNow }, { ...ends, jobChecks, stageStart }))) return;
-  const plan = await workPlanGate(job, st, { issueData, prNow, labeledAt, trusted }, { ...ends, credentialEnv, planGate, findPr, objectiveDecisions, answerGuard });
+  const plan = await workPlanGate(job, st, { prNow, labeledAt, trusted }, { ...ends, credentialEnv, planGate, findPr, objectiveDecisions, answerGuard });
   if (!plan) return;
   const { decision: planDecision, decisionStage, passCap, planned, planText, decisionsNow } = plan;
 
