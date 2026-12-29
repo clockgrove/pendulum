@@ -97,20 +97,19 @@ export class AppReader {
     this.held = new Map(); // each quota of the installation's: until when (ms)
     this.denied = new Set(); // known PRs and numbers refused to the issues token, across mints
     this.writers = new Set();
-    this.writerAskAt = -Infinity;
-    let pending, failure;
+    this.writerAskAt = -Infinity; // no silent write asks for a token before this; a notice, which must ping, always asks
+    let pending;
     this.notice = notice && (async (opts) => {
-      if (this.now() < this.writerAskAt) throw failure;
       if (opts?.stale !== this.writer?.token && Date.parse(this.writer?.expiresAt) - this.now() > RENEW_BEFORE_MS) return this.writer;
       try {
         const m = await (pending ??= notice(opts));
         this.writers.add(m.token);
         this.writer = m;
+        this.writerAskAt = -Infinity;
         return m;
       } catch (e) {
         this.writer = null;
         this.writerAskAt = this.now() + RENEW_BEFORE_MS;
-        failure = e;
         throw e;
       } finally {
         pending = null;

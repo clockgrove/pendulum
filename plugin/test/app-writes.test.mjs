@@ -79,6 +79,14 @@ test("a failed issues token leaves writes with the login until renewal is due", 
   assert.ok(goes(app, "PATCH", comment));
 });
 
+test("a notice asks for the App's token right after a failed one, and one that comes ends the pause", async () => {
+  const answers = [() => Promise.reject({ status: 502 }), async () => ({ token: "issues", expiresAt: new Date(RENEW_BEFORE_MS * 3).toISOString() })];
+  const app = new AppReader({ repo, login, now: () => 0, notice: () => answers.shift()() });
+  await assert.rejects(app.notice(), { status: 502 });
+  assert.equal((await app.notice()).token, "issues");
+  assert.ok(goes(app, "PATCH", comment));
+});
+
 test("the calls line counts writes by identity and shares the installation's quotas across tokens", async () => {
   const app = writer();
   await app.notice();
