@@ -766,6 +766,45 @@ test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for 
   assert.deepEqual([first.starts, begun[6]], [[2, 66], undefined]);
 });
 
+test("#1884 serve takes up stages during its first fetch and starts work, resumes and reviews as soon as that fetch fails", async (t) => {
+  const ref = "v1.4.14";
+  const version = "1.4.13";
+  const cause = "ENETDOWN";
+  const git = Promise.withResolvers();
+  const starts = {};
+  const picks = [];
+  function stage(issue) {
+    starts[issue] = this.repin.state;
+    return new Promise(() => {});
+  }
+  const loop = {
+    pendulum: { version, release: true, root: "/f" }, pins: [ref], settingsBranch: "main",
+    followPin: Local.prototype.followPin,
+    releaseOpts: { git: () => git.promise },
+    machineBox: () => ({ room: 4, cap: 4, budget: 4 }),
+    slotFor: () => ({ assign() {}, release() {} }),
+    leftHere: (running) => running.has(7) ? [] : [{ issue: 7, rec: { stage: "work" } }],
+    takeUp({ issue }) { return stage.call(this, issue); },
+    pausedHere: async () => [8],
+    pendingReviews: async () => [{ ...P(9, 1), pr: 19 }],
+    limitHold: () => null,
+    withLease: (n, kind, fn) => fn(),
+    resume: stage, review: stage, runObjective: stage,
+    async dispatchTick(inputs, { localTake }) {
+      const { got, why } = localTake([{ issue: 10, kind: "work", priority: 2 }]);
+      picks.push(got);
+      git.resolve({ code: 1, stderr: cause });
+      return got ? { ready: [10] } : { ready: [], held: [{ number: 10, reason: why }] };
+    },
+  };
+  const { lines } = await served(t, [loop], { forS: 0 });
+  assert.deepEqual(picks, [0, 1]);
+  assert.deepEqual(starts, { 7: "fetching", 8: "failed", 9: "failed", 10: "failed" });
+  const tick = lines.find((l) => l.includes("tick: "));
+  assert.deepEqual([tick.split(ref).length - 1, tick.split(`v${version}`).length - 1], [1, 1]);
+  assert.equal(lines.filter((l) => l.includes(cause) && l.includes(`v${version}`)).length, 1);
+});
+
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {
   const reviewed = [];
   const loop = {

@@ -795,13 +795,54 @@ test("switchStep: serve's own process starts again on a ready release once every
   assert.equal(switchStep({ ready: true, running: [], busy: true }), "wait", "serve's own probe runs");
 });
 
+function fetchingPin() {
+  const ref = "v9.9.9";
+  return Object.assign(Object.create(Local.prototype), {
+    settingsBranch: "main", pins: [ref], pendulum: { version: "9.9.8", release: true },
+    repin: { ref, state: "fetching", since: Date.now() },
+  });
+}
+
+test("#1884 only a loop that has yet to run on its pin holds starts throughout the fetch", async () => {
+  const loop = fetchingPin();
+  assert.equal(await loop.followPin(), true);
+  assert.equal(await loop.followPin([7]), true);
+  loop.repin.state = "refused";
+  assert.deepEqual([await loop.followPin(), loop.pinWait], [false, null]);
+  const switched = fetchingPin();
+  switched.inherited = holderId();
+  assert.equal(await switched.followPin(), false);
+});
+
+test("#1884 a failed restart ends the initial hold on the running release", async () => {
+  const loop = fetchingPin();
+  const own = loop.stageRoot();
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  Object.assign(loop, { repoFull: "o/r", token: "t", machine: { home }, execve() { throw new Error("ENOEXEC"); } });
+  assert.equal(await loop.followPin(), true);
+  Object.assign(loop.repin, { state: "ready", checkout: { dir: home, manifest: {} } });
+  assert.deepEqual([await loop.followPin(), loop.repin.state, loop.stageRoot(), loop.pinWait], [false, "manual", own, null]);
+});
+
+test("#1884 work taken up during the initial fetch leaves its review for the next tick", async () => {
+  const loop = fetchingPin();
+  const left = { end: { stage: "work", exit: "delivered" } };
+  let reads = 0;
+  Object.defineProperty(loop, "repo", { get: () => (reads += 1, null) });
+  await loop.followPin();
+  await loop.work(7, { left });
+  assert.deepEqual([left.ran, reads], [true, 0]);
+});
+
 test("followPin: once fetched, every stage starts on the new pin, and serve starts again on it at the first tick no stage here is being set up or wound up, holding new starts until then (#739, #1125)", async () => {
   const fx = pendulumRepo();
   fx.release("9.9.9");
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const execs = [];
-  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", settingsBranch: "main", pins: ["v0.9.30"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
   const own = loop.stageRoot();
+  await loop.followPin();
+  loop.pins = ["v9.9.9"];
   // #7's long work stage runs in its own process; #8's is being set up when the repin lands.
   loop.inStage = new Map([[7, { issue: 7, stage: "work", release: "v0.9.30" }]]);
   assert.equal(await loop.followPin([7, 8]), false, "while the release is fetched, nothing waits");
@@ -885,7 +926,7 @@ test("followPin: a failed fetch is tried again after ten minutes, a corrected pi
   try {
     // #7's stage is in flight here, being set up.
     const one = [7];
-    const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "9.9.8", commit: older, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
+    const loop = Object.assign(Object.create(Local.prototype), { inherited: holderId(), settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "9.9.8", commit: older, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
     assert.equal(await loop.followPin(one), false, "the fetch starts, and stages go on starting meanwhile");
     assert.equal(loop.repin.state, "fetching");
     await loop.repin.fetch;

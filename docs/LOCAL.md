@@ -362,7 +362,7 @@ Other settings and your shell's variables wait for a restart; `serve` logs each 
 **Following a new pin.** A `serve` started from the npm package or a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (newest three kept).
 - Every file is hashed before running; a mismatch stops the switch.
-- New stages start on it at once.
+- Only startup fetches hold starts and resumes.
 - Once no stage starts or ends and no probe runs, `serve` restarts on it (same pid), holding picks, resumes and reviews meanwhile; stages in flight run on, each collected once.
 - `pendulum status` names serve's release, or that it is not running; with `<issue>`, the stage's.
 - An older release, a branch, a short SHA or a moving tag (`v1.0`) is named once and not followed.
