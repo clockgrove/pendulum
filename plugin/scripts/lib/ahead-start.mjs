@@ -3,7 +3,7 @@
 // delivered the PR, GitHub says the PR is open and ready and its checks are done with none failed, and the plan ledger
 // says the PR is the whole Objective. One blocker only: an Objective with two open ones has no one head to start on.
 import { checkRuns, commitStatuses, requiredChecks, rest, statusChecks } from "./github.mjs";
-import { evaluateChecks, openBlockersOf, protectedTouched } from "./logic.mjs";
+import { blockerHere, evaluateChecks, openBlockersOf, protectedTouched } from "./logic.mjs";
 import { closesWith } from "./reconcile.mjs";
 
 /**
@@ -16,7 +16,7 @@ export function builtOnCandidate(issue, facts, here) {
   if (!facts || issue.relationsUnread || !Array.isArray(issue.blockedBy)) return null;
   const open = openBlockersOf(issue, here);
   const on = issue.blockedBy.filter((b) => b.state === "open");
-  if (open.count !== 1 || open.unseen || on.length !== 1 || (on[0].repo && on[0].repo !== here)) return null;
+  if (open.count !== 1 || open.unseen || on.length !== 1 || !blockerHere(on[0], here)) return null;
   if (facts.ahead?.unread) return null;
   const begun = facts.exits.length > 0 || !!facts.pr;
   // A record with nothing built on it names a head that may be gone (its blocker restarted): it starts as a new one.

@@ -27,7 +27,7 @@ import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused,
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { blockerHere, sameRepo, NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, noBlockersCounted, openBlockersOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -50,17 +50,17 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
-import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
+import { answerSteps, openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord, reviewLost } from "./lib/relaunch.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 
 /** How long a picked Objective, or a labelled PR, may wait for its launch job before the sweep names it again. */
-const RELAUNCH_GRACE_MS = 3 * 60_000;
+export const RELAUNCH_GRACE_MS = 3 * 60_000;
 
 export async function appToken(inputs) {
   if (inputs.appToken) return inputs.appToken;
@@ -233,61 +233,6 @@ export function refusalNote(r, { label, stays, issue, repo = null }) {
     line: `${what} by ${who}, who cannot push and is no maintainer the workflow names: not taken`,
     body: `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${stays === "Queued" ? `start it: add \`${DRAFT_LABEL}\` if it is missing, then remove it` : `resume it: ${resumeHow(issue, repo)}`}.`,
   };
-}
-
-/**
- * The dispatcher's answered pass on one Objective in `state` (see the pass in dispatch), as steps (steps.mjs): `held`, a
- * stage of it this local loop runs, decides first, with no read. Steps: `{read: "asked"}` (its last pendulum:question
- * label's time), `{read: "pr"}` (its open PR), `{read: "comments"}` (its issue's, read once, and only when needed),
- * `{read: "decisions", prNumber}` (session.mjs objectiveDecisions). A failed PR read is no PR on the sandbox route and
- * unread elsewhere; a failed decisions read is none. Returns null (no answer to screen), `{retry: what}`, `{due: at}`
- * (an answer still in its launch's grace, sandbox route) or `{asked, comments, decisions}`: the answer to screen.
- */
-export function* answerSteps({ issue, state, held = false, sandbox = false, now = Date.now() }) {
-  if (state !== "Question" || held) return null;
-  let asked;
-  try {
-    asked = yield { read: "asked" };
-  } catch {
-    asked = null;
-  }
-  if (!asked) return null;
-  // A Question its PR asks must not go back to work on a comment alone.
-  let pr;
-  try {
-    pr = yield { read: "pr" };
-  } catch {
-    pr = sandbox ? null : undefined;
-  }
-  if (pr === undefined) return { retry: "PR" };
-  function* commentsRead() {
-    try {
-      return yield { read: "comments" };
-    } catch {
-      return null;
-    }
-  }
-  let comments = null;
-  if (!sandbox && pr) {
-    comments = yield* commentsRead();
-    if (!comments) return { retry: "comments" };
-    if (questionFormOf(comments, { issue, since: asked }) !== "issue") return null;
-  }
-  let decisions;
-  try {
-    decisions = yield { read: "decisions", prNumber: pr?.number ?? null };
-  } catch {
-    decisions = [];
-  }
-  const graceMs = sandbox ? RELAUNCH_GRACE_MS : 0;
-  if (!missedAnswer(decisions, { questionSince: asked, now, graceMs })) {
-    // An answer younger than the grace: its own launch is due first; the sweep's turn comes after.
-    const answer = sandbox && decisions.find((d) => Date.parse(d.created_at ?? d.at) > Date.parse(asked));
-    return answer ? { due: Date.parse(answer.created_at ?? answer.at) + RELAUNCH_GRACE_MS + 1000 } : null;
-  }
-  comments ??= yield* commentsRead();
-  if (!comments) return { retry: "comments" };
-  return { asked, comments, decisions };
 }
 
 /**
@@ -622,7 +567,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
     const listed = lists.get(issue.number);
     // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
     if (!listed) continue;
-    const children = listed.filter((i) => String(issueRepo(i)).toLowerCase() === repo.full.toLowerCase()).map((i) => i.number);
+    const children = listed.filter((i) => sameRepo(issueRepo(i), repo.full)).map((i) => i.number);
     for (const d of dryRun ? [] : ownBlockers({ number: issue.number, children }, by, repo.full)) {
       const said = (failed) => {
         const body = `${ownBlockerMark(d.issue)}\n${ownBlockerNote({ blocker: d.blocker, parent: issue.number, failed })}`;
@@ -632,7 +577,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
       try {
         // A 404: it is gone already (removed by hand, or by a tick whose answer was lost).
         await rest(`repos/${repo.full}/issues/${d.issue}/dependencies/blocked_by/${by.get(d.blocker)?.id ?? (await rest(`repos/${repo.full}/issues/${d.blocker}`, opts)).id}`, { ...opts, method: "DELETE" }).catch((e) => (e?.status === 404 ? null : Promise.reject(e)));
-        dropBlocker(by.get(d.issue), d.blocker);
+        dropBlocker(by.get(d.issue), d.blocker, repo.full);
         await said("");
         log(`  #${d.issue}: its Blocked-by #${d.blocker} was removed: a project's parent and its own sub-issue wait on each other as it is`);
       } catch (e) {
@@ -664,7 +609,7 @@ async function groupJudging(repo, wanted, recon, statuses, { dryRun, ...opts }) 
   if (dryRun) return;
   const here = new Set(wanted.filter((i) => Array.isArray(i.blockedBy) && Array.isArray(recon[i.number]?.facts.read?.comments)).map((i) => i.number));
   const by = new Map(wanted.map((i) => [i.number, i]));
-  const sets = linkedSets([...here].map((n) => ({ number: n, blockedBy: by.get(n).blockedBy.filter((b) => b.state === "open" && (!b.repo || b.repo === repo.full)).map((b) => b.number) })));
+  const sets = linkedSets([...here].map((n) => ({ number: n, blockedBy: by.get(n).blockedBy.filter((b) => b.state === "open" && blockerHere(b, repo.full)).map((b) => b.number) })));
   const of = (n) => {
     const f = recon[n].facts;
     return { fresh: !(f.exits?.length > 0) && !f.pr, ready: statuses[n] === "Queued" && !openBlockersOf(by.get(n), repo.full).count, project: openChildrenOf(by.get(n)).total > 0, record: groupIn(f.read.comments, n, ownComment) };
@@ -1169,7 +1114,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
-      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: blockedOf(issue, repo.full), ...extra });
+      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: openBlockersOf(issue, repo.full), ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
       const stamp = keptStamp(issue, facts.read, { given, listedAt });
@@ -1435,7 +1380,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     await reread(issue);
   }
 
-  // A maintainer's answer to a Question (missedAnswer: a person with write access, after the Question was asked;
+  // A maintainer's answer to a Question (answerSteps: a person with write access, after the Question was asked;
   // Pendulum's own marked comments are none, so a local loop's, posted as the person's login, never answer) requeues it.
   // With a cloud sandbox the launcher does that on the comment's event (launch.mjs): this pass takes an answer whose
   // launch was lost (an event GitHub dropped, a pending launcher a newer one replaced), past a grace for that launch.
@@ -1453,14 +1398,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   for (const issue of wanted) {
     if (reset.includes(issue.number) || recoveryWaits.has(issue.number)) continue;
     // A stage of it this local loop runs (a review of its PR marked ready): that stage's end decides.
-    const found = await drive(answerSteps({ issue: issue.number, state: statuses[issue.number], held: !!localHeld?.[issue.number], sandbox }), (s) =>
+    const found = await drive(answerSteps({ issue: issue.number, state: statuses[issue.number], held: !!localHeld?.[issue.number], graceMs: sandbox ? RELAUNCH_GRACE_MS : 0 }), (s) =>
       s.read === "asked"
-        ? (recon[issue.number].facts.exits.findLast((x) => x.kind === "question")?.at ?? null)
+        ? (recon[issue.number].facts.exits.findLast((x) => x.kind === "question") ?? null)
         : s.read === "pr"
           ? findPr(repo, `pendulum/${issue.number}`, cached)
           : s.read === "comments"
             ? listComments(repo, issue.number, reads)
-            : objectiveDecisions(repo, { issue: issue.number, prNumber: s.prNumber }, cached, { quiet: !sandbox }),
+            : objectiveDecisions(repo, { issue: issue.number, prNumber: s.prNumber }, cached, { strict: true, quiet: !sandbox }),
     );
     if (found?.retry) retry(`#${issue.number}'s ${found.retry}`);
     if (found?.due) due(issue.number, "answer-grace", found.due);
@@ -3282,7 +3227,7 @@ function eventNames(eventName, payload, objectiveLabel) {
   if (eventName === "pull_request") return null;
   if (eventName === "pull_request_review") return one(objectiveOfPr(payload.pull_request, repoFull));
   if (eventName === "check_suite") return one(branchIssue(payload.check_suite?.head_branch));
-  if (eventName === "workflow_run") return payload.workflow_run?.head_repository?.full_name === repoFull ? one(branchIssue(payload.workflow_run.head_branch)) : null;
+  if (eventName === "workflow_run") return sameRepo(payload.workflow_run?.head_repository?.full_name, repoFull) ? one(branchIssue(payload.workflow_run.head_branch)) : null;
   if (eventName === "repository_dispatch") return payload.action === WAKE_EVENT ? one(payload.client_payload?.issue) : null;
   return null;
 }

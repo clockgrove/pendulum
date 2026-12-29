@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
+import { sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -2261,8 +2261,7 @@ export async function closingIssues(repo, number, opts) {
     { owner: repo.owner, name: repo.name, number },
     opts,
   );
-  const own = String(repo.full).toLowerCase();
-  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (String(n.repository?.nameWithOwner).toLowerCase() === own ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
+  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (sameRepo(n.repository?.nameWithOwner, repo.full) ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
 }
 
 /**
@@ -3146,7 +3145,7 @@ async function ownerSideProject(repo, opts) {
     { owner: repo.owner, q: projectTitle(repo) },
     opts,
   );
-  const linked = (p) => (p.repositories?.nodes || []).some((r) => r.name.toLowerCase() === repo.name.toLowerCase() && r.owner?.login?.toLowerCase() === repo.owner.toLowerCase());
+  const linked = (p) => (p.repositories?.nodes || []).some((r) => r.owner?.login && sameRepo(`${r.owner.login}/${r.name}`, repo.full));
   const hit = (data?.repositoryOwner?.projectsV2?.nodes || []).find((p) => p.title === projectTitle(repo) && linked(p));
   if (!hit) return null;
   const { repositories, ...project } = hit;
@@ -3634,7 +3633,7 @@ const primed = new Map();
  * never): it is this repository's (a process serving several reads it again per repository), a list was read (reads for
  * another repository start it over: logic.mjs setVerified) and it is younger than WRITERS_TTL_MS.
  */
-export const writersFresh = (repoFull, at, now = Date.now()) => writersRepo() === repoFull && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
+export const writersFresh = (repoFull, at, now = Date.now()) => sameRepo(writersRepo(), repoFull) && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
 export async function primeWriters(repo, opts, { maintainers = null } = {}) {
   if (maintainers) setMaintainers(repo.full, maintainers);
   if (!selfLogin()) await primeSelf(opts);
@@ -3651,7 +3650,7 @@ export async function primeWriters(repo, opts, { maintainers = null } = {}) {
   } catch (e) {
     // Not marked primed: the next call tries again. An earlier list of this repository's stays in use meanwhile.
     log(`writers of ${repo.full} could not be read (${e.status || String(e.message).slice(0, 80)}); writers count only by a pinned id or their own permission read`);
-    return writersRepo() === repo.full && writersListed();
+    return sameRepo(writersRepo(), repo.full) && writersListed();
   }
 }
 

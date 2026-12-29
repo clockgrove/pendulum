@@ -10,7 +10,7 @@ import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
-import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
+import { sameRepo, isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
 import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
@@ -3350,7 +3350,7 @@ export function cloneRepo(dir, repo = null) {
 /** Clone `checkout` when its origin is `repoFull`, else null: a clone of another repository runs no serve of this one. */
 export function cloneOf(checkout, repoFull) {
   try {
-    return checkout && cloneRepo(checkout).toLowerCase() === repoFull.toLowerCase() ? checkout : null;
+    return checkout && sameRepo(cloneRepo(checkout), repoFull) ? checkout : null;
   } catch {
     return null;
   }

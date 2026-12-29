@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { sameRepo, DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { closedIn, compareIn, lineKey, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
@@ -146,7 +146,8 @@ export const closedText = (p) => `closed with ${p.lines.length} line(s) of its l
 export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum:objective", blocked = new Map() }) {
   const isObjective = objectiveBy(objectiveLabel);
   for (const k of kids) {
-    const kidRepo = issueRepo(k) ?? repoFull;
+    const full = issueRepo(k);
+    const kidRepo = !full || sameRepo(full, repoFull) ? repoFull : full;
     const objective = isObjective(k);
     const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null, command: null };
     p.children.push(c);
@@ -507,7 +508,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       if (!record) continue;
       const homes = new Set(Object.values(record.homes ?? {}));
       const children = [];
-      for (const c of p.children.filter((k) => k.repo === repo.full)) {
+      for (const c of p.children.filter((k) => sameRepo(k.repo, repo.full))) {
         const judged = c.state === "closed" && homes.has(c.number) ? yield* commentsOf(repo.full, c.number) : null;
         children.push({ number: c.number, open: c.state === "open", lines: Array.isArray(judged) ? linesIn(judged, c.number, own) : null });
       }
@@ -945,7 +946,7 @@ export function renderStatus(v) {
   out.push("", "## Drafts with no reason", "");
   section(v.unexplained, (r) => `- ${link(r)}: a draft with no waiting label${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && c.repo === v.repo)) ? `\n  - ${toldText(o.told)}` : ""}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && sameRepo(c.repo, v.repo))) ? `\n  - ${toldText(o.told)}` : ""}`);
   out.push("", "## Owed hand-overs", "");
   for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);
@@ -956,7 +957,7 @@ export function renderStatus(v) {
     if (p.closed) return `- ${link(p)}: ${closedText(p)}${titled(p)}`;
     const lines = [`- ${link(p)}: ${p.completed ?? "unknown"} of ${p.total} sub-issues done; ${p.blocked.length} blocked${titled(p)}`];
     for (const c of p.children) {
-      const ref = c.repo === v.repo ? `#${c.number}` : `${c.repo}#${c.number}`;
+      const ref = sameRepo(c.repo, v.repo) ? `#${c.number}` : `${c.repo}#${c.number}`;
       const what = c.kind === "objective" ? `Objective, ${c.pendulumState}` : `${c.state}, ${c.assignees.length ? `assigned to ${c.assignees.join(", ")}` : "no assignee"}`;
       lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${blockedText(c)}` : ""}${titled(c)}`);
     }

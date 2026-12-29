@@ -15,7 +15,7 @@
 //
 // Pure: no read, no write. The same code serves a parent under another parent.
 import { createHash } from "node:crypto";
-import { findingMark, isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { blockerHere, findingMark, isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { planPath } from "./ledger.mjs";
 import { COMMENT_MAX } from "./finish-card.mjs";
 
@@ -324,14 +324,13 @@ export function projectHolds({ parents = [], fresh = () => true }) {
  * the repository. The dispatcher removes each on GitHub, once, and then from its own copy (dropBlocker).
  */
 export function ownBlockers(parent, by, here) {
-  const same = (b) => !b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase();
-  const has = (issue, n) => Array.isArray(issue?.blockedBy) && issue.blockedBy.some((b) => b.number === n && b.state === "open" && same(b));
+  const has = (issue, n) => Array.isArray(issue?.blockedBy) && issue.blockedBy.some((b) => b.number === n && b.state === "open" && blockerHere(b, here));
   return (parent.children ?? []).flatMap((c) => [...(has(by.get(parent.number), c) ? [{ issue: parent.number, blocker: c }] : []), ...(has(by.get(c), parent.number) ? [{ issue: c, blocker: parent.number }] : [])]);
 }
 
 /** Blocker `n` taken out of `issue` as listed (its relations as read and its counted total), in place: it was removed on GitHub. */
-export function dropBlocker(issue, n) {
-  issue.blockedBy = issue.blockedBy.filter((b) => b.number !== n);
+export function dropBlocker(issue, n, here) {
+  issue.blockedBy = issue.blockedBy.filter((b) => b.number !== n || !blockerHere(b, here));
   const total = issue.issue_dependencies_summary?.total_blocked_by;
   if (Number.isInteger(total)) issue.issue_dependencies_summary = { ...issue.issue_dependencies_summary, total_blocked_by: Math.max(0, total - 1) };
 }

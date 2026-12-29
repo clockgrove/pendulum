@@ -4,6 +4,7 @@
 // after the hand-over, with what the merged tree holds at a local `./` path; handoff.mjs handoverChecker looks the
 // others up with Pendulum's own token, each distinct read once a stage, and referenceVerdict decides on the answers. One
 // GitHub does not let this token read is no fault: the hand-over says it is unchecked. `docker://` is left alone.
+import { sameRepo } from "./logic.mjs";
 import { basename } from "node:path/posix";
 import { rest } from "./github.mjs";
 import { handoverName, plainText, workflowFile } from "./handover.mjs";
@@ -142,7 +143,7 @@ export function referenceVerdict(ref, seen, { own = "" } = {}) {
   if (tag?.value && tag.value !== commit.value) return { fault: `its comment says ${ref.version}, but ${r.repo}'s ${ref.version} is ${tag.value}` };
   if (tree?.status === 404 || (tree && "value" in tree)) {
     const why = pathFault(ref, tree.value ?? null);
-    if (why && r.repo.toLowerCase() === own.toLowerCase()) return { unchecked: `${why} at ${r.ref} in this repository yet` };
+    if (why && sameRepo(r.repo, own)) return { unchecked: `${why} at ${r.ref} in this repository yet` };
     if (why) return { fault: `${why}: ${r.path} at ${r.ref} in ${r.repo}` };
   } else if (tree) return { unchecked: `GitHub did not answer for ${r.path} in ${r.repo}` };
   if (tag && !tag.value && tag.status !== 422) return { unchecked: `GitHub did not answer for ${r.repo}'s ${ref.version}` };

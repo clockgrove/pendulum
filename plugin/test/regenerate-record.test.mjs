@@ -19,13 +19,14 @@ async function branch({ golden = "v2\n" } = {}) {
   r.put(r.work, "golden.txt", "v1\n");
   r.run(r.work, "commit", "-q", "-m", "declare golden.txt");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
+  const regenerate = "echo run >> runs.log && sh gen.sh";
+  const box = await open(r, { regenerate });
   r.put(r.work, "src.txt", "v2\n");
   r.put(r.work, "golden.txt", golden);
   r.run(r.work, "commit", "-q", "-m", "work");
   const record = (setup) => openRegenerated(join(r.root, "regenerated"), "o/r", { setup });
   const runs = () => (existsSync(join(r.work, "runs.log")) ? readFileSync(join(r.work, "runs.log"), "utf8").split("\n").filter(Boolean).length : 0);
-  const check = (command = "echo run >> runs.log && sh gen.sh", setup = { command: "npm ci" }) => stageRegeneration({ command, outbox: box, record: record(setup) }).check(r.work, { env: { ...process.env, ...quiet }, echo: false });
+  const check = (command = regenerate, setup = { command: "npm ci" }) => stageRegeneration({ command, outbox: box, record: record(setup) }).check(r.work, { env: { ...process.env, ...quiet }, echo: false });
   const stage = async (command, setup) => {
     const g = await check(command, setup);
     assert.notEqual(g?.green, false, g?.failed?.output);

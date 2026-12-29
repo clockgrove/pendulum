@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { isZoneLine } from "./clock.mjs";
-import { unwrapMarkdown } from "./unwrap.mjs";
+import { codeFence, unwrapMarkdown } from "./unwrap.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { PRIORITIES, typeProblems } from "./issue-meta.mjs";
 import { acceptanceEntries } from "./logic.mjs";
@@ -164,11 +164,12 @@ export function bodyTextProblems(text, { objective = true } = {}) {
   if (!text.trim()) return [{ kind: "empty", line: null, section: null, problem: "the file is empty", fix: objective ? "write the Objective's ## Goal and ## Acceptance in it" : "write the tracking issue's text in it" }];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const headings = [];
-  let fence = false;
+  const fence = codeFence();
   for (const [i, raw] of lines.entries()) {
     if (MARKER.test(raw)) bad("plan-marker", "a plan marker; file-plan writes the entry's marker below the body itself, and one here, even in a code fence, would tie the issue to another entry", i + 1, null, `delete line ${i + 1}, or write the marker without its <!-- -->`);
-    if (/^\s*(```|~~~)/.test(raw)) fence = !fence;
-    if (fence) continue;
+    const part = fence.read(raw);
+    if (part === "delimiter") lines[i] = "";
+    if (part) continue;
     if (isZoneLine(raw)) bad("zone-line", "a zone line; file-plan writes this machine's zone line above the body itself", i + 1, null, `delete line ${i + 1}`);
     const h = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (h) headings.push({ at: i, level: h[1].length, name: h[2].toLowerCase() });
@@ -178,7 +179,7 @@ export function bodyTextProblems(text, { objective = true } = {}) {
     const k = headings.findIndex((h) => h.name === name);
     if (k < 0) return null;
     const end = headings.slice(k + 1).find((h) => h.level <= headings[k].level)?.at ?? lines.length;
-    return { line: headings[k].at + 1, text: lines.slice(headings[k].at + 1, end).join("\n").replace(/^\s*(```|~~~).*$/gm, "") };
+    return { line: headings[k].at + 1, text: lines.slice(headings[k].at + 1, end).join("\n") };
   };
   const goal = section("goal");
   if (!goal) bad("no-goal", 'no "## Goal" section', null, "Goal", 'add a "## Goal" heading above "## Acceptance", with the outcome the Objective delivers under it');

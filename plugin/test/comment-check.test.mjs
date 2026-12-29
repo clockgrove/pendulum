@@ -160,3 +160,17 @@ test("#416: a writer comment posted or edited while the comment check runs holds
   const unreadIssue = await clear(unread, () => check, { issue: null });
   assert.deepEqual([unreadIssue.result, unreadIssue.names], ["pending", ["unread", "issue"]]);
 });
+
+test("#1864: a dismissal withdraws the review and its lines unless a push dismissed an approval", () => {
+  const pair = (id) => [
+    { ...writer("r", id), kind: "review", state: "DISMISSED" },
+    { ...writer("l", id), kind: "line", pull_request_review_id: id },
+  ];
+  const events = [
+    { event: "review_dismissed", dismissed_review: { review_id: "1", state: "changes_requested" } },
+    { event: "review_dismissed", dismissed_review: { review_id: "2", state: "approved", dismissal_commit_id: "abc" } },
+    { event: "review_dismissed", dismissed_review: { review_id: "3", state: "approved" } },
+  ];
+  const decisions = maintainerDecisions([...pair(1), ...pair(2), ...pair(3), writer("c", 1)], events);
+  assert.deepEqual(unreadDecisions(decisions, {}).map((d) => d.key), ["review:2", "line:2", "comment:1"]);
+});

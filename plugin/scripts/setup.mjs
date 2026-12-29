@@ -41,7 +41,7 @@ import { RESTART_LABEL, RESTART_LABEL_SPEC } from "./lib/stop.mjs";
 import { PROJECTION, PR_STATUS, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
-import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
+import { sameRepo, RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -1489,7 +1489,7 @@ async function main() {
   // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
   const ownClone = () => {
     try {
-      return cloneRepo(checkout) === repo.full;
+      return sameRepo(cloneRepo(checkout), repo.full);
     } catch {
       return false;
     }

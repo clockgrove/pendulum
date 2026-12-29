@@ -1,6 +1,6 @@
 // A Question asked on the issue (no PR, or the plan-time Question) says "answer in a comment on the issue" (#344). On
 // every route a trusted answer there puts it back in the queue at the next tick: the dispatcher's answered pass
-// (dispatch.mjs answerSteps), which only the sandbox route ran. Which form a Question has is the one decision applyExit
+// (answer-check.mjs answerSteps), which only the sandbox route ran. Which form a Question has is the one decision applyExit
 // makes (logic.mjs questionForm): its notice's text and marker, and so whether a comment alone resumes it. Whether the
 // answer gives a decision is the answer check's (answer-check.mjs judgeAnswer), on a decider given here; who may give a
 // label's go is labelVouches' (stop.mjs), and the newest go decides (requeuedIn). GitHub's data is given as plain values.
@@ -8,10 +8,10 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answerSteps, refusalNote, stopStep } from "../scripts/dispatch.mjs";
+import { RELAUNCH_GRACE_MS, refusalNote, stopStep } from "../scripts/dispatch.mjs";
 import { launchTrust } from "../scripts/launch.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
-import { answeredMarker, judgeAnswer, openAnswerCheck, questionResumedAt, unansweredMarker, unansweredNotice } from "../scripts/lib/answer-check.mjs";
+import { answerSteps, answeredMarker, judgeAnswer, openAnswerCheck, questionResumedAt, unansweredMarker, unansweredNotice } from "../scripts/lib/answer-check.mjs";
 import { decisionSpendText, decisionsWriteSteps } from "../scripts/lib/decision-spend.mjs";
 import { localSpendOf } from "../scripts/lib/github.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
@@ -58,7 +58,7 @@ const repo = () => {
 
 /** The answered pass on Question #7 (asked at 0 s): `pr` its PR (null: none), `comments` its issue's. */
 const answerOf = (comments, { pr = null, sandbox = false, held = false, state = "Question" } = {}) =>
-  stepsOf(answerSteps({ issue: 7, state, held, sandbox, now: T0 + 3600_000 }), inOrder({ asked: at(0), pr, comments: [comments], decisions: [decisionsOf(comments)] }, (s) => s.read));
+  stepsOf(answerSteps({ issue: 7, state, held, graceMs: sandbox ? RELAUNCH_GRACE_MS : 0, now: T0 + 3600_000 }), inOrder({ asked: { at: at(0) }, pr, comments: [comments], decisions: [decisionsOf(comments)] }, (s) => s.read));
 
 test("a split: an answer a maintainer gave on part 1's PR is a decision for part 2's stages, as one given on the issue is", () => {
   repo();
@@ -73,6 +73,24 @@ test("a split: an answer a maintainer gave on part 1's PR is a decision for part
   const onPart1 = { ...comment(PERSON, "Follow the acceptance entry: strings of digits are accepted.", 60), on: "pr" };
   const stranger = { ...comment(STRANGER, "Throw instead.", 70), on: "pr" };
   assert.deepEqual(decisionsOf([onIssue, onPart1, stranger, notice(7, 0, "pr")]).map((d) => [d.on, d.body]), [["issue", "Use two PRs."], ["pr", "Follow the acceptance entry: strings of digits are accepted."]]);
+});
+
+test("#1867: a sandbox waits for ready on a PR Question and screens only fresh issue answers", async () => {
+  repo();
+  setSelf(BOT.login);
+  try {
+    const opts = { sandbox: true, pr: { number: 40, draft: true } };
+    const answer = comment(PERSON, "b", 60);
+    const launch = (form, atTime) => launchDecision({ ev: { kind: "comment", human: true, at: atTime }, trusted: true, state: "Question", question: { form, at: at(0) } });
+    assert.equal(launch("pr", answer.created_at).requeue, undefined);
+    assert.equal(launch("issue", at(-60)).requeue, undefined);
+    assert.equal((await answerOf([notice(7, 0, "pr"), answer], opts)).value, null);
+    const onIssue = notice(7, 0);
+    assert.equal((await answerOf([onIssue, comment(PERSON, "a", -60)], opts)).value, null);
+    assert.equal((await answerOf([onIssue, answer], opts)).value.decisions[0].at, answer.created_at);
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("Actions without a sandbox: a maintainer's comment after an issue Question requeues it at the next tick; Pendulum's own, a stranger's or an earlier one does not", async () => {
@@ -92,8 +110,8 @@ test("Actions without a sandbox: a maintainer's comment after an issue Question 
     const onPr = await answerOf([notice(7, 0, "pr"), comment(PERSON, "use the second one", 120)], { pr });
     assert.deepEqual([onPr.value, onPr.asked.map((s) => s.read)], [null, ["asked", "pr", "comments"]]);
     assert.ok((await answerOf([notice(7, 0, "issue"), comment(PERSON, "use the second one", 120)], { pr })).value.decisions.length);
-    // A PR that could not be read is unread off the sandbox route, and no PR on it.
-    const unread = await stepsOf(answerSteps({ issue: 7, state: "Question" }), inOrder({ asked: at(0), pr: refusal(502) }, (s) => s.read));
+    // A PR that could not be read leaves the Question for a later tick.
+    const unread = await stepsOf(answerSteps({ issue: 7, state: "Question" }), inOrder({ asked: { at: at(0) }, pr: refusal(502) }, (s) => s.read));
     assert.deepEqual(unread.value, { retry: "PR" });
   } finally {
     setSelf(null);

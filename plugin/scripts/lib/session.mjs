@@ -824,15 +824,17 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
     if (strict) throw new Error(`issue #${issue}'s exit records could not be read`);
     failed.push(`issue #${issue}'s exit records`);
   }
-  const prs = await pooled(partPrs(records.unread ? [] : records.records, prNumber), 2, (n) =>
-    Promise.all([read(`PR #${n} comments`, listComments(repo, n, opts)), read(`PR #${n} reviews`, listReviews(repo, n, opts)), read(`PR #${n} review comments`, listReviewComments(repo, n, opts))]),
-  );
-  for (const [comments, reviews, lines] of prs) {
+  const prs = await pooled(partPrs(records.unread ? [] : records.records, prNumber), 2, async (n) => {
+    const [comments, reviews, lines] = await Promise.all([read(`PR #${n} comments`, listComments(repo, n, opts)), read(`PR #${n} reviews`, listReviews(repo, n, opts)), read(`PR #${n} review comments`, listReviewComments(repo, n, opts))]);
+    const timeline = reviews.some((r) => r.state === "DISMISSED") ? await read(`PR #${n} timeline`, listTimeline(repo, n, opts)) : [];
+    return { comments, reviews, lines, timeline };
+  });
+  for (const { comments, reviews, lines } of prs) {
     all.push(...comments.map((c) => ({ ...c, on: "pr" })));
     for (const r of reviews || []) all.push({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" });
     for (const c of lines) all.push({ ...c, kind: "line", body: `${c.path}:${c.line ?? c.original_line ?? "?"}: ${c.body || ""}`, on: "pr" });
   }
-  const candidates = maintainerDecisions(all);
+  const candidates = maintainerDecisions(all, prs.flatMap((pr) => pr.timeline));
   const can = new Map();
   await primeWriters(repo, opts);
   for (const login of new Set(candidates.map((d) => d.author))) {

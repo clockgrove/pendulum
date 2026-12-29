@@ -4,10 +4,28 @@
 // itself reads them, and leaves every other construct as written. When a line's construct is in doubt it is left alone:
 // an extra line break is harmless, a wrong join is not.
 
-// A block whose lines are kept as written up to its end, at any indentation (so one nested in a list item too): a fence
-// or an HTML <pre>, <script>, <style> or <textarea> block.
-const RAW_START = /^\s*(?:(`{3,}|~{3,})|<(pre|script|style|textarea)(?=[\s>]|$))/i;
-const FENCE_END = /^\s*(`{3,}|~{3,})\s*$/;
+const HTML_START = /^\s*<(pre|script|style|textarea)(?=[\s>]|$)/i;
+
+/** Read one line at a time. Only a bare run of the opening character, at least as long, closes a fence. */
+export function codeFence() {
+  let open = null;
+  return {
+    get open() { return open; },
+    read(line, maxIndent = Infinity) {
+      const run = /^\s*(`{3,}|~{3,})(.*)$/s.exec(line);
+      if (run && indentOf(line) > maxIndent) return open ? "code" : null;
+      if (open) {
+        if (!run || !run[1].startsWith(open) || run[2].trim()) return "code";
+        open = null;
+      } else {
+        if (!run || (run[1][0] === "`" && run[2].includes("`"))) return null;
+        open = run[1];
+      }
+      return "delimiter";
+    },
+  };
+}
+
 // A `$$` math block: a line that is `$$` alone opens one, up to the next line ending in `$$`; `$$ ... $$` is one line.
 const MATH = /^\s*\$\$(.*\$\$)?\s*$/;
 const MATH_END = /\$\$\s*$/;
@@ -44,17 +62,14 @@ function indentOf(line) {
  */
 function rawBlock(lines, i) {
   const line = lines[i];
-  const m = RAW_START.exec(line);
-  if (m?.[1]) {
-    const max = indentOf(line) + 4;
-    const ends = (l) => {
-      const c = FENCE_END.exec(l);
-      return !!c && c[1][0] === m[1][0] && c[1].length >= m[1].length && indentOf(l) < max;
-    };
-    return { ends, closed: false };
+  const fence = codeFence();
+  if (fence.read(line)) {
+    const max = indentOf(line) + 3;
+    return { ends: (l) => fence.read(l, max) === "delimiter", closed: false };
   }
+  const m = HTML_START.exec(line);
   if (m) {
-    const close = `</${m[2].toLowerCase()}>`;
+    const close = `</${m[1].toLowerCase()}>`;
     const ends = (l) => l.toLowerCase().includes(close);
     return { ends, closed: ends(line.slice(m[0].length)) };
   }
