@@ -22,6 +22,15 @@ const command = (argv) => `\`${gitCommand(argv)}\``;
 /** #1498: the files a draft merge (outbox.mjs box.draft) leaves for Pendulum's conflict step: its conflicted files, then the lockfiles it regenerates. */
 export const draftFiles = (draft) => [...(draft.conflicts ?? []), ...(draft.relock ?? []).map((r) => r.path)];
 
+/** A conflict only a person can resolve, before any pass. A new branch also names why it needed the merge. */
+export function manualConflict(draft, defaultBranch, branch, cause = "") {
+  if (!draft || draft.problem) return "";
+  const where = draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
+  return where ? `merging ${defaultBranch} into ${branch}${cause ? ` ${cause}` : ""} conflicts ${where}` : "";
+}
+
+export const manualMergeFix = (defaultBranch, branch) => `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving those files, and pushing it.`;
+
 /**
  * The parents to commit and revisions to diff for a draft. Built ahead, the explicit merge base is not a
  * parent. A base merged with a later catch-up exists only in the mirror, so send it with the draft.
@@ -306,6 +315,23 @@ export function sameFailedChecks(before, after) {
   return a.length > 0 && a.length === b.length && a.every((n, i) => n === b[i]);
 }
 
+/** The outbox's refusal for decideExit. A conflict that stopped the push goes through unresolved instead. */
+export function pushFields(outbox, unresolved = "") {
+  if (!outbox.failed) return {};
+  if (unresolved) return { unresolvedCause: outbox.errorCause };
+  return { pushRejected: outbox.error, pushCause: outbox.errorCause, lfsRefused: outbox.lfsRefused, lfsQuota: outbox.errorKind === "lfs-quota" };
+}
+
+/** Push a clean mirror update before a pass. Move the checkout, including LFS, only to the head the push confirmed. */
+export async function pushUpdate(outbox, { sha, how }, onto) {
+  if (!(await outbox.push({ sha }))) return { refused: outbox.error };
+  const head = outbox.head || sha;
+  const moved = await outbox.putOnFromMirror("rebased", head);
+  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
+  if (moved.warning) log(`warning: ${moved.warning}`);
+  return { updated: { sha: head, how, onto, took: outbox.took ?? null } };
+}
+
 /**
  * #1353: a validation fix pass's update when its red ran on a newer default branch (testedBaseOwed): the branch brought
  * up to date as an answer pass's is (outbox.mjs update, pushed, the checkout put on it), so the pass runs on what the
@@ -327,14 +353,7 @@ export async function updateToTested({ outbox, prNumber, red }) {
   // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
   const clash = await untrackedAdded(outbox, up.sha);
   if (clash.length) return { dirty: `the checkout holds untracked ${clash.length > 1 ? "files" : "a file"} at ${conflictFiles(clash)}, which the default branch adds`, onto: tested.onto };
-  await outbox.push({ sha: up.sha });
-  if (outbox.failed) return { refused: outbox.error };
-  const took = outbox.took ?? null;
-  const sha = outbox.head || up.sha;
-  const moved = await outbox.putOnFromMirror("rebased", sha);
-  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
-  if (moved.warning) log(`warning: ${moved.warning}`);
-  return { updated: { sha, how: up.how, onto: tested.onto, took } };
+  return pushUpdate(outbox, up, tested.onto);
 }
 
 /**

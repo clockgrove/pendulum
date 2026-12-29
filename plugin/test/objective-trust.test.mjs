@@ -7,6 +7,7 @@ import { setMaintainers } from "../scripts/lib/logic.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
 import { AUTHOR_FIX, authorExit, authorGate, issueTrust, startsOf, trustAsked, trustVerdict } from "../scripts/lib/objective-trust.mjs";
 import { DRAFT_ACTIVATION_REFUSED, draftActivationHold } from "../scripts/lib/stop.mjs";
+import { workExit } from "../scripts/worker.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
 import { inFiles } from "../scripts/lib/handoff.mjs";
 import { COMMANDS, LOCAL_COMMAND_GATES, givenChanged, sessionGates } from "../scripts/local.mjs";
@@ -107,6 +108,15 @@ test("objective trust: a pinned maintainer id vouches without push access, a bar
   } finally {
     setMaintainers("acme/app", []);
   }
+});
+
+test("#1853: a work Block before the agent starts carries the stage's open PR", () => {
+  const pr = { number: 8, draft: false };
+  const stage = { issue: 7, pr, inputs: {} };
+  const setup = { stage: "setup", cause: "setup", commands: "digest" };
+  assert.equal(workExit(stage, setup).pr, pr);
+  assert.equal(workExit(stage, authorExit({ ok: false }, { issue: stage.issue })).pr, pr);
+  assert.equal(workExit({ ...stage, pr: null }, setup).pr, null);
 });
 
 test("objective trust: the stage Blocks (stage author) before any harness, with the fix for who failed", async () => {

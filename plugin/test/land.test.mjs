@@ -437,7 +437,7 @@ const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AU
 const env = { ...process.env, ...quiet };
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8", env }).trim();
 
-test("handover preview accepts an origin that pushes to a fork", () => {
+function forkPushRequest(flags) {
   const checkout = mkdtempSync(join(tmpdir(), "pendulum-land-"));
   git(checkout, "init", "-q");
   git(checkout, "remote", "add", "origin", `https://github.com/${ctx.repoFull}`);
@@ -446,10 +446,18 @@ test("handover preview accepts an origin that pushes to a fork", () => {
   process.env.HOME = mkdtempSync(join(tmpdir(), "pendulum-land-"));
   try {
     saveLocalToken(ctx.repoFull, "test_token");
-    assert.equal(handoverRequest(ctx.issue, { _: ["handover"], checkout }).repoFull, ctx.repoFull);
+    return handoverRequest(ctx.issue, { _: ["handover"], checkout, ...flags });
   } finally {
     process.env.HOME = home;
   }
+}
+
+test("handover preview accepts an origin that pushes to a fork", () => {
+  assert.equal(forkPushRequest().repoFull, ctx.repoFull);
+});
+
+test("handover --push refuses an origin that pushes to a fork", () => {
+  assert.equal(forkPushRequest({ push: true, repo: ctx.repoFull }).exit, 1);
 });
 
 test("land: only a head whose change against its merge base is the diff shown merges: GitHub's branch update passes, anyone else's push does not", async () => {

@@ -28,7 +28,7 @@ import { addedUses, localPath, namesActions } from "./uses.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { hunksOf } from "./hunks.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { draftPlan } from "./update.mjs";
+import { draftPlan, pushUpdate } from "./update.mjs";
 import { jsonMerge } from "./json-merge.mjs";
 
 // The name a draft merge is handed to the checkout under (putOnFromMirror), as refs/pendulum/draft.
@@ -1877,8 +1877,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     // GitHub may refuse the update itself when it rewrites a person's workflow. Find out before paying for an answer.
     const permissions = token.permissions?.();
     if (permissions && typeof permissions === "object" && permissions.workflows !== "write" && (await workflowOwn(sha)).length) {
-      if (!(await box.push({ sha }))) return null;
-      return box.putOnFromMirror("rebased", box.head);
+      await pushUpdate(box, { sha, how });
+      return null; // No staged move to check. The push either put the checkout on the confirmed head or failed.
     }
     stagedUpdate = { sha, how };
     if (fence) fence.since = sha;

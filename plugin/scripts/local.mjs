@@ -68,7 +68,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
-import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
+import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -1737,8 +1737,7 @@ export class Local {
     process.env.PENDULUM_LOCAL = "1";
     if (flags.all) process.env.PENDULUM_LOCAL_ALL = "1";
     // Canonical, so every sandbox path derived from it is real (lib/local.mjs refuses one that resolves elsewhere).
-    this.dev = cloneTop(resolve(flags.checkout || process.cwd()));
-    this.repoFull = cloneRepo(this.dev, flags.repo, { command: flags._?.[0] ?? "doctor" });
+    ({ checkout: this.dev, repoFull: this.repoFull } = repoCheckout(flags, { required: true, command: flags._?.[0] ?? "doctor" }));
     this.verbose = !!flags.verbose;
     this.repo = repoOf(this.repoFull);
     // The workflow's settings as committed on the default branch (#122), never this working tree's, whatever branch is
@@ -6685,15 +6684,10 @@ function sessionTokenFrom(repoFull, env = process.env) {
   return localToken(repoFull, env) ? { repo: repoFull, file: tokenFile(repoFull) } : { repo: repoFull };
 }
 
-/** The repository and token for a person's writes. Filing an issue or plan uses no clone with --repo. */
-function sessionRepo(repoFull) {
-  return { repoFull, repo: repoOf(repoFull), opts: { token: sessionToken(repoFull) } };
-}
-
-/** A session command that reads the clone's history or pushes to origin. Check before reading even the token. */
-function sessionClone(flags, { push = false } = {}) {
-  const dir = cloneTop(resolve(flags.checkout || process.cwd()));
-  return { dir, ...sessionRepo(cloneRepo(dir, flags.repo, { command: flags._[0], push })) };
+/** Check the clone and any push destinations before reading the token. Filing a plan or issue needs only the repository. */
+function sessionClone(flags, { required = true, push = false } = {}) {
+  const { checkout: dir, repoFull } = repoCheckout(flags, { required, push, command: flags._[0] });
+  return { dir, repoFull, repo: repoOf(repoFull), opts: { token: sessionToken(repoFull) } };
 }
 
 /**
@@ -7180,6 +7174,7 @@ async function deliverOn(issue, flags, card) {
   const tmp = privateTmp({ ...process.env });
   // The session's hand-over (handoff.mjs handoverChecker), checked in Pendulum's mirror once the branch is up.
   let handover;
+  let checker;
   let ahead;
   try {
     const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: aheadRefs(comments, issue), checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
@@ -7196,15 +7191,19 @@ async function deliverOn(issue, flags, card) {
     if (builtOn) throw new Error(`the branch is pushed, nothing else was delivered: it is built on ${builtOn.slice(0, 7)}, a commit of its blocker's pull request that ${defaultBranch} does not have; Pendulum moves its own commits onto ${defaultBranch} once every Blocked-by issue has closed`);
     const protectedList = protectedPaths(inputs.protectedAdditions);
     const read = () => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum });
-    const checker = handoverChecker(read, outbox, () => null, async () => {
+    checker = handoverChecker(read, outbox, () => null, async () => {
       const t = await read();
       return typeof t === "string" && t ? t : null;
     }, undefined, referenceReader(repo, opts));
     // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
     // repository's validation commands in a scratch clone of this clone's HEAD with it laid over (checkout.mjs
     // scratchRun). A red of its own is the session's to fix, as a plan fault is: nothing else is delivered.
-    handover = await checker.now({ hold: true });
-    if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
+    async function checked() {
+      const h = await checker.now({ hold: true });
+      if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
+      return h;
+    }
+    handover = await checked();
     const h = checker.held() ? await checker.toValidate() : null;
     if (h?.faults.length) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over's \`uses:\` references do not all resolve:\n${h.faults.map((f) => `- ${f}`).join("\n")}\nfix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
     if (h) {
@@ -7223,7 +7222,7 @@ async function deliverOn(issue, flags, card) {
         const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : v.red?.compared ? `with the hand-over applied, ${failed} failed, though not without it` : `with the hand-over applied, ${failed} failed`;
         if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: ${red}; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
       }
-      handover = await checker.now({ hold: true });
+      handover = await checked();
     }
     if (checker.held()) throw new Error(`the branch is pushed, nothing else was delivered: ${HANDOVER_HELD}; run deliver again`);
     ahead = (await outbox.delta()).count;
@@ -7233,28 +7232,35 @@ async function deliverOn(issue, flags, card) {
   // Nothing pushed but a hand-over: no PR can carry it, so it goes on the issue and the Objective Blocks, as on every route.
   const openNow = await findPr(repo, branch, opts).catch(() => null);
   const only = !ahead && !openNow && handover ? decideExit({ harness: { ok: true }, pr: null, commits: 0, record, handoverOnly: true }) : null;
-  if (only?.handoverOnly) {
+  async function publishDelivery() {
+    const written = checker.written();
+    // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
+    if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch, written }, opts);
     await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
-    await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
+    if (only?.handoverOnly) {
+      await handoverOnIssue(repo, { issue, handover, defaultBranch, written }, opts);
+      return null;
+    }
+    const open = await findPr(repo, branch, opts).catch(() => null);
+    // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
+    if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));
+    if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
+    const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
+    return publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written }, opts);
+  }
+  // Only a matching write acknowledges a session edit (#875), including a hand-over posted without a PR.
+  let pr = await publishDelivery().finally(() => {
+    if (checker.settled()) {
+      dropSessionHandover(dir, issue);
+      if (handover) log(`#${issue}: hand-over posted on the issue`);
+    } else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
+  });
+  if (only?.handoverOnly) {
     const blocked = { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" };
     card.applied = appliedExit(blocked, await applyExit(repo, blocked, opts));
     log(`#${issue}: blocked: ${only.reason}`);
     return 1;
   }
-  // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
-  if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
-  await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
-  const open = await findPr(repo, branch, opts).catch(() => null);
-  // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
-  if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));
-  if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
-  const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
-  // The session's directory goes only once the issue's comment holds what it built: a refused comment write keeps it,
-  // so the next deliver sends it again rather than laying the stale one over the session's edit (#875).
-  let held;
-  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
-  if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
-  else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
   const replied = await deliverReplies(repo, pr, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {
@@ -7450,7 +7456,7 @@ async function filePlanCommand(planFile, flags) {
     process.stderr.write(`pendulum file-plan: ${planFile} is no readable JSON (${String(e?.message || e).slice(0, 160)})\n`);
     return 64;
   }
-  const { repo, opts } = sessionRepo(cloneRepo(resolve(flags.checkout || process.cwd()), flags.repo));
+  const { repo, opts } = sessionClone(flags, { required: false });
   // The next commands repeat the plan and the --repo and --checkout this one was given.
   const where = `${flags.repo ? ` --repo ${shellWord(flags.repo)}` : ""}${flags.checkout ? ` --checkout ${shellWord(resolve(flags.checkout))}` : ""}`;
   const commands = { file: (extra) => `pendulum file-plan ${shellWord(planFile)}${where}${extra}`, status: `pendulum status${where}` };
@@ -7569,7 +7575,7 @@ async function fileIssueCommand(flags) {
     process.stderr.write(`pendulum file-issue: --body ${flags.body} is no readable file (${String(e?.code || e?.message || e).slice(0, 80)})\n`);
     return 64;
   }
-  const { repo, opts } = sessionRepo(cloneRepo(resolve(flags.checkout || process.cwd()), flags.repo));
+  const { repo, opts } = sessionClone(flags, { required: false });
   const types = await ownerIssueTypes(repo, opts);
   const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...labelsGiven(flags.labels), ...(flags.waiting === undefined ? [] : [waitingLabel(flags.waiting)])])];
   const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
@@ -7992,14 +7998,7 @@ async function contextCommand(flags, { repoFull, checkout, out, err, token, down
  * when the call budget stopped the reads (the report printed is partial).
  */
 export async function reportCommand(flags, { out = (t) => process.stdout.write(t), err = (t) => process.stderr.write(t), token = null, download = undefined, env = process.env, now = Date.now() } = {}) {
-  const here = resolve(flags.checkout || process.cwd());
-  let checkout = null;
-  try {
-    checkout = cloneTop(here, "--repo OWNER/NAME");
-  } catch (e) {
-    if (!flags.repo) throw e;
-  }
-  const repoFull = cloneRepo(checkout ?? here, flags.repo);
+  const { repoFull, checkout } = repoCheckout(flags);
   if (flags.context) return contextCommand(flags, { repoFull, checkout, out, err, token: token || localToken(repoFull) || ghLoginToken(), download, now });
   // Pendulum's App: --app, else the repository variable PENDULUM_APP_ID (readReport; on a 403, read again with the gh
   // login's token), else its local copy beside the local token (lib/app-id.mjs), else local mode's notice App.
@@ -8041,23 +8040,16 @@ async function readAppIdFor(repoFull, env, token) {
  * stopped the reads (the view printed is partial).
  */
 export async function statusCommand(flags, { out = (t) => process.stdout.write(t), err = (t) => process.stderr.write(t), token = null, env = process.env, settings = repoSettings, readView = readStatus } = {}) {
-  const here = resolve(flags.checkout || process.cwd());
-  let checkout = null;
-  try {
-    checkout = cloneTop(here, "--repo OWNER/NAME");
-  } catch (e) {
-    if (!flags.repo) throw e;
-  }
+  const { repoFull, checkout } = repoCheckout(flags);
   // `pendulum status <issue>`: the Objective's stage on this machine, from its own files alone (#1019).
   const issues = flags._.slice(1).map(Number);
   if (issues.length) {
-    if (!checkout) throw new Error("pendulum status <issue> reads this machine's stages: run it in the clone, or name it with --checkout");
+    if (!checkout) throw new Error(`pendulum status <issue> reads this machine's stages. Run it in a clone of ${repoFull} or name it with --checkout`);
     const views = issues.map((n) => localStageStatus(checkout, n));
-    const serve = repoServe({ checkout, repo: cloneRepo(checkout, flags.repo) });
+    const serve = repoServe({ checkout, repo: repoFull });
     out(flags.json ? `${JSON.stringify({ serve, stages: views }, null, 2)}\n` : `${localServeText(serve, { checkout })}${views.map((v) => localStageText(v)).join("")}`);
     return 0;
   }
-  const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
   const readToken = token ?? sessionToken(repoFull);
   // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is in the view.
@@ -8066,9 +8058,9 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const appId = flags.app ?? (await readAppIdFor(repoFull, env, readToken));
   // The repository's serve on this machine (repoServe): this clone's, else one from another checkout; no GitHub call.
   const serve = repoServe({ checkout, repo: repoFull });
-  const view = await readView(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, settings: stateInputs(inputs), here: { serve, checkout: cloneOf(checkout, repoFull) }, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  const view = await readView(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, settings: stateInputs(inputs), here: { serve, checkout }, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   view.unknown.unshift(...notes);
-  out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve, { checkout })}` : ""}`);
+  out(flags.json ? `${JSON.stringify(checkout || serve ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout || serve ? `\n${localServeText(serve, { checkout })}` : ""}`);
   return view.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
@@ -8082,16 +8074,7 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
  */
 async function objectiveCommandContext(flags, env) {
   logTo(process.stderr);
-  const here = resolve(flags.checkout || process.cwd());
-  let checkout = null;
-  try {
-    checkout = cloneTop(here, "--repo OWNER/NAME");
-  } catch (e) {
-    if (!flags.repo) throw e;
-  }
-  const repoFull = cloneRepo(checkout ?? here, flags.repo);
-  // A clone of another repository (--repo naming a different one) has no serve of this repository's.
-  if (flags.repo) checkout = cloneOf(checkout, repoFull);
+  const { repoFull, checkout } = repoCheckout(flags);
   const token = sessionToken(repoFull);
   const { inputs, notes } = await repoSettings(repoFull, { token, env });
   for (const line of notes) log(line);
@@ -8132,8 +8115,7 @@ export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => pr
  * on stdout, as JSON with --json, else its line. Returns its exit code.
  */
 export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t) } = {}) {
-  const dir = cloneTop(resolve(flags.checkout || process.cwd()));
-  const repoFull = cloneRepo(dir, flags.repo, { command: "accept-merge" });
+  const { checkout: dir, repoFull } = repoCheckout(flags, { required: true, requireOrigin: true, command: "accept-merge" });
   let older = null;
   try {
     older = execFileSync("git", ["-C", dir, "ls-remote", "origin", olderKeptRef(issue)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\t")[0].trim() || null;
@@ -8147,19 +8129,12 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
 
 /**
  * `pendulum doctor`: doctor.mjs --local on the clone (its top directory) and its repository, --repo else the clone's
- * origin (cloneRepo); with --repo, it runs outside a clone too. Returns doctor's exit code.
+ * origin (repoCheckout); with --repo, it runs outside a clone too. Returns doctor's exit code.
  */
 function doctorCommand(flags) {
-  const here = resolve(flags.checkout || process.cwd());
-  let checkout = here;
-  try {
-    checkout = cloneTop(here, "--repo OWNER/NAME");
-  } catch (e) {
-    if (!flags.repo) throw e;
-  }
-  const repoFull = cloneRepo(checkout, flags.repo);
+  const { checkout, repoFull } = repoCheckout(flags);
   const pass = ["json", "probe", "run-setup", "verbose"].filter((k) => flags[k]).map((k) => `--${k}`);
-  const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, "scripts", "doctor.mjs"), "--repo", repoFull, "--checkout", checkout, "--local", ...pass], { stdio: "inherit" });
+  const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, "scripts", "doctor.mjs"), "--repo", repoFull, "--checkout", checkout ?? resolve(flags.checkout || process.cwd()), "--local", ...pass], { stdio: "inherit" });
   if (r.error) throw new Error(`doctor did not start: ${r.error.message}`);
   return r.status ?? 1;
 }
