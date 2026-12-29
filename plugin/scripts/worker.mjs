@@ -21,14 +21,15 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { githubNow, ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
-import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
-import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { stageFailed } from "./lib/stage.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -46,7 +47,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { compareReader, readerPick, ranWith, reviewerStageEnv, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec, handed } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { GitRefusal, openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
+import { GitRefusal, openStageHosts, stageReadsFile, prepareClone, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
@@ -406,35 +407,7 @@ async function main() {
   try {
     await run();
   } catch (e) {
-    // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
-    const refused = refusalExit(e, { stage: "work", issue });
-    if (refused) {
-      log(e.message.slice(0, 300));
-      await applyWork({ reason: refused.reason, key: refused.key, cause: "setup" }).catch((x) => log(`exit after refusal failed: ${x.message.slice(0, 120)}`));
-      await finish("blocked", refused.reason);
-      return;
-    }
-    // The harness's usage limit, past what the stage waits for in place: paused locally until its reset, a
-    // `provider-quota` Block elsewhere (session.mjs usageLimitExit).
-    if (e?.code === USAGE_LIMIT) {
-      const pause = await pauseRead();
-      await usageLimitExit(e, { local, records, finish, pause, goOn: limits?.limit, block: (reason, cause) => applyWork({ reason, cause }) });
-      return;
-    }
-    // This machine's network or GitHub's rate limit (spent, or past the client's retries: github.mjs outlasted), not the
-    // stage: paused locally, an External Block elsewhere
-    // (session.mjs outageExit): `outage`, which mentions no one (the dispatcher relaunches the stage, and its own notice
-    // mentions the person once that is used up), or `provider-quota`, which waits for the person it mentions.
-    if (unreachable(e)) {
-      await outageExit(e, { local, records, finish, deadlineAt, block: (reason, cause) => applyWork({ reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }) });
-      return;
-    }
-    log(`worker crashed: ${e.message.slice(0, 300)}`);
-    // A system error by its code and call alone: its message names a path on this machine (postedError).
-    const reason = `worker crashed: ${postedError(e, { log: "the stage's log" }).slice(0, 200)}`;
-    await applyWork({ reason, cause: "pendulum", stage: "crash" }).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
-    await finish("blocked", reason);
-    throw e;
+    if (await stageFailed(e, { stage: "work", issue, local, records, deadlineAt, goOn: limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish })) throw e;
   }
 
   async function run() {

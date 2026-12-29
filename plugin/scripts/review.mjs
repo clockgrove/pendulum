@@ -27,13 +27,13 @@ import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
-import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
+import { openStageHosts, stageReadsFile, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { asPushed, openOutbox } from "./lib/outbox.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
@@ -92,12 +92,10 @@ import {
   earlyOutageEnd,
   runnerToolsEnd,
   exitStep,
-  outageExit,
   outageFirst,
   servedSilent,
   reviewerSilent,
   recordsOf,
-  usageLimitExit,
   restoreTranscript,
   saveTranscript,
   saveAgentTranscript,
@@ -151,6 +149,7 @@ import {
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
+import { stageFailed } from "./lib/stage.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
@@ -1963,6 +1962,11 @@ async function main() {
   };
   // The trigger label comes off on every exit, so a re-label is always one more pass.
   const dropLabel = () => removeLabel(repo, pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
+  // A Blocked exit of the review stage: its trigger label off first, then the exit.
+  const block = async (f) => {
+    await dropLabel();
+    return applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", notify: inputs.notify, stage: "review", ...f }, token);
+  };
 
   // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
   let stopInstall = null;
@@ -1977,54 +1981,7 @@ async function main() {
       await finish("blocked", e.message);
       return;
     }
-    // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
-    const refused = refusalExit(e, { stage: "review", issue });
-    if (refused) {
-      log(e.message.slice(0, 300));
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: refused.reason, key: refused.key, cause: "setup", notify: inputs.notify, stage: "review" }, token).catch((x) => log(`exit after refusal failed: ${x.message.slice(0, 120)}`));
-      await finish("blocked", refused.reason);
-      return;
-    }
-    // The harness's usage limit, past what the stage waits for in place: paused locally until its reset (its review
-    // label stays, for serve's resume), a `provider-quota` Block elsewhere (session.mjs usageLimitExit).
-    if (e?.code === USAGE_LIMIT) {
-      await usageLimitExit(e, {
-        local,
-        records,
-        finish,
-        goOn: limits?.limit,
-        block: async (reason, cause) => {
-          await dropLabel();
-          await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
-        },
-      });
-      return;
-    }
-    // This machine's network or GitHub's rate limit (spent, or past the client's retries: github.mjs outlasted), not the
-    // stage: paused locally (its review label stays, for
-    // serve's resume), an External Block elsewhere (session.mjs outageExit): `outage`, which mentions no one since the
-    // dispatcher relaunches the Objective's work, or `provider-quota`, which waits for the person it mentions.
-    if (unreachable(e)) {
-      await outageExit(e, {
-        local,
-        records,
-        finish,
-        deadlineAt,
-        block: async (reason, cause) => {
-          await dropLabel();
-          await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token);
-        },
-      });
-      return;
-    }
-    log(`review crashed: ${e.message.slice(0, 300)}`);
-    // A system error by its code and call alone: its message names a path on this machine (postedError).
-    const reason = `review crashed: ${postedError(e, { log: "the stage's log" }).slice(0, 200)}`;
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
-    await finish("blocked", reason);
-    throw e;
+    if (await stageFailed(e, { stage: "review", issue, local, records, deadlineAt, goOn: limits?.limit, notify: inputs.notify, block, finish })) throw e;
   } finally {
     stopInstall?.stop();
     await baseProofs?.end();
