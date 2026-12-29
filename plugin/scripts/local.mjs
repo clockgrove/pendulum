@@ -60,7 +60,7 @@ import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, i
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -1846,9 +1846,7 @@ export class Local {
     this.copilotToken = this.harness === "copilot" ? copilotTokenOf(this.startAccount) : "";
     const problems = accounts.ok ? [] : accounts.problems.map((p) => `account ${p.account} (~/.config/pendulum/accounts.json): ${p.why}`);
     problems.push(...preflight(this.harness, this.repoFull, this.token, this.copilotToken, { wf: this.wf, account: this.startAccount }));
-    // The Pendulum App, when configured, posts the notices (#2522) and reads the repository on its own rate limit
-    // (startReader). Its key stays in this process and each stage's host: a stage asks for a notice token and a reader
-    // token over its IPC channel (stage()), and nothing else, env or file, carries the key or a token.
+    // Only this process and each stage's host hold the key. Stages ask for both scoped tokens over IPC.
     const startEnv = accountEnv(process.env, this.startAccount);
     const { app, problem } = localApp(startEnv, homedir(), this.harness);
     if (problem) problems.push(problem);
@@ -1856,9 +1854,11 @@ export class Local {
     if (gateway) problems.push(gateway);
     if (problems.length) throw new Error(`local mode cannot start:\n- ${problems.join("\n- ")}`);
     this.logSettings();
-    this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
     // Handed to each stage's host alone (stage-host.mjs), which mints that stage's notice and reader tokens as this does.
     this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
+    const cues = () => [input("objective_label", { env: this.wf }), ...settingList(input("red_fix_labels", { env: this.wf }))];
+    this.reader = app ? new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp), notice: noticeMinter(this.noticeApp), cues }) : null;
+    this.notice = this.reader?.notice ?? null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
     // Every GET this loop repeats is conditional (rest's `cache`, #715, #996): a page unchanged since its last read answers
@@ -1983,7 +1983,6 @@ export class Local {
    * read named once. No token for it stops nothing: the login reads until one comes.
    */
   async startReader() {
-    this.reader = new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp) });
     setAppReader(this.reader);
     const minted = await this.reader.renew();
     if (!minted) return;

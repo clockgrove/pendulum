@@ -19,6 +19,7 @@ import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, 
 import { MEMORY_PAUSE, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   githubNow,
+  noticeToken,
   addLabels,
   awaitChecks,
   checkRuns,
@@ -174,15 +175,15 @@ export async function openAccess({ inputs, repo, args, given }) {
     keeper.app = { appSlug: process.env.PENDULUM_APP_SLUG, missing: [], extra: [] };
     setSelf(`${process.env.PENDULUM_APP_SLUG}[bot]`);
   }
-  // Local mode with a Pendulum App (#2522): the notice token comes from the parent (local.mjs), which alone holds the
-  // App's key, over the stage's IPC channel when a notice is posted; into the keeper's list of every token held (masking).
-  const notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
+  // The stage gets both scoped tokens over IPC. Its stop handler needs the issues token even before the first edit.
+  let notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
   // And its reads of the repository go through the App where they can (app-reads.mjs), with a read-only token that comes
   // the same way: this process's alone, never the harness's or a command's.
   const readerToken = args.reader === "ipc" ? readerFromParent({ issued: keeper.issued }) : null;
   if (readerToken) {
-    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken });
-    await reader.renew();
+    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken, notice, cues: () => [inputs.objectiveLabel, ...inputs.redFixLabels] });
+    notice = reader.notice;
+    await Promise.all([reader.renew(), notice?.().catch(() => null)]);
     setAppReader(reader);
   }
   if (agentError) return { keeper, notice, agent: null, checkout: given, agentError };
@@ -4125,22 +4126,17 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
  */
 export async function noticePost({ notice, token, what, post }) {
   if (!notice) return post({ token });
-  let appToken;
-  let mintedAt = null;
+  let current;
   try {
-    ({ token: appToken, mintedAt = null } = await notice());
+    current = await noticeToken(notice);
   } catch (e) {
     log(`${what}: no notice token (${e.message.slice(0, 160)}); posting with the local token`);
     return post({ token });
   }
-  const current = () => appToken;
-  current.refresh = async () => {
-    ({ token: appToken, mintedAt = null } = await notice({ stale: appToken }));
-  };
-  current.mintedAt = (t) => (t && t === appToken ? mintedAt : null);
   try {
     return await post({ token: current });
   } catch (e) {
+    if (e.noticeEdit) throw e;
     log(`${what}: the App's post failed (${e.message.slice(0, 160)}); posting with the local token`);
     return post({ token });
   }

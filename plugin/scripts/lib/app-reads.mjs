@@ -1,12 +1,14 @@
-// Local mode's reads of the repository through the Pendulum App (docs/LOCAL.md, PENDULUM_LOCAL_APP_ID): GitHub gives the
-// App's installation a rate limit apart from the login's, so the loop and its stages read with a read-only installation
-// token for the one repository (app-token.mjs readerMinter) where the answer is the same whoever asks (READS), and with
-// the login everywhere else, for every write, and whenever the App gives no answer. Off without an App: no process sets
-// a reader (setAppReader), and every call goes with its caller's token.
+// Local mode's App has one installation quota for both its read-only token (READS) and its issues token (WRITES).
+import { ACTIVE_LABEL } from "./active.mjs";
+import { permissionRefused } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { sameRepo, writersListed, writersRepo } from "./logic.mjs";
 import { quotaResource } from "./network.mjs";
 import { RENEW_BEFORE_MS } from "./app-token.mjs";
+import { PR_STATUS, STATE_LABELS } from "./reconcile.mjs";
+import { AFTER_PREFIX } from "./waiting-note.mjs";
+
+export { setAppReader } from "./github.mjs";
 
 const SAME = Object.freeze({});
 // Its items carry `author_association`, which GitHub works out for whoever asks: a member whose membership is private is
@@ -66,6 +68,14 @@ export const READS = Object.freeze({
   "actions/jobs/#/logs": "GitHub sends the reader on to a file, and whether a log can be read is itself an answer (github.mjs jobLogRead)",
 });
 
+// Only these writes of the login's may go through the App. Creates, cues and unlisted writes keep their author.
+const WRITES = Object.freeze({
+  "PATCH issues/comments/#": () => true,
+  "DELETE issues/comments/#": () => true,
+  "POST issues/#/labels": ({ body, display }) => Array.isArray(body?.labels) && body.labels.length > 0 && body.labels.every(display),
+  "DELETE issues/#/labels/*": ({ url, display }) => display(decodeURIComponent(new URL(url).pathname.split("/").at(-1))),
+});
+
 /** GitHub's answers that say nothing of the thing asked for: this token is not taken, or may not see it. */
 const REFUSED = new Set([401, 403, 404]);
 
@@ -75,14 +85,23 @@ const REFUSED = new Set([401, 403, 404]);
  * (app-token.mjs readerMinter, or readerFromParent in a stage).
  */
 export class AppReader {
-  constructor({ repo, login, mint, now = Date.now, note = log }) {
-    Object.assign(this, { repo, login, mint, now, note });
+  constructor({ repo, login, mint, notice = null, cues = () => [], now = Date.now, note = log }) {
+    Object.assign(this, { repo, login, mint, cues, now, note });
     this.cur = null;
     this.renewing = null;
     this.askAt = -Infinity; // no token is asked for before this
     this.tokens = new Set(); // every one it had, for `mine`
     this.refused = new Set(); // what the current token was refused: a new one may have been given it since
-    this.held = new Map(); // each quota of the installation's that refused a read: until when (ms)
+    this.held = new Map(); // each quota of the installation's: until when (ms)
+    this.denied = new Set(); // write permissions stay the same across mints
+    this.writers = new Set();
+    this.notice = notice && (async (opts) => {
+      if (!opts?.stale && Date.parse(this.writer?.expiresAt) - this.now() > RENEW_BEFORE_MS) return this.writer;
+      const m = await notice(opts);
+      this.writers.add(m.token);
+      this.writer = m;
+      return m;
+    });
   }
 
   /** Whether `token` is one of the App's reader tokens (github.mjs counts all of them as one limit, and keeps their pages as one reader's). */
@@ -120,13 +139,39 @@ export class AppReader {
     return left > 0 ? this.cur.token : null;
   }
 
+  here(url) {
+    const [repos, owner, name] = new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").split("/");
+    return repos === "repos" && sameRepo(`${owner}/${name}`, this.repo);
+  }
+
   /** Whether the App may answer a REST read of `url`, `purpose` its callPurpose. */
   answers(url, purpose) {
-    const [repos, owner, name] = new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").split("/");
-    if (repos !== "repos" || !sameRepo(`${owner}/${name}`, this.repo)) return false;
+    if (!this.here(url)) return false;
     const how = Object.hasOwn(READS, purpose) ? READS[purpose] : null;
     if (!how || typeof how === "string") return false;
     return !how.writers || (writersListed() && sameRepo(writersRepo(), this.repo));
+  }
+
+  /** A label the repository uses to start work (including a red fix) needs a person's event. */
+  writes(url, purpose, body) {
+    if (!this.notice || !Object.hasOwn(WRITES, purpose) || this.denied.has(purpose) || !this.here(url)) return false;
+    const display = (l) => typeof l === "string" && (l === ACTIVE_LABEL || STATE_LABELS.includes(l) || Object.hasOwn(PR_STATUS, l) || l.startsWith(AFTER_PREFIX)) && !this.cues().includes(l);
+    return WRITES[purpose]({ url, body, display });
+  }
+
+  heldNow(resource) {
+    return (this.held.get(resource) ?? -Infinity) > this.now();
+  }
+
+  /** Only a refusal can hand a write to the login. A 404 can hide a resource or mean it really is gone. */
+  refusedWrite(kind, e) {
+    const errors = e?.status === 0 && Array.isArray(e.body?.errors) ? e.body.errors : [];
+    if (permissionRefused(e) || errors.some((x) => x?.type === "FORBIDDEN")) {
+      this.denied.add(kind);
+      this.note(`GitHub refused the App ${kind}. The login makes that write.`);
+      return true;
+    }
+    return e?.status === 401 || e?.status === 404 || errors.some((x) => x?.type === "NOT_FOUND");
   }
 
   /**
@@ -151,13 +196,13 @@ export class AppReader {
     const quota = quotaResource(url);
     const path = new URL(url).pathname;
     const mine = this.token();
-    if (!mine || this.refused.has(kind) || this.refused.has(path) || (this.held.get(quota) ?? -Infinity) > this.now()) return null;
+    if (!mine || this.refused.has(kind) || this.refused.has(path) || this.heldNow(quota)) return null;
     try {
       return { value: await send(mine) };
     } catch (e) {
       if (e?.rateLimited) {
         // Said once by the reads that met it together.
-        if (!((this.held.get(quota) ?? -Infinity) > this.now())) this.note(`the App's ${quota} API rate limit is used up: the login reads until it resets`);
+        if (!this.heldNow(quota)) this.note(`the App's ${quota} API rate limit is used up: the login reads until it resets`);
         this.held.set(quota, limitedUntil(e));
         return null;
       }
@@ -180,10 +225,3 @@ export class AppReader {
     }
   }
 }
-
-let READER = null;
-/** Read the repository through `reader` (AppReader) in this process; null for the login alone. */
-export const setAppReader = (reader) => {
-  READER = reader;
-};
-export const appReader = () => READER;

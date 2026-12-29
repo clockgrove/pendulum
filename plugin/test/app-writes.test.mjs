@@ -1,0 +1,115 @@
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { AppReader, setAppReader } from "../scripts/lib/app-reads.mjs";
+import { appWriteSteps, callPurpose, landedEdit, noteCall } from "../scripts/lib/github.mjs";
+import { REVIEW_LABEL } from "../scripts/lib/logic.mjs";
+import { restSyncCall } from "../scripts/lib/rest-sync.mjs";
+
+const repo = "acme/work";
+const login = () => "person";
+const notice = ({ stale } = {}) => ({ token: stale ? "replacement" : "issues" });
+const writer = (cues = () => []) => new AppReader({ repo, login, notice, cues, note: () => {} });
+const issue = `https://api.github.test/repos/${repo}/issues`;
+const comment = `${issue}/comments/19`;
+const edit = callPurpose(comment, "PATCH");
+const labels = `${issue}/3/labels`;
+const goes = (app, method, url, body) => app.writes(url, callPurpose(url, method), body);
+
+test("the App edits and deletes existing issue comments, while the login creates them", () => {
+  const app = writer();
+  assert.ok(goes(app, "PATCH", comment));
+  assert.ok(goes(app, "DELETE", comment));
+  assert.equal(goes(app, "POST", `${issue}/3/comments`), false);
+});
+
+test("a display batch goes to the App only if every label is for display", () => {
+  const app = writer();
+  const display = ["pendulum:active", "pendulum:building", "pendulum:running", "pendulum:after:12"];
+  assert.ok(goes(app, "POST", labels, { labels: display }));
+  assert.equal(goes(app, "POST", labels, { labels: [...display, "pendulum:other"] }), false);
+});
+
+test("a label used to start a red fix needs a person's event even if it also displays state", () => {
+  const label = "pendulum:blocked";
+  assert.equal(goes(writer(() => [label]), "POST", labels, { labels: [label] }), false);
+});
+
+test("the App removes an encoded after-label and leaves the review cue to the login", () => {
+  const app = writer();
+  const off = (label) => goes(app, "DELETE", `${labels}/${encodeURIComponent(label)}`);
+  assert.ok(off("pendulum:after:acme-lib-1"));
+  assert.equal(off(REVIEW_LABEL), false);
+});
+
+test("an App permission refusal moves that purpose alone to the login across token changes", async () => {
+  const app = writer();
+  const { token } = await app.notice();
+  const steps = appWriteSteps(app, edit, { id: 19 });
+  steps.next();
+  assert.ok(steps.throw({ status: 403 }).value.login);
+  await app.notice({ stale: token });
+  assert.equal(goes(app, "PATCH", comment), false);
+  assert.ok(goes(app, "DELETE", comment));
+});
+
+test("a GraphQL permission refusal also retires the REST edit", () => {
+  const app = writer();
+  const steps = appWriteSteps(app, edit, { id: 19, node: "IC_19" }, new Map([["core@app", 3], ["graphql@app", 7]]));
+  steps.next();
+  assert.ok(steps.throw({ status: 0, body: { errors: [{ type: "FORBIDDEN" }] } }).value.login);
+  assert.equal(goes(app, "PATCH", comment), false);
+});
+
+test("the calls line counts writes by identity and shares the installation's quotas across tokens", async () => {
+  const app = writer();
+  await app.notice();
+  app.tokens.add("reader");
+  setAppReader(app);
+  try {
+    const calls = { by: new Map(), left: new Map(), writes: new Map() };
+    const left = (n) => new Headers({ "x-ratelimit-remaining": String(n) });
+    noteCall(calls, "graphql", 200, left(9), "reader");
+    noteCall(calls, edit, 200, left(4), "issues", true);
+    noteCall(calls, "POST issues/#/comments", 201, left(20), login(), true);
+    assert.equal(calls.left.get("core@app"), 4);
+    assert.equal(calls.writes.get("app"), 1);
+    assert.equal(calls.writes.get("login"), 1);
+  } finally {
+    setAppReader(null);
+  }
+});
+
+test("an edit chooses the fuller App quota and uses the login when both quotas refuse", () => {
+  const app = writer();
+  const steps = appWriteSteps(app, edit, { id: 19, node: "IC_19" }, new Map([["core@app", 4], ["graphql@app", 9]]));
+  assert.equal(steps.next().value.resource, "graphql");
+  assert.equal(steps.throw({ status: 0, rateLimited: true }).value.resource, "core");
+  assert.ok(steps.throw({ status: 429, rateLimited: true }).value.login);
+  assert.equal(app.denied.size, 0);
+});
+
+test("a cut connection never hands the write to the other identity", () => {
+  const steps = appWriteSteps(writer(), edit, { id: 19 });
+  steps.next();
+  const lost = { transport: true, status: 0 };
+  assert.throws(() => steps.throw(lost), (e) => e === lost);
+});
+
+test("only the exact body settles a pending edit", () => {
+  const found = { id: 19, body: "a" };
+  assert.equal(landedEdit(found, found.body), found);
+  assert.equal(landedEdit(found, "b"), null);
+});
+
+test("a stopped stage passes the cached issues token to the thread for its last edit", async () => {
+  const app = writer();
+  await app.notice();
+  setAppReader(app);
+  try {
+    const call = restSyncCall(`repos/${repo}/issues/comments/19`, { method: "PATCH", token: login });
+    assert.equal(call.app?.writer.token, "issues");
+  } finally {
+    setAppReader(null);
+  }
+});

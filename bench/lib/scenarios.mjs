@@ -16,6 +16,7 @@ import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { runAnswerSummary } from "./answer-summary.mjs";
 import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
+import { runTwoWriters, writerNeeds, writerSetup } from "./two-writers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
 import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
@@ -3631,6 +3632,21 @@ export const SCENARIOS = [
     steps: ["open a plain issue and dispatch bench/harness-start/'s workflow", "on each harness's runner: Pendulum's work stage installs the harness; its launch code starts it once with a prompt that only reports what it was given", "compare each hand-off variable Pendulum made with what the agent's shell had, and the random words in its files with what the agent was told"],
     objectives: () => [],
     run: (c) => runHarnessStart(c),
+  },
+  {
+    name: "two-writers",
+    issues: "local mode with an App",
+    minutes: 10,
+    selectable: false, // The release check has no local App key.
+    proves: "the login and an issues-only App can edit and delete each other's comments without changing authorship, and the App can label an issue and a PR",
+    cost: "no model and no stage",
+    changes: "opens a plain issue and a PR and uses the pinned local writer on both",
+    needsText: writerSetup,
+    needs: writerNeeds,
+    bases: [],
+    steps: ["open an issue and a PR", "cross-edit comments, read back author and App, delete and check absence", "check both label actors on each timeline"],
+    objectives: () => [],
+    run: runTwoWriters,
   },
   {
     name: "github-fails",
