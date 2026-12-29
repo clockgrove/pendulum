@@ -12,13 +12,14 @@
 // hears the end there, and a loop that took the stage up after a switch watches for the exit record.
 //   node scripts/stage-host.mjs launch|host <usage-dir> <log prefix> <stage script> [stage args...]
 import { spawn } from "node:child_process";
-import { closeSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, readerMinter, serveNotices, serveReader } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
 import { PAUSE_SIGNAL, processRecord, sameProcess } from "./lib/proc.mjs";
+import { pinDecision, runningName } from "./lib/release.mjs";
 
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
@@ -32,6 +33,51 @@ export const STAGE_RECORD = "stage-process.json";
  * collects only a stage whose record has its own form; another release's stage is left to end, then resumed as paused.
  */
 export const STAGE_FORMAT = 2;
+
+/** The usage directories of Objective directory `ws` (one per stage started there: usage-<stage>-<time>), none when it cannot be read. */
+export const usageDirs = (ws) => {
+  try {
+    return readdirSync(ws)
+      .filter((d) => d.startsWith("usage-"))
+      .map((d) => join(ws, d));
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
+ * sure}, or null. A stage counts as running until its host's exit record (STAGE_EXIT) is there, while its record's process
+ * is still that process (`sure`), or cannot be told apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
+ * removed only when its process is known gone and names no loop to collect its end (leftHere).
+ */
+export function liveStage(ws) {
+  for (const dir of usageDirs(ws)) {
+    const file = join(dir, STAGE_RECORD);
+    let rec;
+    try {
+      rec = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    // Its host's exit record says the stage has ended, as watchStage reads it: the host only finishes exiting, and its
+    // pid lives on until reaped.
+    const same = existsSync(join(dir, STAGE_EXIT)) ? false : sameProcess(rec);
+    if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
+    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop of this release's started it.
+    if (rec?.holder && rec.format === STAGE_FORMAT) continue;
+    rmSync(file, { force: true });
+  }
+  return null;
+}
+
+/** A loop taking up another release's stage may have to recreate its lease before that stage reads it. */
+export function stageReadsApp(ws, running) {
+  const live = liveStage(ws);
+  if (!live || live.release === runningName(running)) return true;
+  const pin = "clockgrove/pendulum@";
+  return !!live.release?.startsWith(pin) && !!pinDecision([live.release.slice(pin.length)], running).same;
+}
 
 /** Write `file` whole or not at all: a reader meanwhile finds the old one, or none. */
 export function writeWhole(file, text) {

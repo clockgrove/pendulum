@@ -3808,7 +3808,7 @@ export const throughApp = (item) => {
   return typeof app.slug === "string" && !!app.slug && loginKey(app.slug) !== ACTIONS_APP && byLogin(item, loginKey(`${app.slug}[bot]`));
 };
 /** On Actions the minted login already identifies the App. Only a local reader can be missing its identity. */
-export const unverifiedApp = (item) => pendulumAppRead() === null && !SELF?.endsWith("[bot]") && throughApp(item);
+export const unverifiedApp = (item) => pendulumAppId() === null && !SELF?.endsWith("[bot]") && throughApp(item);
 /**
  * Whether this comment came through Pendulum's own App: GitHub's `performed_via_github_app` is that id, its author the
  * App's bot. The first such comment also tells the App's bot login (isPendulumAppBot), which a review does not carry.

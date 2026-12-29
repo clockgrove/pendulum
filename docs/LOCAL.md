@@ -425,12 +425,13 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
-  `PENDULUM_APP_ID` must hold the same id.
-  Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
-  On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
-  On pull requests your login does this because GitHub refuses these writes with an issues-only token.
-  Reads that answer everyone alike share its installation quota.
-  Your login also handles comments whose location is unknown, App refusals, exhausted App quotas and everything else, including start and review labels.
+  Install it with **Issues read and write**.
+  The App posts notices so @mentions reach `PENDULUM_NOTIFY`, even you.
+  It posts Objective records when the repository variable `PENDULUM_APP_ID` matches.
+  It also edits and deletes issue comments, updates display labels and shares reads.
+  Your login handles PRs, stop, restart, resume, typed answers, missing tokens, permission refusals and exhausted installation quotas.
+  Your login posts records while an older stage runs on that Objective.
+  Each account waits out its content limit across all local loops, oldest post first.
   Move the key under `~/.config/pendulum`, outside harness homes, mode 600, one hard link.
   Only the loop and stage hosts hold it. Stages get issues-only and read-only tokens over IPC, agents neither.
   The key can mint every installation grant. Limit installations to your repositories and other permissions to reading Contents, Pull requests, Checks, Commit statuses and Actions.

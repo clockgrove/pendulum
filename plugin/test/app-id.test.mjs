@@ -5,7 +5,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localAppIdCheck } from "../scripts/doctor.mjs";
-import { Local } from "../scripts/local.mjs";
+import { Local, resumeDecision } from "../scripts/local.mjs";
 import { accountWaitMark, accountWaitOf } from "../scripts/lib/account-wait.mjs";
 import { readLocalAppId, saveLocalAppId } from "../scripts/lib/app-id.mjs";
 import { issueText } from "../scripts/lib/ci-request.mjs";
@@ -14,7 +14,7 @@ import { ownComment } from "../scripts/lib/github.mjs";
 import { IMAGE_TITLE, imageMarkerLine, listImagesSteps } from "../scripts/lib/image.mjs";
 import { planRefusal } from "../scripts/lib/ledger.mjs";
 import { ACTIONS_APP, ACTIONS_APP_ID, JOB_TOKEN_LOGIN, decisionsReadMarker, decisionsReadOf, marker, ownRecord, pendulumAppId, setPendulumApp, setSelf, trustedAuthor } from "../scripts/lib/logic.mjs";
-import { exitsBody, exitsOf } from "../scripts/lib/reconcile.mjs";
+import { exitsBody, exitsOf, leaseTake } from "../scripts/lib/reconcile.mjs";
 import { coveredHead, coveredTail } from "../scripts/lib/session.mjs";
 
 // Pendulum's App id on this machine (#564): the repository variable, read again with the gh login's token on a 403, and
@@ -81,10 +81,39 @@ test("an unset App id is no proof that an App's plan is a stranger's", (t) => {
 
 const loop = () => Object.assign(Object.create(Local.prototype), { repo: { full: "o/r" }, repoFull: "o/r" });
 
-test("an empty variables list and no local App leave other bots' records out", async (t) => {
+test("a stage gets the notice App and a local record id without permission to post records", () => {
+  const local = loop();
+  local.noticeApp = { appId: "7" };
+  const env = local.baseEnv();
+  assert.equal(env.PENDULUM_NOTICE_APP_ID, "7");
+  assert.equal(env.PENDULUM_APP_ID_READ, "7");
+  assert.equal(env.PENDULUM_APP_ID_CONFIRMED, "");
+});
+
+test("a cached Variables refusal keeps the gh login's App answer", async () => {
+  const local = Object.assign(loop(), { token: "t", noticeApp: { appId: "7" }, appVariable: 7, variablesRefused: 403, variablesRefusedToken: "t", variablesRefusedAt: 0 });
+  local.keepAppId = local.keepAppId.bind(local, { fallback: () => null });
+  await local.readVariables({ now: 1 });
+  assert.equal(local.appVariable, 7);
+});
+
+test("removing the variable leaves the App's exits unread even with a local copy", async (t) => {
+  t.after(dropCopies);
   t.after(() => setPendulumApp(7));
-  await loop().takeVariables({ vars: {} });
-  assert.deepEqual(exitsOf([exits], 1).records, []);
+  const local = loop();
+  await local.takeVariables({ vars: { PENDULUM_APP_ID: "7" } });
+  await local.takeVariables({ vars: {} });
+  assert.equal(exitsOf([exits], 1).unread, true);
+});
+
+test("a pick cannot take a new lease past unverified exits", (t) => {
+  setPendulumApp("");
+  t.after(() => setPendulumApp(7));
+  assert.equal(leaseTake([exits], 1, { holder: "loop", route: "local", action: "start work" }, Date.parse(at)).unread, true);
+});
+
+test("an unread ledger stops an explicit local run before it can default to work", () => {
+  assert.throws(() => resumeDecision({ issue: { open: true }, exits: [], ledger: { unread: true } }, "loop"), { unread: true });
 });
 
 test("a loop learns a replacement App on its next variables list", async (t) => {

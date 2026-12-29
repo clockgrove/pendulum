@@ -3,6 +3,8 @@
 // model and no stage runs: the repository's Pendulum workflow is off, so a start is only what a tick returns. The records
 // a stage would have left are written by the plugin's own writers, and every write is the operator's gh login's, whose
 // records Pendulum takes for its own as it does in local mode (github.mjs primeSelf reads the login from the token).
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
@@ -39,7 +41,39 @@ async function pluginModules(sha) {
   const [{ dispatch }, { logTo, resolveInputs }, records, { applyExit }, { writeLedger }, { revise }] = await Promise.all(["dispatch.mjs", ...["inputs", "reconcile", "session", "handoff", "ledger"].map((m) => `lib/${m}.mjs`)].map(load));
   // This process's stdout is its verdict's.
   logTo(process.stderr);
-  return { remove: at.remove, dispatch, resolveInputs, records, applyExit, writeLedger, revise };
+  return { remove: at.remove, load, dispatch, resolveInputs, records, applyExit, writeLedger, revise };
+}
+
+// The release check has no private key. Use GitHub's two user ids and inject the refusal at the content gate,
+// before any send. The account keys here never go on the wire. Keep the refusal out of the operator's holds.
+async function appRefusal(c, load, n) {
+  const [gh, { AppReader }, { contentHold, noteAccount }, { holdsDir }, { githubOrigin }, { drive }] = await Promise.all(["github", "app-reads", "content-hold", "holds", "network", "steps"].map((m) => load(`lib/${m}.mjs`)));
+  const [person, bot] = await Promise.all([c.api("user"), c.api(`users/${encodeURIComponent(c.appLogin)}`)]);
+  const home = process.env.HOME;
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-content-"));
+  try {
+    process.env.HOME = dir;
+    const origin = githubOrigin();
+    noteAccount(origin, person.login, person.id);
+    noteAccount(origin, bot.login, bot.id);
+    contentHold(origin, person.login).sending(Date.now());
+    const file = join(holdsDir(), readdirSync(holdsDir()).find((f) => f.startsWith("github-content.")));
+    const before = readFileSync(file);
+    const path = `repos/${c.repo}/issues/${n}/comments`;
+    const app = new AppReader({ repo: c.repo, login: () => person.login });
+    const { heldUntil: held } = await drive(gh.appCreateSteps(app, n), async (step) => {
+      const gate = gh.contentGate(`POST ${path}`, `${origin}/${path}`, step.login ? person.login : bot.login, false);
+      await gate.enter({});
+      gate.failed(gh.answerError(path, 429, new Headers(), ""), Date.now());
+    }).catch((e) => e);
+    return [
+      ["the App keeps its refusal", !!held && contentHold(origin, bot.login).read(Date.now())?.until === held],
+      ["the login's hold file is unchanged", before.equals(readFileSync(file))],
+    ];
+  } finally {
+    process.env.HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** The scenario's run on the kit `c`, with the plugin of commit `sha` and the repository's required check `check`. */
@@ -96,6 +130,7 @@ export async function runGithubFails(c, { sha, check }) {
 
   /** Each case returns its checks, `[what must hold, whether it does]`. */
   const CASES = {
+    "the App hits its content limit": async () => appRefusal(c, p.load, await objective("An issue comment held for the App")),
     // #1592: GitHub refuses the close of a merged Objective's issue, first with the issue left open, then with it closed.
     "a merged PR's issue close refused": async () => {
       const { n, pr } = await delivered("A merged note");

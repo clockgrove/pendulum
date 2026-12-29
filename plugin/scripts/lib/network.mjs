@@ -273,6 +273,7 @@ export class NetworkDown extends Error {
     super(spent ? `${limitText(quotaName(key), hostOf(origin), whenText(resetAt))} (met at ${whenText(since)})` : serverDown(code) ? `${hostOf(origin)} answered ${code} to every try since ${whenText(since)}` : `${hostOf(origin)} unreachable from this machine since ${whenText(since)} (${code || "no answer"})`);
     this.name = "NetworkDown";
     Object.assign(this, { offline: true, transport: true, unsent: true, status: 0, origin, code: spent ? RATE_LIMIT_SPENT : code || "", since, ...(spent ? { resetAt, key } : {}) });
+    if (spent && quotaName(key) === CONTENT) this.heldUntil = resetAt;
   }
 }
 
@@ -556,7 +557,8 @@ function spentEpisode(origin, resetAt, key, bound) {
   const since = again ? last.since : now;
   const stale = resetAt <= now;
   const backoffMs = stale ? Math.min(OUTAGE.probeMs.at(-1), again && last.backoffMs ? last.backoffMs * 2 : OUTAGE.probeMs[0]) : 0;
-  const end = quotaWakeAt(stale ? now + backoffMs : resetAt);
+  // Content creates already take turns in arrival order.
+  const end = quotaName(key) === CONTENT ? resetAt : quotaWakeAt(stale ? now + backoffMs : resetAt);
   const limit = bound ?? MODE.until(since);
   const stop = new AbortController();
   const gen = GEN;

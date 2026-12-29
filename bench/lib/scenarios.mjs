@@ -16,7 +16,7 @@ import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { runAnswerSummary } from "./answer-summary.mjs";
 import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
-import { runTwoWriters, writerNeeds, writerSetup } from "./two-writers.mjs";
+import { runLocalAppRecords, runTwoWriters, writerNeeds, writerSetup } from "./two-writers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
 import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
@@ -2460,6 +2460,26 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "local-app-records",
+    selectable: false,
+    issues: "local issue bookkeeping",
+    minutes: 120,
+    proves: "the App posts issue records, the login writes on PRs, and a login's plan and exits survive the switch to the App",
+    cost: "two small local Objectives through merge",
+    changes: "disables the Pendulum workflow, clones the repository, temporarily removes PENDULUM_APP_ID and runs local stages",
+    needsText: `${writerSetup} and a local token for the bench repository`,
+    needs: writerNeeds,
+    bases: ["firstDecimalDigit", "lastDecimalDigit"],
+    steps: ["run work as the login alone", "run another Objective's work with the App", "remove the variable and verify unread records prevent a start", "restore it, finish both and check authors and comment ids"],
+    objectives: ([a, b]) => [
+      { ...mathObjective(a, "the first decimal digit of an integer's absolute value", `\`${a}(0)\` returns 0 and \`${a}(-305)\` returns 3`), labels: ["pendulum:local"] },
+      { ...mathObjective(b, "the last decimal digit of an integer's absolute value", `\`${b}(0)\` returns 0 and \`${b}(-305)\` returns 5`), labels: ["pendulum:local"] },
+    ],
+    run(c) {
+      return runLocalAppRecords(c, this.objectives(c.names));
+    },
+  },
+  {
     name: "local-checks",
     // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
     // to its repository (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
@@ -3658,7 +3678,7 @@ export const SCENARIOS = [
     fresh: { queue: false },
     covers: [...STATE, ...["github", "relaunch", "stop"].map((m) => `plugin/scripts/lib/${m}.mjs`)],
     bases: [],
-    steps: ["turn the Pendulum workflow off", "a merged PR whose issue close is refused, first not sent, then sent and its answer lost", "an outage Block under its stage's live lease, then the lease released", "a restart", "a restart whose branch deletion and label removal are refused", "a stop whose PR's draft gets one 502", "after each: the issue, its PR and its records on GitHub, and what the ticks started"],
+    steps: ["turn the Pendulum workflow off", "an App content refusal leaves the login hold untouched", "a merged PR whose issue close is refused, first not sent, then sent and its answer lost", "an outage Block under its stage's live lease, then the lease released", "a restart", "a restart whose branch deletion and label removal are refused", "a stop whose PR's draft gets one 502", "after each: the issue, its PR and its records on GitHub, and what the ticks started"],
     objectives: () => [],
     run: (c) => runGithubFails(c, { sha: c.pin, check: CHECK }),
   },

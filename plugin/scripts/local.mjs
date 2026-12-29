@@ -101,7 +101,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, holdingNow, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, noteUrgent, onlyNames, paceOpens, placesBeside, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, urgentElsewhere, working } from "./lib/machine.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, liveStage, stageReadsApp, usageDirs, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -1411,7 +1411,9 @@ export function stageFor(decision) {
  */
 export function resumeDecision(facts, own) {
   const { lease } = facts;
-  const dead = !!lease && !lease.unread && lease.live && deadHereHolder(lease.holder, { own });
+  const unread = [lease, facts.ledger].find((r) => r?.unread);
+  if (unread) throw Object.assign(new Error(unread.why ?? "The Objective's records could not be read."), { unread: true });
+  const dead = lease?.live && deadHereHolder(lease.holder, { own });
   return reconcile(dead ? { ...facts, lease: { ...lease, live: false } } : facts);
 }
 
@@ -1439,7 +1441,7 @@ export function reapLeftRuns(ws) {
   return n;
 }
 
-export { STAGE_RECORD };
+export { STAGE_RECORD, liveStage };
 
 /** Whether a stage running `script` with this env relays the gateway key: the work and review stages that opt it in. */
 export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => RELAYED_NAMES.includes(e.name));
@@ -1471,43 +1473,6 @@ export function reapSocketDirs(ws, opts = {}) {
     if (dropSocketDir(usageDir, opts)) n += 1;
   }
   return n;
-}
-
-/** The usage directories of Objective directory `ws` (one per stage started there: usage-<stage>-<time>), none when it cannot be read. */
-const usageDirs = (ws) => {
-  try {
-    return readdirSync(ws)
-      .filter((d) => d.startsWith("usage-"))
-      .map((d) => join(ws, d));
-  } catch {
-    return [];
-  }
-};
-
-/**
- * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
- * sure}, or null. A stage counts as running until its host's exit record (STAGE_EXIT) is there, while its record's process
- * is still that process (`sure`), or cannot be told apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
- * removed only when its process is known gone and names no loop to collect its end (leftHere).
- */
-export function liveStage(ws) {
-  for (const dir of usageDirs(ws)) {
-    const file = join(dir, STAGE_RECORD);
-    let rec;
-    try {
-      rec = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      continue;
-    }
-    // Its host's exit record says the stage has ended, as watchStage reads it: the host only finishes exiting, and its
-    // pid lives on until reaped.
-    const same = existsSync(join(dir, STAGE_EXIT)) ? false : sameProcess(rec);
-    if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
-    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop of this release's started it.
-    if (rec?.holder && rec.format === STAGE_FORMAT) continue;
-    rmSync(file, { force: true });
-  }
-  return null;
 }
 
 /**
@@ -1859,7 +1824,8 @@ export class Local {
     // Handed to each stage's host alone (stage-host.mjs), which mints that stage's notice and reader tokens as this does.
     this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
     const cues = () => [input("objective_label", { env: this.wf }), ...settingList(input("red_fix_labels", { env: this.wf }))];
-    this.reader = app ? new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp), notice: noticeMinter(this.noticeApp), cues }) : null;
+    const compatible = (n) => stageReadsApp(this.ws(n), this.pendulum ??= runningPendulum());
+    this.reader = app ? new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp), notice: noticeMinter(this.noticeApp), appId: appIdOf(app.id), variable: () => this.appVariable, compatible, cues }) : null;
     this.notice = this.reader?.notice ?? null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
@@ -1965,12 +1931,12 @@ export class Local {
     this.takeSettings();
     await this.checkTokenOnce();
     if (this.notice) {
-      const minted = await this.notice().catch((e) => {
-        throw new Error(`local mode cannot start: the Pendulum App (PENDULUM_LOCAL_APP_ID ${process.env.PENDULUM_LOCAL_APP_ID}) gave no token for ${this.repoFull}: ${e.message.slice(0, 200)}; check the id, the key, and that the App is installed on this repository`);
-      });
-      log(`notices post as ${minted.appSlug}[bot]`);
-      const c = noticeAppCheck(minted);
-      log(`${c.status} ${c.name}: ${c.detail}`);
+      const minted = await this.notice().catch((e) => log(`GitHub: no issues token for ${this.repoFull} (${e.message.slice(0, 200)}). The login writes.`));
+      if (minted) {
+        const c = noticeAppCheck(minted);
+        log(`${c.status} ${c.name}: ${c.detail}`);
+        log(this.reader.posts() ? `issue records post as ${minted.appSlug}[bot]` : `the login posts issue records, ${minted.appSlug}[bot] posts notices`);
+      }
       await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
@@ -2486,10 +2452,14 @@ export class Local {
     // PENDULUM_LOCAL_ENV's names that machine.json allows (localEnv); a worker secret's NAME or SOURCE never joins every
     // stage's env through it (lib/local.mjs localBaseEnv).
     const env = { ...localBaseEnv(process.env, this.localEnv().passed, { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
-    // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
-    const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
-    // Pendulum's App id as the loop read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppRead() !== null ? { PENDULUM_APP_ID_READ: String(pendulumAppRead()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    // A local id identifies existing records. Only the variable confirms the writer of new ones.
+    const appId = this.noticeApp?.appId;
+    if (appId) {
+      env.PENDULUM_NOTICE_APP_ID = appId;
+      env.PENDULUM_APP_ID_CONFIRMED = String(this.appVariable ?? "");
+    }
+    if (pendulumAppRead() !== null) env.PENDULUM_APP_ID_READ = String(pendulumAppRead());
+    return { ...env, PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -5364,6 +5334,7 @@ export class Local {
       r = await repositoryVariables(this.repo, { token: this.token, cache: this.variablesCache });
     } catch (e) {
       if (!this.variablesFailed) log(`the repository's variables could not be read (${String(e?.message || e).slice(0, 160)}); serve keeps the ones it has`);
+      this.appVariable = null;
       this.variablesFailed = true;
       this.variablesError = e;
       return "failed";
@@ -5417,7 +5388,7 @@ export class Local {
 
   /**
    * Keep the App id from each list for this loop, its stages and `pendulum report`. With a refused list, try the gh
-   * login at the loop's start (a kept copy may name a replaced App) and while there is no copy, bounded by APP_ID_READ_MS.
+   * login at startup, while there is no copy and whenever this loop has an App, bounded by APP_ID_READ_MS.
    */
   async keepAppId({ fallback = ghLoginToken } = {}) {
     if (!this.repo || (!this.variables && !this.variablesRefused)) return null;
@@ -5425,8 +5396,9 @@ export class Local {
     try {
       const ms = this.appIdReadMs ?? APP_ID_READ_MS;
       const local = appIdOf(process.env.PENDULUM_LOCAL_APP_ID);
-      const r = await learnAppId(this.repo, { listed, token: this.token, fallback: (copy) => local || (copy.id && this.appIdSource) ? null : fallback(), read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
-      const id = local ?? r.id ?? r.copy ?? (listed.vars && !r.notId ? "" : null);
+      const r = await learnAppId(this.repo, { listed, token: this.token, fallback: (copy) => !local && copy.id && this.appIdSource ? null : fallback(), read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
+      this.appVariable = r.id;
+      const id = r.id ?? (r.from === "unset" ? "" : local ?? r.copy);
       if (pendulumAppRead() !== id) setPendulumApp(id);
       if (!r.saved && this.appIdSource === r.from && !r.problem) return r;
       this.appIdSource = r.from;
@@ -5436,6 +5408,7 @@ export class Local {
       if (r.from === "forbidden") log(`the repository variable PENDULUM_APP_ID could not be read (the local token may not read variables, and no gh login could either), so ${r.copy ? `\`pendulum report\` takes the local copy, ${r.copy}, unverified` : "no local copy of Pendulum's App id was saved for `pendulum report`"}; log in with gh, or give the token Variables: read`);
       return r;
     } catch (e) {
+      this.appVariable = null;
       await primePendulumApp(this.repo);
       log(`Pendulum's App id was not read (${String(e?.message || e).slice(0, 160)}); \`pendulum report\` reads it itself`);
       return null;
@@ -7381,7 +7354,7 @@ export async function deliverReplies(repo, pr, issue, text, opts) {
     const why = unread ? `the PR's review comments could not be read (${unread})` : "not an open finding of a review this login can tell is Pendulum's own";
     log(`PR #${prNumber}: ${dropped.length} repl${dropped.length === 1 ? "y" : "ies"} not posted (${which}): ${why}`);
   }
-  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, opts)).length;
+  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, { ...opts, person: true })).length;
 }
 
 /**
@@ -7656,7 +7629,7 @@ async function fileIssueCommand(flags) {
     if (s.write === "sub-issue") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } });
     const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
     filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
-    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
+    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, { ...opts, person: true });
     filedWhole(i, types, "file-issue");
     return i;
   };

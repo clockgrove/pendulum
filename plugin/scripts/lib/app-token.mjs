@@ -5,6 +5,7 @@
 import { sameRepo } from "./logic.mjs";
 import { hosted } from "./hosted-calls.mjs";
 import { holdSecrets } from "./inputs.mjs";
+import { drive } from "./steps.mjs";
 import { createSign } from "node:crypto";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, downFor, fetchFailureCode, networkBack, quotaNow, spentCandidate, spentResetOf, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
@@ -190,21 +191,27 @@ export async function mintInstallationToken({ appId, privateKey, owner, repo, pe
 /** All a notice needs: a comment on the issue, by the App, so GitHub notifies the person it mentions. */
 export const NOTICE_PERMISSIONS = { issues: "write" };
 
-/**
- * Local mode's notice token (#2522): local runs write as the operator's own login, and GitHub notifies no one of their
- * own @mention, so Blocked and Question notices post with the Pendulum App instead. Only local.mjs, the parent of every
- * stage, holds the App's key and calls this: an installation token for the one repository (`repositories` on the
- * access_tokens call) narrowed to NOTICE_PERMISSIONS, minted on first use and again near expiry, in memory only. A
- * token that came back for any other repository, or with more than issues write, is refused. `stale`: the token GitHub
- * refused (401) to a caller; while it is still the current one, a new one is minted (#405).
- */
-export const noticeMinter = (app) =>
-  keptMinter(app, async () => {
+/** Keep the account on the App handed to each stage host. Without it the hold covers this token alone. */
+export function* noticeSteps(app, minted) {
+  const wider = Object.entries(minted.permissions || {}).filter(([k, v]) => k !== "metadata" && !(k === "issues" && v === "write"));
+  if (wider.length) throw new Error(`the notice token came back with ${wider.map(([k, v]) => `${k}:${v}`).join(", ")}; refusing it`);
+  if (!app.botId) {
+    try {
+      const bot = yield { path: `users/${encodeURIComponent(`${minted.appSlug}[bot]`)}` };
+      if (bot?.type === "Bot" && Number.isSafeInteger(bot.id) && bot.id > 0) app.botId = bot.id;
+    } catch {
+      // Ask again at the next mint.
+    }
+  }
+  return app.botId ? { ...minted, botId: app.botId } : minted;
+}
+
+export function noticeMinter(app) {
+  return keptMinter(app, async () => {
     const minted = await mintInstallationToken({ ...app, permissions: NOTICE_PERMISSIONS });
-    const wider = Object.entries(minted.permissions || {}).filter(([k, v]) => k !== "metadata" && !(k === "issues" && v === "write"));
-    if (wider.length) throw new Error(`the notice token came back with ${wider.map(([k, v]) => `${k}:${v}`).join(", ")}; refusing it`);
-    return minted;
+    return drive(noticeSteps(app, minted), ({ path }) => api(path, { token: minted.token }));
   });
+}
 
 /** How long before its expiry a kept installation token is replaced, and how long after a mint that failed one is asked for again. */
 export const RENEW_BEFORE_MS = 5 * 60_000;
@@ -295,6 +302,14 @@ function serve(child, type, answer) {
   });
 }
 
+/** The fields shared by the host and stage. Only an issues token has a bot account. */
+export const stageToken = ({ token, botId, mintedAt, expiresAt }) => ({
+  token,
+  ...(Number.isSafeInteger(botId) ? { botId } : {}),
+  mintedAt: Number.isFinite(mintedAt) ? mintedAt : null,
+  expiresAt: typeof expiresAt === "string" ? expiresAt : null,
+});
+
 /**
  * Parent side: answer a stage's notice-token requests with `mint` (noticeMinter), passing on the token GitHub refused
  * the stage (`stale`), which it had from here. The token goes back, and when it was minted (this machine's clock).
@@ -302,7 +317,7 @@ function serve(child, type, answer) {
 export const serveNotices = (child, mint) => serveTokens(child, NOTICE_MESSAGE, mint);
 /** Parent side: answer a stage's reader-token requests with `mint` (readerMinter), as serveNotices does its notice token's. */
 export const serveReader = (child, mint) => serveTokens(child, READER_MESSAGE, mint);
-const serveTokens = (child, type, mint) => serve(child, type, (m) => mint(typeof m.stale === "string" && m.stale ? { stale: m.stale } : {}).then((t) => ({ token: t.token, mintedAt: t.mintedAt ?? null, expiresAt: t.expiresAt ?? null })));
+const serveTokens = (child, type, mint) => serve(child, type, (m) => mint(typeof m.stale === "string" && m.stale ? { stale: m.stale } : {}).then(stageToken));
 
 /** Stage side: `(payload) => reply` from the parent for `type`, or null without an IPC channel. Every token received is pushed onto `issued`. */
 function askParent(type, { proc = process, issued = [], timeoutMs = 60_000, what }) {
@@ -348,5 +363,5 @@ export const noticeFromParent = (o = {}) => tokenFromParent(NOTICE_MESSAGE, "not
 export const readerFromParent = (o = {}) => tokenFromParent(READER_MESSAGE, "reader token", o);
 function tokenFromParent(type, what, { proc = process, issued = [], timeoutMs = 60_000 }) {
   const ask = askParent(type, { proc, issued, timeoutMs, what });
-  return ask && (({ stale = null } = {}) => ask(typeof stale === "string" && stale ? { stale } : {}).then((m) => ({ token: m.token, mintedAt: Number.isFinite(m.mintedAt) ? m.mintedAt : null, expiresAt: typeof m.expiresAt === "string" ? m.expiresAt : null })));
+  return ask && (({ stale = null } = {}) => ask(typeof stale === "string" && stale ? { stale } : {}).then(stageToken));
 }

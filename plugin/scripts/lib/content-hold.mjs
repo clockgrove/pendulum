@@ -42,7 +42,7 @@ const tag = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 const tokenName = (origin, token) => tag(`${origin} token ${token}`);
 const ACCOUNTS = new Map();
 
-/** GET /user's answer. A token with no user is remembered only here. */
+/** The login from GET /user or an App's bot from GET /users/{username}. A token with no user is remembered only here. */
 export function noteAccount(origin, token, id, dir = holdsDir()) {
   if (!token || !(id === null || Number.isSafeInteger(id))) return;
   const name = tokenName(origin, token);
@@ -96,54 +96,82 @@ function holderOf(file) {
   }
 }
 
-/** Publish before looking for predecessors. Only simultaneous arrivals can see one another, so order those by the machine's monotonic clock. */
-function lineUp(dir, prefix) {
-  const name = prefix + randomBytes(8).toString("hex");
+// A late wake can cost the next waiter one gap. The late waiter keeps its order when it returns.
+const dueBack = (rec, now) => rec.wake == null || now < rec.wake + WRITE_GAP_MS;
+
+function waiting(dir, name, now) {
+  const rec = ownFile(dir, name, uid);
+  if (!rec) return null;
+  if (!gone(rec)) return dueBack(rec, now) ? rec : null;
+  remove(join(dir, name));
+  return null;
+}
+
+/** Publish before looking for predecessors. Only simultaneous arrivals need the monotonic clock to order them. */
+function lineUp(dir, prefix, wait, wake) {
+  const name = (wait ? prefix : ".github-content.") + randomBytes(8).toString("hex");
   const file = join(dir, name);
   const me = (self ??= processRecord());
-  replaceFile(dir, "github-content", name, me, uid);
+  const publish = (wake, order) => replaceFile(dir, "github-content", name, { ...me, order, wake }, uid);
+  publish(wake);
   try {
     const order = Number(process.hrtime.bigint());
     const ahead = readdirSync(dir).filter((f) => f !== name && f.startsWith(prefix));
-    if (ahead.length) replaceFile(dir, "github-content", name, { ...me, order }, uid);
-    const first = () => !ahead.some((other) => {
-      const rec = ownFile(dir, other, uid);
-      if (!rec) return false;
-      if (gone(rec)) {
-        remove(join(dir, other));
-        return false;
-      }
-      return !rec.order || rec.order < order || (rec.order === order && other < name);
+    if (wait && ahead.length) publish(wake, order);
+    const first = (now) => !ahead.some((other) => {
+      const rec = waiting(dir, other, now);
+      return rec && (!wait || !rec.order || rec.order < order || (rec.order === order && other < name));
     });
-    return { file, first };
+    const renew = (next) => {
+      if (next !== wake) publish(next, order);
+      wake = next;
+    };
+    return { file, first, renew };
   } catch (e) {
     remove(file);
     throw e;
   }
 }
 
-/** Only the first waiter may replace a dead holder. A caller that gives up leaves its place as well. */
+/** A ticket stays in line through a refusal. Only the send owns the turn. */
 function contentTurn(dir, name) {
   const file = join(dir, `github-content.${name}.turn`);
+  const prefix = `github-content.${name}.wait.`;
   let ticket = null;
   let mine = false;
-  const local = () => {
-    const line = LOCAL.get(file) ?? new Set();
+  const place = {};
+  const local = (now, wait, wake) => {
+    const line = LOCAL.get(file) ?? { waiters: new Set(), owner: null };
     LOCAL.set(file, line);
-    line.add(local);
-    return line.values().next().value === local;
+    if (wait) {
+      place.wake = wake;
+      line.waiters.add(place);
+    }
+    if (wake != null || line.owner) return false;
+    for (const other of line.waiters) {
+      if (other === place) break;
+      if (dueBack(other, now)) return false;
+    }
+    line.owner = place;
+    return true;
+  };
+  const release = () => {
+    // Another process may have taken it while this one was stopped.
+    if (mine && (holderOf(file)?.pid ?? process.pid) === process.pid) remove(file);
+    mine = false;
+    const line = LOCAL.get(file);
+    if (line?.owner === place) line.owner = null;
   };
   const leave = () => {
     active.delete(leave);
-    // Another process may have taken it while this one was stopped.
-    if (mine && (holderOf(file)?.pid ?? process.pid) === process.pid) remove(file);
-    if (ticket && !mine) remove(ticket.file);
-    mine = false;
+    release();
+    if (ticket) remove(ticket.file);
     ticket = null;
     const line = LOCAL.get(file);
-    if (line?.delete(local) && !line.size) LOCAL.delete(file);
+    line?.waiters.delete(place);
+    if (line && !line.waiters.size && !line.owner) LOCAL.delete(file);
   };
-  const claim = () => {
+  const claim = (wait) => {
     try {
       linkSync(ticket.file, file);
     } catch (e) {
@@ -152,27 +180,40 @@ function contentTurn(dir, name) {
       remove(file);
       linkSync(ticket.file, file);
     }
-    remove(ticket.file);
+    if (!wait) remove(ticket.file);
     mine = true;
     return true;
   };
+  const enter = (now, wait, wake) => {
+    active.add(leave);
+    if (LOCAL.has(file)) return local(now, wait, wake);
+    try {
+      if (!ticket) ticket = lineUp(dir, prefix, wait, wake);
+      else if (wake != null) ticket.renew(wake);
+      return wake == null && ticket.first(now) && claim(wait);
+    } catch (e) {
+      if (!ticket) return local(now, wait, wake);
+      // Passed over while it was stopped: back in line.
+      if (e?.code === "ENOENT") ticket = null;
+      else if (e?.code !== "EEXIST") return local(now, wait, wake);
+      return false;
+    }
+  };
   return {
-    busy: () => LOCAL.has(file) || !!holderOf(file),
-    leave,
-    take() {
-      active.add(leave);
-      if (LOCAL.has(file)) return local();
+    busy(now = -Infinity) {
+      if (holderOf(file)) return true;
+      const line = LOCAL.get(file);
+      if (line) return !!line.owner || [...line.waiters].some((p) => dueBack(p, now));
       try {
-        ticket ??= lineUp(dir, `github-content.${name}.wait.`);
-        return ticket.first() && claim();
-      } catch (e) {
-        if (!ticket) return local();
-        // Passed over while it was stopped: back in line.
-        if (e?.code === "ENOENT") ticket = null;
-        else if (e?.code !== "EEXIST") return local();
+        return readdirSync(dir).some((f) => f.startsWith(prefix) && waiting(dir, f, now));
+      } catch {
         return false;
       }
     },
+    queue: (until) => enter(null, true, until),
+    take: (now = Date.now(), wait = true) => enter(now, wait, null),
+    release,
+    leave,
   };
 }
 
