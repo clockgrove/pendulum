@@ -1986,9 +1986,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   /** The workflow files the branch itself changed since its merge-base with the default branch that still differ from it. */
-  const workflowOwn = async (head) => {
-    const differ = (await names([base, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    const own = (await names([`${base}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
+  const workflowOwn = async (head, from = base) => {
+    const differ = (await names([from, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
+    const own = (await names([`${from}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
     return own.filter((f) => differ.includes(f));
   };
 
@@ -2748,8 +2748,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
       // GitHub's refusal of a merge of the default branch over a person's workflow change (takesMore, workflowOwn), by a token not
       // known to have the workflows permission (workflowScopeRefused, never GitHub's reason): named with its cause, in
-      // Pendulum's own words, for the person to push (#1451, #1911). Anything else is a plain refusal.
-      const [own, permissions] = [(await takesMore(git, { base, from: expected, to: head })) ? await workflowOwn(head).catch(() => []) : [], token.permissions?.() ?? null];
+      // Pendulum's own words, for the person to push (#1451, #1911); `caught.tip` is the default branch as just fetched. Anything else is a plain refusal.
+      const [own, permissions] = [(await takesMore(git, { base: caught.tip || base, from: expected, to: head })) ? await workflowOwn(head, caught.tip || base).catch(() => []) : [], token.permissions?.() ?? null];
       if (workflowScopeRefused({ out, branch, own, permissions })) return refuse(workflowScopeReason({ branch, own, defaultBranch, unsure: permissions ? "" : logName() }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }

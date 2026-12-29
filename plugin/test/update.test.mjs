@@ -685,8 +685,14 @@ test("#1911: a local token's refused merge of a person's workflow change is the 
   const { r } = await movedMain({ before: { [wf]: lines("name: ci", "on: push") }, main: { [wf]: lines("name: checks", "on: push") } });
   r.put(r.work, wf, lines("name: ci", "on: [push, pull_request]"));
   r.run(r.work, "commit", "-q", "-m", "hand-over");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "merge", "-q", "--no-edit", "FETCH_HEAD");
   r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
   const box = await open(r);
+  // The default branch moves again after the stage opened, and the worker takes that in too.
+  r.put(r.other, wf, lines("name: tests", "on: push"));
+  r.run(r.other, "commit", "-q", "-m", "main moves again");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
   r.run(r.work, "fetch", "-q", "origin", "main");
   r.run(r.work, "merge", "-q", "--no-edit", "FETCH_HEAD");
   const hook = join(r.origin, "hooks", "pre-receive");
