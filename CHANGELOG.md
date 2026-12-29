@@ -4,6 +4,10 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.14](https://github.com/clockgrove/pendulum/releases/tag/v1.6.14) · 2026-12-29
+
+- **New comments and pull requests go out one at a time** ([#1898](https://github.com/clockgrove/pendulum/issues/1898)). All loops on a machine that share a GitHub account now space their posts a second apart, as GitHub asks. When GitHub refuses one, the wait starts again from a minute as soon as a post gets through.
+
 ### [1.6.13](https://github.com/clockgrove/pendulum/releases/tag/v1.6.13) · 2026-12-29
 
 - **A local loop's bookkeeping goes to GitHub as the App** ([#1895](https://github.com/clockgrove/pendulum/issues/1895)). Comment edits and status labels on issues no longer count against your login, and writes that change nothing are gone. GitHub's limit on what one login may write had stopped every start on machines with several loops.
