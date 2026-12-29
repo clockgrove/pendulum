@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { harnessCommand } from "../scripts/lib/harness.mjs";
-import { repositoryTools } from "../scripts/lib/copilot-runner.mjs";
+import { repositoryTools, stageCommands } from "../scripts/lib/copilot-runner.mjs";
 import { gitPinFile, localSandbox, pinGitDir } from "../scripts/lib/local.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 
@@ -120,4 +120,16 @@ test("a package.json script never makes Pendulum's front end, a harness or its s
   assert.deepEqual(r.tools, []);
   assert.deepEqual(r.unresolved.map((u) => u.word), ["pendulum", "claude", "codex", "copilot", "srt", "bwrap", "cc"]);
   assert.match(r.unresolved[0].why, /never made visible from a package\.json script/);
+});
+
+test("#1863: local validation discovers tools in serial commands and their package scripts", () => {
+  const home = mkdtempSync(join(tmpdir(), "tools-"));
+  const clone = mkdtempSync(join(home, "clone-"));
+  const path = join(home, ".local", "bin");
+  const expected = [tool(path, "direct"), tool(path, "scripted")];
+  writeFileSync(join(clone, "package.json"), JSON.stringify({ scripts: { test: "scripted" } }));
+  const validation = "npm run build, serial: direct check\n  serial: npm test";
+  const commands = stageCommands({ PENDULUM_VALIDATION: validation });
+  assert.deepEqual(stageCommands({ PENDULUM_LOCAL_VALIDATION: validation }), commands);
+  assert.deepEqual(repositoryTools({ clone, commands, path, home }).tools.map((t) => t.real), expected);
 });

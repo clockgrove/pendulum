@@ -640,7 +640,7 @@ function workflowSteps(text, jobName) {
   } catch {
     return [];
   }
-  return Object.entries(doc?.jobs || {}).flatMap(([id, job]) => (reports(typeof job?.name === "string" ? job.name : id, jobName) && Array.isArray(job?.steps) ? job.steps.filter((st) => st && typeof st === "object") : []));
+  return Object.entries(doc?.jobs || {}).flatMap(([id, job]) => (reports(jobCheckName(id, job), jobName) && Array.isArray(job?.steps) ? job.steps.filter((st) => st && typeof st === "object") : []));
 }
 
 /** The name GitHub gives a `uses:` step: its `name`, else `Run <uses>`. */
@@ -775,7 +775,7 @@ export function* workflowCheckSteps(text, depth = 0) {
   let unread = false;
   let unsure = false;
   for (const [id, job] of Object.entries(doc?.jobs || {})) {
-    const own = typeof job?.name === "string" ? job.name : id;
+    const own = jobCheckName(id, job);
     const uses = typeof job?.uses === "string" ? job.uses.trim() : "";
     if (!uses) checks.push(own);
     else if (uses.startsWith("./") && depth < 3) {
@@ -791,7 +791,7 @@ export function* workflowCheckSteps(text, depth = 0) {
       unsure ||= called.unsure;
       for (const c of called.checks) checks.push(`${own} / ${c}`);
     }
-    else checks.push(`${own} / \${{ callee }}`);
+    else checks.push(calledCheck(own));
   }
   const on = doc?.on && typeof doc.on === "object" && !Array.isArray(doc.on) ? doc.on : null;
   const pr = on?.pull_request;
@@ -969,24 +969,30 @@ function workflowJobList(text) {
   return Object.entries(doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {}).filter(([, j]) => j && typeof j === "object");
 }
 /** The check name a workflow job reports, as a template: its `name`, else its id. */
-const jobCheckName = (id, j) => (typeof j.name === "string" || typeof j.name === "number" ? String(j.name) : id);
+export const jobCheckName = (id, j) => (typeof j?.name === "string" || typeof j?.name === "number" ? String(j.name) : id);
 /** Whether a workflow job calls a reusable workflow (`uses`). */
 const callsWorkflow = (j) => typeof j.uses === "string" && !!j.uses.trim();
+const calledCheck = (own) => `${own} / \${{ callee }}`;
 /**
- * The one job of `jobs` (workflowJobList) whose check name reports `name` (reports), or null; a caller's runs are named
+ * The jobs of `jobs` (workflowJobList) whose check name reports `name` (reports); a caller's runs are named
  * `<caller> / <the called workflow's job>` (workflowCheckSteps). A job whose check name is literal text and can make `name`
  * outranks one that reports `name` only through a `${{ }}` in its own name (a matrix job named `${{ matrix.share }}`
  * beside the `quality` job that needs it, #1417); a job with no matrix never makes a leg's `name (…)`.
  */
-function jobReporting(jobs, name) {
-  const hits = jobs.filter(([id, j]) => reports(callsWorkflow(j) ? `${jobCheckName(id, j)} / \${{ callee }}` : jobCheckName(id, j), name));
-  if (hits.length === 1) return hits[0];
+export function reportingJobs(jobs, name) {
+  const hits = jobs.filter(([id, j]) => reports(callsWorkflow(j) ? calledCheck(jobCheckName(id, j)) : jobCheckName(id, j), name));
   // Literal and able to make `name`: its own name exactly, a matrix leg's `name (…)`, or a reusable workflow's `<caller> / …`.
   const literal = hits.filter(([id, j]) => {
     const own = jobCheckName(id, j);
     return !own.includes("${{") && (name === own || callsWorkflow(j) || (j.strategy?.matrix ?? null) !== null);
   });
-  return literal.length === 1 ? literal[0] : null;
+  return { hits: literal.length ? literal : hits, literal: !!literal.length };
+}
+
+/** A failing run can be attributed to a job only when exactly one matches. */
+function jobReporting(jobs, name) {
+  const { hits } = reportingJobs(jobs, name);
+  return hits.length === 1 ? hits[0] : null;
 }
 
 // ------------------------------------------------------------------ a cancelled job, at its time limit or not (#519)
@@ -1239,8 +1245,9 @@ export function* redCancelSteps(failedRuns, { sha = "", required = [], cache = n
   return { all, unplaced: all.filter((c) => !c.atLimit && !c.after), onlyCancels };
 }
 
-/** What a Block says of cancels Pendulum cannot place (redCancels `unplaced`). */
-export const unplacedCancelReason = (unplaced) => `${unplaced.map((c) => c.text).join("; ")}: not a flake and not known to be the PR's change; resume`;
+/** The jobs whose cancels Pendulum cannot place (redCancels `unplaced`), and what their Block says. */
+export const unplacedCancelText = (unplaced) => unplaced.map((c) => c.text).join("; ");
+export const unplacedCancelReason = (text) => `${text}: not a flake and not known to be the PR's change; resume`;
 
 /** Triggers that never start a workflow on a PR's head commit: they run on the queue's, the default branch's or a tag's. */
 const NOT_ON_HEAD = ["merge_group", "schedule", "workflow_call", "workflow_run", "release"];

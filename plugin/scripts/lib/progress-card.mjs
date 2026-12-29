@@ -18,7 +18,8 @@ import { resumeHow } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
-import { quietRef, resumeReason, recordLine, waitingText, WHOLE_ANSWER } from "./logic.mjs";
+import { outsideFailure, outsideFields } from "./base-wait.mjs";
+import { queueRedCause, resumeReason, recordLine, waitingText, WHOLE_ANSWER } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -108,7 +109,11 @@ const FILES_SHOWN = 3;
  * branch and the sha they failed on; `waitCommands` when they are local validation commands (#1103), whose wait is for
  * the default branch's head to move.
  */
-const baseWaitFields = (s) => (Array.isArray(s.waitJobs) ? { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha), waitCommands: s.waitCommands === true } : {});
+function baseWaitFields(s) {
+  if (!Array.isArray(s.waitJobs)) return {};
+  const { outside, shared } = outsideFields({ commands: s.waitCommands, outside: s.waitOutside, shared: s.waitShared });
+  return { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha), waitCommands: s.waitCommands === true, ...(outside ? { waitOutside: outside, waitShared: shared } : {}) };
+}
 
 /**
  * A line's step as the card reads it, at `t` (the line's time): its kind (ROW_OF; none or an unknown step is a `note`
@@ -172,7 +177,7 @@ export function stepOf(step, t, line = "") {
       Object.assign(e, { model: modelId(s.model), foundation: s.foundation === true, counts: true });
       break;
     case "queue":
-      Object.assign(e, { state: code(s.state), unsure: s.unsure === true });
+      Object.assign(e, { state: code(s.state), cancelled: text(s.cancelled), limit: text(s.limit), unsure: !!s.unsure });
       break;
     case "thirdParty":
       Object.assign(e, { reviewed: logins(s.reviewed), missing: logins(s.missing), waiting: logins(s.waiting), until: time(s.until), minutes: count(s.minutes), failed: text(s.failed, 200) });
@@ -337,7 +342,7 @@ export function progressData({ stage, subject = null, issue, started, now, lines
 }
 
 /** A red the default branch shares (#727; a local command's, #1103), as its row says it: `e` its step. */
-const BASE_RED = (e) => (e.waitOutside ? `fails in files this change does not touch${e.waitShared?.length ? `, the same way in ${e.waitShared.map(quietRef).join(", ")}` : ""}; waiting for the default branch's head to move` : e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
+const BASE_RED = (e) => (e.waitOutside ? `${outsideFailure(e.waitJobs, e.waitShared, codeSpan)}; waiting for the default branch's head to move` : e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
 const UNJUDGED_RED = "could not tell whether the default branch fails the same way";
 
 /** What a row's events say, in one clause (at most `max` characters), the stage's own words cut, never rewritten. */
@@ -446,7 +451,7 @@ function rowDetail(r, { at, max, data }) {
       break;
     case "queue": {
       const e = last((e) => e.state);
-      const cause = e?.unsure ? "Pendulum could not tell whose failure it was" : "the PR's own change";
+      const cause = queueRedCause(e);
       const said = { fixing: `${cause}; one fix`, requeued: "not this change; queued again", superseded: "not read: the branch moved on", pending: "read again by the next review", blocked: `${cause}; Blocked` }[e?.state];
       if (said) w.push(said);
       break;
@@ -766,7 +771,7 @@ function actionLines(d, atZ) {
   if (d.exit === "waiting") {
     const b = [...eventsOf(d, "ci"), ...eventsOf(d, "commands")].findLast((e) => e.red === "base" && e.waitJobs?.length);
     // A red outside the change (#1223): it passes on the default branch, so its head moving ends the wait.
-    if (b?.waitOutside) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} in files this change does not touch${b.waitShared?.length ? `, the same way in ${b.waitShared.map(quietRef).join(", ")}` : ""}: fix ${b.waitJobs.length > 1 ? "them" : "it"} on ${b.base ? codeSpan(b.base) : "the default branch"}. Pendulum goes on by itself when that branch's head moves.`];
+    if (b?.waitOutside) return [`> **What to do:** ${outsideFailure(b.waitJobs, b.waitShared, codeSpan)}. ${b.waitJobs.length > 1 ? "They pass" : "It passes"} on ${b.base ? codeSpan(b.base) : "the default branch"}. Pendulum retries when that branch's head moves.`];
     // Local validation commands (#1103): no check says when they pass on the default branch, so its head moving ends the wait.
     if (b?.waitCommands) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} the same way on ${b.base ? codeSpan(b.base) : "the default branch"} (at ${b.baseSha ? codeSpan(b.baseSha) : "its head"}), so not this change's: fix ${b.waitJobs.length > 1 ? "them" : "it"} there. Pendulum goes on by itself when that branch's head moves.`];
     if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];

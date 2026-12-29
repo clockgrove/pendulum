@@ -777,8 +777,20 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
   return defaults[name] ?? "";
 }
 
+/** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
+export const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
+
+/**
+ * Validation commands run at the same time by default (#907). An adopter marks a command `serial:` when it must run
+ * alone: after every command before it, and before every command after it.
+ */
+const SERIAL = /^serial:\s*/;
+
+/** A validation command as it runs, without its `serial:` mark. */
+export const commandText = (command) => String(command).replace(SERIAL, "");
+
 /** A validation command as two are compared: its `serial:` mark off, inner whitespace collapsed. */
-const sameCommand = (c) => String(c || "").replace(/^\s*serial:\s*/, "").replace(/\s+/g, " ").trim();
+const sameCommand = (c) => commandText(String(c || "").trim()).replace(/\s+/g, " ").trim();
 
 /**
  * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
@@ -817,11 +829,6 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     const n = num(String(v).trim() || "x", fallback);
     return n > 0 ? n : fallback;
   };
-  const list = (v) =>
-    String(v || "")
-      .split(/\r?\n|,/)
-      .map((s) => s.trim())
-      .filter(Boolean);
   const limit = (n) => ownerLimit(`PENDULUM_${upper(n)}`, get(n));
   const repoFull = get("repo") || env.GITHUB_REPOSITORY || "";
   const harness = get("harness").toLowerCase();
@@ -871,15 +878,15 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     notify: get("notify").trim().replace(/^@/, "").replace(/#\d+$/, ""),
     // Pendulum's maintainers beside the notify user, each `login#id` (logic.mjs setMaintainers): their comments answer
     // Questions and their markers count, matched by numeric id so a login renamed away is a stranger.
-    maintainers: [get("notify"), ...list(get("maintainers"))].map((l) => l.trim().replace(/^@/, "")).filter(Boolean),
+    maintainers: [get("notify"), ...settingList(get("maintainers"))].map((l) => l.trim().replace(/^@/, "")).filter(Boolean),
     setup: get("setup"),
     install: get("install"),
-    validation: list(get("validation")),
+    validation: settingList(get("validation")),
     budgetCommand: get("budget_command"),
     // What Pendulum's own validation runs in the work and review stages (session.mjs validationLoop) wherever it runs the
     // validation commands: those, then the budget command (validationRun). Not on the Action route with ci_checks, where
     // the required checks are the validation and the repository's CI has to run it. The task card names the two apart.
-    validationRun: validationRun(list(get("validation")), get("budget_command"), get("regenerate")),
+    validationRun: validationRun(settingList(get("validation")), get("budget_command"), get("regenerate")),
     // The regeneration command (docs/INSTALL.md, Generated files): the reviewed workflow file's alone, never the branch's.
     regenerate: String(get("regenerate") || "").trim(),
     // Whether that command is the settings' PENDULUM_REGENERATE (the workflow's env block, inputTier 2), not a flag or the
@@ -889,15 +896,15 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     // file reaches only one the file sets (checkout.mjs handoverSettings, #1369).
     commandSources: commandSources({ args, env }),
     // Where the regeneration check runs among validationRun's commands: after this many (regenerateAfter).
-    regenerateAfter: regenerateAfter(list(get("validation")), get("regenerate")),
-    protectedAdditions: list(get("protected_paths")),
-    toolchainPaths: list(get("toolchain_paths")),
-    ciChecks: list(get("ci_checks")),
-    thirdPartyReviewers: list(get("third_party_reviewers")),
+    regenerateAfter: regenerateAfter(settingList(get("validation")), get("regenerate")),
+    protectedAdditions: settingList(get("protected_paths")),
+    toolchainPaths: settingList(get("toolchain_paths")),
+    ciChecks: settingList(get("ci_checks")),
+    thirdPartyReviewers: settingList(get("third_party_reviewers")),
     // The labels that mean the default branch is red (lib/red-hold.mjs): while an open issue carries one, merges wait.
-    redLabels: list(get("red_labels")),
+    redLabels: settingList(get("red_labels")),
     // The labels whose open issue gets one Objective that fixes the default branch (lib/red-fix.mjs).
-    redFixLabels: list(get("red_fix_labels")),
+    redFixLabels: settingList(get("red_fix_labels")),
     thirdPartyWaitMs: ((m) => (m <= THIRD_PARTY_WAIT_MAX_MINUTES ? m : 20))(above0(get("third_party_wait_minutes"), 20)) * 60_000,
     // What Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting): `all`, or `safety-only`.
     reviewPolicy: reviewPolicySetting(get("review_policy")),

@@ -13,6 +13,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { codeFence } from "../plugin/scripts/lib/unwrap.mjs";
 import { parseYaml } from "../plugin/scripts/lib/yaml.mjs";
 
 export const SKILL_PAGE = { lines: 60, words: 700 };
@@ -209,7 +210,10 @@ function frontmatter(text) {
 }
 
 /** Whether a page runs a `pendulum` command: named in a code span, or on a line of a fenced block. */
-const runsPendulum = (text) => /`pendulum [a-z]/.test(text) || [...text.matchAll(/^\s*```.*\n([\s\S]*?)^\s*```/gm)].some(([, block]) => /(?:^|[;&|(]\s*)[ \t]*(?:\$ )?pendulum [a-z]/m.test(block));
+const runsPendulum = (text) => {
+  const fence = codeFence();
+  return /`pendulum [a-z]/.test(text) || text.split("\n").some((line) => fence.read(line) === "code" && /(?:^|[;&|(]\s*)[ \t]*(?:\$ )?pendulum [a-z]/.test(line));
+};
 
 /**
  * Every break of how the plugin's skills are shown and loaded, as `{skill, why}`:

@@ -16,7 +16,7 @@ import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef } from "../scripts/lib/logic.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
 import { adviceSaid, droppedRedoBlock, exitSince, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
-import { SAFETY_MERGE, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
+import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -350,12 +350,12 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   files(r.other, { "b.txt": "b1\n", "golden.json": golden("a0", "b1") });
   r.run(r.other, "commit", "-q", "-m", "main");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
+  const box = await open(r, { regenerate: "sh gen.sh" });
   const up = await box.update({ name: "pendulum", email: "p@p" });
   assert.ok(up.sha, "no conflict is left for a pass");
   assert.deepEqual([up.draft.conflicts, up.draft.generated], [[], ["golden.json"]]);
   assert.equal((await box.git(["show", `${up.sha}:golden.json`])).stdout, golden("a0", "b1"), "main's side");
-  // The update a send-back, a work pass or an answer pass makes, pushed as the stages push it.
+  // The update a send-back or a work pass makes.
   assert.equal(await box.push({ sha: up.sha }), true, box.error);
   assert.equal((await box.putOnFromMirror("merged", up.sha)).code, 0);
   const env = { ...process.env, ...quiet };
@@ -641,6 +641,114 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   };
   return { r, box, head, main: tip, merge };
 }
+
+async function stagedAnswer(opts = {}) {
+  const t = await movedMain({ ...opts, outbox: { sandboxed: true, ...opts.outbox } });
+  const { r, box } = t;
+  await box.feed();
+  await box.putOn("refs/remotes/origin/pendulum/1");
+  await box.fence();
+  await box.refresh();
+  const up = await box.update(box.author);
+  const pushes = [];
+  const moves = [];
+  box.beforePush = () => pushes.push(r.run(r.work, "rev-parse", "HEAD"));
+  box.onMoved = (m) => moves.push(m);
+  assert.equal((await box.stageUpdate(up)).code, 0);
+  return { ...t, up, pushes, moves };
+}
+
+test("#1842: without workflow write permission a person's rebased workflow is pushed before the answer", async () => {
+  const { r } = await movedMain();
+  r.put(r.work, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.work, "commit", "-q", "-m", "hand-over");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  const token = Object.assign(() => "t", { permissions: () => ({ contents: "write" }) });
+  const box = await open(r, { sandboxed: true, token, deadlineAt: 0 });
+  const up = await box.update(box.author);
+  writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\nread old new ref\necho \"$new\" > attempted\nexit 1\n", { mode: 0o755 });
+  await box.stageUpdate(up);
+  assert.equal(box.failed, true);
+  assert.equal(readFileSync(join(r.origin, "attempted"), "utf8").trim(), up.sha);
+});
+
+test("#1842: an answer with no commits leaves an unsynced merge as the answer head", async () => {
+  const { r, box } = await movedMain({ main: { ".github/workflows/ci.yml": "on: push\n", "notes.txt": "main\n" } });
+  r.put(r.work, "fix.txt", "fix\n");
+  r.run(r.work, "commit", "-q", "-m", "fix");
+  writeFileSync(join(r.work, "notes.txt"), "scratch\n");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(box.synced, false);
+  const answerFrom = box.passHead();
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(box.agentHead, answerFrom);
+});
+
+test("#1842: a reset to origin during the answer keeps the rebase and the single push leases the old head", async () => {
+  const { r, box, up, head, main, pushes, moves } = await stagedAnswer();
+  await box.feed();
+  assert.deepEqual([box.expected(), r.run(r.origin, "rev-parse", "pendulum/1")], [head, head]);
+  assert.deepEqual([box.passHead(), box.fenceStart(), r.run(r.work, "rev-parse", "origin/pendulum/1")], [up.sha, up.sha, up.sha]);
+  r.run(r.work, "reset", "-q", "--hard", "origin/pendulum/1");
+  r.put(r.work, "answer.txt", "fixed\n");
+  r.run(r.work, "commit", "-q", "-m", "answer");
+  const to = r.run(r.work, "rev-parse", "HEAD");
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(pushes, [to]);
+  assert.deepEqual(moves, [{ from: head, to, onto: main, how: "rebase" }]);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), up.sha);
+  assert.equal(box.passHead(), to);
+});
+
+test("#1842: resetting past the staged update to the leased head is still a rewrite", async () => {
+  const { r, box, head } = await stagedAnswer();
+  r.run(r.work, "reset", "-q", "--hard", head);
+  assert.equal(await box.push(), false);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head);
+});
+
+test("#1842: with no answer commit a clean merge goes up once and no update counts as the answer", async () => {
+  const { r, box, up, head, pushes, moves } = await stagedAnswer({ outbox: { regenerate: "sh gen.sh" }, before: { ".gitattributes": "generated.txt pendulum-generated\n", "generated.txt": "base\n" }, files: { "generated.txt": "work\n" }, main: { "generated.txt": "main\n" } });
+  const answerFrom = box.passHead();
+  r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.other, "commit", "-q", "-m", "workflow");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(pushes, [up.sha]);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), up.sha);
+  assert.deepEqual(moves, [{ from: head, to: box.expected(), onto: r.run(r.origin, "rev-parse", "main"), how: "merge" }]);
+  assert.equal(answerApplied({ answerQuestion: true, answerFrom, answerTo: box.agentHead }), false);
+});
+
+test("#1842: two pushes by a person carry only the answer and drop the staged rebase once", async () => {
+  const { r, box, up, head, moves } = await stagedAnswer();
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "--detach", head);
+  r.put(r.other, "app.txt", "person\n");
+  r.run(r.other, "commit", "-q", "-m", "person");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const first = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.other, "more.txt", "more\n");
+  r.run(r.other, "commit", "-q", "-m", "person again");
+  const second = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.other, "push", "-q", "origin", "HEAD:refs/heads/aside");
+  // Move the ref again just as git receives the first replay.
+  writeFileSync(join(r.origin, "hooks", "pre-receive"), `#!/bin/sh
+read old new ref
+if [ "$old" = "${first}" ]; then
+  unset GIT_QUARANTINE_PATH
+  git update-ref "$ref" ${second} ${first}
+fi
+`, { mode: 0o755 });
+  r.put(r.work, "answer.txt", "fixed\n");
+  r.run(r.work, "commit", "-q", "-m", "answer");
+  const answer = r.run(r.work, "rev-parse", "HEAD");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), second);
+  assert.equal(box.took.renamed.get(answer), r.run(r.work, "rev-parse", "HEAD"));
+  assert.deepEqual(box.took.dropped, [{ sha: up.sha, why: "update", paths: [] }]);
+  assert.deepEqual(moves, []);
+});
 
 test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {
   const { r, box, head, main, merge } = await movedMain();

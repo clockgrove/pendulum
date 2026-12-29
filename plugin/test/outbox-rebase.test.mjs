@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonMerge } from "../scripts/lib/json-merge.mjs";
+import { draftPlan, rebuildOf } from "../scripts/lib/update.mjs";
 import { mergesSince } from "../scripts/lib/session.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
@@ -130,6 +131,7 @@ function builtAhead() {
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   r.run(r.other, "checkout", "-q", "-b", "pendulum/2");
   r.put(r.other, "app.txt", "one\n2\n3\n");
+  r.put(r.other, "blocker.txt", "one\n");
   r.run(r.other, "commit", "-q", "-m", "blocker");
   r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/2");
   const on = r.run(r.other, "rev-parse", "HEAD");
@@ -349,4 +351,27 @@ test("#1729: the Objective's own commits are never its blocker's because the blo
   assert.deepEqual([await box.carried(), await box.builtOnUnsure()], [tip, true]);
   await assert.rejects(box.update({ name: "pendulum", email: "f@f" }), { code: "built-on-unsure" });
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), tip);
+});
+
+test("#1868: the conflict pass can diff both sides from the base including a later catch-up", async () => {
+  const { r, on } = builtAhead();
+  r.run(r.other, "checkout", "-q", "main");
+  r.put(r.other, "helper.txt", "helper\n");
+  r.run(r.other, "commit", "-qm", "helper");
+  r.run(r.work, "pull", "-q", "--no-rebase", r.other, "main");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.run(r.other, "merge", "-q", "--squash", "pendulum/2");
+  r.put(r.other, "app.txt", "ONE\n2\nIII\n");
+  r.run(r.other, "commit", "-qm", "review and line three");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { ahead: { heads: [on] } });
+  const { draft } = await box.update({ name: "t", email: "t@t" });
+  assert.equal((await box.putOnDraft(draft)).code, 0);
+  const file = rebuildOf(draft, "app.txt");
+  const git = (...args) => r.run(r.work, ...args);
+  assert.equal(git(...file.branch.change), git("diff", on, draft.from, "--", "app.txt"));
+  assert.equal(git(...file.main.change), git("diff", on, draft.onto, "--", "app.txt"));
+  assert.deepEqual(git("diff", "--name-only", ...draftPlan(draft).branch).split("\n"), ["app.txt", "own.txt"]);
+  assert.deepEqual(file.lines, { branch: 2, main: 4 });
+  assert.deepEqual(draftPlan(draft).parents, [draft.onto]);
 });

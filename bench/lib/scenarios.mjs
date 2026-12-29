@@ -1662,13 +1662,13 @@ export const SCENARIOS = [
   {
     name: "maintainer-hold",
     covers: [...STATE],
-    issues: "#1194",
+    issues: "#1194, #1864",
     minutes: 60,
     proves: "a maintainer's pendulum:merge-hold label on an Objective's PR keeps the reviewed, green PR out of the merge queue, said once on the issue as held for maintainer by the label's applier; once the label comes off, the next pass enqueues it and it merges with no worker run (a hand dequeue's hold is unit-tested, as no drill can time it)",
     cost: "one small Objective (a work and a review stage); the hold window is wall clock, not spend",
-    changes: "makes the pendulum:merge-hold label when its repository has none; applies it to the PR and takes it off as the operator",
+    changes: "makes the pendulum:merge-hold label when its repository has none; applies it to the PR, requests changes, dismisses that review and takes the label off as the operator",
     bases: ["evenDigitSum"],
-    steps: ["file the Objective; when its PR opens, apply pendulum:merge-hold to it as the operator", "after the review stage ends and a merge pass runs with the check green: assert the PR is open and not queued, and Pendulum's held progress comment for that label is on the issue", "take the label off, tick the dispatcher; assert it merges with no work or review job after and the head unchanged", "sweep"],
+    steps: ["file the Objective; when its PR opens, apply pendulum:merge-hold to it as the operator", "after the review stage ends and a merge pass runs with the check green: assert the PR is open and not queued, and Pendulum's held progress comment for that label is on the issue", "request changes and dismiss the review while the PR is held", "take the label off, tick the dispatcher; assert it merges with no work or review job after and the head unchanged", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of an integer's even decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(2468)\` returns 20 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
@@ -1698,6 +1698,10 @@ export const SCENARIOS = [
       const held = await c.mergeFacts(pr.number);
       c.evidence.held = { merged: held.merged, queued: held.queued };
       if (held.merged || held.queued) return c.fail(`PR #${pr.number} was ${held.merged ? "merged" : "put in the merge queue"} while ${HOLD_LABEL} was on`);
+      const reviews = `repos/${c.repo}/pulls/${pr.number}/reviews`;
+      const request = await c.api(reviews, { method: "POST", body: { event: "REQUEST_CHANGES", body: `Add a second example for zero to the tests of ${o.fn}.` } });
+      await c.api(`${reviews}/${request.id}/dismissals`, { method: "PUT", body: { message: "Request withdrawn." } });
+      c.evidence.dismissed = request.id;
       const releasedAt = new Date().toISOString();
       await c.api(`repos/${c.repo}/issues/${pr.number}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" });
       await c.dispatchTick();
