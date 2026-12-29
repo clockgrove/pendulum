@@ -8,7 +8,7 @@ import { linkSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HOLD_MAX_MS, holdsDir, ownFile, replaceFile } from "./holds.mjs";
 import { holderGone } from "./machine.mjs";
-import { processRecord } from "./proc.mjs";
+import { processRecord, processStopped } from "./proc.mjs";
 
 /** The least a limit that names no wait holds: GitHub's documented minute. */
 export const LIMIT_WAIT_MS = 60_000;
@@ -83,11 +83,16 @@ const remove = (file) => {
   }
 };
 
-function busy(file) {
+/** A process that ended, or is stopped (Ctrl-Z), keeps no place in the line and no turn. */
+const gone = (rec) => holderGone(rec) || processStopped(rec.pid);
+
+/** The process whose turn it is, or null. */
+function holderOf(file) {
   try {
-    return !holderGone(JSON.parse(readFileSync(file, "utf8")));
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    return gone(rec) ? null : rec;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -104,7 +109,7 @@ function lineUp(dir, prefix) {
     const first = () => !ahead.some((other) => {
       const rec = ownFile(dir, other, uid);
       if (!rec) return false;
-      if (holderGone(rec)) {
+      if (gone(rec)) {
         remove(join(dir, other));
         return false;
       }
@@ -130,7 +135,8 @@ function contentTurn(dir, name) {
   };
   const leave = () => {
     active.delete(leave);
-    if (mine) remove(file);
+    // Another process may have taken it while this one was stopped.
+    if (mine && holderOf(file)?.pid === process.pid) remove(file);
     if (ticket && !mine) remove(ticket.file);
     mine = false;
     ticket = null;
@@ -142,7 +148,7 @@ function contentTurn(dir, name) {
       linkSync(ticket.file, file);
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      if (busy(file)) return false;
+      if (holderOf(file)) return false;
       remove(file);
       linkSync(ticket.file, file);
     }
@@ -151,7 +157,7 @@ function contentTurn(dir, name) {
     return true;
   };
   return {
-    busy: () => LOCAL.has(file) || busy(file),
+    busy: () => LOCAL.has(file) || !!holderOf(file),
     leave,
     take() {
       active.add(leave);
@@ -175,6 +181,8 @@ export function contentHold(origin, token, dir = holdsDir()) {
   const read = (now) => holdOf(MINE.get(name) ?? ownFile(dir, file, uid), now);
   const write = (record) => {
     try {
+      // An App's token is one process's own and short-lived: no file for others to find, or to be left behind.
+      if (id === null) throw new Error("this process's own");
       replaceFile(dir, "github-content", file, record, uid);
       MINE.delete(name);
     } catch {

@@ -10,8 +10,8 @@ import { RETRY_WAKE_MS, nextWake } from "../scripts/lib/logic.mjs";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WRITE_GAP_MS, contentHold, nextHold, noteAccount } from "../scripts/lib/content-hold.mjs";
-import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, contentOpen, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, contentHeld, contentOpen, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
 import { holdsDir } from "../scripts/lib/holds.mjs";
 import { processRecord } from "../scripts/lib/proc.mjs";
 import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
@@ -528,6 +528,75 @@ test("an unanswered create keeps the turn past the gap but a waiter can give up"
     assert.ok(store.take());
     store.leave();
   });
+});
+
+test("GitHub's own time for a request over, an unanswered create no longer holds up the next", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = contentGate("POST", ORIGIN, "lost", true);
+  await slow.enter({});
+  const next = contentHold(ORIGIN, "lost");
+  assert.equal(next.take(), false);
+  t.mock.timers.tick(RETRY.gatewayMs);
+  assert.ok(next.take());
+  slow.landed();
+  assert.ok(next.busy(), "a late answer leaves the next one's turn alone");
+  next.leave();
+});
+
+test("taking turns holds no start; a limit does", () => {
+  const store = contentHold(githubOrigin(), "starts");
+  assert.ok(store.take());
+  store.sending(START);
+  assert.equal(contentHeld(null, "starts"), null);
+  store.leave();
+});
+
+test("a stage that stopped waiting for outages still takes its turn", async () => {
+  await clocks(async ({ release }) => {
+    waitOutages();
+    stopWaiting();
+    const [first, last] = [1, 2].map(() => contentGate("POST", ORIGIN, "ending", true));
+    await first.enter({});
+    const sent = last.enter({});
+    await release();
+    first.landed();
+    while ((await release()) !== null);
+    assert.equal(await sent, true);
+    last.landed();
+  });
+});
+
+test("a waiter that died in the line holds up nobody", () => {
+  const dir = join(holdsDir(), "line-dead");
+  const store = contentHold(ORIGIN, "behind", dir);
+  assert.ok(store.take());
+  const name = readdirSync(dir).find((f) => f.endsWith(".turn")).replace(/turn$/, "wait.0");
+  store.leave();
+  writeFileSync(join(dir, name), JSON.stringify({ ...processRecord(), start: "1", order: 1 }), { mode: 0o600 });
+  assert.ok(store.take());
+  store.leave();
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".wait.")), []);
+});
+
+test("a process that lost its turn while stopped leaves the new holder's alone", () => {
+  const dir = join(holdsDir(), "resumed");
+  const store = contentHold(ORIGIN, "resumed", dir);
+  assert.ok(store.take());
+  const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  writeFileSync(file, JSON.stringify(processRecord(process.ppid)));
+  store.leave();
+  assert.ok(store.busy());
+});
+
+test("an App's token leaves no record behind", () => {
+  const dir = join(holdsDir(), "app");
+  noteAccount(ORIGIN, "app", null, dir);
+  const store = contentHold(ORIGIN, "app", dir);
+  assert.ok(store.take());
+  store.sending(START);
+  store.landed(START);
+  assert.equal(store.read(START).sent, START);
+  assert.deepEqual(readdirSync(dir), []);
 });
 
 test("a failed create releases a turn even without a hold", async () => {

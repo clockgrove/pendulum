@@ -759,6 +759,7 @@ let waitingCreates = 0;
 export function contentGate(what, url, token, wait) {
   const { origin, host } = new URL(url);
   let turn = null;
+  let given = null;
   let writer;
   const thrown = (key, until, e = new GitHubError("", 403, "", { rateLimited: true })) => {
     const now = OUTAGE.now();
@@ -766,6 +767,7 @@ export function contentGate(what, url, token, wait) {
     return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: now, resetAt: until, heldUntil: until, key, endpoint: what });
   };
   const leave = () => {
+    clearTimeout(given);
     turn?.leave();
     turn = null;
   };
@@ -774,11 +776,6 @@ export function contentGate(what, url, token, wait) {
     writer = await currentToken(token);
     const limit = Math.min(limitBound() ?? end, deadlineAt);
     const since = OUTAGE.now();
-    if (!wait && accountOf(origin, writer) === undefined) {
-      const initial = contentHold(origin, writer);
-      const hold = initial.read(since);
-      if (hold?.until > since) throw thrown(initial.key, hold.until);
-    }
     await identify(origin, writer, limit, signal);
     const store = contentHold(origin, writer);
     let waited = false;
@@ -799,13 +796,15 @@ export function contentGate(what, url, token, wait) {
         if (!held && taken && !(due > now)) {
           ready?.(store, now, hold);
           turn = store;
+          // GitHub ends a request after this long: an answer still missing then is the network's, and holds up nobody else.
+          given = setTimeout(store.leave, RETRY.gatewayMs).unref();
           return waited;
         }
         if (!waited) waitingCreates += 1;
         waited = true;
         if (!held) {
           const until = due > now ? due : now + WRITE_GAP_MS;
-          if (stoppedWaiting() || until > limit) throw thrown(store.key, until);
+          if ((hold?.n && stoppedWaiting()) || until > limit) throw thrown(store.key, until);
           await waitOut(() => OUTAGE.sleep(until - now, signal));
           continue;
         }
@@ -835,7 +834,7 @@ export function contentGate(what, url, token, wait) {
     },
     landed() {
       turn.landed(OUTAGE.now());
-      turn = null;
+      leave();
     },
     leave,
     failed(e, sentAt) {
@@ -854,14 +853,15 @@ export function contentGate(what, url, token, wait) {
 }
 
 /**
- * Until when (ms) a create on `path` with `token` waits, or null when none does: the hold's end, or a second from now
- * while another create has the turn past it or waits for it here. Text that can wait (a progress card) goes after them.
+ * Until when (ms) GitHub's limit holds a create on `path` with `token`, or null when it does not: the hold's end, or a
+ * second from now while another create tries it past that end or waits for it here. Taking turns alone holds nothing. Text that can wait (a progress card) goes after them.
  */
 export function contentHeld(path, token) {
   const store = contentHold(new URL(API()).origin, tokenOf(token));
   const now = OUTAGE.now();
   const hold = store.read(now);
-  return hold?.until > now ? hold.until : waitingCreates > 0 || store.busy() ? now + WRITE_GAP_MS : null;
+  if (!hold?.n) return null;
+  return hold.until > now ? hold.until : waitingCreates > 0 || store.busy() ? now + WRITE_GAP_MS : null;
 }
 
 /** The bound (ms) of one call's waits outside a stage, for a caller that waits (contentOpen) and calls again within it. */
