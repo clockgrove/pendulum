@@ -1056,6 +1056,42 @@ test("#1218: a thread a maintainer reopened is resolved on the finding check's y
     { writers: ["kirk"] },
   ));
 
+async function skippedCommand(script) {
+  const scripts = { test: script };
+  const repo = testRepo({ changed: { "package.json": [null, JSON.stringify({ scripts })] } });
+  const command = "npm test";
+  // Only a run asks for time. Give it none so a regression cannot start npm.
+  let runs = 0;
+  const run = namedTestRunner({ ...repo, checkout: repo.dir, commands: [command], timeoutMs: () => runs++ });
+  const first = await run({ command, args: ["test/guard.test.mjs"] }, repo);
+  const second = await run({ command, args: ["test/other.test.mjs"] }, repo);
+  assert.equal(runs, 0);
+  assert.ok(first.unchecked);
+  assert.equal(second.unchecked, first.unchecked);
+}
+
+test("#1871: a fixed glob skips both findings before the first run", () => skippedCommand("node --test test/*.test.mjs"));
+
+test("#1871: a build before a fixed glob still skips both findings before the first run", () => skippedCommand('tsc && node --test "test/*.test.ts"'));
+
+test("#1871: a recursive workspace script skips both findings before the first run", () => skippedCommand("pnpm -r run test"));
+
+test("#1871: a named file with several tests settles the finding and runs once per commit", async () => {
+  const file = `import { test } from "node:test";
+    import { throws } from "node:assert/strict";
+    import { appendFileSync } from "node:fs";
+    import { guard } from "../src/guard.mjs";
+    appendFileSync("runs", ".");
+    test("valid", () => guard(1));
+    test("null", () => throws(() => guard(null)));`;
+  const repo = testRepo({ changed: { "test/many.test.mjs": [null, file] } });
+  const run = namedTestRunner({ ...repo, checkout: repo.dir, knownGreen: greenAt(repo.before) });
+  const named = fixedWith(100, "test/many.test.mjs").test;
+  assert.ok((await run(named, repo)).fixed);
+  assert.ok((await run(named, repo)).fixed);
+  assert.equal(readFileSync(join(repo.dir, "runs")).length, 2);
+});
+
 test("#516: a command that ignores its arguments fails on a before that was red for another reason: unless before is known green, that is no evidence, and the re-check judges the reply", async () => {
   // `node scripts/all.mjs` runs every test file whatever it is given. `before` was red for a reason of its own (a test
   // the answer pass fixed beside the finding, as with a held red), so the named test "fails without the fix" there.

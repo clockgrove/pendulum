@@ -37,6 +37,7 @@ import { agentGitCommand } from "./lfs.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
 import { exec } from "./proc.mjs";
 import { simpleCommand } from "./shell.mjs";
+import { fixedSelection } from "./test-scope.mjs";
 import { shellQuote } from "./handover.mjs";
 import { hunksOf, newLine } from "./hunks.mjs";
 import { drive } from "./steps.mjs";
@@ -488,6 +489,8 @@ export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env
 export const redOnHead = ({ head, run, code, output, headGreen }) =>
   headGreen ? { unchecked: `\`${run}\` failed on ${short(head)}, where the full validation passed, so its arguments failed, not the test` } : { failed: true, head, run, code, output };
 
+const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key, Promise.resolve().then(read)), memo.get(key)));
+
 /**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
  * and passes with it: `runTest(test, {before})` runs the reply's test (handoff.mjs namedTest) by the repository's own
@@ -499,6 +502,7 @@ export const redOnHead = ({ head, run, code, output, headGreen }) =>
  *   command (shell.mjs simpleCommand); `args`, each shell-quoted, follow it, and at least one is no option (a test, not
  *   a flag).
  * - Each run gets the stage's time left (`timeoutMs()`) less `reserveMs`, and none starts with under `minMs` of it.
+ * - Check the head's script once per command for a fixed selection (#1871). Run each named test once per commit.
  * - The run without the fix counts only on a `before` known green (`knownGreen(sha)`, the caller's: Pendulum's validated
  *   marker on it and no held red there), since a command that runs more than the test fails on a red `before` anyway.
  * - A red on the head counts as a failed fix only on a head not known green (#927): where the full validation passed, the
@@ -519,9 +523,12 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
   let broken = null;
   // Whether each commit is known green, asked once per commit.
   const green = new Map();
-  const greenOf = (sha) => {
-    if (!green.has(sha)) green.set(sha, Promise.resolve(knownGreen(sha)).catch(() => false));
-    return green.get(sha);
+  const greenOf = (sha) => once(green, sha, () => knownGreen(sha)).catch(() => false);
+  const runs = new Map();
+  const scopes = new Map();
+  const textAt = async (sha, p) => {
+    const r = await git(["show", `${sha}:${p}`]);
+    return r.code === 0 && !r.truncated ? r.stdout : null;
   };
   // The checkout as the stage left it: HEAD at the head, and no tracked file changed.
   const atHead = async () => {
@@ -548,6 +555,12 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
     return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
   };
+  const withFix = async (line) => {
+    const after = await run(line);
+    if (!after.unchecked && !(await atHead())) return after;
+    const left = await back();
+    return { unchecked: after.unchecked || left || "the test changed tracked files" };
+  };
   return async (test, { before = null } = {}) => {
     if (broken) return { unchecked: broken };
     if (!known.has(test.command)) return { unchecked: `it names \`${test.command}\`, which is not one of the repository's validation commands` };
@@ -555,20 +568,23 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (!test.args.some((a) => !a.startsWith("-"))) return { unchecked: "it names no test, only options" };
     if (!head) return { unchecked: "the PR's head could not be read" };
     if (!before) return { unchecked: "the commit the finding was raised on is not known" };
+    const scope = await once(scopes, test.command, () => fixedSelection(test.command, (path) => textAt(head, path))).catch(() => null);
+    if (scope) return { unchecked: `\`${test.command}\` cannot run one test because ${scope.why}` };
     const line = [test.command, ...test.args.map(shellQuote)].join(" ");
     const wrong = await atHead();
     if (wrong) return { unchecked: wrong };
     // With the fix: the head as the stage pushed it.
-    const after = await run(line);
-    if (!after.unchecked && !(await atHead())) {
-      if (!after.green) return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
-    } else {
-      const left = await back();
-      return { unchecked: after.unchecked || left || "the test changed tracked files" };
-    }
+    const after = await once(runs, `${head}\0${line}`, () => withFix(line));
+    if (after.unchecked) return after;
+    if (!after.green) return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
     // A red without the fix counts only where `before` was known green: a command that runs more than the named test (one
     // that ignores its arguments) fails on a red `before` for any red it had, a flake or the red the answer pass fixed too.
     if (!(await greenOf(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
+    const without = await once(runs, `${before}\0${line}`, () => withoutFix(test, line, before));
+    if (without.unchecked) return without;
+    return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };
+  };
+  async function withoutFix(test, line, before) {
     // Without the fix: the tree of `before`, but the test's own files as the head has them.
     const changed = await git(["diff", "--name-only", "-z", before, head, "--"]);
     if (changed.code !== 0) return { unchecked: `the commit the finding was raised on, ${short(before)}, is not in the checkout` };
@@ -577,10 +593,6 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     // lockfile counts. A package.json that a lockfile there at both ends records as a project (governingLock) counts only
     // where what no lockfile records changed (packageOutsideLockChanged); one with none, where a field an install reads
     // changed (packageInstallChanged). A file added, deleted or unreadable at either end counts.
-    const textAt = async (sha, p) => {
-      const r = await git(["show", `${sha}:${p}`]);
-      return r.code === 0 && !r.truncated ? r.stdout : null;
-    };
     const governed = async (p) => {
       const candidates = lockCandidates(p);
       const at = async (sha) => {
@@ -612,9 +624,8 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const kept = restored.code === 0 && paths.length ? await git(["restore", `--source=${head}`, "--staged", "--worktree", "--", ...paths]) : restored;
     const without = kept.code === 0 ? await run(line) : { unchecked: `the tree of ${short(before)} could not be set out in the checkout` };
     const left = await back();
-    if (without.unchecked || left) return { unchecked: without.unchecked || left };
-    return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };
-  };
+    return left ? { unchecked: without.unchecked || left } : without;
+  }
 }
 
 /**
@@ -768,7 +779,6 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const bodies = new Map();
     for (const at of new Set(judged.filter(inBody).map((f) => f.raisedAt ?? null))) bodies.set(at, at ? await Promise.resolve(bodyDiffOf(at)).catch(() => null) : null);
     // Each finding's place then and now (#721): each file read once per commit, and moved once per commit it was raised on.
-    const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key, Promise.resolve().then(read)), memo.get(key)));
     const files = new Map();
     const moves = new Map();
     const textAt = (sha, path) => once(files, `${sha}\0${path}`, async () => ({ sha, text: await fileAt(sha, path) })).catch(() => ({ sha, failed: true }));
@@ -812,12 +822,15 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       // A `deferred` verdict takes the finding only to plan items open for later parts (#1092); any other id defers nothing.
       const to = v?.verdict === "deferred" ? deferredTo(split, v.items) : null;
       const notOpen = v?.verdict === "deferred" && !to;
+      const checkNote = pre.get(String(it.id));
+      // Keep the test's note beside the re-check's reason on either verdict.
+      const withTest = (note) => (checkNote ? `${note} ${checkNote[0].toUpperCase()}${checkNote.slice(1)}` : note);
       if (RESOLVING.has(v?.verdict) && !fixOnly && !notOpen && !stands) {
         how.set(String(it.id), v.verdict === "fixed" ? "fixed-verdict" : v.verdict);
-        yes.set(String(it.id), `${who} judged this answer ${to ? `deferred to plan item${to.length === 1 ? "" : "s"} ${to.map((i) => i.id).join(", ")}, open for a later part,` : v.verdict}${head ? ` on ${short(head)}` : ""}: ${reason}`);
+        yes.set(String(it.id), withTest(`${who} judged this answer ${to ? `deferred to plan item${to.length === 1 ? "" : "s"} ${to.map((i) => i.id).join(", ")}, open for a later part,` : v.verdict}${head ? ` on ${short(head)}` : ""}: ${reason}`));
       } else if (!v?.verdict) {
         unjudged.push({ id: it.id, error: v?.error || "no_answer" });
-        if (pre.has(String(it.id))) found.push({ id: it.id, kind: FOUND.notCheckable, note: pre.get(String(it.id)) });
+        if (checkNote) found.push({ id: it.id, kind: FOUND.notCheckable, note: checkNote });
         left.push(it);
       } else {
         const note = fixOnly
@@ -827,10 +840,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
           : notOpen
             ? `judged deferred by ${who} to ${v.items?.length ? `plan item(s) ${v.items.slice(0, 5).join(", ")}, not all open for a later part` : "no plan item"}, so it is not deferred: ${reason}`
             : `judged not ${it.fixed ? "fixed" : "resolved"} by ${who}: ${reason}`;
-        // The verdict is why the finding stays open: it leads (its reason ends a sentence), and the named test's note
-        // follows it as a sentence of its own.
-        const checkNote = pre.get(String(it.id));
-        found.push({ id: it.id, kind: FOUND.notFixed, note: checkNote ? `${note} ${checkNote[0].toUpperCase()}${checkNote.slice(1)}` : note });
+        found.push({ id: it.id, kind: FOUND.notFixed, note: withTest(note) });
         left.push(it);
       }
     }

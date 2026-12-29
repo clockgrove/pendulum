@@ -29,6 +29,7 @@ import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
+import { fixedSelection } from "./lib/test-scope.mjs";
 import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
@@ -2329,6 +2330,17 @@ export async function pathCheckAttrRows({ inputs, checkout, env = process.env })
   return out;
 }
 
+/** What a finding's named test would run, including local mode's override. Never start a validation command here. */
+export async function namedTestChecks(validation, read, override) {
+  const commands = override ? stageCommands({ PENDULUM_LOCAL_VALIDATION: override }).validation : validation;
+  const out = [];
+  for (const cmd of commands) {
+    const scope = await fixedSelection(cmd, read);
+    if (scope?.tests) out.push(WARN("named test", `${cmd} cannot run one test for a review finding because ${scope.why}`, scope.fix));
+  }
+  return out;
+}
+
 export async function repositoryChecks({ inputs, checkout, env = process.env, runSetup = false, local = false, wf = readWorkflowEnv(checkout) }) {
   const out = [];
   if (!checkout || !existsSync(join(checkout, ".git"))) return [WARN("repository", "no checkout to inspect", "run from a clone or pass --checkout")];
@@ -2341,7 +2353,9 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   else if (source === "unrecognised") out.push(WARN("lockfile", "no lockfile recognised", "set install: <command> or install: none"));
   else if (noTool.length) out.push(WARN("lockfile", `${lockfiles}; ${noTool.map((i) => `${i.tool} is not found here`).join(", ")}, so every stage's install fails unless setup installs it`, `install ${noTool.map((i) => i.tool).join(" and ")} in the setup command, or set install: to the command this repository needs (install: none skips)`));
   else out.push(PASS("lockfile", auto.length ? lockfiles : install));
-  for (const cmd of inputs.validation.map(commandText)) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
+  const validation = inputs.validation.map(commandText);
+  for (const cmd of validation) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
+  out.push(...(await namedTestChecks(validation, checkoutIo(checkout).read, local && (env.PENDULUM_LOCAL_VALIDATION || wf.PENDULUM_LOCAL_VALIDATION))));
   const budget = String(inputs.budgetCommand || "").trim();
   if (budget) out.push(await commandCheck("budget command", budget, { checkout, env, missing: "setup may install it" }));
   if (!inputs.validation.length) out.push(WARN("validation", "no validation commands", "set validation: so Pendulum has a feedback loop"));

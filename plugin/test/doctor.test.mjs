@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
+import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { log, logTo } from "../scripts/lib/inputs.mjs";
@@ -22,6 +22,15 @@ function clone(text) {
   }
   return root;
 }
+
+test("#1871: doctor warns with a fix for fixed globs and recursive scripts and accepts a plain runner", async () => {
+  const scripts = { files: "node --test test/*.test.mjs", all: "pnpm -r run test", plain: "vitest run", test: "pnpm -r run check" };
+  const read = () => JSON.stringify({ scripts });
+  const warnings = await namedTestChecks(["npm run files", "npm run all", "corepack pnpm test"], read);
+  assert.deepEqual(warnings.map((row) => row.status), ["WARN", "WARN", "WARN"]);
+  assert.ok(warnings.every((row) => row.fix));
+  assert.deepEqual(await namedTestChecks(["npm run plain", "pnpm -r run build"], read), []);
+});
 
 test("doctor: the workflow is read from the default branch on GitHub; a clone's copy behind it is no check, so no stage tells a person to pull serve's checkout (#1487)", async () => {
   const asked = [];

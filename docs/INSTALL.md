@@ -78,7 +78,7 @@ Keep PR CI light: `pull_request` runs fast checks a change touches, `merge_group
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`): the test-budget command, run after the validation commands; a red goes to the fix pass.
 
-List a test runner taking a file or filter: a reply settles a reviewer finding by test only by naming a listed command and one test's arguments (`npx vitest run src/parse.test.ts`); failing on the finding's code and passing on the head resolves it.
+List a runner accepting a file or filter. Replies name a listed command and test (`npx vitest run src/parse.test.ts`). Failing on the finding's code and passing on the head resolves it. Doctor warns about commands that cannot run one test.
 
 ## Generated files
 
