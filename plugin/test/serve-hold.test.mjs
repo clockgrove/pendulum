@@ -611,6 +611,15 @@ test("a GitHub failure ends the tick's attempts to refill a place", async () => 
   assert.deepEqual(left.map((x) => x.issue), [2]);
 });
 
+test("a refusal about one issue, or a lease that could not be read, says whether the next pick may start", async () => {
+  for (const [result, started] of [[{ error: { status: 404 } }, [2]], [{ error: { status: 422 } }, [2]], [{ unread: true }, []]]) {
+    const picked = { ready: [1, 2], skipped: [] };
+    const mark = (n) => (n === 1 ? result : { ok: true });
+    await startPicks(picked, { ranks: new Map(), sentBack: [], localTake: () => ({ got: 1 }), mark, refill: () => ({}) });
+    assert.deepEqual(picked.ready, started);
+  }
+});
+
 test("a pick another holder owns gives its place to the next pick within both caps", async () => {
   const loop = bareLoop({ machine: { home: tmpdir() }, machineBox: (running) => ({ room: 2 - running, budget: 2, dir: tmpdir() }) });
   const slots = loop.takeSlots(loop.machineBox(0), new Map());
