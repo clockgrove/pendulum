@@ -64,8 +64,8 @@ const box = (r) => openOutbox({ branch: "pendulum/7", defaultBranch: "main", che
  * `applied`, whether a person has applied `published` (took the label off: handoff.mjs handoverApplied).
  * `publish()`: what a publish carries (checker.now()), its comment then written (checker.written()).
  */
-async function stage(r, published = null, { applied = false } = {}) {
-  const outbox = await box(r);
+async function stage(r, published = null, { applied = false, outbox = null } = {}) {
+  outbox ??= await box(r);
   const dirs = await handoffDirs(env, mkdtempSync(join(r.root, "tmp-")));
   const laid = await prepareHandover(outbox, dirs.handover, published, env, { applied });
   const checker = handoverChecker(() => handoverIn(outbox, dirs.handover, laid, env), outbox, () => handoverKept(laid));
@@ -163,6 +163,23 @@ test("hand-over dir: main changed the file since: a clean merge is laid merged, 
   assert.equal(clash.checker.refused(), `the hand-over ($PENDULUM_HANDOVER) leaves undone the published hand-over of .github/workflows/ci.yml, not laid since the published one conflicts with commit ${met}'s change to .github/workflows/ci.yml: redo it under $PENDULUM_HANDOVER, or someone who can write takes the pendulum:handover label off the issue to drop it; Pendulum did not publish it`);
   put(clash.dir, ci, lines({ 3: "step 3, main", 25: "step 25, cached and main" }));
   assert.match((await clash.checker.now()).patch, /^-step 25, main\n\+step 25, cached and main$/m, "redone against B");
+});
+
+test("#1842: a hand-over conflicting with the staged update is redone on the updated line", async () => {
+  const r = repos({ [ci]: "node: 20\n" });
+  const first = await stage(r);
+  put(first.dir, ci, "node: 24\n");
+  const published = (await first.publish()).patch;
+  assert.equal(await first.outbox.push(), true);
+  mainMoves(r, { [ci]: "node: 22\n" });
+  const outbox = await box(r);
+  assert.equal((await outbox.stageUpdate(await outbox.update(outbox.author))).code, 0);
+  const answer = await stage(r, published, { outbox });
+  assert.deepEqual(answer.laid.pending, [ci]);
+  assert.equal(readFileSync(join(answer.dir, ci), "utf8"), readFileSync(join(r.work, ci), "utf8"));
+  put(answer.dir, ci, "node: 24\n");
+  assert.equal(await outbox.push(), true, outbox.error);
+  assert.deepEqual((await answer.publish())?.files, [ci]);
 });
 
 test("hand-over dir: a file off the protected paths or a symlink is refused by name (#875)", async () => {

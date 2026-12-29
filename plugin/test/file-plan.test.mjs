@@ -20,6 +20,12 @@ function run(steps, answer) {
   return { seen, value: r.value };
 }
 
+test("#1852: plan and entry identifiers must round-trip through the marker as strings", () => {
+  const entry = { title: "Entry", priority: "P1", bodyFile: "body.md" };
+  assert.deepEqual(planProblems({ plan: 7, objectives: [{ ...entry, key: 1 }] }).map((p) => p.kind), ["plan", "key"]);
+  assert.deepEqual(planProblems({ plan: "7", objectives: [{ ...entry, key: "1" }] }), []);
+});
+
 test("#898: a rerun of a plan cut short files only what is missing and links only what GitHub counts short; release waits for all of it", () => {
   const plan = {
     plan: "app",

@@ -27,7 +27,7 @@
 // A whole tick comes at least every settings interval (local.mjs SETTINGS_EVERY_MS), whatever is asked here.
 
 import { isDeepStrictEqual } from "node:util";
-import { pooled } from "./logic.mjs";
+import { sameRepo, pooled } from "./logic.mjs";
 import { PROJECTION, STATE_LABELS, labelsKey } from "./reconcile.mjs";
 
 const OBJECTIVES = "objectives";
@@ -40,7 +40,7 @@ function below(url, repo) {
   // GitHub Enterprise Server's API is under /api/v3.
   if (path[0] === "api") path.splice(0, 2);
   if (path[0] === "repositories") return { path: path.slice(2), query: searchParams };
-  return path[0] === "repos" && `${path[1]}/${path[2]}`.toLowerCase() === repo.toLowerCase() ? { path: path.slice(3), query: searchParams } : null;
+  return path[0] === "repos" && sameRepo(`${path[1]}/${path[2]}`, repo) ? { path: path.slice(3), query: searchParams } : null;
 }
 
 /** Which of the two listings `url` is a page of: OBJECTIVES, PULLS or null. */
@@ -100,7 +100,7 @@ export function startMoved(before, now, own, asking = new Set()) {
 }
 
 /** Whether a round asks a wait again (tick-reads.mjs noteWait): a pull request in the merge queue or with an open review thread, a blocker in another repository than `repo`. */
-const waited = ({ kind, repo: of, facts }, repo) => (kind === "issue" ? of.toLowerCase() !== repo.toLowerCase() : !!facts.queued || facts.threads?.open > 0);
+const waited = ({ kind, repo: of, facts }, repo) => (kind === "issue" ? !sameRepo(of, repo) : !!facts.queued || facts.threads?.open > 0);
 
 /** Of a wait's facts as GitHub has them `now`, those the tick read (`facts`). */
 const sameFacts = (facts, now) => !!now && Object.keys(facts).every((k) => isDeepStrictEqual(facts[k], now[k]));

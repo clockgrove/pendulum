@@ -59,7 +59,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -68,8 +68,8 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
-import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
+import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, cloneOf, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken } from "./lib/local.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -151,6 +151,9 @@ const VARIABLES_REFUSED_MS = 60 * 60_000;
 export const variablesHeld = ({ refused, refusedWith, refusedAt, token, now }) => !!refused && refusedWith === token && now - refusedAt < VARIABLES_REFUSED_MS;
 /** An account in a hold's log line and reason: the harness alone for the one named after it (none declared). */
 const limitName = (harness, account) => (account === harness ? harness : `${harness} account ${account}`);
+/** A reviewer on another harness has its own hold. Account labels always pin the work. */
+const reviewerPause = (reviewer, hold) => ({ account: reviewer.account.name, hold, reviewerLimit: true, pinned: false, pin: null });
+
 /**
  * The pause notice's text (Local.pauseNotice, #265): the account a usage limit paused the Objective on (`account`, its
  * name; the harness's own name with none declared), its reset (`reset`, ms) and window (`window`, as the harness named
@@ -160,11 +163,17 @@ const limitName = (harness, account) => (account === harness ? harness : `${harn
  * called a reset: the account's own (#332), or, with none free, the first of every held account's to end. Account names
  * only: no path, no login, no @mention.
  */
-export function pauseNoticeBody({ stage = "work", harness, account, reset, window = null, free = [], note = null, auto = false, guessed = false }) {
+export function pauseNoticeBody({ stage = "work", harness, account, reset, window = null, free = [], note = null, auto = false, guessed = false, reviewerLimit = false }) {
   const h = HARNESS_NAMES[harness] || harness;
   const who = account === harness ? `${h} (this machine's one ${h} login)` : `${h} account \`${account}\``;
   // The window as the harness named it, only in its own form: harness output never reaches the issue as it is.
   const named = windowOf(window);
+  const windowText = named ? ` (window \`${named}\`)` : " (its window was not reported)";
+  if (reviewerLimit) {
+    const until = guessed ? `with no reset reported and is passed over until about ${whenText(reset)}` : `and resets at ${whenText(reset)}`;
+    const resume = auto ? (free.length ? "at its next tick on a free account" : `when a ${h} account comes free`) : "after the reset";
+    return [`Pendulum: the ${stage} stage paused. The reviewer's ${who} reached its usage limit${windowText} ${until}. Pendulum resumes this stage ${resume}.`, ...(note ? ["", note] : [])].join("\n");
+  }
   const moves = auto
     ? free.length
       ? `Free now: ${free.map((n) => `\`${n}\``).join(", ")}. This machine chooses accounts by itself, so \`pendulum serve\` here resumes this Objective on a free one at its next tick, with no label; a \`pendulum:account:<name>\` label still pins it to one account.`
@@ -176,7 +185,7 @@ export function pauseNoticeBody({ stage = "work", harness, account, reset, windo
     ? free.length
       ? `Pendulum: the ${stage} stage paused on a usage limit. ${who} reached its limit with no reset reported, and is passed over until about ${whenText(reset)}, an estimate.`
       : `Pendulum: the ${stage} stage paused on a usage limit. Every ${h} account on this machine is held; ${who} reached its limit with no reset reported, and is passed over until about ${whenText(reset)}, an estimate. Pendulum resumes this Objective on this machine then, or sooner on an account that comes free.`
-    : `Pendulum: the ${stage} stage paused on a usage limit. ${who} reached it${named ? ` (window \`${named}\`)` : " (its window was not reported)"}, which resets at ${whenText(reset)}; Pendulum resumes this Objective on this machine after then.`;
+    : `Pendulum: the ${stage} stage paused on a usage limit. ${who} reached it${windowText}, which resets at ${whenText(reset)}; Pendulum resumes this Objective on this machine after then.`;
   return [head, "", moves, ...(note ? ["", note] : [])].join("\n");
 }
 
@@ -291,7 +300,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         log(`#${issue}: ${report.reason}`);
         return false;
       }
-      if (m.action === "start review") {
+      if (startStage(m) === "review") {
         const r = yield { run: "review" };
         return r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered";
       }
@@ -1321,7 +1330,7 @@ export function* tokenCheckSteps(repoFull, token, max) {
   } catch (e) {
     throw unknownReach(`the repositories the local token can reach could not be listed (${e.rateLimited ? "GitHub's rate limit" : e.status || String(e.message).slice(0, 80)}), so its reach is not verified`);
   }
-  const others = (Array.isArray(reach) ? reach : []).filter((r) => String(r?.full_name || "").toLowerCase() !== repoFull.toLowerCase());
+  const others = (Array.isArray(reach) ? reach : []).filter((r) => !sameRepo(r?.full_name, repoFull));
   const secret = others.filter((r) => r.private === true).map((r) => r.full_name);
   if (secret.length) throw new Error(`the local token can reach ${secret.length} other private repositor${secret.length === 1 ? "y" : "ies"} (${secret.slice(0, 3).join(", ")}${secret.length > 3 ? ", ..." : ""}); limit it to ${repoFull}`);
   const owner = repoFull.split("/")[0].toLowerCase();
@@ -1351,12 +1360,12 @@ export function* tokenCheckSteps(repoFull, token, max) {
  * the answer pass of a Question its PR asks, marked ready (#339). `routed`: the Objective is this route's; `hold`: an
  * activation of a draft that does not count (stop.mjs draftActivationHold).
  */
-export const reviewDue = ({ decision, routed, hold }) => routed && !hold && (decision.action === "start review" || (decision.action === "answer pass" && decision.stage === "review"));
+export const reviewDue = ({ decision, routed, hold }) => routed && !hold && startStage(decision) === "review";
 
 /** The review or answer pass reconcile decides on `facts` (with `pr`, the PR as its own read gave it, when given), or null for any other action. */
 export function reviewAsked(facts, pr = null) {
   const decision = reconcile(pr ? { ...facts, pr: prFact(pr) } : facts);
-  return decision.action === "start review" || decision.action === "answer pass" ? decision : null;
+  return startStage(decision) === "review" ? decision : null;
 }
 
 /**
@@ -1385,9 +1394,8 @@ export function resumeLeaves(decision, pr) {
  * with nothing to run (reviewed, waiting for its merge); else null.
  */
 export function stageFor(decision) {
-  const a = decision?.action;
-  if (a === "start review" || (a === "answer pass" && decision.stage === "review")) return "review";
-  if (a === "start work" || a === "send back" || (a === "answer pass" && decision.stage === "work")) return "work";
+  const stage = startStage(decision);
+  if (stage) return stage;
   if (decision?.state === "Running") return "work";
   if (decision?.state === "In review") return "merge";
   return null;
@@ -1595,10 +1603,9 @@ export function localServeStatus(checkout, { home = homedir() } = {}) {
  * undefined outside a clone). Each view names its `checkout`; a file there that is no record (one being written) is none.
  */
 export function repoServe({ checkout = null, repo, home = homedir() }) {
-  const same = String(repo).toLowerCase();
   // A clone's record names its repository: a clone of another one (--repo naming a different repository) has no serve of this one.
   const record = checkout ? localServeStatus(checkout, { home }) : undefined;
-  const own = record && record.repo && record.repo.toLowerCase() !== same ? null : record;
+  const own = record && record.repo && !sameRepo(record.repo, repo) ? null : record;
   if (own && own.running !== false) return own;
   let names;
   try {
@@ -1606,7 +1613,7 @@ export function repoServe({ checkout = null, repo, home = homedir() }) {
   } catch {
     names = [];
   }
-  const live = names.map((n) => serveView(readRecord(join(servesDir(home), n)))).filter((v) => v && v.running !== false && v.checkout !== checkout && v.repo?.toLowerCase() === same);
+  const live = names.map((n) => serveView(readRecord(join(servesDir(home), n)))).filter((v) => v && v.running !== false && v.checkout !== checkout && sameRepo(v.repo, repo));
   return live.find((v) => v.running) ?? live[0] ?? own;
 }
 
@@ -1731,7 +1738,7 @@ export class Local {
     if (flags.all) process.env.PENDULUM_LOCAL_ALL = "1";
     // Canonical, so every sandbox path derived from it is real (lib/local.mjs refuses one that resolves elsewhere).
     this.dev = cloneTop(resolve(flags.checkout || process.cwd()));
-    this.repoFull = cloneRepo(this.dev, flags.repo);
+    this.repoFull = cloneRepo(this.dev, flags.repo, { command: flags._?.[0] ?? "doctor" });
     this.verbose = !!flags.verbose;
     this.repo = repoOf(this.repoFull);
     // The workflow's settings as committed on the default branch (#122), never this working tree's, whatever branch is
@@ -2713,7 +2720,7 @@ export class Local {
     if (claudeEnv) writeFileSync(claudeEnv, claudeEnvText([gitBin, ...lead]), { mode: 0o644 });
     return {
       ...base,
-      PENDULUM_CREDENTIAL: "login",
+      PENDULUM_CREDENTIAL: LOCAL_CREDENTIAL,
       ...localStageCommands(this.wf, process.env),
       // Where those two and the install came from (inputs.mjs commandSources): a hand-over's change to the workflow file
       // reaches only one the file sets (#1369).
@@ -2894,7 +2901,7 @@ export class Local {
       rmSync(usageDir, { recursive: true, force: true });
       const guessed = reviewerUntil !== this.limitUntil(reviewerHold);
       this.saidLimit(runs.reviewer.harness, runs.reviewer.account.name, reviewerHold, reviewerUntil, guessed);
-      return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null, usageLimit: { harness: runs.reviewer.harness, reset: new Date(reviewerUntil).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true, ...(guessed ? { guessed: true } : {}) } };
+      return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, ...reviewerPause(runs.reviewer, reviewerHold), usageLimit: { harness: runs.reviewer.harness, reset: new Date(reviewerUntil).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true, ...(guessed ? { guessed: true } : {}) } };
     }
     if (runs.auto) log(`#${issue}: the ${name} stage runs on ${limitName(runs.harness, account)}, chosen automatically`);
     if (runs.reviewer) log(`#${issue}: the ${name} stage's reviewer runs on ${limitName(runs.reviewer.harness, runs.reviewer.account.name)}`);
@@ -3150,7 +3157,7 @@ export class Local {
     // decision calls out), the progress outagePaused reads between pauses.
     // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
     const reviewerLimit = reviewer && result?.usageLimit?.harness === reviewer.harness && reviewer.harness !== harness;
-    return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}), ...(result?.exit === "paused" && result.memory ? { memory: result.memory } : {}) };
+    return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? reviewerPause(reviewer, reviewerHold) : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}), ...(result?.exit === "paused" && result.memory ? { memory: result.memory } : {}) };
   }
 
   /** Remove a stage's own temp directory and its gateway relay socket directory (handSocketDir's record): Pendulum's teardown, a failure logged and never the stage's end. */
@@ -3753,11 +3760,12 @@ export class Local {
     const hold = result.hold ?? this.holdOf(implicitAccount(l.harness));
     let reset = Number.isFinite(stated) ? stated : now;
     if (!l.held && l.harness) reset = this.holdStore(hold).limit({ harness: l.harness, account: hold.key, reset, now, window: l.limitType ?? null });
-    (this.offline ??= new Map()).set(issue, { since: Number.isFinite(since) ? since : now, stage: result?.stage || "work", origin: null, host: l.harness, code: "usage limit", harness: l.harness, reset, hold: hold.key, account, pinned: !!result.pinned, pin: result.pin ?? null });
+    const pause = { stage: result.stage || "work", harness: l.harness, account, hold: hold.key, reset, pinned: !!result.pinned, reviewerLimit: !!result.reviewerLimit };
+    (this.offline ??= new Map()).set(issue, { ...pause, since: Number.isFinite(since) ? since : now, origin: null, host: l.harness, code: "usage limit", pin: result.pin ?? null });
     this.lapsed?.delete(issue);
     const until = l.guessed ? `is passed over until about ${whenText(reset)} (no reset was reported)` : `is spent until ${whenText(reset)}${reset !== stated ? ` (the provider stated ${l.reset})` : ""}`;
-    log(`#${issue}: the ${result?.stage || "work"} stage paused: ${limitName(l.harness, account)}'s usage limit ${until}; the lease stays and this loop resumes it after then`);
-    if (l.harness) await this.pauseNotice(issue, { stage: result?.stage || "work", harness: l.harness, account, hold: hold.key, reset, window: l.limitType ?? this.holdStore(hold).window(hold.key, now) ?? null, pinned: !!result.pinned, ...(l.guessed ? { guessed: true } : {}) });
+    log(`#${issue}: the ${pause.stage} stage paused: ${limitName(l.harness, account)}'s usage limit ${until}; the lease stays`);
+    if (l.harness) await this.pauseNotice(issue, { ...pause, window: l.limitType ?? this.holdStore(hold).window(hold.key, now) ?? null, ...(l.guessed ? { guessed: true } : {}) });
   }
 
   /**
@@ -3882,15 +3890,17 @@ export class Local {
 
   /**
    * The pause notice (#265): one comment on the issue, updated in place, with no @mention. It names the account whose
-   * usage limit paused the Objective, its reset and window, and the other accounts of that harness this machine declares
-   * that are free now, each with the label that moves the Objective to it; `note` is a line about the issue's account
+   * usage limit paused the Objective, its reset and window, and how the stage can move. Only the work's accounts
+   * can be chosen by label. `note` is a line about the issue's account
    * labels (pausedHere). Written only when its text changes; a write that fails is logged, never the pause's end. A
    * loop made without the constructor (a test's) writes none.
    */
   async pauseNotice(issue, pause) {
     if (!this.repo) return;
     (this.pauses ??= new Map()).set(issue, pause);
-    const body = pauseNoticeBody({ ...pause, free: this.freeAccounts(pause.harness, pause.hold), auto: !!this.auto && !pause.pinned });
+    const auto = !!this.auto && !pause.pinned;
+    const free = pause.reviewerLimit && !auto ? [] : this.freeAccounts(pause.harness, pause.hold);
+    const body = pauseNoticeBody({ ...pause, free, auto });
     if ((this.pauseBodies ??= new Map()).get(issue) === body) return;
     await this.noteWrite(issue, body).then(
       () => this.pauseBodies.set(issue, body),
@@ -3938,6 +3948,8 @@ export class Local {
    * (#266), no label moves it to a free account by itself (autoAccount), where it would otherwise wait for the default.
    */
   async movesEarly(issue, off, names, at) {
+    // pausedDue already held two labels. A single label belongs to the work, even during this pause.
+    if (off.reviewerLimit) return this.freeElsewhere(issue, off);
     let to;
     try {
       if (!accountLabels(names).length) {
@@ -4333,7 +4345,7 @@ export class Local {
   freeElsewhere(issue, off) {
     if (!this.auto || off.pinned) return false;
     try {
-      const to = this.autoAccount(off.harness, { prefer: this.pausedOn(issue) }).account;
+      const to = off.reviewerLimit ? this.reviewerAccount(off.harness).account : this.autoAccount(off.harness, { prefer: this.pausedOn(issue) }).account;
       const hold = to && this.holdOf(to);
       return !!hold && hold.key !== off.hold && this.limitUntil(hold, { guess: true }) === null;
     } catch {
@@ -6673,11 +6685,15 @@ function sessionTokenFrom(repoFull, env = process.env) {
   return localToken(repoFull, env) ? { repo: repoFull, file: tokenFile(repoFull) } : { repo: repoFull };
 }
 
-/** The clone a session command (`issue`, `deliver`, `post-review`) runs in: its top directory, repository and token. */
-function sessionClone(flags) {
+/** The repository and token for a person's writes. Filing an issue or plan uses no clone with --repo. */
+function sessionRepo(repoFull) {
+  return { repoFull, repo: repoOf(repoFull), opts: { token: sessionToken(repoFull) } };
+}
+
+/** A session command that reads the clone's history or pushes to origin. Check before reading even the token. */
+function sessionClone(flags, { push = false } = {}) {
   const dir = cloneTop(resolve(flags.checkout || process.cwd()));
-  const repoFull = cloneRepo(dir, flags.repo);
-  return { dir, repoFull, repo: repoOf(repoFull), opts: { token: sessionToken(repoFull) } };
+  return { dir, ...sessionRepo(cloneRepo(dir, flags.repo, { command: flags._[0], push })) };
 }
 
 /**
@@ -7166,7 +7182,7 @@ async function deliverOn(issue, flags, card) {
   let handover;
   let ahead;
   try {
-    const outbox = await openOutbox({ branch, defaultBranch, ahead: aheadRefs(comments, issue), checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
+    const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: aheadRefs(comments, issue), checkout: dir, remote: `https://github.com/${repo.full}.git`, token: () => opts.token, agentEnv: process.env, local: true, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, base: tmp.pendulum });
     // A merge Pendulum makes itself here (the default branch's workflow change, an unsynced checkout) carries the
     // identity of the token that pushes it, as on every other route.
     outbox.author = commitAuthor(await gitIdentity(null, opts.token));
@@ -7434,7 +7450,7 @@ async function filePlanCommand(planFile, flags) {
     process.stderr.write(`pendulum file-plan: ${planFile} is no readable JSON (${String(e?.message || e).slice(0, 160)})\n`);
     return 64;
   }
-  const { repo, opts } = sessionClone(flags);
+  const { repo, opts } = sessionRepo(cloneRepo(resolve(flags.checkout || process.cwd()), flags.repo));
   // The next commands repeat the plan and the --repo and --checkout this one was given.
   const where = `${flags.repo ? ` --repo ${shellWord(flags.repo)}` : ""}${flags.checkout ? ` --checkout ${shellWord(resolve(flags.checkout))}` : ""}`;
   const commands = { file: (extra) => `pendulum file-plan ${shellWord(planFile)}${where}${extra}`, status: `pendulum status${where}` };
@@ -7553,7 +7569,7 @@ async function fileIssueCommand(flags) {
     process.stderr.write(`pendulum file-issue: --body ${flags.body} is no readable file (${String(e?.code || e?.message || e).slice(0, 80)})\n`);
     return 64;
   }
-  const { repo, opts } = sessionClone(flags);
+  const { repo, opts } = sessionRepo(cloneRepo(resolve(flags.checkout || process.cwd()), flags.repo));
   const types = await ownerIssueTypes(repo, opts);
   const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...labelsGiven(flags.labels), ...(flags.waiting === undefined ? [] : [waitingLabel(flags.waiting)])])];
   const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
@@ -7597,20 +7613,30 @@ async function fileIssueCommand(flags) {
   return r.unlinked ? 1 : 0;
 }
 
-async function handoverForPerson(issue, flags) {
-  const { dir, repo, opts } = sessionClone(flags);
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  // --push: the log goes to stderr; stdout carries the PR's URL, or with --json one JSON line per step (land.mjs).
-  if (flags.push) logTo(process.stderr);
-  const echoed = ["--repo", repo.full, ...(flags.checkout ? ["--checkout", shellQuote(flags.checkout)] : []), ...(flags.app ? ["--app", flags.app] : [])];
-  const show = ["pendulum", "handover", issue, ...echoed].join(" ");
-  const again = ["pendulum", "handover", issue, "--push", ...(flags.timeout ? ["--timeout", flags.timeout] : []), ...(flags.json ? ["--json"] : []), ...echoed].join(" ");
+/** Refuse a wrong clone before any read of GitHub, through the same output as a refused patch. */
+export function handoverRequest(issue, flags) {
   const emit = (e) => (flags.json ? process.stdout.write(`${JSON.stringify(e)}\n`) : log(landLine(e)));
   const fail = (why, next = []) => {
     if (flags.json) emit({ event: "stopped", issue, pr: null, head: null, at: new Date(githubNow()).toISOString(), outcome: "refused", reason: why, failed: [], next, exit: 1 });
     process.stderr.write(`pendulum handover: ${why}\n`);
     return 1;
   };
+  try {
+    return { ...sessionClone(flags, { push: !!flags.push }), emit, fail };
+  } catch (e) {
+    return { exit: fail(e.message) };
+  }
+}
+
+async function handoverForPerson(issue, flags) {
+  const { dir, repo, opts, emit, fail, exit } = handoverRequest(issue, flags);
+  if (exit) return exit;
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  // --push: the log goes to stderr; stdout carries the PR's URL, or with --json one JSON line per step (land.mjs).
+  if (flags.push) logTo(process.stderr);
+  const echoed = ["--repo", repo.full, ...(flags.checkout ? ["--checkout", shellQuote(flags.checkout)] : []), ...(flags.app ? ["--app", flags.app] : [])];
+  const show = ["pendulum", "handover", issue, ...echoed].join(" ");
+  const again = ["pendulum", "handover", issue, "--push", ...(flags.timeout ? ["--timeout", flags.timeout] : []), ...(flags.json ? ["--json"] : []), ...echoed].join(" ");
   const defaultBranch = (await rest(`repos/${repo.full}`, opts)).default_branch;
   if ((await exec("git", ["check-ref-format", "--branch", String(defaultBranch)], { env })).code !== 0) return fail(`GitHub's default branch name ${JSON.stringify(defaultBranch)} is no branch name git takes`);
   let trusted;
@@ -8107,8 +8133,7 @@ export async function haltObjectiveCommand(kind, issue, flags, { out = (t) => pr
  */
 export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t) } = {}) {
   const dir = cloneTop(resolve(flags.checkout || process.cwd()));
-  const repoFull = cloneRepo(dir);
-  if (flags.repo && flags.repo.toLowerCase() !== repoFull.toLowerCase()) throw new Error(`the clone at ${dir} is of ${repoFull}, not ${flags.repo}: run accept-merge in a clone of ${flags.repo}`);
+  const repoFull = cloneRepo(dir, flags.repo, { command: "accept-merge" });
   let older = null;
   try {
     older = execFileSync("git", ["-C", dir, "ls-remote", "origin", olderKeptRef(issue)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\t")[0].trim() || null;

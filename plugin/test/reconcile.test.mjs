@@ -4,16 +4,16 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../scripts/lib/act.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
-import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
+import { drawn, owedWait, reviewLeased, reviewStartAt, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady, marker, reviewRequestOf, setSelf } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
@@ -122,7 +122,7 @@ test("#1729: an Objective built ahead on its blocker's PR is not held by that bl
   const restack = is(blocked([], built), "In review", "send back");
   assert.deepEqual([restack.stage, restack.restack], ["work", true]);
   // Blockers counted and not read are unknown, never none.
-  is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: true } }, "In review", "wait");
+  is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: 1 } }, "In review", "wait");
   // A second blocker added while it waits holds nothing more: its draft waits for both, and its work is not built again.
   assert.equal(is(blocked(["#3", "#4"], built), "In review", "wait").event, "blocker");
   // The hold of a ready mark leaves a `stopped` record: the wait goes on from it, to the same restack, with no new pass.
@@ -212,13 +212,27 @@ test("#1706: an Objective stopped in review goes back to its review when resumed
   assert.notEqual(await drive(reviewBackSteps({ was: stopped[0], events: null, label: "pendulum:objective" }), (s) => good[s.read]), null);
 });
 
+test("#1866: a built-ahead draft keeps waiting on named blockers when another is unseen", () => {
+  const issue = { ...facts().issue, blocked: ["#3", "#4"], blockersUnread: 1 };
+  const d = decided({ issue, ahead: { phase: "built", on: 3 }, exits: [exit("waiting", -5, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) });
+  assert.deepEqual([d.action, d.event], ["wait", "blocker"]);
+});
+
+test("#1866: a short relation list holds both merge decisions and a restack, without stopping work", () => {
+  const listed = { ...issue(), issue_dependencies_summary: { total_blocked_by: 1 }, blockedBy: [] };
+  const read = factsOf({ issue: listed, comments: [], now: NOW, maxParts: 6 }).issue;
+  const reviewed = { issue: read, exits: [exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
+  const ahead = { issue: read, exits: [exit("waiting", -5, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) };
+  assert.deepEqual([decided(reviewed).action, mergeGate(listed, "pendulum:objective"), decided(ahead).action, stopCause(listed, "pendulum:objective")], ["wait", "pending", "wait", null]);
+});
+
 test("#1467: a blocker GitHub counts whose relations were not read merges nothing: the merge gate answers pending, and reconcile names no merge", () => {
   const listed = (more = {}) => ({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], issue_dependencies_summary: { total_blocked_by: 1 }, ...more });
   assert.equal(mergeGate(listed(), "pendulum:objective"), "pending");
   assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "open", repo: null }] }), "pendulum:objective"), "stopped");
   assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "closed", repo: null }] }), "pendulum:objective"), null);
   const reviewed = { exits: [exit("delivered", -9, { pr: 40 }), exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
-  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: true } }, "In review", "wait");
+  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: 1 } }, "In review", "wait");
   assert.equal(d.event, "read");
 });
 
@@ -631,6 +645,18 @@ test("N1: a ready PR that conflicts goes back to a worker whatever exit came bef
   is({ exits: [moved], pr: dirty(), rebase: { rebases: 9, limit: 3 } }, "Blocked", "block");
   // Not conflicting: the wait's own rule, as before.
   is({ exits: [moved], pr: open() }, "In review", "start review");
+});
+
+test("#1849: a ready mark on a Question starts the lost review clock even without a review label", () => {
+  const f = facts({ exits: [exit("question", -60, { form: "pr", pr: 40 })], pr: open() });
+  const decision = reconcile(f);
+  const request = reviewRequestOf([{ event: "ready_for_review", actor: { type: "User" }, created_at: at(0) }], { labelled: f.pr.review });
+  assert.equal(reviewUnbegun({ facts: f, decision }), true);
+  assert.equal(sweepReview(f, decision), true);
+  const anchor = reviewStartAt({ facts: f, decision }, request);
+  assert.deepEqual(reviewLost({ anchor, now: NOW }), { wait: NOW + RUN_SHOWS_MS });
+  assert.equal(reviewLost({ anchor, now: NOW + RUN_SHOWS_MS }), "lost");
+  assert.equal(readyMark({ decision }), true);
 });
 
 test("#730: on the runners a review is judged lost from its job's state at once, a lease's expiry only where no job can be read; a stage held out to its deadline records a wait that is over at once", () => {
@@ -1179,7 +1205,7 @@ test("#1712: an Objective with no open PR shows queued while a slot is all it wa
   assert.deepEqual([shows({ lease: lease() }), shows({ exits: [exit("blocked", -5)] })], ["pendulum:building", "pendulum:blocked"]);
   assert.deepEqual([shows({}, { blocked: ["#3"] }), shows({}, { draft: true })], ["", ""]);
   // Not known, or about to be said by another: what it shows stays.
-  assert.deepEqual([shows({}, { blockersUnread: true }), shows({ lease: lease({ action: "start work" }) }), shows({ lease: { unread: true } }), shows({}, { open: false })], [null, null, null, null]);
+  assert.deepEqual([shows({}, { blockersUnread: 1 }), shows({ lease: lease({ action: "start work" }) }), shows({ lease: { unread: true } }), shows({}, { open: false })], [null, null, null, null]);
 });
 
 test("#1709: an open PR shows one status, from who holds it, reconcile's decision and what the merge pass did", () => {

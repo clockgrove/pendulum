@@ -3,6 +3,8 @@
 // pendulum-objective-plan skill), is a Question at plan time: the owner splits the Objective into one Objective per repository
 // and re-applies the label, or, for a plan's need, answers how to do the work in this repository alone. The body line
 // is checked before any harness runs; the plan's line when the harness writes its plan, which stops it there.
+import { sameRepo } from "./logic.mjs";
+import { codeFence } from "./unwrap.mjs";
 import { HOSTED } from "./adapters/decider.mjs";
 
 /** The issue-body line that names a repository for the Objective to change. */
@@ -21,17 +23,11 @@ const key = (full) => String(full).toLowerCase();
  */
 export function keyedLines(text, name, { loose = false } = {}) {
   const out = [];
-  let fence = null;
+  const fence = codeFence();
   const at = loose ? new RegExp(`^(?:(?:[-*+]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s+)?|>\\s*)*(?:\\*\\*|__)?${name}(?:\\*\\*|__)?:(?:\\*\\*|__)?\\s*(.*)$`, "i") : new RegExp(`^(?:[-*]\\s+)?${name}:\\s*(.*)$`, "i");
   for (const raw of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
     const line = raw.trim();
-    const f = /^(`{3,}|~{3,})/.exec(line)?.[1];
-    if (f) {
-      if (!fence) fence = f[0];
-      else if (f[0] === fence) fence = null;
-      continue;
-    }
-    if (fence) continue;
+    if (fence.read(line)) continue;
     const m = at.exec(line);
     if (m) out.push(m[1]);
   }
@@ -72,7 +68,7 @@ function namedRepos(text, name, opts) {
     const link = /^\[([^\]]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)/.exec(line);
     const repo = (link ? [link[1], link[2]] : [line.split(/\s+/)[0] || ""]).map(repoWord).find((v) => v) || "";
     if (!repo) ignored += 1;
-    else if (!repos.some((r) => key(r) === key(repo))) repos.push(repo);
+    else if (!repos.some((r) => sameRepo(r, repo))) repos.push(repo);
   }
   return { repos, ignored };
 }
@@ -81,7 +77,7 @@ function namedRepos(text, name, opts) {
 export const plannedRepos = (plan) => namedRepos(plan, NEED_KEY, { loose: true });
 
 /** The repositories the issue body names on DECLARE_KEY lines, other than `source` (this repository): ["owner/name", ...]. */
-export const declaredRepos = (body, source) => namedRepos(body, DECLARE_KEY).repos.filter((r) => !source || key(r) !== key(source.full));
+export const declaredRepos = (body, source) => namedRepos(body, DECLARE_KEY).repos.filter((r) => !source || !sameRepo(r, source.full));
 
 const ONE_REPO = "Pendulum works in one repository per Objective";
 
@@ -132,7 +128,7 @@ export const noDecider = (off) => `no decision model can judge a reply to this Q
  * line names that cause and both ways out instead: give Pendulum a decision model and answer, or split the Objective.
  */
 export function planNeeds(plan, { source, answered = new Set(), off = null }) {
-  const missing = plannedRepos(plan).repos.filter((r) => key(r) !== key(source.full) && !answered.has(key(r)));
+  const missing = plannedRepos(plan).repos.filter((r) => !sameRepo(r, source.full) && !answered.has(key(r)));
   if (!missing.length) return {};
   const head = `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}`;
   if (off) {

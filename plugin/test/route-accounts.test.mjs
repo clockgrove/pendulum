@@ -333,6 +333,16 @@ test("a ChatGPT-login Codex credential is refused on GitHub Actions and the clou
   assert.deepEqual((await credentialEnv({ harness: "copilot", credential: "api", inputs: { copilotGithubToken: "github_pat_fake" }, env: actions })).env, { COPILOT_GITHUB_TOKEN: "github_pat_fake" });
 });
 
+test("#1851: a named reviewer needs its own credential while the default can give way", () => {
+  const work = { harness: "claude", credential: "api" };
+  const names = new Set(neededSecrets(work));
+  const inputs = { ...work, reviewerHarness: "codex" };
+  assert.equal(secretsVerdict(names, inputs)[0].status, "FAIL");
+  assert.deepEqual(neededSecrets(inputs).at(-1), ["PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "CODEX_API_KEY"]);
+  names.add("CODEX_API_KEY");
+  assert.equal(secretsVerdict(names, inputs)[0].status, "PASS");
+});
+
 test("doctor checks each declared account's secret by name, and the declaration itself (#267)", async () => {
   const inputs = { harness: "claude", credential: "plan" };
   assert.deepEqual(neededSecrets(inputs), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "none declared: today's");

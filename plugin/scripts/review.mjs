@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -1634,7 +1634,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
   const recorded = decisionsSection(decisions, afterPush ? Infinity : undefined);
   // A red required check the stage held for this pass (validationLoop `held`, or the merge queue's run: queueRedOf).
   const redAsk = red
-    ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed${red.unsure ? `. ${red.unsure}` : " in this PR's own change"}, and Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
+    ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed (${queueRedCause(red.failure)}). Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
     : "";
   const ask = comments.length
     ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or decline it with a one-line reason (the acceptance entry or repository rule that makes it wrong, what the code does that shows the defect is not there, or that it asks only for a preference). Settle every comment on this PR, never in another issue. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
@@ -2333,7 +2333,7 @@ async function main() {
   // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
   const aheadNotes = await listComments(repo, issue, token);
   const built = aheadRefs(aheadNotes, issue, { writersKnown });
-  const outbox = await openOutbox({ branch, defaultBranch, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
   // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
@@ -2802,7 +2802,7 @@ async function main() {
   let queueFix = null;
   if (queued) {
     log(queued.line);
-    await progress(queued.line, { step: "queue", state: queued.state, unsure: !!queued.red?.unsure });
+    await progress(queued.line, { step: "queue", state: queued.state, ...queued.failure });
     if (queued.state === "fixing") {
       heldRed = queued.red;
       queueFix = queued.record;
@@ -2856,7 +2856,7 @@ async function main() {
   // Set every time, null included: a later reviewer call that reads the whole PR gets no file its prompt does not name.
   io.set({ earlier, ruleFiles });
   if (scoped) log(`the answer gate doubted ${listed(scoped.doubted)} of the commits since ${sinceReviewed.slice(0, 7)}: the reviewer reads only those files' changes, the other ${scoped.rest.length} named`);
-  // The files the default branch declares generated (`pendulum-generated`): listed in the reviewer's prompt, not shown.
+  // Files the stage can regenerate are listed with their counts in the reviewer's prompt.
   const generated = await outbox.generated(diffPaths(reviewDiff)).catch(() => new Set());
   // The project this Objective is part of (project-review.mjs, #1738): the lines of its parent's list it is the home of,
   // which this review judges, and the files this PR deletes that an open line of that parent's list still needs: it
@@ -3624,7 +3624,9 @@ async function main() {
     const endBeside = async () => {
       if (!besideAt || !overlap) return;
       overlap.now(null);
-      if (overlap.settled()) {
+      overlap.stop();
+      // A path workflow may already be reading or pushing the checkout. Let it finish before moving HEAD.
+      if (overlap.settled() || validate.pathChecks) {
         // A usage limit or an outage the wait met ends the stage as it would at reviewerDone, after the answer pass's push,
         // replies and records (besideError); anything else is logged, and the validation after the pass reads the checks again.
         besideEnd = await overlap.done.catch((e) => {
@@ -3637,10 +3639,9 @@ async function main() {
         if (besideEnd?.held) besideHeldPasses = besideEnd.passes ?? 0;
         else passes += besideEnd?.passes ?? 0;
       }
-      overlap.stop();
       overlap = null;
       stopOverlap = null;
-      if (besideEnd && !besideEnd.green) log(`required checks on ${besideAt.slice(0, 7)} ${besideEnd.held ? "red" : "settled"} beside the answer pass; the validation that follows it decides`);
+      if (besideEnd && !besideEnd.aborted && !besideEnd.green) log(`required checks on ${besideAt.slice(0, 7)} ${besideEnd.held ? "red" : "settled"} beside the answer pass; the validation that follows it decides`);
     };
 
     // One worker pass to answer, then validation again. Its exit record (JSON it writes, or answers
@@ -3654,14 +3655,9 @@ async function main() {
     // The answer pass put back toolchain files its fix needs and asked a Question (holdScope): no validation pass follows.
     let heldQuestion = false;
     let jobRead = {};
-    // #1206: an answer pass on a branch the default branch has moved past. Pendulum brings the branch up to date first
-    // (outbox.mjs update), so the pass runs no git history command: clean, that commit is pushed and the checkout put on
-    // it; conflicting, a conflict pass resolves only the conflicted files of Pendulum's draft merge, which is built, checked
-    // (update.mjs resolveMerge) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
-    // edit of a text file resolves, Blocks for a person. All after the wait beside the pass ends (the push replaces the
-    // head it waits on), and before the head the answer starts from is read (answerFrom), so the update is no commit of
-    // the answer's. A held red the PR's checks found on a merge with a default branch newer than the mirror's fetches it
-    // first (#1353, update.mjs testedBaseOwed), so the update brings in what they ran on.
+    // #1206: stage a clean update for the answer's push. A conflict pass pushes its checked merge and publishes
+    // its Assumptions before the answer. A held red on a newer default branch fetches it first (#1353).
+    if (validate.pathChecks) await endBeside();
     if (answering && heldRed?.fromChecks) await testedBaseOwed({ outbox, prNumber: pr.number, red: heldRed.sha });
     if (answering && (await outbox.behind()) > 0) {
       const up = await outbox.update(botWho);
@@ -3682,9 +3678,8 @@ async function main() {
         return;
       }
       await endBeside();
-      if (up.sha) await outbox.push({ sha: up.sha });
-      else {
-        const on = await outbox.putOnFromMirror("draft", draft.sha);
+      if (!up.sha) {
+        const on = await outbox.putOnDraft(draft);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
         // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: resolveMerge builds it.
@@ -3725,25 +3720,21 @@ async function main() {
         await outbox.push();
         // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the answer pass reads it.
         if (!outbox.failed && last) pr = await publish(pr);
+        if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       }
-      if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
+      const moved = up.sha && !outbox.failed ? await outbox.stageUpdate(up) : null;
       if (outbox.failed) {
         // Every later push is refused (outbox.mjs), so no answer pass is spent on work that cannot go up: the exit Blocks on it.
         log(`Pendulum's update of ${branch} with ${defaultBranch} was refused (${outbox.error}); no answer pass`);
         answering = false;
-      } else if (up.sha) {
-        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
-        const moved = await outbox.putOnFromMirror("rebased", outbox.head || up.sha);
+      } else if (moved) {
         if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error, mounts: moved.mounts });
         if (moved.warning) log(`warning: ${moved.warning}`);
-        // A person's push the update met (#1348): the update was not pushed; the answer pass goes on from their head.
-        if (outbox.took) log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}), not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the answer pass goes on from, and a later stage updates it`);
-        else log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) and pushed before the answer pass`);
+        log(`${branch} at ${outbox.passHead().slice(0, 7)} for the answer pass after the ${up.how} with ${defaultBranch}`);
       }
     }
-    // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
-    // new work, which gets a review pass before the merge (coverAfter).
-    const answerFrom = outbox.expected() || pr.head.sha;
+    // Count only the pass's own commits (#350), between the update and any merge or person's push the outbox takes.
+    const answerFrom = outbox.passHead() || pr.head.sha;
     let answerTo = answerFrom;
     if (answering) {
       // The pass reads its comments and the PR from $PENDULUM_IN; an exit record from an earlier pass must not speak for it.
@@ -3758,7 +3749,7 @@ async function main() {
       const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.replied ? { replied: c.replied } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
       // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/), with
       // the word on checks that wait for the Objective's hand-over (#1455, session.mjs awaitedAsk).
-      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
+      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], failure: heldRed.failure } : null;
       const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
       const answerArgs = (resume) => {
         const listed = listedFor(resume);
@@ -3837,9 +3828,9 @@ async function main() {
       // The answer is on GitHub whole: what records it as applied (replies, read decisions, a queue fix `fixed`) reads this.
       const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
       if (pushed) pr = await publish(pr);
-      if (pushed) answerTo = outbox.expected() || answerFrom;
+      if (pushed) answerTo = outbox.agentHead;
       const replies = asPushed(out["replies.json"], outbox.took);
-      if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head: answerTo, text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
+      if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head: outbox.expected(), text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
       if (toAnswer.length) log(`${answeredNow.length} of ${toAnswer.length} reviewer comment(s) answered`);
       // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
       // A provider's refusal is not asked again: the answer Blocks with it.

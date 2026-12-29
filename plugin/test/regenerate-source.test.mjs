@@ -37,7 +37,7 @@ async function midStage({ first = OLD, next, stage = OLD, fromWorkflow = true, l
     r.run(r.other, "push", "-q", "origin", "HEAD:main");
   };
   if (landsBeforeOpen) land();
-  const box = await open(r);
+  const box = await open(r, { regenerate: stage });
   r.put(r.work, "src.txt", "v2");
   r.put(r.work, "wire.txt", "w-v2");
   r.put(r.work, "golden.txt", "v2w-v2");

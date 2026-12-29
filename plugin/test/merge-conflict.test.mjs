@@ -9,7 +9,7 @@ import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mer
 import { prNotes, HOLD_LABEL, PLACEHOLDER_MARKER, REVIEW_LABEL, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
-import { TrialUnread } from "../scripts/lib/outbox.mjs";
+import { generatedPaths, TrialUnread } from "../scripts/lib/outbox.mjs";
 import { EDITED_REASON } from "../scripts/lib/objective-trust.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
@@ -678,4 +678,10 @@ test("#1637: a review that ended on a conflict runs again once the conflict is g
       assert.deepEqual([r.value, writes(r)], ["not-recorded", []], JSON.stringify([pr, exits]));
     }
   });
+});
+
+test("#1869: a declaration alone leaves the file to conflict resolution and review", () => {
+  const attrs = new Map([["golden/a.json", "set"]]);
+  assert.deepEqual([...generatedPaths(attrs, "")], []);
+  assert.deepEqual([...generatedPaths(attrs, "sh gen.sh")], ["golden/a.json"]);
 });

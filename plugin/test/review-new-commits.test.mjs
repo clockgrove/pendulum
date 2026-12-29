@@ -71,8 +71,8 @@ const review = (sha, at = "2026-11-15T10:00:00Z") => ({ id: 1, user: { login: SE
 const record = (sha, at, answer = false) => ({ id: 2, user: { login: SELF, type: "Bot" }, body: `<!-- pendulum:7:covered:${sha}${answer ? ":answer:1" : ""} -->\nPendulum: covered.`, created_at: at, updated_at: at });
 
 /** Pendulum's own mirror of the branch as GitHub has it now (outbox.mjs), for `fn`. */
-async function inMirror(r, fn) {
-  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, protectedList: [], base: r.root });
+async function inMirror(r, fn, regenerate = "") {
+  const box = await openOutbox({ regenerate, branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, protectedList: [], base: r.root });
   try {
     return await fn(box);
   } finally {
@@ -316,7 +316,7 @@ test("#709: a file the default branch declares generated is named as regenerated
   const comments = [{ id: 11, path: "app.txt", line: 2, body: "acceptance A: two is wrong", from: "greptile" }];
   // A one-line golden over ANSWER_INPUT_BYTES, as clockgrove PR #493's was.
   const golden = (tag) => `[${Array.from({ length: 4000 }, (_, i) => `"${tag} ${i}"`).join(",")}]\n`;
-  const gate = (head, ask, generated) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, ask, generated: generated ?? ((paths) => box.generated(paths)) }));
+  const gate = (head, ask, generated) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, ask, generated: generated ?? ((paths) => box.generated(paths)) }), "sh gen.sh");
   try {
     r.mainMoves(".gitattributes", "worlds/**/goldens/*.json pendulum-generated\n");
     r.put("app.txt", "one\ntwo reviewed and fixed\nthree\n");

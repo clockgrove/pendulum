@@ -187,7 +187,7 @@ test("an interrupted local qualification restarts on precisely its clean source 
   r.put(r.work, ".gitattributes", "golden.json pendulum-generated\n");
   r.run(r.work, "commit", "-qm", "mark generated output");
   r.run(r.work, "push", "-q", "origin", "HEAD:main", "HEAD:pendulum/1");
-  const box = await open(r);
+  const box = await open(r, { regenerate: "sh gen.sh" });
   const stage = join(r.root, `usage-work-${STAMP(1)}`);
   const own = join(r.root, `usage-work-${STAMP(2)}`);
   mkdirSync(stage);

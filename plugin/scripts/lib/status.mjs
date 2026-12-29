@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { sameRepo, DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { closedIn, compareIn, lineKey, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
@@ -19,13 +19,13 @@ import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems, unexplained } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
-import { baseWaitRead, baseWaitRecord, jobEvidence } from "./base-wait.mjs";
+import { baseWaitFor, baseWaitRead, baseWaitRecord, jobEvidence, outsideFields } from "./base-wait.mjs";
 import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
 import { sendBacksOf } from "./updates.mjs";
 import { checkRunSteps, githubNow, lacksPermission, unseenWhy, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf, noServeOf } from "./attention.mjs";
-import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
+import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings, unreadBlockersWhy } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { heldOf, holdFix } from "./cap-hold.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
@@ -146,7 +146,8 @@ export const closedText = (p) => `closed with ${p.lines.length} line(s) of its l
 export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum:objective", blocked = new Map() }) {
   const isObjective = objectiveBy(objectiveLabel);
   for (const k of kids) {
-    const kidRepo = issueRepo(k) ?? repoFull;
+    const full = issueRepo(k);
+    const kidRepo = !full || sameRepo(full, repoFull) ? repoFull : full;
     const objective = isObjective(k);
     const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null, command: null };
     p.children.push(c);
@@ -287,7 +288,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   overlap note records (`wait` its kind: rebasewait, queuewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
  *   PR), an open dependency (blocked by), or the blocker an Objective is built ahead on (`builtAhead`, ahead.mjs); each
  *   issue named as blockers are;
- * - `base-waiting`: {jobs, branch, sha, commands, pr, url, stuck, passes, command}: its review waits on a red read as the
+ * - `base-waiting`: {jobs, branch, sha, commands, outside?, shared?, pr, url, stuck, passes, command}: a red outside the change or the
  *   default branch's (`f.baseWait`: {wait, read}, the PR's base-wait record, base-wait.mjs baseWaitRecord, and for a
  *   wait for jobs what the default branch's checks say of it, baseWaitRead). `stuck`: why the wait has no way out by
  *   waiting (a job intermittent there, or a red run nothing makes for the default branch again, #1474), else null;
@@ -335,7 +336,8 @@ const ORDER_WHY = {
 };
 
 function reviewNow(f) {
-  if (f.builtAhead && unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
+  if (f.blockers?.unseen) return { kind: "waiting-on", issue: null, issues: [], unseen: f.blockers.unseen, why: unreadBlockersWhy(f.blockers.unseen), since: null, url: f.pr?.url ?? null };
+  if (unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
   if (f.builtAhead && f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "it is built ahead on that issue's pull request; its own draft PR waits for it to close", since: null, url: f.pr?.url ?? null };
   if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
   const w = f.wait;
@@ -347,7 +349,7 @@ function reviewNow(f) {
   if (unread(f.baseWait)) return unknownNow(`PR #${pr}'s base-wait record: ${unread(f.baseWait)}`);
   if (f.baseWait) {
     const { wait, read } = f.baseWait;
-    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
+    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, ...outsideFields(wait), pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
   }
   if (unread(f.checks)) return unknownNow(`the checks on ${sha.slice(0, 7)}: ${unread(f.checks)}`);
   const st = evaluateChecks(f.required, f.checks);
@@ -507,7 +509,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       if (!record) continue;
       const homes = new Set(Object.values(record.homes ?? {}));
       const children = [];
-      for (const c of p.children.filter((k) => k.repo === repo.full)) {
+      for (const c of p.children.filter((k) => sameRepo(k.repo, repo.full))) {
         const judged = c.state === "closed" && homes.has(c.number) ? yield* commentsOf(repo.full, c.number) : null;
         children.push({ number: c.number, open: c.state === "open", lines: Array.isArray(judged) ? linesIn(judged, c.number, own) : null });
       }
@@ -755,10 +757,10 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       }
     }
     // Built ahead (#1729): its status label says its draft PR waits for a blocker, named by the same relations.
-    const builtAhead = o.state === "In review" && names(byNumber.get(n)).includes(BUILT_AHEAD_LABEL);
-    if (builtAhead) f.builtAhead = true;
-    if (queued || builtAhead) {
-      const i = byNumber.get(n) ?? {};
+    const i = byNumber.get(n) ?? {};
+    f.builtAhead = o.state === "In review" && names(i).includes(BUILT_AHEAD_LABEL);
+    const merging = o.state === "In review" && p && !p.draft && !reviewing && settings.autoMerge !== false;
+    if (queued || f.builtAhead || (merging && i.issue_dependencies_summary?.total_blocked_by > 0)) {
       // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
       if (noBlockersCounted(i)) f.blockers = [];
       else {
@@ -772,7 +774,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         });
         // A counted blocker the list left out (one the token may not see) holds the Objective, as in the dispatcher.
         const open = unread(rel) ? null : openBlockersOf({ issue_dependencies_summary: i.issue_dependencies_summary, blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full);
-        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
+        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unseen: open.unseen, unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
       if (queued && !f.blockers?.length && !unread(f.blockers)) {
         // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
@@ -816,7 +818,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
     pr = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${named}`);
     if (unread(pr)) return null;
   }
-  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
+  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, blocked: { names: [], unseen: 0 }, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
   const decision = reconcile(facts);
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
     const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
@@ -897,10 +899,10 @@ function nowWords(o) {
     case "paused":
       return `its ${n.stage} stage is paused since ${at(n.since)}: ${n.why} (${n.url})`;
     case "waiting-on":
+      if (n.unseen) return `Waiting on dependencies. ${n.why}`;
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "base-waiting": {
-      const jobs = n.jobs.map((c) => codeSpan(c)).join(", ");
-      const what = n.commands ? `${codeSpan(n.branch)}'s head to move from ${short(n.sha)}, where ${jobs} ${n.jobs.length > 1 ? "fail" : "fails"}` : `${jobs} to pass on ${codeSpan(n.branch)}'s head (red on ${short(n.sha)})`;
+      const what = baseWaitFor(n, codeSpan) + (n.commands ? "" : ` (red on ${short(n.sha)})`);
       const way = n.stuck ? `: no way out by waiting, as ${n.stuck}; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : n.passes ? `: passing there again; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : `${n.headRed?.length ? `: ${n.headRed.map((c) => codeSpan(c)).join(", ")} ${n.headRed.length > 1 ? "are" : "is"} red on ${codeSpan(n.branch)}'s newest commit, and nothing runs ${n.headRed.length > 1 ? "them" : "it"} there again until a new commit, a schedule or a rerun` : ""}; ${codeSpan(n.command)} takes it up without waiting`;
       return `its review${pr} waits for ${what}${way}`;
     }
@@ -945,7 +947,7 @@ export function renderStatus(v) {
   out.push("", "## Drafts with no reason", "");
   section(v.unexplained, (r) => `- ${link(r)}: a draft with no waiting label${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && c.repo === v.repo)) ? `\n  - ${toldText(o.told)}` : ""}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}${o.told && !v.parents.some((p) => p.children.some((c) => c.number === o.number && sameRepo(c.repo, v.repo))) ? `\n  - ${toldText(o.told)}` : ""}`);
   out.push("", "## Owed hand-overs", "");
   for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);
@@ -956,7 +958,7 @@ export function renderStatus(v) {
     if (p.closed) return `- ${link(p)}: ${closedText(p)}${titled(p)}`;
     const lines = [`- ${link(p)}: ${p.completed ?? "unknown"} of ${p.total} sub-issues done; ${p.blocked.length} blocked${titled(p)}`];
     for (const c of p.children) {
-      const ref = c.repo === v.repo ? `#${c.number}` : `${c.repo}#${c.number}`;
+      const ref = sameRepo(c.repo, v.repo) ? `#${c.number}` : `${c.repo}#${c.number}`;
       const what = c.kind === "objective" ? `Objective, ${c.pendulumState}` : `${c.state}, ${c.assignees.length ? `assigned to ${c.assignees.join(", ")}` : "no assignee"}`;
       lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${blockedText(c)}` : ""}${titled(c)}`);
     }

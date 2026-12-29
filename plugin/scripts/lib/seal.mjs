@@ -16,6 +16,7 @@
 // from the stream. A resume takes a session only from a run of this repository's Pendulum workflow (artifactRunProblem)
 // and, whenever it holds a key, only one sealed with it: anyone able to upload an artifact of the same name could
 // otherwise plant one. With no key, the run must also be on the default branch or the Objective's own (#1373).
+import { sameRepo } from "./logic.mjs";
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -151,7 +152,7 @@ export function artifactRunProblem(run, { repoFull, workflowPath, issue, default
   const own = `pendulum/${Number(issue)}`;
   const why = `a resume takes a session only from a run of ${workflowPath} in this repository${keyed ? "" : ` on ${defaultBranch ? `${defaultBranch} or ` : ""}${own} (with no key to seal it)`}`;
   if (!run || typeof run !== "object") return `the artifact's run could not be read: ${why}`;
-  if (String(run.repository?.full_name ?? "").toLowerCase() !== String(repoFull).toLowerCase()) return `the artifact's run is in ${run.repository?.full_name ?? "an unnamed repository"}: ${why}`;
+  if (!sameRepo(run.repository?.full_name, repoFull)) return `the artifact's run is in ${run.repository?.full_name ?? "an unnamed repository"}: ${why}`;
   if (!Number.isInteger(run.repository?.id) || run.head_repository?.id !== run.repository.id) return `the artifact's run is on a fork's pull request (${run.head_repository?.full_name ?? "an unnamed head repository"}): ${why}`;
   if (run.path !== workflowPath) return `the artifact's run is of ${run.path ?? "an unnamed workflow"}: ${why}`;
   if (!keyed && (typeof run.head_branch !== "string" || (run.head_branch !== own && run.head_branch !== defaultBranch))) return `the artifact's run is on ${run.head_branch ?? "no branch"}: ${why}`;

@@ -165,7 +165,7 @@ With `PENDULUM_SANDBOX` set (setup `--sandbox vercel`), launch jobs replace the 
 | Event | Jobs | Outcome |
 | --- | --- | --- |
 | Dispatcher pick or relaunch | `launch (<n>)` | `work` for a Running Objective; `review` for a `pendulum:review-trigger` PR |
-| Maintainer comment on a Question | `launch gate`, `launch (<n>)` | back to Queued and a tick, unless the answer check reads no decision |
+| Maintainer comment on a Question | `launch gate`, `launch (<n>)` | Only issue Questions return to Queued after the answer check. PR Questions wait for ready. |
 | CI done on `pendulum/<n>` (`workflow_run`, or `check_suite` for App CI) | `launch gate`, then `launch (<n>)` or `merge tick (<n>)` | the stage waiting on that head; else, In review, a tick for the merge pass |
 | `pendulum:review-trigger` label, or PR marked ready | `launch gate`, `launch (<n>)` | `review` |
 | A third-party App's review (`pull_request_review`) | `dispatch` | `pendulum:review-trigger` back on once that reviewer reviewed the head |

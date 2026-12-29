@@ -24,7 +24,7 @@ import { checkRuns, getPr, listComments, listReviewComments, ownComment, ownHead
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { sameRepo, doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -439,7 +439,7 @@ const repoName = (v) => (typeof v === "string" && new RegExp(`^${OWNER}/[A-Za-z0
  */
 const blockerRepo = (b, repo) => {
   const named = b?.repository?.full_name ?? b?.repo;
-  return named === undefined || named === null ? repo : repoName(named);
+  return named == null || sameRepo(named, repo) ? repo : repoName(named);
 };
 /** A blocking issue's id, `owner/name#n`, or null for one that names no issue or a repository the card would not print. */
 const blockerId = (b, repo) => (Number.isSafeInteger(b?.number) && b.number > 0 && blockerRepo(b, repo) ? `${blockerRepo(b, repo)}#${b.number}` : null);
@@ -1970,7 +1970,7 @@ export function lateThreadPrs(body, n, repo, pulls) {
   const mark = unansweredMark(body, n);
   if (!mark) return [];
   const read = mark.through ? ms(mark.through) : -Infinity;
-  return (pulls || []).filter((p) => p?.merged_at && p.head?.ref === `pendulum/${n}` && p.head?.repo?.full_name === repo && Number.isInteger(p.number) && ms(p.updated_at) > read).map((p) => p.number);
+  return (pulls || []).filter((p) => p?.merged_at && p.head?.ref === `pendulum/${n}` && sameRepo(p.head?.repo?.full_name, repo) && Number.isInteger(p.number) && ms(p.updated_at) > read).map((p) => p.number);
 }
 
 /** Of `pulls`, by head branch, every pull request with its last change, as one text: the same only while none of them changed (#1796). */
