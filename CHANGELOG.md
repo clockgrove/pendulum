@@ -4,6 +4,17 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.15](https://github.com/clockgrove/pendulum/releases/tag/v1.6.15) · 2026-12-29
+
+- **Pendulum's App posts Pendulum's own bookkeeping** ([#1903](https://github.com/clockgrove/pendulum/issues/1903), [#1904](https://github.com/clockgrove/pendulum/issues/1904)). In local mode the plan, progress card, lease and other records on an issue now come from the App. Your login posts only what belongs to the pull request. GitHub limits how much one login may post, and this takes most of the load off it. It needs the repository variable `PENDULUM_APP_ID` to name your App.
+- **One progress card per Objective** ([#1905](https://github.com/clockgrove/pendulum/issues/1905)). The running stage is on top and earlier stages are folded below it with their times, exit and spend.
+- **A stage that waits for GitHub says so** ([#1908](https://github.com/clockgrove/pendulum/issues/1908)). The card, `pendulum status` and the loop's tick line name what it waits for and since when.
+- **A finished review is not paid for twice** ([#1906](https://github.com/clockgrove/pendulum/issues/1906)). When GitHub takes no new posts, or the stage ends before the review is posted, the next stage on that machine posts the review that was already written.
+- **Merging the default branch no longer Blocks on a protected file it already changed** ([#1907](https://github.com/clockgrove/pendulum/issues/1907)). The default branch's own version of the file, or git's clean merge of it, is not the Objective's change.
+- **A local stage uses the Node its repository asks for** ([#1901](https://github.com/clockgrove/pendulum/issues/1901)). When the Node on PATH doesn't fit `engines.node`, stages take one installed by nvm, Volta, mise, asdf or fnm that does. Without one, the loop says what to install and starts nothing.
+- **An install or test command that hangs is stopped** ([#1902](https://github.com/clockgrove/pendulum/issues/1902)). It fails with how long it did nothing, instead of holding the stage until its time is up.
+- **The post that has waited longest goes first** ([#1904](https://github.com/clockgrove/pendulum/issues/1904)). While GitHub takes no new posts, each one keeps its place in line, also after a refusal.
+
 ### [1.6.14](https://github.com/clockgrove/pendulum/releases/tag/v1.6.14) · 2026-12-29
 
 - **New comments and pull requests go out one at a time** ([#1898](https://github.com/clockgrove/pendulum/issues/1898)). All loops on a machine that share a GitHub account now space their posts a second apart, as GitHub asks. When GitHub refuses one, the wait starts again from a minute as soon as a post gets through.
