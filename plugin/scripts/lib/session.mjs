@@ -126,7 +126,7 @@ import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknow
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failedWorkflows, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
-import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
+import { baseCheckRecord, baseWaitFor, baseWaitRecord, outsideFailure } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, intermittentFact, intermittentOnBase, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -3022,7 +3022,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       const wait = outsideWait(v, based, []);
       // Told once (shared-reds.mjs left): the notice names it, and its sighting keeps a later stage from another fix pass.
       if (sharedReds) await sharedReds.left({ failures: v.failures, branch: based.branch, sha: based.sha });
-      const reason = `red outside the change: ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"} in files this change does not touch, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
+      const reason = `red outside the change: ${outsideFailure(wait.jobs, wait.shared)}, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
       log(`${label} pass ${passes} red: ${reason}`);
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no further fix run: ${baseWaitText(wait)}`, { step: redStep, red: "base", ...baseWaitStep(wait) });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason, baseWait: wait };

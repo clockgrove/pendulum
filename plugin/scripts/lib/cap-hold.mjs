@@ -1,6 +1,6 @@
 // A spend cap holding ready work, recorded on GitHub (`pendulum wait`'s `held`). daily_usd is the one cap that holds
 // work rather than Blocking it: once the UTC day's known spend reaches it, the dispatcher (logic.mjs selectReady, skips
-// of code DAILY_CAP) starts no Queued Objective and relaunches no lost stage until UTC midnight or until the cap is
+// of code DAILY_CAP) starts no new work stage and relaunches no lost stage until UTC midnight or until the cap is
 // raised. max_usd (a stage's) and max_objective_usd (an Objective's) Block, which `pendulum wait` tells as `blocked`.
 //
 // The dispatcher, on every route (the Action's tick and a local loop's serve run the same tick), keeps one note on each
@@ -32,7 +32,7 @@ export const holdFix = (cap, until) =>
   `Raise \`${cap}\` in the workflow file (${HOLD_CAPS[cap]} in .github/workflows/pendulum.yml's env block on the default branch, or a re-render with setup's \`--${cap.replace(/_/g, "-")} <dollars>\`), or set it to 0 there for no cap, and delete any ${HOLD_CAPS[cap]} repository variable, which can only lower it; else the hold lifts at ${until} (UTC midnight)`;
 
 /** The hold's reason as a line and the note say it: the cap, the day's spend against it, and what is held. */
-export const holdReason = (rec) => `today's spend (UTC) is ${rec.spend}, which has reached ${rec.cap} ($${rec.limit}); no Queued Objective starts and no lost stage relaunches until it lifts`;
+export const holdReason = (rec) => `today's spend (UTC) is ${rec.spend}, which has reached ${rec.cap} ($${rec.limit}); no work stage starts and no lost stage relaunches until it lifts`;
 
 /** The note on Objective `n` for hold record `rec` (holdRecord): its marker, its record line, then a line for people. */
 export const holdBody = (n, rec) => `${MARK(n)}\n${recordLine("held", rec)}\nPendulum: this Objective is ready to start, and ${holdReason(rec)}. ${holdFix(rec.cap, rec.until)}.`;

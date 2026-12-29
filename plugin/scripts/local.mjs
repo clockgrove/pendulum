@@ -59,7 +59,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, takeLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -291,7 +291,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         log(`#${issue}: ${report.reason}`);
         return false;
       }
-      if (m.action === "start review") {
+      if (startStage(m) === "review") {
         const r = yield { run: "review" };
         return r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered";
       }
@@ -1351,12 +1351,12 @@ export function* tokenCheckSteps(repoFull, token, max) {
  * the answer pass of a Question its PR asks, marked ready (#339). `routed`: the Objective is this route's; `hold`: an
  * activation of a draft that does not count (stop.mjs draftActivationHold).
  */
-export const reviewDue = ({ decision, routed, hold }) => routed && !hold && (decision.action === "start review" || (decision.action === "answer pass" && decision.stage === "review"));
+export const reviewDue = ({ decision, routed, hold }) => routed && !hold && startStage(decision) === "review";
 
 /** The review or answer pass reconcile decides on `facts` (with `pr`, the PR as its own read gave it, when given), or null for any other action. */
 export function reviewAsked(facts, pr = null) {
   const decision = reconcile(pr ? { ...facts, pr: prFact(pr) } : facts);
-  return decision.action === "start review" || decision.action === "answer pass" ? decision : null;
+  return startStage(decision) === "review" ? decision : null;
 }
 
 /**
@@ -1385,9 +1385,8 @@ export function resumeLeaves(decision, pr) {
  * with nothing to run (reviewed, waiting for its merge); else null.
  */
 export function stageFor(decision) {
-  const a = decision?.action;
-  if (a === "start review" || (a === "answer pass" && decision.stage === "review")) return "review";
-  if (a === "start work" || a === "send back" || (a === "answer pass" && decision.stage === "work")) return "work";
+  const stage = startStage(decision);
+  if (stage) return stage;
   if (decision?.state === "Running") return "work";
   if (decision?.state === "In review") return "merge";
   return null;

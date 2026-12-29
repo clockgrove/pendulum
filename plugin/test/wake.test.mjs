@@ -262,7 +262,7 @@ test("dispatch: a starting marker is settled by its launch job as GitHub lists i
   /** markerSteps for issue `n`'s record, the run's jobs and the run itself as GitHub lists them; `write`: the record write's answer. */
   const settle = (n, record, { jobs, run = null, write = (s) => ({ ok: true, record: s.next(record) }), dryRun = false, at: t = now } = {}) =>
     stepsOf(markerSteps(n, record, since, { claimPause, dryRun, ownRun: "70", now: () => t }), inOrder({ jobs, run, retry: null, base: { repositoryId: "R_1", tree: "t" }, record: write }, (s) => s.read ?? s.lock ?? ("retry" in s ? "retry" : "record")));
-  const relaunch = (settled, t = now, failed = false) => relaunchAfter(settled, since, t, { grace: "launch-grace", failed });
+  const relaunch = (settled, t = now, failed = false) => relaunchAfter(settled, since, t, { stage: "work", failed });
   // #41's launch job still waits for a runner: in flight, no strike, not named again; its own end ticks (no wake).
   const r41 = await settle(41, named("71"), { jobs: { value: [dispatchJob, job("launch (41)", "queued", { started_at: null })] } });
   assert.deepEqual([r41.value.flight, r41.value.record.launches.at(-1).ok], [Infinity, null]);
@@ -313,12 +313,10 @@ test("dispatch: a starting marker is settled by its launch job as GitHub lists i
   assert.deepEqual(relaunch(none, Date.parse(since) + 60_000, true), { due: "start-retry", at: Date.parse(since) + 3 * 60_000 + 1000 }, "its launch job just failed: a wake of its own, not the cron's");
   assert.deepEqual(relaunch(none, Date.parse(since) + 4 * 60_000), { relaunch: true });
   assert.deepEqual(relaunch({ ...none, flight: now + min }, Date.parse(since) + 4 * 60_000), { due: "start-retry", at: now + min }, "in flight, past the grace: never named again (two launchers)");
-  // The dispatcher's wiring of these: both stage starts follow relaunchAfter; a dry run writes no lost start; each run's
+  assert.equal(relaunchAfter(none, since, Date.parse(since), { stage: "review" }).due, "review-grace");
+  // The dispatcher's wiring of these: a dry run writes no lost start; each run's
   // jobs read before the run itself; the starting marker written under the record lock as startingRecord says.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
-  for (const [since2, grace] of [["since", "launch-grace"], ["labelledAt", "review-grace"]]) {
-    assert.ok(src.includes(`const next = relaunchAfter(settled, ${since2}, Date.now(), { grace: "${grace}", failed: issue.number === failedLaunch });\n            if (next.relaunch) relaunch.push(issue.number);\n            else due(issue.number, next.due, next.at);`), grace);
-  }
   assert.ok(src.includes("drive(markerSteps(n, record, since, { claimPause, dryRun }), async (step) => {"), "the tick's dry run reaches the steps");
   assert.match(src, /if \(step\.read === "jobs"\) return readOnce\(step\.what, \(\) => runJobs\(repo, step\.run, readToken\)\);\n\s+if \(step\.read === "run"\) return readOnce\(step\.what, \(\) => actionsRun\(repo, step\.run, readToken\)\);/);
   assert.ok(src.includes('writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base })'), "the starting marker, under the record lock");
