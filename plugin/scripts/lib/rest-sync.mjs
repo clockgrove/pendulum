@@ -51,7 +51,7 @@ export function restSync(path, { method = "GET", body, token }, { ms = 5_000 } =
  */
 export function restSyncCall(path, { method = "GET", body, token }) {
   const t = typeof token === "function" ? token() : token;
-  return { path, method, app: stopWriter(path, method, t), body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, deadlineAt: Date.now(), noRateWait: true };
+  return { path, method, app: stopWriter(path, t), body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, deadlineAt: Date.now(), noRateWait: true };
 }
 
 /**

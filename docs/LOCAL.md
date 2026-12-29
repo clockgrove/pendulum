@@ -426,9 +426,10 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
   Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
-  It edits and deletes issue and PR comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
+  On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
+  On pull requests your login does this because GitHub refuses these writes with an issues-only token.
   Reads that answer everyone alike share its installation quota.
-  Your login handles App refusals, exhausted App quotas and everything else, including start and review labels.
+  Your login also handles comments whose location is unknown, App refusals, exhausted App quotas and everything else, including start and review labels.
   Move the key under `~/.config/pendulum`, outside harness homes, mode 600, one hard link.
   Only the loop and stage hosts hold it. Stages get issues-only and read-only tokens over IPC, agents neither.
   The key can mint every installation grant. Limit installations to your repositories and other permissions to reading Contents, Pull requests, Checks, Commit statuses and Actions.

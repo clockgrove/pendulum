@@ -2,6 +2,7 @@
 import { ACTIVE_LABEL } from "./active.mjs";
 import { permissionRefused } from "./github.mjs";
 import { log } from "./inputs.mjs";
+import { prNumberOf } from "./land.mjs";
 import { sameRepo, writersListed, writersRepo } from "./logic.mjs";
 import { quotaResource } from "./network.mjs";
 import { RENEW_BEFORE_MS } from "./app-token.mjs";
@@ -78,6 +79,7 @@ const WRITES = Object.freeze({
 
 /** GitHub's answers that say nothing of the thing asked for: this token is not taken, or may not see it. */
 const REFUSED = new Set([401, 403, 404]);
+const repoPath = (url) => new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").split("/");
 
 /**
  * The reader: `repo` (`owner/name`), `login()` the login's token as it is now (the only one the App stands in for: a call
@@ -89,18 +91,30 @@ export class AppReader {
     Object.assign(this, { repo, login, mint, cues, now, note });
     this.cur = null;
     this.renewing = null;
-    this.askAt = -Infinity; // no token is asked for before this
+    this.askAt = -Infinity; // no reader token is asked for before this
     this.tokens = new Set(); // every one it had, for `mine`
     this.refused = new Set(); // what the current token was refused: a new one may have been given it since
     this.held = new Map(); // each quota of the installation's: until when (ms)
-    this.denied = new Set(); // write permissions stay the same across mints
+    this.denied = new Set(); // known PRs and numbers refused to the issues token, across mints
     this.writers = new Set();
+    this.writerAskAt = -Infinity;
+    let pending, failure;
     this.notice = notice && (async (opts) => {
-      if (!opts?.stale && Date.parse(this.writer?.expiresAt) - this.now() > RENEW_BEFORE_MS) return this.writer;
-      const m = await notice(opts);
-      this.writers.add(m.token);
-      this.writer = m;
-      return m;
+      if (this.now() < this.writerAskAt) throw failure;
+      if (opts?.stale !== this.writer?.token && Date.parse(this.writer?.expiresAt) - this.now() > RENEW_BEFORE_MS) return this.writer;
+      try {
+        const m = await (pending ??= notice(opts));
+        this.writers.add(m.token);
+        this.writer = m;
+        return m;
+      } catch (e) {
+        this.writer = null;
+        this.writerAskAt = this.now() + RENEW_BEFORE_MS;
+        failure = e;
+        throw e;
+      } finally {
+        pending = null;
+      }
     });
   }
 
@@ -140,7 +154,7 @@ export class AppReader {
   }
 
   here(url) {
-    const [repos, owner, name] = new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").split("/");
+    const [repos, owner, name] = repoPath(url);
     return repos === "repos" && sameRepo(`${owner}/${name}`, this.repo);
   }
 
@@ -152,11 +166,21 @@ export class AppReader {
     return !how.writers || (writersListed() && sameRepo(writersRepo(), this.repo));
   }
 
-  /** A label the repository uses to start work (including a red fix) needs a person's event. */
-  writes(url, purpose, body) {
-    if (!this.notice || !Object.hasOwn(WRITES, purpose) || this.denied.has(purpose) || !this.here(url)) return false;
+  /** A PR, an issue listing's PR or a comment on one all identify the same number. */
+  notePull(item) {
+    const n = item.pull_request ? item.number : prNumberOf(item.html_url);
+    const url = item.issue_url ?? item.url;
+    if (n && url && this.here(url)) this.denied.add(n);
+  }
+
+  /** The issue number the App may write on. Unplaced comments and start labels stay with the login. */
+  writeTarget(url, purpose, body, comments) {
+    if (!this.notice || this.now() < this.writerAskAt || !Object.hasOwn(WRITES, purpose) || !this.here(url)) return null;
+    const [, , , , place, id] = repoPath(url);
+    const number = Number(place === "comments" ? comments.get(Number(id))?.issue_url?.split("/").at(-1) : place);
+    if (!Number.isSafeInteger(number) || number <= 0 || this.denied.has(number)) return null;
     const display = (l) => typeof l === "string" && (l === ACTIVE_LABEL || STATE_LABELS.includes(l) || Object.hasOwn(PR_STATUS, l) || l.startsWith(AFTER_PREFIX)) && !this.cues().includes(l);
-    return WRITES[purpose]({ url, body, display });
+    return WRITES[purpose]({ url, body, display }) ? number : null;
   }
 
   heldNow(resource) {
@@ -164,11 +188,11 @@ export class AppReader {
   }
 
   /** Only a refusal can hand a write to the login. A 404 can hide a resource or mean it really is gone. */
-  refusedWrite(kind, e) {
+  refusedWrite(number, e) {
     const errors = e?.status === 0 && Array.isArray(e.body?.errors) ? e.body.errors : [];
     if (permissionRefused(e) || errors.some((x) => x?.type === "FORBIDDEN")) {
-      this.denied.add(kind);
-      this.note(`GitHub refused the App ${kind}. The login makes that write.`);
+      this.denied.add(number);
+      this.note(`GitHub refused the App a write on #${number}. The login writes there.`);
       return true;
     }
     return e?.status === 401 || e?.status === 404 || errors.some((x) => x?.type === "NOT_FOUND");

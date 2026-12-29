@@ -1065,14 +1065,17 @@ export function commentPosted(path, comment) {
 // edit of it can go through GraphQL, on a quota of its own (commentEditRoute).
 const commentNodes = new Map();
 const noteCommentNodes = (data) => {
-  for (const c of Array.isArray(data) ? data : [data]) if (c && Number.isInteger(c.id) && typeof c.node_id === "string" && typeof c.issue_url === "string") commentNodes.set(c.id, { ...c, body: null });
+  for (const c of Array.isArray(data) ? data : [data]) {
+    if (c?.html_url || c?.pull_request) reader?.notePull(c);
+    if (Number.isInteger(c?.id) && !c.number && typeof c.issue_url === "string") commentNodes.set(c.id, { ...c, body: null });
+  }
 };
-/** The REST id of the issue comment a `method` on `path` edits (PATCH repos/O/N/issues/comments/ID), else null. */
-export function editedComment(method, path) {
-  if (method !== "PATCH") return null;
+function commentId(path) {
   const [repos, , , issues, comments, id, ...more] = String(path).split("?")[0].replace(/^\/+/, "").split("/");
   return repos === "repos" && issues === "issues" && comments === "comments" && !more.length && Number.isSafeInteger(Number(id)) ? Number(id) : null;
 }
+/** The REST id of the issue comment a `method` on `path` edits (PATCH repos/O/N/issues/comments/ID), else null. */
+export const editedComment = (method, path) => method === "PATCH" ? commentId(path) : null;
 /**
  * How an edit of issue comment `id` goes: "graphql" (updateIssueComment, on the GraphQL quota) while its core REST quota
  * is spent (`spent`: rest's spentUntil, or an answer that said so, #1019) or has less left than the GraphQL one (`core`
@@ -1107,10 +1110,10 @@ const askApp = (url, kind, token, send) => reader?.ask({ url, kind, token: token
 export const restSpent = (path, token) => spentUntil(quotaKey(`${API()}/${path}`, tokenOf(token))) !== null;
 
 /** A stopping stage cannot ask over IPC. Give its thread the last issues token, quotas and this comment's node. */
-export function stopWriter(path, method, token) {
+export function stopWriter(path, token) {
   if (!reader?.writer || token !== reader.login()) return null;
   const { repo, writer, denied, held } = reader;
-  return { repo, writer, denied, held, calls: CALLS, comment: commentNodes.get(editedComment(method, path)) };
+  return { repo, writer, denied, held, calls: CALLS, comment: commentNodes.get(commentId(path)) };
 }
 
 /** The stage waits synchronously, so the thread can take its maps and hand them back when done. */
@@ -1123,18 +1126,18 @@ export function useStopWriter({ denied, held, calls, comment }, app = reader) {
 }
 
 /** The App's quota to try for this write. A refused quota leaves the other one available for an edit. */
-export function* appWriteSteps(app, kind, { id, node }, left = CALLS.left) {
+export function* appWriteSteps(app, number, { id, node }, left = CALLS.left) {
   const first = commentEditRoute({ id, node, spent: app.heldNow("core"), core: left.get(`core@${APP_TAG}`), graphql: left.get(`graphql@${APP_TAG}`) });
   const resources = first === "graphql" ? ["graphql", "core"] : ["core", "graphql"];
   for (const resource of resources) {
-    if (app.denied.has(kind)) break;
+    if (app.denied.has(number)) break;
     if (app.heldNow(resource) || (resource === "graphql" && !node)) continue;
     try {
       return yield { resource };
     } catch (e) {
       if (e.rateLimited) app.held.set(resource, limitedUntil(e, app.now()));
-      else if (app.refusedWrite(kind, e)) break;
-      else throw e;
+      else if (app.refusedWrite(number, e)) break;
+      else if (resource !== "graphql" || first !== "graphql" || app.heldNow("core")) throw e;
     }
   }
   return yield { login: true };
@@ -1151,18 +1154,18 @@ const editLanded = (path, { token, deadlineAt, signal, stopSignal, body }) => as
 
 const endSignal = ({ signal, stopSignal }) => signal && stopSignal ? AbortSignal.any([signal, stopSignal]) : signal ?? stopSignal ?? null;
 
-async function writeWithApp(app, kind, path, opts) {
+async function writeWithApp(app, number, path, opts) {
   const login = () => rest(path, { ...opts, appAsked: true });
   let token;
   try {
     token = await noticeToken(app.notice);
   } catch (e) {
-    log(`GitHub ${kind}: no App token (${why(e)}). The login makes this write.`);
+    log(`GitHub #${number}: no App token (${why(e)}). The login makes this write.`);
     return login();
   }
   const id = editedComment(opts.method, path);
   const node = typeof opts.body?.body === "string" ? commentNodes.get(id)?.node_id : null;
-  const steps = appWriteSteps(app, kind, { id, node });
+  const steps = appWriteSteps(app, number, { id, node });
   const landed = id === null ? null : editLanded(path, opts);
   return drive(steps, async (step) => {
     if (step.login) return login();
@@ -1181,7 +1184,8 @@ function routeApp(path, opts) {
   const at = new URL(path.replace(/^\//, ""), `${API()}/`).href;
   const purpose = callPurpose(at, method);
   if (method !== "GET") {
-    if (at.startsWith(API() + "/") && reader.writes(at, purpose, body) && tokenOf(token) === reader.login()) return writeWithApp(reader, purpose, path, opts);
+    const number = at.startsWith(API() + "/") && reader.writeTarget(at, purpose, body, commentNodes);
+    if (number && tokenOf(token) === reader.login()) return writeWithApp(reader, number, path, opts);
     return null;
   }
   if (!reader.answers(at, purpose)) return null;
@@ -1203,13 +1207,28 @@ function routeApp(path, opts) {
   return askOnce(readsFor({ method, cache, maxBytes }), readKey(at, { raw: JSON.stringify(["either", paginate, raw]), token: tokenOf(token) }), ask).then((x) => structuredClone(x));
 }
 
+// Keep retries and both routes inside one turn per comment, including when the previous edit failed.
+const edits = new Map();
+async function orderedEdit(id, write) {
+  const prior = edits.get(id);
+  const edit = prior ? prior.then(write, write) : write();
+  edits.set(id, edit);
+  try {
+    return await edit;
+  } finally {
+    if (edits.get(id) === edit) edits.delete(id);
+  }
+}
+
 export async function rest(path, opts = {}) {
   const { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null, holdWait = true, viaApp = false, appAsked = false } = opts;
-  if (reader && !viaApp && !appAsked) {
-    const routed = routeApp(path, opts);
+  const edited = viaApp ? null : editedComment(method, path);
+  if (!viaApp && !appAsked) {
+    const route = () => reader && routeApp(path, opts);
+    if (edited !== null) return orderedEdit(edited, () => route() ?? rest(path, { ...opts, appAsked: true }));
+    const routed = route();
     if (routed) return routed;
   }
-  const edited = viaApp ? null : editedComment(method, path);
   const verify = viaApp ? landed : edited !== null && reader?.notice ? editLanded(path, opts) : null;
   const ended = endSignal(opts);
   // A stopped process writes nothing more through GraphQL either, and its waits end with the stop.
@@ -1218,7 +1237,6 @@ export async function rest(path, opts = {}) {
     if (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited)?.node_id, core: left("core"), graphql: left("graphql") }) !== "graphql" || typeof body?.body !== "string") return Promise.resolve(null);
     stopSignal?.throwIfAborted();
     return editByGraphql(edited, body.body, { token, deadlineAt, signal: ended, landed: verify }).catch((e) => {
-      if (verify && transientError(e) && !e.rateLimited) throw e;
       log(`GitHub PATCH issues/comments/${edited} through GraphQL: ${String(e?.message || e).slice(0, 120)}`);
       return null;
     });
@@ -1589,6 +1607,11 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     if (err) {
       await markSpent(err, quota, url, sent.token, r.headers);
       throw err;
+    }
+    const repo = data?.data?.repository;
+    if (repo && reader && sameRepo(reader.repo, `${variables.owner}/${variables.name}`)) {
+      if (repo.pullRequest) reader.denied.add(Number(repo.pullRequest.number ?? variables.n ?? variables.number));
+      for (const pr of repo.pullRequests?.nodes ?? []) if (pr?.number) reader.denied.add(pr.number);
     }
     return { data: data?.data };
   };
@@ -2003,7 +2026,7 @@ export async function upsertComment(repo, number, mark, body, opts, { head = "" 
   if (typeof head === "function") head = head(now);
   const text = `${mark}${head}\n${body}`;
   if (!existing) return rest(`repos/${repo.full}/issues/${number}/comments`, { ...opts, method: "POST", body: { body: text } });
-  if (reader?.notice && landedEdit(existing, text)) return existing;
+  if (reader?.notice && !edits.has(existing.id) && landedEdit(existing, text)) return existing;
   // A notice can find a comment the login posted. Its edit has the same fallback as every other edit.
   const notice = reader?.writers.has(tokenOf(opts?.token));
   const token = notice ? reader.login() : opts?.token;
