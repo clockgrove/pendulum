@@ -27,13 +27,13 @@ import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
-import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
+import { openStageHosts, stageReadsFile, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { asPushed, openOutbox } from "./lib/outbox.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
@@ -92,12 +92,10 @@ import {
   earlyOutageEnd,
   runnerToolsEnd,
   exitStep,
-  outageExit,
   outageFirst,
   servedSilent,
   reviewerSilent,
   recordsOf,
-  usageLimitExit,
   restoreTranscript,
   saveTranscript,
   saveAgentTranscript,
@@ -151,6 +149,7 @@ import {
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
+import { stageFailed } from "./lib/stage.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
@@ -1699,7 +1698,8 @@ async function main() {
   if (!inputs.repo) throw new Error("--repo OWNER/NAME is required");
   if (!inputs.pr) throw new Error("--pr N is required");
   const repo = repoOf(inputs.repo);
-  let checkout = resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd());
+  // What the stage's end reads, whichever path ends it (its finish, a stop, a cancelled job): every variable the stage sets as it goes.
+  const st = { checkout: resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd()) };
   const deadlineAt = deadline(startedAt, inputs.timeoutMinutes);
   // The key that opens an earlier stage's sealed session (lib/seal.mjs): the one a sandbox stage's launcher handed over,
   // else derived from the App's private key.
@@ -1719,14 +1719,14 @@ async function main() {
   SRT_GONE.wait = srtBack;
   const protectedList = protectedPaths(inputs.protectedAdditions);
   const records = [];
-  let passes = 0;
+  st.passes = 0;
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
   // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
   carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });
   const passCap = () => passMaxUsd(inputs.maxUsd);
   // The job's dollar cap (max_usd), kept as the worker job keeps it: no harness run starts once it is spent, and a run
   // that ends at or past it (Codex and Copilot have no in-run cap) is marked and ends the job Blocked.
-  let overBudget = false;
+  st.overBudget = false;
   const over = (...pending) => capReached(passCap(), [...records, ...pending]);
   // The answer gate's bound (answerGate `spent`): max_usd reached in known dollars, saying how much; a price still
   // settling counts nothing.
@@ -1736,24 +1736,24 @@ async function main() {
   const capReason = () => "dollar cap reached";
   const mark = (rec, ...pending) => {
     // A run that hit its cap (Claude's in-run cap, or Copilot's 30-credit floor that starts no run) is over budget too.
-    if (rec?.budgetExceeded) overBudget = true;
+    if (rec?.budgetExceeded) st.overBudget = true;
     if (rec && over(...pending)) {
       rec.budgetExceeded = true;
-      overBudget = true;
+      st.overBudget = true;
     }
     return rec;
   };
   // A Block's reason with what the gateway relay saw named first (gateway-relay.mjs stageBlockReason): the gateway's own
   // budget or credits refusal.
-  const relayReason = (reason) => (relay ? stageBlockReason(reason, relay.totals()) : reason);
+  const relayReason = (reason) => (st.relay ? stageBlockReason(reason, st.relay.totals()) : reason);
   // Its cause beside it (logic.mjs BLOCK_CAUSES): the gateway's own refusal.
-  const relayCause = (cause) => (relay ? stageBlockCause(cause, relay.totals()) : cause);
+  const relayCause = (cause) => (st.relay ? stageBlockCause(cause, st.relay.totals()) : cause);
   const capCause = () => "max-usd";
   const blockedAtCap = async (before) => {
     log(`max_usd ${inputs.maxUsd} (less the drift reserve) spent before ${before}; not running it`);
     await dropLabel();
     const reason = relayReason(capReason());
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: relayCause(capCause()), notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause: relayCause(capCause()), notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", reason);
   };
   // The stage's time cap reached before a reviewer call (handoff.mjs reviewCallTimeout): Blocked, as a call that ran
@@ -1762,33 +1762,33 @@ async function main() {
     const reason = "time cap reached";
     log(`${reason} before ${before}; not running it`);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "work", notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause: "work", notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", reason);
   };
 
   // The write token in memory; on Actions the agent uid, its read-only token and its own clone (session.mjs openAccess).
   // These first steps (the token, the writers, the PR, the local loop's hold) end on an outage the same way the stage
   // does (session.mjs earlyOutageEnd): paused locally, an `outage` Block elsewhere once the issue is known.
-  const pendulumTree = checkout;
+  const pendulumTree = st.checkout;
   let keeper;
   let token = null;
   let agentError = null;
-  let pr = null;
+  st.pr = null;
   let issue = null;
   let writersKnown = false;
   let access;
   try {
     access = await openAccess({ inputs, repo, args, given: pendulumTree });
     keeper = access.keeper;
-    checkout = access.checkout;
+    st.checkout = access.checkout;
     // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
     token = { token: keeper.getter, notice: access.notice, cache: reads };
     // No agent uid on this runner (no sudo, no systemd): the run Blocks before anything else.
     agentError = access.agentError || null;
-    [writersKnown, pr] = await Promise.all([primeWriters(repo, token, { maintainers: inputs.maintainers }), getPr(repo, inputs.pr, token)]);
-    const m = /^pendulum\/(\d+)$/.exec(pr.head?.ref || "");
+    [writersKnown, st.pr] = await Promise.all([primeWriters(repo, token, { maintainers: inputs.maintainers }), getPr(repo, inputs.pr, token)]);
+    const m = /^pendulum\/(\d+)$/.exec(st.pr.head?.ref || "");
     if (!m) {
-      log(`PR #${pr.number} is not on a pendulum/<issue> branch; nothing to review`);
+      log(`PR #${st.pr.number} is not on a pendulum/<issue> branch; nothing to review`);
       setOutput("exit", "skipped");
       return;
     }
@@ -1796,7 +1796,7 @@ async function main() {
   } catch (e) {
     if (!unreachable(e)) throw e;
     const dir = args.usage_dir || process.env.PENDULUM_USAGE_DIR || (issue ? join(pendulumTree, "..", `pendulum-usage-${issue}-review`) : null);
-    await earlyOutageEnd(e, { local, deadlineAt, usageDir: dir ? resolve(dir) : null, harness: inputs.harness, model: inputs.reviewerModel, block: issue && token ? (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token) : null });
+    await earlyOutageEnd(e, { local, deadlineAt, usageDir: dir ? resolve(dir) : null, harness: inputs.harness, model: inputs.reviewerModel, block: issue && token ? (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token) : null });
     if (issue) setOutput("issue", String(issue));
     return;
   }
@@ -1804,113 +1804,113 @@ async function main() {
   const usageDir = resolve(args.usage_dir || process.env.PENDULUM_USAGE_DIR || join(pendulumTree, "..", `pendulum-usage-${issue}-review`));
   mkdirSync(usageDir, { recursive: true });
   const eventsFile = join(usageDir, "events.jsonl");
-  const branch = pr.head.ref;
-  const defaultBranch = pr.base?.ref || "main";
+  const branch = st.pr.head.ref;
+  const defaultBranch = st.pr.base?.ref || "main";
 
-  let cred = { env: {} };
+  st.cred = { env: {} };
   // The reviewer's own credential when it runs on another harness than the work's (#1050): masked as `cred` is.
-  let reviewerCred = { env: {} };
+  st.reviewerCred = { env: {} };
   // That reviewer's harness, account (by name), CLI version and calls' env (#1077), once the stage knows it runs there:
   // its usage, quota reading, limits and sessions follow its own account, not the work's.
-  let reviewerUse = null;
+  st.reviewerUse = null;
   // The edit check's own credential read (readyDecisionEnv in worker.mjs; here the edit check's), masked like `cred` in everything the stage saves.
-  let decisionCred = {};
+  st.decisionCred = {};
   // What the stage's dollars are (usage.mjs BILLING), from its credential (credentialEnv): null until one is read.
-  let credentialBilling = null;
+  st.credentialBilling = null;
   // The worker secrets' values, once the fix and answer passes have them: masked in the saved stream and transcript.
-  let shellSecretValues = [];
+  st.shellSecretValues = [];
   // The gateway relay for the fix and answer passes (lib/worker-relay.mjs), closed and booked when the stage ends.
-  let relay = null;
+  st.relay = null;
   // The stage's listener for the agent's requests (stage-requests.mjs), stopped when the stage ends; its routes for Git
   // LFS files (lfs-request.mjs, its records kept) and CI results (ci-request.mjs), each null when not open.
-  let requests = null;
-  let lfsAsked = null;
-  let ciAsked = null;
+  st.requests = null;
+  st.lfsAsked = null;
+  st.ciAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
-  if (pr.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
+  if (st.pr.html_url) progress.link(`PR #${st.pr.number}`, st.pr.html_url);
   // The work lineage's session (a restored worker session, a fix pass, the answer pass): what a later stage resumes.
   // finish saves it and every other session this stage ran (the reviewer's own), so the review's spend can be checked.
   const session = { id: null, canResume: true };
-  let reentry = null;
+  st.reentry = null;
   // What this stage runs again (#517), its own record: the Block it is the first stage after (objective-cap.mjs
   // rerunAfter; a review runs its reviewer once per PR, so it names no pass as run again), and whether it was started
   // only to judge answers already made (checkState judgeOnly on the PR's answer-rounds record since the last re-entry).
-  let afterBlock = null;
-  let judgeOnly = false;
+  st.afterBlock = null;
+  st.judgeOnly = false;
   // The review passes this stage ran (#1527): its first, and each the answer gate asked for that it ran itself
   // (reviewHere). Each is one review round in the report, as a stage started for it was.
-  let reviewPasses = 1;
+  st.reviewPasses = 1;
   // A review pass this stage took itself (reviewHere) whose reviewer has not run yet: it counts once it has.
-  let passOwed = false;
-  const rerunRecord = () => (afterBlock ? { afterBlock, repeated: [] } : null);
+  st.passOwed = false;
+  const rerunRecord = () => (st.afterBlock ? { afterBlock: st.afterBlock, repeated: [] } : null);
   // The harness and model labels this Objective runs on (objective-trust.mjs choiceGate), recorded with its usage.
-  let chosenLabels = [];
+  st.chosenLabels = [];
   // The watch on the issue for a person's stop (stop.mjs), from the moment the stage has checked the issue.
-  let watch = null;
+  st.watch = null;
   // A pre-review pass still waiting for the checks beside the reviewer (reviewOverlap): ended with the stage.
-  let stopOverlap = null;
+  st.stopOverlap = null;
   // The acceptance entries' tests on the starting commit beside the reviewer (lib/base-proofs.mjs): ended with the stage.
-  let baseProofs = null;
+  st.baseProofs = null;
   // Automatic account choice on GitHub Actions and the cloud sandbox (lib/route-holds.mjs routeLimits, #268): a usage
   // limit holds this stage's account in Pendulum's records on GitHub, and the review goes on on a free one.
-  let limits = null;
+  st.limits = null;
   // Every secret the stage holds, masked in what it uploads and in a CI log it hands the agent.
-  const stageSecrets = () => [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
+  const stageSecrets = () => [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
   // A cancelled job (the runner's stop signal) still leaves the stage's own usage record (session.mjs onCancel).
   onCancel((sig) =>
     cancelledEnd(sig, {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: stageSecrets(),
-      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() }),
+      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes: st.passes, credentialBasis: "see worker", billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), judgeOnly: st.judgeOnly, reviewPasses: st.reviewPasses, workerKey: st.relay ? st.relay.totals() : null, reviewer: reviewerUsage() }),
       sessionOf: (recs) => sessionsOf(recs),
     }),
   );
   // The usage record's `reviewer` (session.mjs reviewerRecord), for a reviewer on its own harness (#1077).
-  const reviewerUsage = () => (reviewerUse ? { harness: reviewerUse.harness, account: reviewerUse.account, harnessVersion: reviewerUse.version, billing: reviewerCred.billing ?? null } : null);
+  const reviewerUsage = () => (st.reviewerUse ? { harness: st.reviewerUse.harness, account: st.reviewerUse.account, harnessVersion: st.reviewerUse.version, billing: st.reviewerCred.billing ?? null } : null);
   // The sessions to save (session.mjs saveTranscript): the work lineage and the work harness's runs, and a reviewer on its
   // own harness apart, from that harness's root as its calls ran (#1077).
   const sessionsOf = (recs) => ({
     harness: inputs.harness,
     sessionId: session.id,
-    also: stageThreads(reviewerUse ? recordsOf(recs, inputs.harness) : recs),
-    checkout,
-    ...(reviewerUse ? { reviewer: { harness: reviewerUse.harness, env: reviewerUse.env, also: stageThreads(recordsOf(recs, reviewerUse.harness)) } } : {}),
+    also: stageThreads(st.reviewerUse ? recordsOf(recs, inputs.harness) : recs),
+    checkout: st.checkout,
+    ...(st.reviewerUse ? { reviewer: { harness: st.reviewerUse.harness, env: st.reviewerUse.env, also: stageThreads(recordsOf(recs, st.reviewerUse.harness)) } } : {}),
   });
   // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
-  let leased = null;
-  let stopLease = async () => {};
+  st.leased = null;
+  st.stopLease = async () => {};
   // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
-  let quiet = false;
+  st.quiet = false;
   // The stage's sandbox check (faults.mjs openSandboxCheck), once its decision calls' stage is known: a stage that ends before
   // then has no decider for its faults, and records any failed command's fault as unjudged.
-  let sandboxCheck = null;
+  st.sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
-    watch?.stop();
-    stopOverlap?.();
-    baseProofs?.take();
+    st.watch?.stop();
+    st.stopOverlap?.();
+    st.baseProofs?.take();
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait);
   };
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
-    await closeWorkerRelay(relay);
-    requests?.stop();
-    const workerKey = relay ? relay.totals() : null;
-    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    await closeWorkerRelay(st.relay);
+    st.requests?.stop();
+    const workerKey = st.relay ? st.relay.totals() : null;
+    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
-    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
     let usage;
     try {
       // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
-      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
       // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
       // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
-      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: st.sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
         log(`faults: ${String(e?.message || e).slice(0, 120)}`);
         return null;
       });
@@ -1918,7 +1918,7 @@ async function main() {
       // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
       await settleDecisionCosts();
       await flushDecisionSpend(repo, token, { role: "review" });
-      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, memory: wait?.event === MEMORY_PAUSE ? stagePause() : null, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
+      usage = writeUsage(usageDir, { lfsRequests: st.lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes: st.passes, exit, reason, outage, usageLimit, memory: wait?.event === MEMORY_PAUSE ? stagePause() : null, reentry: st.reentry, rerun: rerunRecord(), judgeOnly: st.judgeOnly, reviewPasses: st.reviewPasses, workerKey, credentialBasis: "see worker", billing: st.credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1926,19 +1926,19 @@ async function main() {
     log(`review exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}`);
     progress.models(usage.ran);
     // Blocked on its account's usage limit with no reset reported: automatic account choice passes the account over a while.
-    if (limits && exit === "blocked" && usage.limitRefused) await limits.spent(usage.limitRefused).catch((e) => log(`the account's guess could not be written (${String(e?.message || e).slice(0, 120)})`));
+    if (st.limits && exit === "blocked" && usage.limitRefused) await st.limits.spent(usage.limitRefused).catch((e) => log(`the account's guess could not be written (${String(e?.message || e).slice(0, 120)})`));
     // The provider's quota reading for the account, kept on the holds issue for automatic account choice (#391).
-    if (limits && (usage.quota || servedSilent(usage))) await limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
+    if (st.limits && (usage.quota || servedSilent(usage))) await st.limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
     // A reviewer on its own harness (#1077): its reading is its own account's.
-    if (limits && usage.reviewer && (usage.reviewer.quota || reviewerSilent(usage))) await limits.reading(usage.reviewer.quota ?? { harness: usage.reviewer.harness, silent: true }).catch((e) => log(`the reviewer's account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
+    if (st.limits && usage.reviewer && (usage.reviewer.quota || reviewerSilent(usage))) await st.limits.reading(usage.reviewer.quota ?? { harness: usage.reviewer.harness, silent: true }).catch((e) => log(`the reviewer's account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
     // Every stage, on every route, writes its spend line: what daily_usd, the finish card and max_objective_usd count.
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
-    if (spendInProgress() && !quiet) {
+    if (spendInProgress() && !st.quiet) {
       const line = stageSpendLine(usage);
       progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, event: wait?.event ?? null });
-    if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}`, lastStep);
+    if (!st.quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}`, lastStep);
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
     await progress.settled?.();
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
@@ -1948,13 +1948,13 @@ async function main() {
     // here, the state drawn from it, and the lease released once the record reads back (act.mjs endLease); an exit with
     // no record (an outage's) leaves the lease to expire into the lost-stage rule. A stage that never began holds
     // nothing and records nothing.
-    if (leased) {
-      await stopLease();
+    if (st.leased) {
+      await st.stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
-        await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "review", pr: st.pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: st.leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
-      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "review" } : null });
+      await endLease(repo, issue, st.leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "review" } : null });
     }
     stopWaiting();
     setOutput("exit", exit);
@@ -1962,10 +1962,15 @@ async function main() {
     setOutput("issue", String(issue));
   };
   // The trigger label comes off on every exit, so a re-label is always one more pass.
-  const dropLabel = () => removeLabel(repo, pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
+  const dropLabel = () => removeLabel(repo, st.pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
+  // A Blocked exit of the review stage: its trigger label off first, then the exit.
+  const block = async (f) => {
+    await dropLabel();
+    return applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", notify: inputs.notify, stage: "review", ...f }, token);
+  };
 
   // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
-  let stopInstall = null;
+  st.stopInstall = null;
   try {
     await run();
   } catch (e) {
@@ -1973,73 +1978,26 @@ async function main() {
     if (e instanceof InstallBlocked) {
       log(e.message);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: e.message, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: e.message, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
       await finish("blocked", e.message);
       return;
     }
-    // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
-    const refused = refusalExit(e, { stage: "review", issue });
-    if (refused) {
-      log(e.message.slice(0, 300));
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: refused.reason, key: refused.key, cause: "setup", notify: inputs.notify, stage: "review" }, token).catch((x) => log(`exit after refusal failed: ${x.message.slice(0, 120)}`));
-      await finish("blocked", refused.reason);
-      return;
-    }
-    // The harness's usage limit, past what the stage waits for in place: paused locally until its reset (its review
-    // label stays, for serve's resume), a `provider-quota` Block elsewhere (session.mjs usageLimitExit).
-    if (e?.code === USAGE_LIMIT) {
-      await usageLimitExit(e, {
-        local,
-        records,
-        finish,
-        goOn: limits?.limit,
-        block: async (reason, cause) => {
-          await dropLabel();
-          await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
-        },
-      });
-      return;
-    }
-    // This machine's network or GitHub's rate limit (spent, or past the client's retries: github.mjs outlasted), not the
-    // stage: paused locally (its review label stays, for
-    // serve's resume), an External Block elsewhere (session.mjs outageExit): `outage`, which mentions no one since the
-    // dispatcher relaunches the Objective's work, or `provider-quota`, which waits for the person it mentions.
-    if (unreachable(e)) {
-      await outageExit(e, {
-        local,
-        records,
-        finish,
-        deadlineAt,
-        block: async (reason, cause) => {
-          await dropLabel();
-          await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token);
-        },
-      });
-      return;
-    }
-    log(`review crashed: ${e.message.slice(0, 300)}`);
-    // A system error by its code and call alone: its message names a path on this machine (postedError).
-    const reason = `review crashed: ${postedError(e, { log: "the stage's log" }).slice(0, 200)}`;
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
-    await finish("blocked", reason);
-    throw e;
+    if (await stageFailed(e, { stage: "review", issue, local, records, deadlineAt, goOn: st.limits?.limit, notify: inputs.notify, block, finish })) throw e;
   } finally {
-    stopInstall?.stop();
-    await baseProofs?.end();
+    st.stopInstall?.stop();
+    await st.baseProofs?.end();
   }
 
   async function run() {
   if (agentError) {
     await dropLabel();
     const block = doctorBlock([agentError]);
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
     await finish("blocked", block.reason);
     return;
   }
-  if (pr.draft) {
-    log(`PR #${pr.number} is a draft (question or blocked); the reviewer waits for a human to mark it ready`);
+  if (st.pr.draft) {
+    log(`PR #${st.pr.number} is a draft (question or blocked); the reviewer waits for a human to mark it ready`);
     await dropLabel();
     await finish("skipped", "draft PR");
     return;
@@ -2050,7 +2008,7 @@ async function main() {
   // that means for it, and beginStage reads the issue's again. The PR's says who asked for this review, asked for only
   // when no person's ready mark did.
   const byReady = readyMark({ action: eventAction(), sender: eventSender() });
-  const [issueNow, startNotes, startEvents, prEvents] = await Promise.all([getIssue(repo, issue, token).then((d) => withBlockers(repo, d, token)), listComments(repo, issue, token), timelineOf(repo, issue, token).catch(() => null), byReady ? null : timelineOf(repo, pr.number, token).catch(() => null)]);
+  const [issueNow, startNotes, startEvents, prEvents] = await Promise.all([getIssue(repo, issue, token).then((d) => withBlockers(repo, d, token)), listComments(repo, issue, token), timelineOf(repo, issue, token).catch(() => null), byReady ? null : timelineOf(repo, st.pr.number, token).catch(() => null)]);
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueNow?.body);
   const stopped = stageCause(issueNow, inputs.objectiveLabel);
@@ -2063,7 +2021,7 @@ async function main() {
   // An activation of a draft that a person who cannot push made starts no review, on any entry point.
   const activationHold = startEvents && (await draftActivationHold(startEvents, issue, inputs.objectiveLabel, labelTrust(repo, token)));
   if (activationHold) {
-    log(`PR #${pr.number} ${activationHold}; no review`);
+    log(`PR #${st.pr.number} ${activationHold}; no review`);
     await finish("skipped", activationHold);
     return;
   }
@@ -2073,7 +2031,7 @@ async function main() {
     const cue = prEvents ? await reviewCueTrusted(prEvents, labelTrust(repo, token), async () => startNotes) : "unread";
     if (cue !== true) {
       const why = cue === "unread" ? "who applied the review label could not be read" : "the review label was applied by someone who cannot push";
-      log(`PR #${pr.number}: ${why}; no review`);
+      log(`PR #${st.pr.number}: ${why}; no review`);
       if (cue === false) await dropLabel();
       await finish("skipped", why);
       return;
@@ -2085,36 +2043,36 @@ async function main() {
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
   // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "review", issue));
-  const begun = await beginStage(repo, issue, "review", token, { read: { issue: issueNow, comments: startNotes, events: startEvents ?? undefined, pr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
+  const begun = await beginStage(repo, issue, "review", token, { read: { issue: issueNow, comments: startNotes, events: startEvents ?? undefined, pr: st.pr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
-    log(`PR #${pr.number}: ${begun.skip}; no review`);
+    log(`PR #${st.pr.number}: ${begun.skip}; no review`);
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the review again.
     if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
     else {
-      quiet = begun.quiet === true;
+      st.quiet = begun.quiet === true;
       await finish("skipped", begun.skip);
     }
     return;
   }
-  leased = begun.who;
-  stopLease = keepLease(repo, issue, leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  st.leased = begun.who;
+  st.stopLease = keepLease(repo, issue, st.leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
   // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
   // call, its label taken off as on any outage, which the dispatcher relaunches (session.mjs runnerToolsEnd).
   const noTools = runnerToolsEnd();
   if (noTools) {
     log(`blocked: ${noTools.reason}`);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, ...noTools }, token).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, ...noTools }, token).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
     await finish("blocked", noTools.reason);
     return;
   }
   // A PR moved off the default branch (baseBranchBlock): Blocked before any merge, attribute read or validation, since
   // this stage takes the PR's base for the default branch whose settings, workflow and .gitattributes it trusts.
-  const offBase = baseBranchBlock(pr);
+  const offBase = baseBranchBlock(st.pr);
   if (offBase) {
     log(`blocked: ${offBase.reason}`);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: offBase.reason, cause: offBase.cause, notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: offBase.reason, cause: offBase.cause, notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", offBase.reason);
     return;
   }
@@ -2123,16 +2081,16 @@ async function main() {
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
-    const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
+    const secrets = [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes: st.passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: "see worker", billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), judgeOnly: st.judgeOnly, reviewPasses: st.reviewPasses, workerKey: st.relay ? st.relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
     let took = true;
     try {
-      took = await stopStage({ cause, label: inputs.objectiveLabel, repo, issue, pr, records, finish: finishNow, opts: token, endNow });
+      took = await stopStage({ cause, label: inputs.objectiveLabel, repo, issue, pr: st.pr, records, finish: finishNow, opts: token, endNow });
     } catch (e) {
       log(`the stop's end failed: ${String(e?.message || e).slice(0, 200)}`);
     }
@@ -2156,15 +2114,15 @@ async function main() {
   mirrorComments(repo, issue);
   const readObjective = objectiveReader({ read: () => readWatched(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
   // With it, under the lease now: the people who vouch for the issue's text, and the PR's reviews (`reviews` below).
-  const [, textTrust, reviewsNow] = await Promise.all([readObjective.prime(), trustedIssue(repo, issue, issueNow, token), listReviews(repo, pr.number, token)]);
-  watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
+  const [, textTrust, reviewsNow] = await Promise.all([readObjective.prime(), trustedIssue(repo, issue, issueNow, token), listReviews(repo, st.pr.number, token)]);
+  st.watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
   // One review pass per PR. A PR that already has it (a Question draft a human marked ready, or a
   // rebased PR relabelled by the worker) skips the reviewer, answers only what is still unanswered, and
   // still gets validation, the exit and auto-merge: the merge path is this job's, not the reviewer's.
   // Only text a writer wrote reaches the reviewer and the answer and fix passes (objective-trust.mjs): the title and body
   // read with their author, last editor and latest title renamer, checked again at this stage before anything is set up for it, or a Block.
-  const trusted = await authorGate({ repo, issue, issueData: issueNow, pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, check: () => textTrust });
+  const trusted = await authorGate({ repo, issue, issueData: issueNow, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, check: () => textTrust });
   if (!trusted.ok) {
     log(trusted.reason);
     await finish("blocked", trusted.reason);
@@ -2173,19 +2131,19 @@ async function main() {
   const { issueData } = trusted;
   // The harness and models this Objective runs on (objective-trust.mjs choiceGate): the reviewer, and the fix and answer
   // passes, on what its labels choose over the repository's defaults, or a Block before anything is set up for it.
-  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
+  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
   if (!chosen.ok) {
     log(chosen.reason);
     await finish("blocked", chosen.reason);
     return;
   }
   Object.assign(inputs, chosen.inputs);
-  chosenLabels = chosen.labels;
+  st.chosenLabels = chosen.labels;
   // Whether the Objective's choice labels (harness, models, hosts) are still the ones this stage started on (#1527): a
   // review pass this stage runs itself runs on what it set up; a change, or labels it cannot read, is a new stage's.
   const choiceUnchanged = async () => {
     const now = await getIssue(repo, issue, token).then((d) => choiceLabels(d.labels), () => null);
-    return !!now && now.join("\n") === choiceLabels(chosenLabels).join("\n");
+    return !!now && now.join("\n") === choiceLabels(st.chosenLabels).join("\n");
   };
   // A foundation Objective (`pendulum:foundation`, trusted as the choice labels are): its review gets the foundation pass too.
   const foundation = !!chosen.foundation;
@@ -2194,7 +2152,7 @@ async function main() {
   if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
   // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
   // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
-  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
+  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
   if (acct.wait) {
     log(acct.wait);
     await finish("waiting", acct.wait, null, null, { event: "account-labels" });
@@ -2225,7 +2183,7 @@ async function main() {
       const block = doctorBlock(fails);
       log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
       await finish("blocked", block.reason);
       return;
     }
@@ -2235,22 +2193,22 @@ async function main() {
   if (inputs.reviewerHarness !== inputs.harness) {
     // With none picked, the reviewer's env still names the work's account: none here.
     const account = local ? stageAccountName(reviewerBaseEnv.PENDULUM_STAGE_ACCOUNT ?? null) : stageAccountName(process.env[REVIEWER_ACCOUNT_ENV] ?? null) && routeStageAccount(reviewerBaseEnv);
-    reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
+    st.reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
   }
-  progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
-  const workLimits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
+  const workLimits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
   // The reviewer's own account's limits (#1077): never pinned, since no account label names another harness's account.
-  const reviewerLimits = local || !reviewerUse?.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: reviewerUse.harness, account: reviewerUse.account, env: reviewerBaseEnv, opts: token });
+  const reviewerLimits = local || !st.reviewerUse?.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: st.reviewerUse.harness, account: st.reviewerUse.account, env: reviewerBaseEnv, opts: token });
   // Each refusal goes to the account of the harness it names (route-holds.mjs harnessLimits).
-  limits = harnessLimits({ harness: inputs.harness, work: workLimits, reviewerHarness: reviewerUse?.harness ?? null, reviewer: reviewerLimits });
-  if (limits) LIMIT.elsewhere = limits.elsewhere;
-  if (limits) LIMIT.hold = limits.hold;
+  st.limits = harnessLimits({ harness: inputs.harness, work: workLimits, reviewerHarness: st.reviewerUse?.harness ?? null, reviewer: reviewerLimits });
+  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
+  if (st.limits) LIMIT.hold = st.limits.hold;
   // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
   // A reviewer on its own harness: its account's choice decides for its refusals (#1077); locally automatic choice picks
   // it whenever it is on (local.mjs reviewerAccount), handed over in its setup.
   const workMoves = stageMoves({ local, limits: workLimits, pinned: acct.pinned });
-  const reviewerMoves = reviewerUse ? stageMoves({ local, limits: reviewerLimits, pinned: false, env: reviewerBaseEnv }) : false;
-  LIMIT.moves = reviewerUse ? (r) => (!r?.harness || r.harness === inputs.harness ? workMoves : r.harness === reviewerUse.harness && reviewerMoves) : workMoves;
+  const reviewerMoves = st.reviewerUse ? stageMoves({ local, limits: reviewerLimits, pinned: false, env: reviewerBaseEnv }) : false;
+  LIMIT.moves = st.reviewerUse ? (r) => (!r?.harness || r.harness === inputs.harness ? workMoves : r.harness === st.reviewerUse.harness && reviewerMoves) : workMoves;
   // An account label with no accounts declared for this route does nothing: the progress says so, once.
   if (acct.note) await progress(acct.note, { step: "setup", account: acct.note });
   // The chosen harness's credential (doctor.mjs credentialChecks), as the worker's job checks have it: a missing one Blocks
@@ -2260,7 +2218,7 @@ async function main() {
     const block = doctorBlock(credFails);
     log(`doctor: ${block.reason}`);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
     await finish("blocked", block.reason);
     return;
   }
@@ -2270,8 +2228,8 @@ async function main() {
   // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
   // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, the review starts nothing and the
   // Objective Blocks naming the cap and the total.
-  const capped = await stageStart({ inputs, repo, issue, pr, opts: token, apply: gateExit, before: dropLabel, stage: "review", self: `review:${progress.runId}` });
-  afterBlock = capped.afterBlock;
+  const capped = await stageStart({ inputs, repo, issue, pr: st.pr, opts: token, apply: gateExit, before: dropLabel, stage: "review", self: `review:${progress.runId}` });
+  st.afterBlock = capped.afterBlock;
   if (!capped.ok) {
     log(capped.reason);
     await finish("blocked", capped.reason);
@@ -2285,7 +2243,7 @@ async function main() {
   let decisionEnv = null;
   // On the work harness whatever harness the reviewer runs on (#1050): its own reviewer model then.
   const decisionStage = { harness: inputs.harness, model: (split ? inputs.workReviewerModel : inputs.reviewerModel) || inputs.model, env: () => decisionEnv, record: (r) => records.push(r) };
-  sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
+  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
   // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
   const editCheck = async () => {
     if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
@@ -2294,11 +2252,11 @@ async function main() {
       // start (below), never one minted before setup and install.
       if (!decisionEnv) {
         const early = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
-        decisionCred = early.env;
-        credentialBilling ??= early.billing;
-        progress.billing(credentialBilling);
-        for (const v of Object.values(decisionCred)) mask(v);
-        decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...decisionCred };
+        st.decisionCred = early.env;
+        st.credentialBilling ??= early.billing;
+        progress.billing(st.credentialBilling);
+        for (const v of Object.values(st.decisionCred)) mask(v);
+        decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...st.decisionCred };
       }
     } catch (e) {
       log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
@@ -2309,7 +2267,7 @@ async function main() {
   // The text its plan was made from (objective-trust.mjs planGate), before anything is set up for it: changed since, the
   // review, the answer pass and the merge do not go on with code made for the earlier text, and the stage Blocks. An
   // edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
-  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review", check: editCheck, progress });
+  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review", check: editCheck, progress });
   if (!planned.ok) {
     log(planned.reason);
     await finish("blocked", planned.reason);
@@ -2329,21 +2287,21 @@ async function main() {
   const srt = srtConfined(inputs.harness, process.env);
   // The PR conflicts after a sibling merged: no red. Unlabelled and In review, the dispatcher sends it back for a rebase.
   const conflictEnd = async () => {
-    const reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
+    const reason = `PR #${st.pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
     log(reason);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
     await finish("delivered", reason);
   };
   // Already so as the stage starts, on a head not validated yet, whose checks GitHub therefore never starts: nothing is
   // set up for it (#1802). Not while a Question of it may stand, which is put back first (questionStands).
-  if (!begun.decision.answers && inputs.ciChecks.length && conflictsAt(pr, pr.head.sha) && !(await headMarks(repo, pr.number, issue, pr.head.sha, token)).validated) return void (await conflictEnd());
+  if (!begun.decision.answers && inputs.ciChecks.length && conflictsAt(st.pr, st.pr.head.sha) && !(await headMarks(repo, st.pr.number, issue, st.pr.head.sha, token)).validated) return void (await conflictEnd());
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const [preparing, identity] = await Promise.all([checkoutStep(progress), gitIdentity(app, keeper.getter)]);
   // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
   const aheadNotes = await listComments(repo, issue, token);
   const built = aheadRefs(aheadNotes, issue, { writersKnown });
-  const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
   // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
@@ -2353,7 +2311,7 @@ async function main() {
   // cannot be checked are no answer: no review on a guess, and the next start reads them again.
   if (built.unread) {
     preparing.end();
-    const reason = `what PR #${pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
+    const reason = `what PR #${st.pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
     log(`${reason}; no review`);
     await finish("skipped", reason);
     return;
@@ -2363,30 +2321,30 @@ async function main() {
     preparing.end();
     await dropLabel();
     const on = aheadOf(aheadNotes, issue, { writersKnown });
-    const reason = `PR #${pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
+    const reason = `PR #${st.pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
     log(reason);
-    await setDraft(repo, pr.number, true, token);
+    await setDraft(repo, st.pr.number, true, token);
     await finish("waiting", reason, null, null, { event: BLOCKER_EVENT, on: on?.on ? builtOnName(on) : null });
     return;
   }
   // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
   // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
-  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
+  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => st.pr?.number ?? null, notify: inputs.notify, log }, token);
   // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
   // and what its setup and install run is guarded beside the default branch's.
   // #1481: a job whose workflow file is not the default branch's runs the default branch's setup, or, unreadable, none.
-  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
+  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [st.checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
   if (branchSet.block) {
     preparing.end();
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: branchSet.block.reason, cause: branchSet.block.cause, notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: branchSet.block.reason, cause: branchSet.block.cause, notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", branchSet.block.reason);
     return;
   }
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
-  await configureGit(checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
+  await configureGit(st.checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
   await outbox.feed();
   // Whatever an earlier stage left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
   const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
@@ -2398,28 +2356,28 @@ async function main() {
   backend(childBase).sandbox.pinGitState(childBase);
   // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's
   // install and validation run as the agent outside the harness's sandbox.
-  if (access.agent) await pinRunnerGit(checkout, childBase);
+  if (access.agent) await pinRunnerGit(st.checkout, childBase);
   if (lfs.used) log(!lfs.ok ? lfs.reason : lfs.warning ? `warning: ${lfs.warning}; the run goes on with pointer files` : "Git LFS: filters set up in the checkout, objects handed over");
   if (!lfs.ok) {
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", lfs.reason);
     return;
   }
-  await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
+  await installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
   // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
-  if (split) await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
+  if (split) await installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
   if (inputs.setup) {
     const setupStep = { step: "setup", span: true };
     await progress("setup", setupStep);
     // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
     // One that fails while this machine's network is down runs once more after it is back (checkout.mjs runSetup).
-    const tree = access.agent ? await outbox.defaultTree() : checkout;
+    const tree = access.agent ? await outbox.defaultTree() : st.checkout;
     const s = await runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed before review:" });
     setupStep.end = Date.now();
     if (!s.ok) {
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", "setup failed");
       return;
     }
@@ -2428,7 +2386,7 @@ async function main() {
     allowAgentEnv(Object.keys(wrote));
   }
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
-  const installTree = access.agent ? pendulumTree : checkout;
+  const installTree = access.agent ? pendulumTree : st.checkout;
   const install = installCommand(installTree, inputs.install);
   // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
   // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
@@ -2443,12 +2401,12 @@ async function main() {
   // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
   // it is no verdict on the PR. installDeps repairs it (a fetch failing for up to two minutes passes); still broken, the
   // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
-  const installed = (stopInstall = lazyInstall(
+  const installed = (st.stopInstall = lazyInstall(
     async (signal) => {
       if (!install) return { ok: true };
       const installStep = { step: "setup", span: true };
       await progress("install", installStep);
-      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
+      const i = await installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
       installStep.end = Date.now();
       if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
       return i;
@@ -2465,13 +2423,13 @@ async function main() {
   // A decision posted or edited after this read, with a person's ready mark, answers a Question this job raises.
   const readAt = Date.now();
   try {
-    ({ decisions, unread, answers: answersFound } = await foundAtStart(repo, { issue, prNumber: pr.number, self: await progress.self() }, token));
+    ({ decisions, unread, answers: answersFound } = await foundAtStart(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token));
   } catch (e) {
     // Unread because of an outage (network.mjs outageMet): the stage ends on it, its label kept (outageExit).
     if (outageMet(e)) throw e;
     const reason = `the maintainers' comments could not be read, so Pendulum cannot tell whether one asks for a change: ${e.message.slice(0, 160)}`;
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", reason);
     return;
   }
@@ -2479,7 +2437,7 @@ async function main() {
   // A person marked a Question ready: only what a maintainer said after the Question answers it. With nothing new and
   // the Question still open by Pendulum's records (questionStands), the PR goes back to a Question rather than merging
   // an unanswered one.
-  const questionAt = humanReady ? await questionRaisedAt(repo, pr, token) : null;
+  const questionAt = humanReady ? await questionRaisedAt(repo, st.pr, token) : null;
   // An earlier comment edited after the Question counts as its answer.
   let newDecisions = humanReady ? decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt)) : [];
   // A maintainer's word no pass has read (posted or edited during or after the worker's run, or during an earlier
@@ -2489,36 +2447,36 @@ async function main() {
   if (afterPush.length) log(`${afterPush.length} maintainer decision(s) no pass has read yet; the answer pass applies them`);
   if (questionStands({ decision: begun.decision, answers: newDecisions })) {
     const reason = "marked ready, but no maintainer answer since the question; answer in a comment on the issue or the PR, then mark it ready again";
-    log(`PR #${pr.number}: ${reason}`);
+    log(`PR #${st.pr.number}: ${reason}`);
     await dropLabel();
-    const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason, notify: inputs.notify, stage: "review" }, token);
+    const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "question", reason, notify: inputs.notify, stage: "review" }, token);
     await finish(applied?.exit ?? "question", applied?.reason ?? reason);
     return;
   }
   // Codex through the Vercel AI Gateway: the stint's session id, the one the worker's passes sent (harness.mjs gatewaySession).
   const gatewayId = [inputs.harness, inputs.reviewerHarness].includes("codex") && inputs.codexVercelAiGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
-  cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
-  credentialBilling = cred.billing;
-  progress.billing(credentialBilling);
+  st.cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
+  st.credentialBilling = st.cred.billing;
+  progress.billing(st.credentialBilling);
   // The reviewer's own credential (#1050), read from the env its calls start from; its passes are billed by it.
   if (split) {
-    reviewerCred = await credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv, session: gatewayId });
-    for (const v of Object.values(reviewerCred.env)) mask(v);
-    setStageBilling(reviewerCred.billing, inputs.reviewerHarness);
+    st.reviewerCred = await credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv, session: gatewayId });
+    for (const v of Object.values(st.reviewerCred.env)) mask(v);
+    setStageBilling(st.reviewerCred.billing, inputs.reviewerHarness);
   }
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
-  io.set({ decisions, prNumber: pr.number });
+  io.set({ decisions, prNumber: st.pr.number });
   // What the agent's sandbox holds no credential for, on its request, read with Pendulum's own token: Git LFS files the
   // repository's .lfsconfig leaves out (#1074, its helper in $PENDULUM_LFS) and CI results on GitHub (#1384, $PENDULUM_CI).
   const lfsRoute = lfs.used && lfs.ok ? lfsRequests({ io, outbox, progress, deadlineAt, step: "review" }) : null;
   const ciRoute = ciRequests({ io, repo, branch, base: defaultBranch, token: token.token, actionsToken: inputs.githubToken || token.token, secrets: stageSecrets });
-  requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
-  lfsAsked = lfsRoute && requests?.has(lfsRoute) ? lfsRoute : null;
-  ciAsked = requests?.has(ciRoute) ? ciRoute : null;
-  const harnessEnv = { ...childBase, ...cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
+  st.requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
+  st.lfsAsked = lfsRoute && st.requests?.has(lfsRoute) ? lfsRoute : null;
+  st.ciAsked = st.requests?.has(ciRoute) ? ciRoute : null;
+  const harnessEnv = { ...childBase, ...st.cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
   // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
-  const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
+  const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...st.reviewerCred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
   // The decision calls from here run on the harness env (decisionStage).
   decisionEnv = harnessEnv;
   // The drift advisory (lib/drift.mjs) on the answer and fix passes: advice only.
@@ -2535,13 +2493,13 @@ async function main() {
   // runs on harnessEnv (reviewerEnv on its own harness, #1050), and its calls are marked `reviewer` (runHarness strips them there too).
   // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir });
-  relay = opened.relay;
+  st.relay = opened.relay;
   const shellSecrets = opened.shell;
   // The token, the other values, and the key itself (which the shell no longer holds): masked in what the stage saves.
-  shellSecretValues = [...Object.values(shellSecrets), ...opened.masked];
+  st.shellSecretValues = [...Object.values(shellSecrets), ...opened.masked];
   if (opened.blocked) {
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: opened.blocked, cause: "setup", notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: opened.blocked, cause: "setup", notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", opened.blocked);
     return;
   }
@@ -2557,14 +2515,14 @@ async function main() {
     if (outageMet(e)) throw e;
     const reason = `the issue's comments could not be read, so Pendulum cannot tell what the plan ledger leaves after this PR: ${String(e?.message || e).slice(0, 160)}`;
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", reason);
     return;
   }
   const exitsNow = exitsOf(commentsNow, issue).records ?? [];
   const ledgerNow = ledgerOf(commentsNow, issue);
-  const splitPart = !closesWith(ledgerNow, exitsNow, pr.number);
-  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow, ledgerNow).filter((n) => n !== pr.number).length });
+  const splitPart = !closesWith(ledgerNow, exitsNow, st.pr.number);
+  const part = partBrief(ledgerNow, claimOf(exitsNow, st.pr.number), { parts: mergedPartsOf(exitsNow, ledgerNow).filter((n) => n !== st.pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
@@ -2593,20 +2551,20 @@ async function main() {
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
     setupGuard: outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null,
     shellSecrets: Object.keys(shellSecrets),
-    lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null,
-    ciOpen: !!ciAsked,
+    lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null,
+    ciOpen: !!st.ciAsked,
   });
   // Resume policy: under fix-passes the worker's saved session carries this job's fix and answer
   // passes; the reviewer always runs in its own fresh session.
   let restored = null;
   if (inputs.resumePolicy === "fix-passes") {
-    restored = await restoreTranscript({ repo, issue, token: inputs.githubToken || token.token, checkout, workDir: join(usageDir, ".."), harness: inputs.harness, seal: usageSeal({ key: sealKey, publish: inputs.publishTranscripts, payload: eventPayload(), readRepo: () => getRepo(repo, { token: inputs.githubToken || token.token, noRateWait: true }) }) });
+    restored = await restoreTranscript({ repo, issue, token: inputs.githubToken || token.token, checkout: st.checkout, workDir: join(usageDir, ".."), harness: inputs.harness, seal: usageSeal({ key: sealKey, publish: inputs.publishTranscripts, payload: eventPayload(), readRepo: () => getRepo(repo, { token: inputs.githubToken || token.token, noRateWait: true }) }) });
     if (restored.id) session.id = restored.id;
   }
   // Every stage says how it entered, resumed or fresh and why, in its progress and in result.json.
-  reentry = restored ? { resumed: !!restored.id, from: restored.from ?? null, reason: restored.id ? null : restored.reason } : { resumed: false, from: null, reason: "resume policy is fresh" };
-  const entered = reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
-  await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
+  st.reentry = restored ? { resumed: !!restored.id, from: restored.from ?? null, reason: restored.id ? null : restored.reason } : { resumed: false, from: null, reason: "resume policy is fresh" };
+  const entered = st.reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${st.reentry.from}` : `fresh (${st.reentry.reason})`;
+  await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!st.reentry.resumed });
   for (const [h, m] of new Map([[inputs.reviewerHarness || inputs.harness, inputs.reviewerModel], [inputs.harness, inputs.model]].filter(([, m]) => m).map(([h, m]) => [`${h} ${m}`, [h, m]])).values()) {
     const unpriced = unpricedCodex(h, m, { gateway: !!inputs.codexVercelAiGatewayKey });
     if (unpriced) {
@@ -2622,9 +2580,9 @@ async function main() {
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
   // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
   // its validation loops: a command is run there once a stage.
-  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
+  const baseRuns = openBaseRuns({ checkout: st.checkout, branch: defaultBranch, head: () => outbox.trunk, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // A red of the commands outside the change that a sibling Objective's stage met the same way (#1223, lib/shared-reds.mjs).
-  const sharedReds = openSharedReds({ repo, issue, prNumber: pr.number, token: () => token.token, notify: inputs.notify });
+  const sharedReds = openSharedReds({ repo, issue, prNumber: st.pr.number, token: () => token.token, notify: inputs.notify });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks
   // whether the passes' commits only answer, with the review's findings (answerGate).
   const fixTexts = [];
@@ -2639,8 +2597,8 @@ async function main() {
   // #1663, #1724): the review runs again on the new one, and this stage ends.
   const movedEnd = async (to) => {
     await beforeExit?.();
-    await drive(relabelSteps(), labelStep({ repo, prNumber: pr.number, token }));
-    const reason = `PR #${pr.number}'s head moved to ${to.slice(0, 7)} while this stage validated the head before it; the review runs again on the new head`;
+    await drive(relabelSteps(), labelStep({ repo, prNumber: st.pr.number, token }));
+    const reason = `PR #${st.pr.number}'s head moved to ${to.slice(0, 7)} while this stage validated the head before it; the review runs again on the new head`;
     log(reason);
     await finish("delivered", reason);
   };
@@ -2650,13 +2608,13 @@ async function main() {
   const preSettled = async (pre) => {
     records.push(...pre.usage);
     if (pre.usage.length) fixTexts.push(...(pre.given ?? []), pre.lastOutput);
-    passes += pre.passes;
+    st.passes += pre.passes;
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = await handover.news();
     if (pre.usage.length) await outbox.push();
     // A person's push this push took as the branch's newest state (#1348): the head validated is the one Pendulum tried.
     const took = pre.usage.length ? outbox.took : null;
-    if (pre.usage.length || handoverNews) pr = await publish(pr);
+    if (pre.usage.length || handoverNews) st.pr = await publish(st.pr);
     if (pre.moved) return void (await movedEnd(pre.moved));
     if (pre.conflict) {
       await conflictEnd();
@@ -2671,7 +2629,7 @@ async function main() {
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();
       const why = relayReason(d.reason || "validation red before review");
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), commands: blockCommands(d, inputs), unjudged: d.unjudged === true, detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), commands: blockCommands(d, inputs), unjudged: d.unjudged === true, detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", why);
       return false;
     }
@@ -2688,15 +2646,15 @@ async function main() {
       owedRounds = pre.owed;
       return true;
     }
-    const v = await validatedOn({ repo, issue, prNumber: pr.number, sha: pre.sha || took?.tried || outbox.expected() || pr.head.sha, token });
-    pr = v.pr;
+    const v = await validatedOn({ repo, issue, prNumber: st.pr.number, sha: pre.sha || took?.tried || outbox.expected() || st.pr.head.sha, token });
+    st.pr = v.pr;
     if (v.moved) {
       log(v.moved);
       await finish("delivered", v.moved);
       return false;
     }
     // The path checks the head was validated with, named in the PR body (#1106).
-    pr = await pathChecksOnPr(repo, pr, { issue, line: pre.pathChecks }, token);
+    st.pr = await pathChecksOnPr(repo, st.pr, { issue, line: pre.pathChecks }, token);
     return true;
   };
 
@@ -2705,7 +2663,7 @@ async function main() {
   // when the stage has ended; false when the wait could not be recorded, and `d` is then a Block, Pendulum's or the
   // outage's it met, never the work's (base-wait.mjs baseWaitBlock).
   const baseWaited = async (d) => {
-    const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: d.baseWait, labels: issueData.labels, token: token.token });
+    const end = await baseWaitEnd({ repo, issue, pr: st.pr, head: outbox.expected() || st.pr.head.sha, wait: d.baseWait, labels: issueData.labels, token: token.token });
     if (!end.ok) {
       log(`${end.why}; Blocking instead`);
       baseWaitBlock(d, end);
@@ -2730,7 +2688,7 @@ async function main() {
   pass: for (;;) {
   const passAt = Date.now();
   const passUsd = sumSpend(records).usd;
-  const marks = await headMarks(repo, pr.number, issue, pr.head.sha, token);
+  const marks = await headMarks(repo, st.pr.number, issue, st.pr.head.sha, token);
   // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own
   // answer and fix passes after it: session.mjs coveredHead), or only a rebase of it, gets no second pass: it is
   // validated and merged, and only what is still unanswered is answered. Commits written after it (the work stage
@@ -2741,13 +2699,13 @@ async function main() {
   // declared generated path, or holds one Pendulum's merge took the default branch's side of (#1206, the answer pass's
   // update, clean or not), as in the work stage, with local mode's record of greens by tree (regenerated.mjs, #1222).
   const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
-  const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
-  const startHead = outbox.expected() || pr.head.sha;
+  const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
+  const startHead = outbox.expected() || st.pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
   const alreadyReviewed = scope.covered;
   const foundationDue = foundation && (!alreadyReviewed || !covered.foundation);
-  if (alreadyReviewed) log(`PR #${pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}no second reviewer pass: its open findings are answered, then it is validated and merged`);
-  else if (scope.since) log(`PR #${pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, ${scope.conflictOnly ? "the send-back's resolution of its conflicts" : "the changes since that head, with the resolution of the conflicts"} in ${conflictFiles(scope.conflicts)}${scope.conflictOnly ? " and its fix passes" : ""}` : ", the changes since that head"}`);
+  if (alreadyReviewed) log(`PR #${st.pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}no second reviewer pass: its open findings are answered, then it is validated and merged`);
+  else if (scope.since) log(`PR #${st.pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, ${scope.conflictOnly ? "the send-back's resolution of its conflicts" : "the changes since that head, with the resolution of the conflicts"} in ${conflictFiles(scope.conflicts)}${scope.conflictOnly ? " and its fix passes" : ""}` : ", the changes since that head"}`);
   // A head already reviewed whose stage applies maintainers' decisions (a Question's answer, a comment no pass had read):
   // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
   // they apply the decisions, by the review stage that reviews them.
@@ -2759,7 +2717,7 @@ async function main() {
   const baseChecked = await baseCheckRun({
     repo,
     issue,
-    pr,
+    pr: st.pr,
     comments: marks.comments,
     baseRuns,
     commands: inputs.validationRun,
@@ -2778,12 +2736,12 @@ async function main() {
     // its check runs and commit statuses say, takes their result as its validation (validationLoop `proven`); one they
     // have not reported on waits for them, with no command run on the machine beside them (`checksAlone`).
     const { proven, checksAlone } = await reviewChecksProof({ inputs, sha: startHead, read: (sha) => checksOn(repo, sha, inputs.ciChecks, token) });
-    log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; ${proven ? "its required checks are green on it, so their result is its validation" : `running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`}`);
-    const preArgs = { stopOnConflict: true, usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall, endOnMove: true } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover, scratch, proven, checksAlone };
+    log(`head ${st.pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; ${proven ? "its required checks are green on it, so their result is its validation" : `running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`}`);
+    const preArgs = { stopOnConflict: true, usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: st.pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall, endOnMove: true } : null, outbox, checkout: st.checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: st.pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover, scratch, proven, checksAlone };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
-      overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }, { beside: true }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty", onIdle: local ? noteIdle : undefined });
-      stopOverlap = overlap.stop;
+      overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }, { beside: true }), progress, head: () => outbox.expected() || st.pr.head.sha, conflicted: async () => (await getPr(repo, st.pr.number, token)).mergeable_state === "dirty", onIdle: local ? noteIdle : undefined });
+      st.stopOverlap = overlap.stop;
       // The first reading of the head's checks (or the pass's end, before any): a required check red already, or a pass
       // that ended, is waited for here; else the reviewer (or the answer pass) starts and the wait goes on beside it.
       if (!(await overlap.beside(alreadyReviewed ? null : "reviewer"))) {
@@ -2792,7 +2750,7 @@ async function main() {
       }
     } else pre = await validate(preArgs);
     if (pre && !(await preSettled(pre))) return;
-    if (overlap) pr = await getPr(repo, pr.number, token);
+    if (overlap) st.pr = await getPr(repo, st.pr.number, token);
   }
 
   // A red merge-queue run the merge pass handed here (session.mjs mergeReadyOne "queue-red", readQueueRed), read as
@@ -2801,7 +2759,7 @@ async function main() {
   // the merge below enqueues it again as any drop (or Blocks at the queue's bound).
   const queued = heldRed
     ? null
-    : await readQueueRed({ repo, issue, prNumber: pr.number, base: defaultBranch, head: outbox.expected() || pr.head.sha, objectiveLabel: inputs.objectiveLabel, names: async () => (inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, token).catch(() => [])), triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), progressCheck: stageProgress, diffStat: (from, to) => mirrorOwnStat(outbox.git, from, to), token: token.token, actionsToken: inputs.githubToken || token.token }).catch((e) => {
+    : await readQueueRed({ repo, issue, prNumber: st.pr.number, base: defaultBranch, head: outbox.expected() || st.pr.head.sha, objectiveLabel: inputs.objectiveLabel, names: async () => (inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, token).catch(() => [])), triage: openTriage({ inputs, repo, issue, prNumber: st.pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), progressCheck: stageProgress, diffStat: (from, to) => mirrorOwnStat(outbox.git, from, to), token: token.token, actionsToken: inputs.githubToken || token.token }).catch((e) => {
         // The stage harness's usage limit in its progress check ends the stage on it; the drop stays handed.
         if (e?.code === USAGE_LIMIT) throw e;
         // Unread, the drop stays handed: the merge pass hands it to the next review stage.
@@ -2820,7 +2778,7 @@ async function main() {
     if (queued.state === "blocked") {
       log(queued.reason);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: queued.reason, cause: queued.cause ?? "work", unjudged: queued.unjudged === true, detail: queued.red?.tail ?? "", notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: queued.reason, cause: queued.cause ?? "work", unjudged: queued.unjudged === true, detail: queued.red?.tail ?? "", notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", queued.reason);
       return;
     }
@@ -2836,10 +2794,10 @@ async function main() {
   // mirror cannot make it), and the changes since the covered head when that is all that is new.
   const read = await reviewRead({
     scope,
-    head: outbox.expected() || pr.head.sha,
+    head: outbox.expected() || st.pr.head.sha,
     rescope: (head) => reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head, maxBytes: REVIEW_DIFF_BYTES }),
     wholeDiff: async (head) => {
-      const prd = await prDiff(repo, { ...pr, head: { ...pr.head, sha: head } }, token, { diffOf: (base, to) => mirrorDiff(outbox.git, base, to, { mergeBase: true, maxBytes: REVIEW_DIFF_BYTES }) });
+      const prd = await prDiff(repo, { ...st.pr, head: { ...st.pr.head, sha: head } }, token, { diffOf: (base, to) => mirrorDiff(outbox.git, base, to, { mergeBase: true, maxBytes: REVIEW_DIFF_BYTES }) });
       if (prd.source !== "history") log(`the PR's diff came from GitHub's files API (Pendulum's mirror: ${prd.historyError})${prd.unlisted ? `; ${prd.unlisted} file(s) are past the API's listing` : ""}`);
       return prd.text;
     },
@@ -2850,7 +2808,7 @@ async function main() {
   // answers (#1315, #1578, handoff.mjs earlierReview); with any of these reads failed, it goes on without them.
   const earlier =
     laterPass(scope)
-      ? await Promise.all([listReviewComments(repo, pr.number, token), reviewThreads(repo, pr.number, issue, token), listComments(repo, pr.number, token)]).then(
+      ? await Promise.all([listReviewComments(repo, st.pr.number, token), reviewThreads(repo, st.pr.number, issue, token), listComments(repo, st.pr.number, token)]).then(
           ([c, threads, comments]) => earlierReview(reviews, c, issue, { threads, answers: answersOf({ comments, lineComments: c }) }),
           (e) => {
             if (outageMet(e)) throw e;
@@ -2902,7 +2860,7 @@ async function main() {
   const deletionWait = async ({ held, way }) => {
     for (const n of way.wait.filter((k) => !way.already.includes(k))) await restCall(`repos/${repo.full}/issues/${issue}/dependencies/blocked_by`, { ...token, method: "POST", body: { issue_id: (await getIssue(repo, n, token)).id } });
     await upsertComment(repo, issue, deletionMark(issue), deletionWaitNote(held.filter((h) => way.wait.includes(h.carrier)), way.wait), token);
-    log(`PR #${pr.number} deletes ${held.map((h) => h.path).join(", ")}, which ${way.wait.map((n) => `#${n}`).join(", ")} still delivers: #${issue} now waits for ${way.wait.length === 1 ? "it" : "them"}`);
+    log(`PR #${st.pr.number} deletes ${held.map((h) => h.path).join(", ")}, which ${way.wait.map((n) => `#${n}`).join(", ")} still delivers: #${issue} now waits for ${way.wait.length === 1 ? "it" : "them"}`);
     // A stop that came while an exit was committed to ended nothing: the stage stops on it now.
     const stoppedMeanwhile = reopenExit();
     if (stoppedMeanwhile) {
@@ -2953,7 +2911,7 @@ async function main() {
         let readerSession = null;
         const call = async (prompt, schema, label, { same = false } = {}) => {
           if (same && !readerSession) return null;
-          const rec = await reviewerCall(io, { harness: inputs.reviewerHarness, model: inputs.reviewerModel, effort: inputs.reviewerEffort, prompt, ...(same ? { resume: readerSession } : {}), maxUsd: Math.max(0, passCap() - sumSpend(records).usd), schema, reviewer: true, cwd: checkout, env: reviewerEnv, timeoutMs: reviewCallTimeout(remainingMs(deadlineAt)) ?? undefined, eventsFile, label });
+          const rec = await reviewerCall(io, { harness: inputs.reviewerHarness, model: inputs.reviewerModel, effort: inputs.reviewerEffort, prompt, ...(same ? { resume: readerSession } : {}), maxUsd: Math.max(0, passCap() - sumSpend(records).usd), schema, reviewer: true, cwd: st.checkout, env: reviewerEnv, timeoutMs: reviewCallTimeout(remainingMs(deadlineAt)) ?? undefined, eventsFile, label });
           records.push(rec);
           mark(rec);
           readerSession = rec.sessionId ?? null;
@@ -2969,7 +2927,7 @@ async function main() {
         const found = await secondCompare({ parent: { number: project.parent, title: project.title, body: project.body }, base: outbox.base, deleted, states, children: asked, call, tag: randomBytes(8).toString("hex") });
         if (found.failed) log(`project #${project.parent}: ${found.failed} gave no answer; the next review of this PR makes it`);
         else {
-          await upsertComment(repo, project.parent, relistMark(project.parent), relistNote({ pr: pr.number, list: listSha(project.body), files, lines: found.lines, homeless: found.homeless }), token);
+          await upsertComment(repo, project.parent, relistMark(project.parent), relistNote({ pr: st.pr.number, list: listSha(project.body), files, lines: found.lines, homeless: found.homeless }), token);
           second = { findings: relistFindings(project.parent, found.homeless, deleted) };
           log(`project #${project.parent}: what this PR removes was listed again: ${found.lines} line(s), ${found.homeless.length} with no home`);
         }
@@ -2988,21 +2946,21 @@ async function main() {
     // Each acceptance entry's own test on the commit the PR started from (#1556), beside the reviewer where each run is
     // apart (not on a runner: base-proofs.mjs): once per review of a head, for the tests this
     // review's diff changes. What it has when the review is ready goes up with it.
-    await baseProofs?.end();
-    baseProofs = !ledgerNow || ledgerNow.unread ? null : openBaseProofs({
-      checkout,
+    await st.baseProofs?.end();
+    st.baseProofs = !ledgerNow || ledgerNow.unread ? null : openBaseProofs({
+      checkout: st.checkout,
       git: outbox.git,
       base: outbox.base,
       head: read.head,
       plan: planProofsIn(planIn(ledgerNow)),
       entries: acceptanceEntries(issueData.body),
-      claim: claimOf(exitsNow, pr.number),
+      claim: claimOf(exitsNow, st.pr.number),
       changed: diffPaths(reviewDiff),
       scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: remainingMs(deadlineAt) },
       judge: openBaseTestCheck({ inputs, stage: decisionStage }),
       raised: async () => {
         const ids = ownReviewIdsOf(reviews, issue);
-        return ids.size ? raisedTests(reviews.filter((r) => ids.has(r.id)), await listReviewComments(repo, pr.number, token)) : new Set();
+        return ids.size ? raisedTests(reviews.filter((r) => ids.has(r.id)), await listReviewComments(repo, st.pr.number, token)) : new Set();
       },
       apart: !!backend().sandbox.apart,
     });
@@ -3057,7 +3015,7 @@ async function main() {
               model: inputs.reviewerModel,
               effort: inputs.reviewerEffort,
               fallback: inputs.reviewerFallback,
-              over: () => over() || overBudget,
+              over: () => over() || st.overBudget,
               timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
               run: async ({ model, effort, label, timeoutMs }) => {
                 // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
@@ -3070,10 +3028,10 @@ async function main() {
                       effort,
                       label,
                       timeoutMs,
-                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
                       schema: reviewSchema({ entries: acceptanceEntries(issueData.body), foundation: true }),
                       maxUsd: lanes.foundation.cap,
-                      cwd: checkout,
+                      cwd: st.checkout,
                       env: reviewerEnv,
                       eventsFile,
                       onLine: foundationLive.onLine,
@@ -3120,12 +3078,12 @@ async function main() {
     harness: inputs.reviewerHarness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
     schema: reviewSchema({ entries: acceptanceEntries(issueData.body), decisions, lines: project?.lines ?? [] }),
     agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
     reviewer: true,
-    cwd: checkout,
+    cwd: st.checkout,
     env: reviewerEnv,
     timeoutMs: reviewTimeout,
     eventsFile,
@@ -3148,9 +3106,9 @@ async function main() {
     records.push(reviewRec);
     release("review");
     // A review pass this stage runs itself counts once its reviewer has run (#1527).
-    if (passOwed) {
-      reviewPasses += 1;
-      passOwed = false;
+    if (st.passOwed) {
+      st.reviewPasses += 1;
+      st.passOwed = false;
     }
   }
   foundationFailed();
@@ -3159,7 +3117,7 @@ async function main() {
     await endFoundation();
     const pre = await overlap.reviewerDone();
     overlap = null;
-    stopOverlap = null;
+    st.stopOverlap = null;
     await preSettled(pre);
   };
   if (overlap?.ends()) return overlapEnded();
@@ -3185,7 +3143,7 @@ async function main() {
   else if (reviewRerun({ missed, rec: reviewRec, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
     log(`reviewer on ${inputs.reviewerModel || inputs.reviewerHarness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.reviewerHarness}${again.effort ? ` at ${again.effort}` : ""}`);
-    const retryCap = over() || overBudget ? null : await claim("review");
+    const retryCap = over() || st.overBudget ? null : await claim("review");
     if (retryCap === null) {
       await endFoundation();
       return blockedAtCap("the reviewer's rerun");
@@ -3200,12 +3158,12 @@ async function main() {
         harness: inputs.reviewerHarness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
         schema: reviewSchema({ entries, decisions, lines: project?.lines ?? [] }),
         agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
         reviewer: true,
-        cwd: checkout,
+        cwd: st.checkout,
         env: reviewerEnv,
         timeoutMs: retryNow,
         eventsFile,
@@ -3231,7 +3189,7 @@ async function main() {
     const cause = reviewRec.refusal && !retryRec ? refusalCause(reviewRec.refusal) : [reviewRec, retryRec].filter(Boolean).every(cutOffStands) ? "outage" : "pendulum";
     log(reason);
     await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
     await finish("blocked", reason);
     return;
   }
@@ -3249,7 +3207,7 @@ async function main() {
       const reason = last.refusal ? refusalReason(last.refusal) : `the foundation pass produced no review (${found.recs.map((r) => reviewCallEnd(r, reviewOf(r))).join(", then ")}), so nothing was posted and the PR does not merge`;
       log(reason);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: last.refusal ? refusalCause(last.refusal) : found.recs.every(cutOffStands) ? "outage" : "pendulum", notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause: last.refusal ? refusalCause(last.refusal) : found.recs.every(cutOffStands) ? "outage" : "pendulum", notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", reason);
       return;
     }
@@ -3261,7 +3219,7 @@ async function main() {
   const overlapSettle = async (settled = null) => {
     const pre = settled ?? (await overlap.reviewerDone());
     overlap = null;
-    stopOverlap = null;
+    st.stopOverlap = null;
     return preSettled(pre);
   };
   if (overlap?.settled() && !(await overlapSettle())) return;
@@ -3269,7 +3227,7 @@ async function main() {
   const reviewerLogin = app.appSlug ? `${app.appSlug}[bot]` : null;
   // Pendulum's own reviews on this PR (the marker in the body, from Pendulum or someone who can push): their comments are the reviewer's.
   // A failed read gives null: the App's login decides then, or, with none (local mode), the reviews the list reads itself.
-  const pendulumReviewIds = () => ownReviewIds(repo, pr.number, issue, token);
+  const pendulumReviewIds = () => ownReviewIds(repo, st.pr.number, issue, token);
   // Pendulum's own findings still open on the PR from an earlier review (never a third party's or a writer's comment):
   // an entry judged not met again gets no second comment beside its open one. Read only when an earlier review of
   // Pendulum's exists and this answer judges an entry not met; unread, each such entry gets its comment as before.
@@ -3277,7 +3235,7 @@ async function main() {
   // back (owedAnswer).
   const openFindings =
     !alreadyReviewed && !scope.first && (reviewOf(answer).acceptance || []).some((a) => !a.met)
-      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
+      ? await unaddressedReviewComments(repo, st.pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
           (open) => owedAnswer(open.filter((c) => !c.from && !c.writer)),
           (e) => {
             // Unread because of an outage (network.mjs outageMet): the stage ends on it, as on any read.
@@ -3287,14 +3245,14 @@ async function main() {
           },
         )
       : [];
-  const proofs = alreadyReviewed ? null : reviewProofs(baseProofs?.take(), { safetyOnly: inputs.reviewPolicy === SAFETY_ONLY });
+  const proofs = alreadyReviewed ? null : reviewProofs(st.baseProofs?.take(), { safetyOnly: inputs.reviewPolicy === SAFETY_ONLY });
   if (proofs) log(proofs.line);
   // The parent's lines this review judged: one not delivered is Pendulum's own finding, with the line's key in its record.
   const lineJudged = project?.compared && project.lines.length && !alreadyReviewed ? linesJudged(answer.structured, project.lines) : null;
   // A held deletion whose finding from an earlier pass is still open gets no second one.
   const raised =
     heldDeleted.length && (alreadyReviewed || !scope.first)
-      ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
+      ? await unaddressedReviewComments(repo, st.pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), answers: answersFound }).then(
           (open) => open.map((c) => deletedOfFinding(c.body)).filter(Boolean),
           (e) => {
             if (outageMet(e)) throw e;
@@ -3325,17 +3283,17 @@ async function main() {
   let postedAt = null;
   if (post) {
     // A stop comes first (stop.mjs confirmRunning): a stopped Objective gets no review label back and no exit of this stage.
-    const moved = await headMovedFrom({ repo, prNumber: pr.number, own: outbox.expected() || read.head, token, before: () => beforeExit?.() });
+    const moved = await headMovedFrom({ repo, prNumber: st.pr.number, own: outbox.expected() || read.head, token, before: () => beforeExit?.() });
     if (moved) {
-      const reason = `PR #${pr.number}'s head moved to ${moved.slice(0, 7)} while the reviewer read ${read.head.slice(0, 7)}; nothing is posted and the review runs again on the new head`;
+      const reason = `PR #${st.pr.number}'s head moved to ${moved.slice(0, 7)} while the reviewer read ${read.head.slice(0, 7)}; nothing is posted and the review runs again on the new head`;
       log(reason);
       await finish("delivered", reason);
       return;
     }
-    const posted = await postReview(repo, pr.number, { body: post.body, comments, commitId: read.head }, token);
+    const posted = await postReview(repo, st.pr.number, { body: post.body, comments, commitId: read.head }, token);
     postedAt = read.head;
     // The review this stage's reviewer raised its findings in (#546): the report counts them against this stage.
-    await progress.findings({ pr: pr.number, reviews: [posted.review?.id] });
+    await progress.findings({ pr: st.pr.number, reviews: [posted.review?.id] });
     log(`posted review with ${placeholder ? "no line findings (placeholder in the body: nothing to answer)" : `${comments.length} comment(s)`}${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}, answered from there` : ""}`);
   }
   // What this stage's review covers as it goes (#350, coverAfter), recorded on the PR (recordCovered): its own answer and
@@ -3359,7 +3317,7 @@ async function main() {
   const unrecordedEnd = async (c) => {
     if (!c.unrecorded) return false;
     const blocked = { exit: "delivered" };
-    coverExit(blocked, c, { reviewedAt, answerFrom: reviewedAt, prNumber: pr.number });
+    coverExit(blocked, c, { reviewedAt, answerFrom: reviewedAt, prNumber: st.pr.number });
     log(blocked.reason);
     await finish("blocked", blocked.reason, blocked.outage ?? null);
     return true;
@@ -3372,7 +3330,7 @@ async function main() {
     const taken = await outbox.takenSince(reviewedAt);
     const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, taken: taken?.to ?? null, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
-    const kept = await writeCovered(c, { held, write: () => recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
+    const kept = await writeCovered(c, { held, write: () => recordCovered(repo, st.pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
     if (c.doubted) c.doubted = kept;
     const said = answerGateLine(gate?.review ? { ...gate, doubted: c.doubted?.paths ?? null } : gate, answerAsk);
     if (said) log(said);
@@ -3386,11 +3344,11 @@ async function main() {
   // label back once that review exists or the bound has passed, and that review stage, with Pendulum's own review
   // already posted (reviewsCover), runs no reviewer pass and goes on from here.
   // A stop's end stands (holdIfStopped); otherwise the stage ends only where the dispatcher will resume it (thirdPartyGate).
-  const third = await thirdPartyGate({ repo, issue, pr, labels: issueData.labels, names: inputs.thirdPartyReviewers, own: async () => [reviewerLogin, await progress.self()].filter(Boolean), skip: over() || overBudget, progress, waitMs: inputs.thirdPartyWaitMs, opts: token, beforeEnd: holdIfStopped });
+  const third = await thirdPartyGate({ repo, issue, pr: st.pr, labels: issueData.labels, names: inputs.thirdPartyReviewers, own: async () => [reviewerLogin, await progress.self()].filter(Boolean), skip: over() || st.overBudget, progress, waitMs: inputs.thirdPartyWaitMs, opts: token, beforeEnd: holdIfStopped });
   if (third.wait) {
     // What this stage covers so far (a fix pass after the reviewer), recorded for the stage that takes the wait up.
     if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return;
-    const reason = `waiting for ${third.wait.missing.join(", ")} to review ${pr.head.sha.slice(0, 7)}, until ${whenText(third.wait.until)}`;
+    const reason = `waiting for ${third.wait.missing.join(", ")} to review ${st.pr.head.sha.slice(0, 7)}, until ${whenText(third.wait.until)}`;
     log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
     await finish("waiting", reason, null, null, { event: "third-party", on: third.wait.missing.join(", "), until: new Date(third.wait.until).toISOString() });
     return;
@@ -3419,9 +3377,9 @@ async function main() {
       effort: inputs.reviewerEffort,
       agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
       env: reviewerEnv,
-      cwd: checkout,
+      cwd: st.checkout,
       eventsFile,
-      maxUsd: () => (over() || overBudget ? 0 : Math.max(0, passCap() - sumSpend(records).usd)),
+      maxUsd: () => (over() || st.overBudget ? 0 : Math.max(0, passCap() - sumSpend(records).usd)),
       timeoutMs: () => reviewCallTimeout(remainingMs(deadlineAt)),
       record: (rec) => {
         mark(rec, rec);
@@ -3473,15 +3431,15 @@ async function main() {
   };
   const answerCheck = async (findings, repliesText, headGreen = null) => {
     await installed();
-    const head = outbox.expected() || pr.head.sha;
+    const head = outbox.expected() || st.pr.head.sha;
     // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
     // ended green on it (validatedHead, or the wait beside the judging: headGreen), and it is no red the stage held
     // (heldRed), which the answer pass may have fixed beside the finding. The finding's commit counts as the code without
     // the fix only then; a red of the named test on a head known green is its arguments', not a failed fix (#927).
-    const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, pr.number, issue, sha, token)));
-    const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
+    const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, st.pr.number, issue, sha, token)));
+    const runTest = namedTestRunner({ checkout: st.checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
     const handoverText = await handoverNow();
-    return { head, handover: handoverText, args: { repo, issue, prNumber: pr.number, findings: await projectFacts(findings, head), repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
+    return { head, handover: handoverText, args: { repo, issue, prNumber: st.pr.number, findings: await projectFacts(findings, head), repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: st.pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
   };
   // A project line's finding (project.mjs lineFindings) the check settled as fixed or answered, which it does only when
   // the code at the head delivers the whole line or the line is out of the project's list (project.mjs projectRule):
@@ -3509,16 +3467,16 @@ async function main() {
   // threads (session.mjs openFindings).
   const openNow = () =>
     sameMoment(async () => {
-      askAhead([() => listReviews(repo, pr.number, token), () => listReviewComments(repo, pr.number, token)]);
+      askAhead([() => listReviews(repo, st.pr.number, token), () => listReviewComments(repo, st.pr.number, token)]);
       const answers = answersFound;
       answersFound = null;
-      return readOpenFindings(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided, answers });
+      return readOpenFindings(repo, st.pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided, answers });
     });
   // The findings open now, less those an earlier stage had judged settled and died before finishing: finished here first,
   // with no model (finding-check.mjs settleOwed). One that cannot be finished stays open for the next stage to finish.
   const openAfterOwed = async () => {
     const { open, answers, threads } = await openNow();
-    const r = await settleOwed({ repo, issue, prNumber: pr.number, open, answers, threads, opts: token }).catch((e) => (log(`finding check: what an earlier stage left to settle: ${String(e?.message || e).slice(0, 160)}`), null));
+    const r = await settleOwed({ repo, issue, prNumber: st.pr.number, open, answers, threads, opts: token }).catch((e) => (log(`finding check: what an earlier stage left to settle: ${String(e?.message || e).slice(0, 160)}`), null));
     if (!r?.resolved.length) return open;
     checkVerdicts.push(...r.verdicts);
     await progress.findings({ items: r.outcomes });
@@ -3534,15 +3492,15 @@ async function main() {
     // worker pass for them and no answer round; one still without a verdict waits for the exit (session.mjs openFindingsExit).
     const listedOpen = await openAfterOwed();
     // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
-    await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
+    await progress.findings({ pr: st.pr.number, items: listedFindings(listedOpen), listed: true });
     // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a re-check
     // that errored never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
     // The record also says which named tests failed on the findings its last check left open (#677, lastTests): the answer
     // pass hears why each did not prove its fix.
-    const roundsRec = listedOpen.some((c) => c.answer) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
+    const roundsRec = listedOpen.some((c) => c.answer) ? await readAnswerRounds(repo, { issue, prNumber: st.pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
     const lastCheck = roundsRec ? checkState(roundsRec) : { unjudged: [] };
     const failedTests = lastTests(roundsRec);
-    judgeOnly = lastCheck.judgeOnly === true;
+    st.judgeOnly = lastCheck.judgeOnly === true;
     const again = listedOpen.filter((c) => answerDue(c) === "judge");
     if (again.length) {
       await progress(`finding check: judging ${again.length} answer(s) that have no verdict yet`, { step: "check", again: again.length });
@@ -3566,15 +3524,15 @@ async function main() {
       if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return true;
       // A stop's end stands: no In review label and no handed-off marker after it.
       await holdIfStopped();
-      const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
+      const ended = await waitEnd({ repo, issue, prNumber: st.pr.number, labels: issueData.labels, token: token.token });
       if (!ended.ok) {
         await progress(`${ended.why}, so this stage waits for the required checks on ${sha.slice(0, 7)} itself`);
         return false;
       }
       overlap.stop();
       overlap = null;
-      stopOverlap = null;
-      await postHandedOff(repo, pr.number, issue, sha, token).catch((e) => log(`handed-off marker: ${String(e?.message || e).slice(0, 120)}`));
+      st.stopOverlap = null;
+      await postHandedOff(repo, st.pr.number, issue, sha, token).catch((e) => log(`handed-off marker: ${String(e?.message || e).slice(0, 120)}`));
       const reason = `waiting for the required checks on ${sha.slice(0, 7)} after the review`;
       log(`${reason}; this stage ends, holding no slot, and the review goes on when the dispatcher puts the review label back`);
       await finish("waiting", reason, null, null, { event: "checks", on: sha, until: new Date(deadlineAt).toISOString() });
@@ -3582,13 +3540,13 @@ async function main() {
     };
     let besideAt = null;
     if (overlap) {
-      if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
+      if ((toAnswer.length > 0 || answerQuestion) && !(over() || st.overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
       else {
         const answer = toAnswer.length > 0 || answerQuestion;
         // A runner is paid for while it waits, and with its cap spent this stage could not act on a red: both end now. A
         // local stage waits here, its slot free for another meanwhile (STAGE_IDLE), for half the time it has left, so a
         // red still gets its fix pass; checks slower than that are read by a new stage.
-        const here = local && !(over() || overBudget);
+        const here = local && !(over() || st.overBudget);
         if (!here && parkOnChecks({ heldRed, answer, waiting: overlap.waiting() }) && (await endOnChecks())) return;
         const waits = here && !heldRed && !answer;
         const pre = await overlap.reviewerDone({ leaveAfter: waits ? sleep(remainingMs(deadlineAt) / 2, null, { ref: false }) : null });
@@ -3605,15 +3563,15 @@ async function main() {
     // answer pass's too, comments or none.
     let answering = toAnswer.length > 0 || answerQuestion || !!heldRed;
     // With the cap spent the answer pass is not run; the job Blocks below with what the reviewer left.
-    if (answering && (over() || overBudget)) {
+    if (answering && (over() || st.overBudget)) {
       log(`max_usd ${inputs.maxUsd} (less the drift reserve) spent before the answer pass; not running it`);
-      overBudget = true;
+      st.overBudget = true;
       answering = false;
     }
     const fromThirdParty = toAnswer.filter((c) => c.from).length;
     const redSaid = heldRed ? `the red required checks on ${String(heldRed.sha || "").slice(0, 7)}${heldRed.queue ? " (the merge queue's run)" : ""}` : "";
     // The pass this is: the answer pass, or a fix pass when the held red is all it is given (answerPass).
-    const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes });
+    const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes: st.passes });
     // A fix pass on the held red alone is not run once another push replaced its head, nor is its Question asked (#1724).
     const redAlone = answering && !!heldRed?.fromChecks && !heldRed.queue && !toAnswer.length && !answerQuestion;
     const pushedBefore = redAlone ? await pushedOver(outbox, "fix run") : null;
@@ -3647,10 +3605,10 @@ async function main() {
         if (besideEnd?.usage?.length) records.push(...besideEnd.usage);
         // A held red is the validation's after the pass, which counts its own pass on it: not counted twice.
         if (besideEnd?.held) besideHeldPasses = besideEnd.passes ?? 0;
-        else passes += besideEnd?.passes ?? 0;
+        else st.passes += besideEnd?.passes ?? 0;
       }
       overlap = null;
-      stopOverlap = null;
+      st.stopOverlap = null;
       if (besideEnd && !besideEnd.aborted && !besideEnd.green) log(`required checks on ${besideAt.slice(0, 7)} ${besideEnd.held ? "red" : "settled"} beside the answer pass; the validation that follows it decides`);
     };
 
@@ -3668,7 +3626,7 @@ async function main() {
     // #1206: stage a clean update for the answer's push. A conflict pass pushes its checked merge and publishes
     // its Assumptions before the answer. A held red on a newer default branch fetches it first (#1353).
     if (validate.pathChecks) await endBeside();
-    if (answering && heldRed?.fromChecks) await testedBaseOwed({ outbox, prNumber: pr.number, red: heldRed.sha });
+    if (answering && heldRed?.fromChecks) await testedBaseOwed({ outbox, prNumber: st.pr.number, red: heldRed.sha });
     if (answering && (await outbox.behind()) > 0) {
       const up = await outbox.update(botWho);
       const draft = up.draft;
@@ -3676,7 +3634,7 @@ async function main() {
         const decision = reviewConflictExit({ unresolved, unresolvedCause, pass, fix: manualMergeFix(defaultBranch, branch) });
         log(decision.reason);
         await dropLabel();
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, ...decision, notify: inputs.notify, stage: "review" }, token);
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, ...decision, notify: inputs.notify, stage: "review" }, token);
         await finish(decision.exit, decision.reason);
       };
       const manual = manualConflict(draft, defaultBranch, branch);
@@ -3707,7 +3665,7 @@ async function main() {
           cause: "since the PR's last push",
           run: async (brief) => {
             const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
-            last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...rebaseRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+            last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...rebaseRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: st.checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
             mark(last, last);
             await live.finish();
             records.push(last);
@@ -3728,7 +3686,7 @@ async function main() {
         }
         await outbox.push();
         // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the answer pass reads it.
-        if (last) pr = await publish(pr);
+        if (last) st.pr = await publish(st.pr);
         if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       }
       const moved = up.sha && !outbox.failed ? await outbox.stageUpdate(up) : null;
@@ -3743,7 +3701,7 @@ async function main() {
       }
     }
     // Count only the pass's own commits (#350), between the update and any merge or person's push the outbox takes.
-    const answerFrom = outbox.passHead() || pr.head.sha;
+    const answerFrom = outbox.passHead() || st.pr.head.sha;
     let answerTo = answerFrom;
     if (answering) {
       // The pass reads its comments and the PR from $PENDULUM_IN; an exit record from an earlier pass must not speak for it.
@@ -3752,7 +3710,7 @@ async function main() {
       // A held red's whole outputs go to $PENDULUM_IN/checks/ with the rest (as a fix pass gets them).
       if (heldRed) await io.beforeFix(heldRed.failures, { diff: heldRed.detail?.diff ?? null });
       else await io.render();
-      const answerLive = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick, drift: drift?.watch({ stage: "answer", goal: GOALS.answer, root: checkout, plan: io.plan }) });
+      const answerLive = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick, drift: drift?.watch({ stage: "answer", goal: GOALS.answer, root: st.checkout, plan: io.plan }) });
       const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
       let fed = [];
       const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.replied ? { replied: c.replied } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
@@ -3769,11 +3727,11 @@ async function main() {
           onResume: answerLive.onResume,
           ...workerRun(inputs),
           resume,
-          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
+          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: st.pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
           // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
-          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }) } : {}),
+          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: st.pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }) } : {}),
           maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
-          cwd: checkout,
+          cwd: st.checkout,
           env: passEnv,
           timeoutMs: remainingMs(deadlineAt),
           eventsFile,
@@ -3795,14 +3753,14 @@ async function main() {
       // It ran fresh: the decisions it read are a fresh pass's.
       if (rec.resumeRefused) {
         fed = answerFed({ fresh: true, decisions, listed: listedFor(null), afterPush: afterPush.length > 0 });
-        reentry = { ...(reentry || {}), resumed: false, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
+        st.reentry = { ...(st.reentry || {}), resumed: false, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
       }
       // A resumed session the CLI could not continue falls back to a fresh answer pass with the full card, budget left.
       if (answerFreshAfter(resumeAnswer, rec) && !mark(rec, rec).budgetExceeded) {
         records.push(rec);
         log(`resumed session ${resumeAnswer.slice(0, 8)} failed (${rec.error}); answering fresh`);
         await progress("re-entry: resume failed; answering fresh", { step: afterPass.step.step, freshAfterFail: true, pass: false });
-        reentry = { ...(reentry || {}), resumed: false, reason: "resume failed" };
+        st.reentry = { ...(st.reentry || {}), resumed: false, reason: "resume failed" };
         session.id = null;
         rec = await runHarness(answerArgs(null));
       }
@@ -3814,7 +3772,7 @@ async function main() {
       let out = await io.collect();
       // Toolchain files the answer changed outside its scope: one turn to put them back, else the push below is refused.
       if (!crashed(rec) && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) {
-        const held = await holdScope({ outbox, session, harness: inputs.harness, model: inputs.model, effort: inputs.effort, taskCard, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, label: afterPass.scopeLabel, progress, io });
+        const held = await holdScope({ outbox, session, harness: inputs.harness, model: inputs.model, effort: inputs.effort, taskCard, cwd: st.checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, label: afterPass.scopeLabel, progress, io });
         for (const r of held.usage) mark(r, r);
         records.push(...held.usage);
         if (held.usage.length) out = io.files();
@@ -3836,14 +3794,14 @@ async function main() {
       const pushed = !outbox.failed;
       // The answer is on GitHub whole: what records it as applied (replies, read decisions, a queue fix `fixed`) reads this.
       const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
-      pr = await publish(pr);
+      st.pr = await publish(st.pr);
       if (pushed) answerTo = outbox.agentHead;
       const replies = asPushed(out["replies.json"], outbox.took);
-      if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head: outbox.expected(), text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
+      if (landed) answeredNow = await postAnswers(repo, { prNumber: st.pr.number, issue, head: outbox.expected(), text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
       if (toAnswer.length) log(`${answeredNow.length} of ${toAnswer.length} reviewer comment(s) answered`);
       // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
       // A provider's refusal is not asked again: the answer Blocks with it.
-      const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
+      const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: st.checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       records.push(...asked.usage);
       for (const r of asked.usage) mark(r);
       answerRecord = asked.record;
@@ -3852,13 +3810,13 @@ async function main() {
       // recorded `fixed`; ran and committed nothing, ok or not, recorded `idle`, which the next read Blocks; an early end
       // records nothing and leaves the drop handed, for the next stage.
       if (queueFix) {
-        await recordQueueTry(repo, issue, pr.number, queueFix, { before: headBefore, after: answered, pushed: landed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
+        await recordQueueTry(repo, issue, st.pr.number, queueFix, { before: headBefore, after: answered, pushed: landed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
         queueFix = null;
       }
       // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
       if (asked.checked) {
         await io.collect();
-        pr = await publish(pr);
+        st.pr = await publish(st.pr);
       }
       // Read means applied: only a pass that finished, did not stop blocked and is on GitHub whole (none of its commits lost
       // to a person's push, #1348) records the decisions it was given.
@@ -3877,7 +3835,7 @@ async function main() {
       const sha = besideAt;
       besideAt = null;
       const green = await besideGreen({ end: besideEnd, paths: validate.pathChecks, checks: () => checksOn(repo, sha, inputs.ciChecks, token).catch(() => null) });
-      if (green) await postValidated(repo, pr.number, issue, sha, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
+      if (green) await postValidated(repo, st.pr.number, issue, sha, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
     };
     // A Question the answer pass raised goes up as soon as it ends (#700): no validation follows it in this stage; the
     // head it leaves is validated by the review stage that applies its answer (its answer pass beside that head's checks,
@@ -3890,15 +3848,15 @@ async function main() {
     const validating = answering && !outbox.failed && !heldQuestion && !answerRun?.refusal && !asking && !applyingDecisions;
     // With no answer pass, the path checks' commands the pass beside the reviewer left owed (owedRounds) run now, on that
     // head, before the merge path; on a head that moved since, the whole validation runs (#1106).
-    const owing = !answering && !overBudget && !!owedRounds && !outbox.failed;
-    const owedNow = owing && owedRounds.head === (outbox.expected() || pr.head.sha) ? { owed: owedRounds } : {};
-    if (!validating) passes += besideHeldPasses;
+    const owing = !answering && !st.overBudget && !!owedRounds && !outbox.failed;
+    const owedNow = owing && owedRounds.head === (outbox.expected() || st.pr.head.sha) ? { owed: owedRounds } : {};
+    if (!validating) st.passes += besideHeldPasses;
     if (validating || owing) await installed();
     // The head the answer pass left, as reviewChecksProof reads it (#1222): one it pushed has not reported yet, so it
     // waits for its checks, or with review_validation `local` is validated as the work stage does.
-    const leftHead = outbox.expected() || pr.head.sha;
+    const leftHead = outbox.expected() || st.pr.head.sha;
     const left = validating || owing ? await reviewChecksProof({ inputs, sha: leftHead, read: (sha) => checksOn(repo, sha, inputs.ciChecks, token) }) : { proven: null, checksAlone: false };
-    const validationArgs = !(validating || owing) ? null : { stopOnConflict: !answerRun || !!answerRun.ok, usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall, endOnMove: true } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, ...left };
+    const validationArgs = !(validating || owing) ? null : { stopOnConflict: !answerRun || !!answerRun.ok, usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: st.pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall, endOnMove: true } : null, outbox, checkout: st.checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: st.pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, ...left };
     const validateNow = (more = {}, opts = {}, earlier = []) => validate({ ...validationArgs, spentUsd: sumSpend([...records, ...earlier]).usd, ...more }, opts);
     // The finding check's judging runs beside the wait for the required checks on the answered head (#1525,
     // judgeBesideValidation), as the reviewer runs beside the first one: only where that wait is all the validation runs
@@ -3921,30 +3879,30 @@ async function main() {
           const c = await answerCheck(answeredNow, repliesOf(answeredNow), headGreen);
           return { ...c, head: `${c.head} ${at}`, judged: await judgedOnly(c.args) };
         },
-        now: async () => ({ head: `${outbox.expected() || pr.head.sha} ${await local()}`, handover: await handoverNow() }),
+        now: async () => ({ head: `${outbox.expected() || st.pr.head.sha} ${await local()}`, handover: await handoverNow() }),
       }));
     } else validation = validating || owing ? await validateNow({}, validating ? {} : owedNow) : { green: true, passes: 0, usage: [] };
     if (validating || owing) owedRounds = null;
     records.push(...validation.usage);
-    passes += validation.passes;
+    st.passes += validation.passes;
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = (validating || owing) && (await handover.news());
     if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
-    if (validation.usage.length || handoverNews) pr = await publish(pr);
+    if (validation.usage.length || handoverNews) st.pr = await publish(st.pr);
     if (validation.moved && !outbox.failed) return void (await movedEnd(validation.moved));
     // A head a person pushed, taken by that push (#1348), is no head this validation ran on.
-    if ((validating || owing) && validation.green && !outbox.failed && !(validation.usage.length && outbox.took)) validatedHead = outbox.expected() || pr.head.sha;
+    if ((validating || owing) && validation.green && !outbox.failed && !(validation.usage.length && outbox.took)) validatedHead = outbox.expected() || st.pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     const heldRecord = validation.question ? exitFromOut(io.files()) : null;
     if (heldRecord) [answerRecord, answerBasis] = [heldRecord, "exit file"];
     await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
     // The path checks the answer pass's head was validated with, named in the PR body (#1106).
-    if ((validating || owing) && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
+    if ((validating || owing) && validation.green && !outbox.failed) st.pr = await pathChecksOnPr(repo, st.pr, { issue, line: validation.pathChecks }, token);
     // The owed rounds alone, green on the head they were owed on with no commit since: that head is validated, and the
     // marker says so, so a later stage on it runs none of them again (#1106).
     const owedHead = owedNow.owed?.head;
-    if (owedHead && validation.green && !outbox.failed && (outbox.expected() || pr.head.sha) === owedHead) await postValidated(repo, pr.number, issue, owedHead, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
+    if (owedHead && validation.green && !outbox.failed && (outbox.expected() || st.pr.head.sha) === owedHead) await postValidated(repo, st.pr.number, issue, owedHead, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
 
     // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
     // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
@@ -3961,7 +3919,7 @@ async function main() {
       // person's reply (#1218). Not after a refused push: the answers never reached the branch.
       const resolvedThreads = outbox.failed
         ? 0
-        : await resolvePendulumThreads(repo, pr.number, issue, token).catch((e) => {
+        : await resolvePendulumThreads(repo, st.pr.number, issue, token).catch((e) => {
             log(`threads: ${e.message.slice(0, 120)}`);
             return 0;
           });
@@ -3973,12 +3931,12 @@ async function main() {
     // to draft when it raises one, and a human's "mark ready" answers it. The PR and what is open on it are read together.
     const { after, left: openAfter } = await sameMoment(async () => {
       const resolves = !asking && !outbox.failed;
-      askAhead([...(resolves ? [() => reviewThreads(repo, pr.number, issue, token)] : []), () => getPr(repo, pr.number, token), () => listReviews(repo, pr.number, token), () => listReviewComments(repo, pr.number, token)]);
+      askAhead([...(resolves ? [() => reviewThreads(repo, st.pr.number, issue, token)] : []), () => getPr(repo, st.pr.number, token), () => listReviews(repo, st.pr.number, token), () => listReviewComments(repo, st.pr.number, token)]);
       if (!asking) await resolveNoFinding();
-      const seen = await observe(repo, outbox, { branch, prNumber: pr.number }, token);
+      const seen = await observe(repo, outbox, { branch, prNumber: st.pr.number }, token);
       return { after: seen, left: (await openNow()).open };
     });
-    pr = after.pr;
+    st.pr = after.pr;
     // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).
     // And one whose answer the finding check is still to judge.
     const stillOpen = exitUnaddressed(openAfter, [...toAnswer.map((c) => c.id), ...listedOpen.filter((c) => answerDue(c) !== "answer").map((c) => c.id), ...unjudged.map((u) => u.id)]);
@@ -3999,7 +3957,7 @@ async function main() {
       ciChecks: inputs.ciChecks,
       answered: answeredEntries,
       harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
-      pr: { exists: true, draft: pr.draft, body: pr.body },
+      pr: { exists: true, draft: st.pr.draft, body: st.pr.body },
       commits: after.delta.count,
       validation: validationOf(validation),
       protectedHits: protectedTouched(after.delta.files, protectedList),
@@ -4018,7 +3976,7 @@ async function main() {
     const awaited = validation.awaited || !heldRed?.awaits?.length ? validation : { ...validation, awaited: awaitedWay(issue, heldRed.awaits) };
     const decision = awaitedExit(awaited, (v) => decideExit({ ...exitArgs, validation: validationOf(v) }));
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
-    capOrOwedExit(decision, { overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
+    capOrOwedExit(decision, { overBudget: st.overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
     // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
     // merge, no ready mark, no label); the stop's end stands.
     await holdIfStopped();
@@ -4030,7 +3988,7 @@ async function main() {
     // applies the answer (or, with nothing new since the Question, makes it a Question again). Either alone, or
     // unreadable comments, keep the Question.
     if (decision.exit === "question") {
-      const answered = await answeredDuringJob(repo, { issue, prNumber: pr.number, self: await progress.self(), readAt, startedAt }, token, jobRead).catch((e) => {
+      const answered = await answeredDuringJob(repo, { issue, prNumber: st.pr.number, self: await progress.self(), readAt, startedAt }, token, jobRead).catch((e) => {
         log(`the maintainers' comments could not be re-read before the Question exit: ${e.message.slice(0, 160)}`);
         return "";
       });
@@ -4055,7 +4013,7 @@ async function main() {
         }
       }
       await dropLabel();
-      asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason: decision.reason, question: decision.question ?? "", notify: inputs.notify, stage: "review", cause: decision.cause }, token);
+      asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "question", reason: decision.reason, question: decision.question ?? "", notify: inputs.notify, stage: "review", cause: decision.cause }, token);
     }
     // What this stage's review covers as it ends (#350, coverAfter): its own answer and fix passes, unless the answer pass
     // applied maintainers' decisions in new commits, which get a review pass before any merge. With the Question already
@@ -4089,13 +4047,13 @@ async function main() {
     // the rest of the exit delivered: another answer round within the bound, else a Question holds the merge (session.mjs).
     // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
     let heldFindings = "";
-    if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
+    if (decision.findingsOpen && !publishRefused && !st.overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
       // maintainer's comment came meanwhile (a stage started for the round would apply it).
-      const here = roundHere({ conflict, cover, overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
-      const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
+      const here = roundHere({ conflict, cover, overBudget: st.overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
+      const stay = here && !(await unreadNow(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
       if (!stay) await dropOnce();
-      await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy }, token);
+      await openFindingsExit(decision, { repo, issue, prNumber: st.pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy }, token);
       // The exit put the label back itself (an answer with no verdict, for the next stage to judge): it stays on.
       if (decision.relabelled) labelDropped = true;
       if (decision.stay) {
@@ -4107,7 +4065,7 @@ async function main() {
           await holdIfStopped();
         }
         // As a stage started on this head would: its review covers it, its decisions are applied, nothing ran beside it.
-        roundBase = outbox.expected() || pr.head.sha;
+        roundBase = outbox.expected() || st.pr.head.sha;
         reviewedAt = roundBase;
         heldRed = null;
         overlap = null;
@@ -4127,7 +4085,7 @@ async function main() {
     // it) and the choice labels are the ones the stage started on (choiceUnchanged): the same reviewer,
     // prompt and limits as a stage started for it, on the commits after the head this stage covers. Any other such pass
     // ends the stage, and the review label starts the next (coverExit).
-    if (reviewHere({ decision, cover, conflict, overBudget, reviewed: !alreadyReviewed, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
+    if (reviewHere({ decision, cover, conflict, overBudget: st.overBudget, reviewed: !alreadyReviewed, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
       // The exit this pass committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing, so
       // the stage stops on it now, as confirmRunning does; a later one fences the next pass as any stop does.
       const stoppedMeanwhile = reopenExit();
@@ -4138,22 +4096,22 @@ async function main() {
       log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)}${cover.merge ? "" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`}`);
       // As a stage started on this head would: the PR and its reviews read again, nothing held or running beside it, no
       // decision unread.
-      passOwed = true;
+      st.passOwed = true;
       // The stage's reds and default-branch probes start again, as a new stage's do (fix-progress.mjs openProgressCheck).
       stageProgress.seen.length = 0;
       stageProgress.probes.clear();
       heldRed = null;
       overlap = null;
       preOverlap = null;
-      stopOverlap = null;
+      st.stopOverlap = null;
       owedRounds = null;
       fixTexts.length = 0;
       newDecisions = [];
       afterPush = [];
-      pr = await getPr(repo, pr.number, token);
-      reviews = await listReviews(repo, pr.number, token);
+      st.pr = await getPr(repo, st.pr.number, token);
+      reviews = await listReviews(repo, st.pr.number, token);
       covered = reviewsCover(reviews, issue);
-      await progress(`review pass ${reviewPasses} in this stage, on ${String(outbox.expected() || pr.head.sha).slice(0, 7)}`);
+      await progress(`review pass ${st.reviewPasses} in this stage, on ${String(outbox.expected() || st.pr.head.sha).slice(0, 7)}`);
       continue pass;
     }
     await dropOnce();
@@ -4166,54 +4124,54 @@ async function main() {
     // merged: the review runs again (the label re-applied) and raises it. A list that cannot be read, or a wait that
     // cannot be made, Blocks.
     if (decision.exit === "delivered" && !decision.rerun) {
-      const gate = await exitStep(decision, "its project's list could not be read before the merge", () => deletionGate(outbox.expected() || pr.head.sha));
+      const gate = await exitStep(decision, "its project's list could not be read before the merge", () => deletionGate(outbox.expected() || st.pr.head.sha));
       const next = gate && decision.exit === "delivered" ? deletionAtMerge({ way: gate.way, raised: heldDeleted.map((f) => f.record.deleted) }) : "merge";
       if (next === "wait") await exitStep(decision, `#${issue} could not be made to wait for ${gate.way.wait.map((n) => `#${n}`).join(", ")}, which a line needs a file this pull request deletes for`, () => deletionWait(gate));
       if (next === "rerun") {
         decision.rerun = true;
-        decision.reason = `PR #${pr.number} deletes ${[...new Set(gate.way.found.map((h) => h.path))].join(", ")}, which a line of project #${gate.way.found[0].project} still needs, and no finding says so yet; the review runs again to raise it`;
+        decision.reason = `PR #${st.pr.number} deletes ${[...new Set(gate.way.found.map((h) => h.path))].join(", ")}, which a line of project #${gate.way.found[0].project} still needs, and no finding says so yet; the review runs again to raise it`;
         log(decision.reason);
-        await exitStep(decision, "a held deletion needs a finding and the review label could not be re-applied to run the review again", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+        await exitStep(decision, "a held deletion needs a finding and the review label could not be re-applied to run the review again", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
       }
     }
     // One moment (moment.mjs): a delivery's last reads of the PR and the issue before its head is recorded, made together.
     await sameMoment(async () => {
-      if (decision.exit === "delivered" && !decision.rerun && !conflict) askAhead([() => listComments(repo, issue, token), () => listComments(repo, pr.number, token), () => listReviews(repo, pr.number, token), () => listReviewComments(repo, pr.number, token), ...(splitPart ? [] : [() => closingIssues(repo, pr.number, token)])]);
+      if (decision.exit === "delivered" && !decision.rerun && !conflict) askAhead([() => listComments(repo, issue, token), () => listComments(repo, st.pr.number, token), () => listReviews(repo, st.pr.number, token), () => listReviewComments(repo, st.pr.number, token), ...(splitPart ? [] : [() => closingIssues(repo, st.pr.number, token)])]);
       // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review
       // runs again (the label re-applied), and its answer pass applies the comment. Unreadable comments Block.
       if (decision.exit === "delivered" && !decision.rerun && conflict) {
-        decision.reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase${heldFindings ? `; ${heldFindings}` : ""}`;
+        decision.reason = `PR #${st.pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase${heldFindings ? `; ${heldFindings}` : ""}`;
         log(decision.reason);
       } else if (decision.exit === "delivered" && !decision.rerun) {
         // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
-        const late = (await exitStep(decision, "the maintainers' comments could not be re-read before the merge", async () => unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead)))?.unread || [];
+        const late = (await exitStep(decision, "the maintainers' comments could not be re-read before the merge", async () => unreadNow(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token, jobRead)))?.unread || [];
         if (late.length) {
           log(`${late.length} maintainer decision(s) arrived during this review; not merging, the review runs again to apply them`);
           decision.rerun = true;
           decision.reason = `${late.length} maintainer comment(s) arrived during the review; the review runs again to apply them`;
-          await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+          await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
         }
       }
       // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
       // #367): no merge before a review pass reads them. The review runs again (the label re-applied) on the changes since
       // the head this stage covers; an answer held past HELD_PASSES such passes in a row Blocks for a person (coverExit).
-      const covering = conflict && !cover?.unrecorded ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: pr.number });
+      const covering = conflict && !cover?.unrecorded ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: st.pr.number });
       if (covering) log(decision.reason);
-      if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, st.pr.number, [REVIEW_LABEL], token));
       // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
-      if (decision.exit === "delivered" && !decision.rerun && !conflict) pr = await readied(decision, pr, (p) => markReady(repo, p, token));
+      if (decision.exit === "delivered" && !decision.rerun && !conflict) st.pr = await readied(decision, st.pr, (p) => markReady(repo, p, token));
       if (decision.exit === "delivered" && !decision.rerun && !conflict) {
         // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
         // split part that leaves work for the next says `Refs #N` and closes nothing).
-        const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
+        const closes = splitPart ? null : await closingIssues(repo, st.pr.number, token).catch(() => null);
         if (closes && !closes.includes(issue)) {
-          await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
+          await rest(`repos/${repo.full}/pulls/${st.pr.number}`, { ...token, method: "PATCH", body: { body: `${st.pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
         }
         if (inputs.autoMerge) {
           // The head Pendulum validated and pushed is the one it merges; nothing armed rides a later push.
           // The merge closes the issue, which is no stop of a merged Objective: the watch ends here.
-          watch?.stop();
-          await exitStep(decision, "the reviewed head could not be recorded", () => recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token));
+          st.watch?.stop();
+          await exitStep(decision, "the reviewed head could not be recorded", () => recordMergeable(repo, st.pr.number, issue, outbox.expected() || st.pr.head.sha, token));
         }
       }
     });
@@ -4229,10 +4187,10 @@ async function main() {
           // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
           // dispatcher's, in the merge order (overlap.mjs orderSteps).
           // Whether a merge queue takes it is read while the delivery is recorded; endStage draws the state (`drawn`).
-          const [applied, queue] = await Promise.all([applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review", drawn: false }, token), hasMergeQueue(repo, token).catch(() => true)]);
+          const [applied, queue] = await Promise.all([applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review", drawn: false }, token), hasMergeQueue(repo, token).catch(() => true)]);
           ended = applied;
-          const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue, tends: stageTends(), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue, autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
-          log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
+          const end = await endStage(repo, issue, { prData: st.pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue, tends: stageTends(), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue, autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
+          log(`PR #${st.pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
           // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
           // The cause is the one the merge pass read (session.mjs mergeSteps `report.stopped`), never a second read's.
           if (end.how === "stopped") {
@@ -4243,7 +4201,7 @@ async function main() {
             // A Block, or the merge pass's Question on the PR (act.mjs "ask", #1190): the stage ends on it as applied.
             ended = end.applied;
             const meant = end.how === "ask" ? { exit: "question" } : { exit: "blocked", cause: end.applied.cause };
-            lastApplied = appliedExit({ issue, pr, reason: end.applied.reason, ...meant }, end.applied);
+            lastApplied = appliedExit({ issue, pr: st.pr, reason: end.applied.reason, ...meant }, end.applied);
             Object.assign(decision, { exit: end.applied.exit, unjudged: false, reason: end.applied.reason });
             if (end.applied.exit === "blocked") decision.cause = end.applied.cause;
             else delete decision.cause;
@@ -4252,20 +4210,20 @@ async function main() {
           log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
           const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
           // The PR stays delivered, and the dispatcher's pass (ticked as this stage ends) goes on from it: mergeLeft.
-          const left = await drive(mergeLeft(e), () => getPr(repo, pr.number, token));
-          if (left === "merge") log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
-          else if (left === "follow") log(`PR #${pr.number} merged; what follows its merge failed (${code}), and the dispatcher does it on its next tick`);
+          const left = await drive(mergeLeft(e), () => getPr(repo, st.pr.number, token));
+          if (left === "merge") log(`PR #${st.pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
+          else if (left === "follow") log(`PR #${st.pr.number} merged; what follows its merge failed (${code}), and the dispatcher does it on its next tick`);
           else {
             // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
             Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
             ended = null;
           }
         }
-      } else if (!inputs.autoMerge) log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
+      } else if (!inputs.autoMerge) log(`auto_merge is false: PR #${st.pr.number} is ready for a human merge`);
     }
     if (stoppedAtMerge) {
       await dropLabel();
-      await stoppedEnd({ cause: stoppedAtMerge, label: inputs.objectiveLabel, repo, issue, pr, finish, opts: token });
+      await stoppedEnd({ cause: stoppedAtMerge, label: inputs.objectiveLabel, repo, issue, pr: st.pr, finish, opts: token });
       return;
     }
     // A red that is the default branch's (#727): the stage ends waiting for it to pass there (baseWaited).
@@ -4275,7 +4233,7 @@ async function main() {
     // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
     // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
     outageFirst(decision);
-    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true }, token));
+    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true }, token));
     await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
     return;
   }
