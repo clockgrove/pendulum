@@ -141,9 +141,14 @@ Machine sleep or shutdown pauses the same way.
 A `serve` killed outright leaves its stages running; the next goes on from their exits, resuming stopped or exitless ones as paused.
 Stage hosts keep a pipe on `serve`'s output open until their stages end.
 
-The next `serve` here resumes paused Objectives, as does `pendulum run <issue>`.
-Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
+The next `serve` here or `pendulum run <issue>` resumes paused Objectives.
+Interrupted work starts fresh. Codex can recover [committed source](#each-objectives-clone) and validates again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
+
+Pendulum saves reviews that judge at least one acceptance entry, plus foundation answers, in the stage's usage directory.
+After an interruption the next review here posts any missing answer if the PR head, Objective text, decisions, scope, policy, harness, model and effort match.
+Otherwise the log explains the rerun.
+On reuse, the progress comment and `result.json` name the original stage, which bears the cost.
 
 ### Stopping one Objective
 
@@ -302,12 +307,10 @@ The paused Objective resumes after the reset, on the hold's release, or on a mov
 A provider refusing again past its stated reset holds it 2, 5, 10, then 15 more minutes per pause in a row.
 A hold lasts at most eight days.
 
-**Continuing the paused pass.** The next work stage continues the pass in its own session, on the clone as the pass left it.
-Only when the branch, restart record, stage history and issue text match the pause; else it starts fresh, saying why.
-Claude Code resumes its session on another account too.
-Codex resumes its thread only on the same login, else starts a fresh one on the kept clone, as Copilot always does.
-Review stages, fix passes and rebase send-backs start fresh.
-A resumed long session's first call can cost far more: its prompt cache has expired.
+**Continuing the paused pass.** The next work stage keeps the clone if the branch, restart record, stage history and issue text match. Otherwise it starts fresh and says why.
+Claude Code resumes across accounts. Codex resumes only on the same login. Copilot starts a fresh session.
+Fix passes and rebase send-backs start fresh.
+An expired prompt cache can make resuming expensive.
 
 **Re-checking a hold.** A provider can lift a limit early.
 `serve` probes a held account whose reset is over an hour away, at most once per 30 minutes per account, while work waits on it.

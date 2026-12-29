@@ -10,6 +10,22 @@ import { reviewPost } from "../scripts/lib/handoff.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 
+test("a kept review waits for a new test's passing result on the starting commit", async () => {
+  const check = { command: "check", files: ["test"], behaviour: "new" };
+  const proofs = openBaseProofs({
+    apart: true, entries: [{ id: "1", text: "new" }], changed: check.files,
+    plan: { items: [{ acceptance: ["1"] }], proofs: [{ entry: "1", by: "check", test: check }] },
+    git: async () => ({ code: 0, stdout: "base" }),
+    run: async (_, { onCommand }) => {
+      onCommand(check.command)({ code: 0 });
+      return {};
+    },
+    judge: async () => "passed",
+  });
+  await proofs.ready({ ok: true });
+  assert.equal(reviewProofs(proofs.take()).findings.length, 1);
+});
+
 // #1556: each acceptance entry's test, run on the starting commit with only its own files from the PR, beside the review.
 test("#1556: an exit 0 on the starting commit is a finding only where the test ran and passed there, for new behaviour; one that ran nothing, one still running when the review is ready, one this PR does not change and one an earlier review raised for the same content are none; where runs are not apart nothing runs", async () => {
   const dir = mkdtempSync(join(tmpdir(), "base-proofs-"));
