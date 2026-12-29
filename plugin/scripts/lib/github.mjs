@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
+import { reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -2117,7 +2117,7 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
   // Every thread, a page of 100 at a time (THREAD_PAGES at most).
   for (let page = 0; page < THREAD_PAGES; page += 1) {
     const data = await graphql(
-      `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line originalLine comments(first: 50) { nodes { databaseId body authorAssociation author { __typename login ... on User { databaseId } } pullRequestReview { body authorAssociation author { __typename login } } } } } } } } }`,
+      `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line originalLine comments(first: 50) { nodes { databaseId body authorAssociation author { __typename login ... on User { databaseId } } pullRequestReview { databaseId state body authorAssociation author { __typename login } } } } } } } } }`,
       { owner: repo.owner, name: repo.name, n: Number(number), after },
       opts,
     );
@@ -2129,8 +2129,11 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
   noteWait({ kind: "pull", repo: repo.full, number, facts: { threads: { total: nodes.length, open: nodes.filter((t) => !t.isResolved).length } } });
   // Every author's push access the trust checks in threadsOf read, verified first (verifyAuthors).
   await verifyAuthors(repo, nodes.flatMap((t) => (t.comments?.nodes || []).flatMap((c) => [asRest(c.author, c.authorAssociation), asRest(c.pullRequestReview?.author, c.pullRequestReview?.authorAssociation)])), opts);
-  return threadsOf(nodes, { issue, thirdParty, unlisted });
+  const timeline = nodes.some((t) => rootReview(t)?.state === "DISMISSED") ? await listTimeline(repo, number, opts) : [];
+  return threadsOf(nodes, { issue, thirdParty, unlisted, timeline });
 }
+
+const rootReview = (t) => t.comments?.nodes?.[0]?.pullRequestReview;
 
 /** An author as REST shows it (GraphQL names a Bot without "[bot]"), for trustedAuthor. */
 const asRest = (author, association, body) => ({ user: { type: author?.__typename, login: author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login, ...(Number.isInteger(author?.databaseId) ? { id: author.databaseId } : {}) }, author_association: association, body });
@@ -2140,13 +2143,15 @@ const asRest = (author, association, body) => ({ user: { type: author?.__typenam
  * (reviewThreads says how), with the trust its authors' reads left (logic.mjs trustedAuthor): `thirdParty`, the named
  * reviewers; `unlisted`, whether any other reviewer's thread is classified.
  */
-export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
+export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false, timeline = [] }) {
   const mark = marker(issue, "review");
   const named = new Set(thirdParty.map((l) => String(l).toLowerCase()));
-  return (nodes || []).map((t) => {
+  const stands = reviewStands(timeline);
+  return (nodes || []).flatMap((t) => {
     const comments = t.comments?.nodes || [];
     const root = comments[0];
-    const review = root?.pullRequestReview;
+    const review = rootReview(t);
+    if (!stands(review?.state, review?.databaseId)) return [];
     const ours = !!root && String(review?.body || "").includes(mark) && trustedAuthor(asRest(review?.author, review?.authorAssociation));
     // A reviewer outside Pendulum is told by the root comment's own author, as the answer pass's list tells it.
     const author = root?.author ? asRest(root.author).user.login : null;
@@ -2261,8 +2266,7 @@ export async function closingIssues(repo, number, opts) {
     { owner: repo.owner, name: repo.name, number },
     opts,
   );
-  const own = String(repo.full).toLowerCase();
-  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (String(n.repository?.nameWithOwner).toLowerCase() === own ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
+  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (sameRepo(n.repository?.nameWithOwner, repo.full) ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
 }
 
 /**
@@ -3146,7 +3150,7 @@ async function ownerSideProject(repo, opts) {
     { owner: repo.owner, q: projectTitle(repo) },
     opts,
   );
-  const linked = (p) => (p.repositories?.nodes || []).some((r) => r.name.toLowerCase() === repo.name.toLowerCase() && r.owner?.login?.toLowerCase() === repo.owner.toLowerCase());
+  const linked = (p) => (p.repositories?.nodes || []).some((r) => r.owner?.login && sameRepo(`${r.owner.login}/${r.name}`, repo.full));
   const hit = (data?.repositoryOwner?.projectsV2?.nodes || []).find((p) => p.title === projectTitle(repo) && linked(p));
   if (!hit) return null;
   const { repositories, ...project } = hit;
@@ -3634,7 +3638,7 @@ const primed = new Map();
  * never): it is this repository's (a process serving several reads it again per repository), a list was read (reads for
  * another repository start it over: logic.mjs setVerified) and it is younger than WRITERS_TTL_MS.
  */
-export const writersFresh = (repoFull, at, now = Date.now()) => writersRepo() === repoFull && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
+export const writersFresh = (repoFull, at, now = Date.now()) => sameRepo(writersRepo(), repoFull) && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
 export async function primeWriters(repo, opts, { maintainers = null } = {}) {
   if (maintainers) setMaintainers(repo.full, maintainers);
   if (!selfLogin()) await primeSelf(opts);
@@ -3651,7 +3655,7 @@ export async function primeWriters(repo, opts, { maintainers = null } = {}) {
   } catch (e) {
     // Not marked primed: the next call tries again. An earlier list of this repository's stays in use meanwhile.
     log(`writers of ${repo.full} could not be read (${e.status || String(e.message).slice(0, 80)}); writers count only by a pinned id or their own permission read`);
-    return writersRepo() === repo.full && writersListed();
+    return sameRepo(writersRepo(), repo.full) && writersListed();
   }
 }
 

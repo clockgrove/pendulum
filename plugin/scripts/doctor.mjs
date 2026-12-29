@@ -22,7 +22,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, actionsRefused, blockedByRelations, checkRuns, commitStatuses, permissionRefused, requiredChecks, statusChecks, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, listRulesets, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -49,7 +49,7 @@ import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
 import { GATEWAY, HOSTED, hostedOf } from "./lib/adapters/decider.mjs";
 import { OPENROUTER, OPENROUTER_KEY_SHAPE, readKeyLimits } from "./lib/adapters/openrouter.mjs";
-import { GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
+import { declaredGenerated, GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
 import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
 import { openRedIssues } from "./lib/red-hold.mjs";
 import { readAlerts } from "./lib/red-fix.mjs";
@@ -2277,7 +2277,7 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  */
 export async function regenerateChecks({ inputs, checkout, env = process.env }) {
   const attrs = await defaultBranchAttributes(checkout, GENERATED_ATTR, env);
-  const declared = attrs ? [...attrs.values()].filter((v) => v !== "unset").length : 0;
+  const declared = declaredGenerated(attrs).length;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
   if (!attrs) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
@@ -2836,7 +2836,6 @@ const PG_IMAGES = new Set(["postgres", "postgresql", "pgvector", "postgis", "tim
 /** At most this many workspace package directories are read. */
 const WORKSPACE_CAP = 500;
 
-const comma = (v) => String(v || "").split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
 const readJson = (file) => {
   try {
     return JSON.parse(readFileSync(file, "utf8"));
@@ -2952,7 +2951,7 @@ export function localDatabaseChecks({ checkout, env = process.env, wf = readWork
   const shown = signals.length > 3 ? [...signals.slice(0, 3), `${signals.length - 3} more`] : signals;
   const uses = `this repository uses Postgres (${shown.join("; ")}) and PENDULUM_LOCAL_DB is off`;
   const db = "set PENDULUM_LOCAL_DB=1 (a throwaway Postgres per validation command; needs the Postgres server binaries, initdb and pg_ctl)";
-  const local = comma(pick("PENDULUM_LOCAL_VALIDATION")).map(commandText);
+  const local = settingList(pick("PENDULUM_LOCAL_VALIDATION")).map(commandText);
   if (local.length) {
     const fix = `confirm none of those needs Postgres, and leave out of PENDULUM_LOCAL_VALIDATION any that does (the required checks run it on GitHub)${darwin ? "" : `, or ${db}`}`;
     return [WARN("local database", `${uses}; PENDULUM_LOCAL_VALIDATION still runs ${local.join(", ")} locally, in sandboxes with no route to this machine's services`, fix)];

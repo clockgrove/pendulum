@@ -122,7 +122,7 @@ test("#1729: an Objective built ahead on its blocker's PR is not held by that bl
   const restack = is(blocked([], built), "In review", "send back");
   assert.deepEqual([restack.stage, restack.restack], ["work", true]);
   // Blockers counted and not read are unknown, never none.
-  is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: true } }, "In review", "wait");
+  is({ ...blocked([], built), issue: { ...facts().issue, blocked: [], blockersUnread: 1 } }, "In review", "wait");
   // A second blocker added while it waits holds nothing more: its draft waits for both, and its work is not built again.
   assert.equal(is(blocked(["#3", "#4"], built), "In review", "wait").event, "blocker");
   // The hold of a ready mark leaves a `stopped` record: the wait goes on from it, to the same restack, with no new pass.
@@ -212,13 +212,27 @@ test("#1706: an Objective stopped in review goes back to its review when resumed
   assert.notEqual(await drive(reviewBackSteps({ was: stopped[0], events: null, label: "pendulum:objective" }), (s) => good[s.read]), null);
 });
 
+test("#1866: a built-ahead draft keeps waiting on named blockers when another is unseen", () => {
+  const issue = { ...facts().issue, blocked: ["#3", "#4"], blockersUnread: 1 };
+  const d = decided({ issue, ahead: { phase: "built", on: 3 }, exits: [exit("waiting", -5, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) });
+  assert.deepEqual([d.action, d.event], ["wait", "blocker"]);
+});
+
+test("#1866: a short relation list holds both merge decisions and a restack, without stopping work", () => {
+  const listed = { ...issue(), issue_dependencies_summary: { total_blocked_by: 1 }, blockedBy: [] };
+  const read = factsOf({ issue: listed, comments: [], now: NOW, maxParts: 6 }).issue;
+  const reviewed = { issue: read, exits: [exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
+  const ahead = { issue: read, exits: [exit("waiting", -5, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) };
+  assert.deepEqual([decided(reviewed).action, mergeGate(listed, "pendulum:objective"), decided(ahead).action, stopCause(listed, "pendulum:objective")], ["wait", "pending", "wait", null]);
+});
+
 test("#1467: a blocker GitHub counts whose relations were not read merges nothing: the merge gate answers pending, and reconcile names no merge", () => {
   const listed = (more = {}) => ({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], issue_dependencies_summary: { total_blocked_by: 1 }, ...more });
   assert.equal(mergeGate(listed(), "pendulum:objective"), "pending");
   assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "open", repo: null }] }), "pendulum:objective"), "stopped");
   assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "closed", repo: null }] }), "pendulum:objective"), null);
   const reviewed = { exits: [exit("delivered", -9, { pr: 40 }), exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
-  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: true } }, "In review", "wait");
+  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: 1 } }, "In review", "wait");
   assert.equal(d.event, "read");
 });
 
@@ -1191,7 +1205,7 @@ test("#1712: an Objective with no open PR shows queued while a slot is all it wa
   assert.deepEqual([shows({ lease: lease() }), shows({ exits: [exit("blocked", -5)] })], ["pendulum:building", "pendulum:blocked"]);
   assert.deepEqual([shows({}, { blocked: ["#3"] }), shows({}, { draft: true })], ["", ""]);
   // Not known, or about to be said by another: what it shows stays.
-  assert.deepEqual([shows({}, { blockersUnread: true }), shows({ lease: lease({ action: "start work" }) }), shows({ lease: { unread: true } }), shows({}, { open: false })], [null, null, null, null]);
+  assert.deepEqual([shows({}, { blockersUnread: 1 }), shows({ lease: lease({ action: "start work" }) }), shows({ lease: { unread: true } }), shows({}, { open: false })], [null, null, null, null]);
 });
 
 test("#1709: an open PR shows one status, from who holds it, reconcile's decision and what the merge pass did", () => {

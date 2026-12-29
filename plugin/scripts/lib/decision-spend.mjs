@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { listComments, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
+import { sameRepo, decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
 import { HOSTED_LABEL, roundCallUsd } from "./adapters/decider.mjs";
 import { LOOKUP_MAX_MS } from "./gateway-relay.mjs";
 
@@ -43,7 +43,7 @@ export function bookDecisionSpend({ issue, repo }, spend, now = new Date()) {
 }
 
 /** Whether calls about `issue` of `repo` (or any of `repo`'s, `issue` null) are booked and not yet written. */
-export const decisionSpendBooked = (repo, issue = null) => BOOKED.some((e) => e.repo === repo && (issue === null || e.issue === issue));
+export const decisionSpendBooked = (repo, issue = null) => BOOKED.some((e) => sameRepo(e.repo, repo) && (issue === null || e.issue === issue));
 
 /**
  * Take the calls booked for `issue` of `repo` out of the book, their prices awaited together for `timeoutMs` at most (a
@@ -51,7 +51,7 @@ export const decisionSpendBooked = (repo, issue = null) => BOOKED.some((e) => e.
  * $0 known with nothing unknown left out. `put` books them again (a write that failed).
  */
 export async function takeDecisionSpend(repo, issue, { timeoutMs = SETTLE_MS } = {}) {
-  const mine = BOOKED.filter((e) => e.repo === repo && e.issue === issue);
+  const mine = BOOKED.filter((e) => sameRepo(e.repo, repo) && e.issue === issue);
   for (const e of mine) BOOKED.splice(BOOKED.indexOf(e), 1);
   const late = Symbol("late");
   const timer = sleep(timeoutMs, late, { ref: false });
@@ -122,7 +122,7 @@ export function decisionsBody(role, body, days) {
  */
 export async function flushDecisionSpend(repo, opts, { role, dryRun = false, timeoutMs = SETTLE_MS } = {}) {
   if (!DECISION_ROLES.includes(role)) throw new TypeError(`unknown decisions role ${role}`);
-  const issues = [...new Set(BOOKED.filter((e) => e.repo === repo?.full).map((e) => e.issue))];
+  const issues = [...new Set(BOOKED.filter((e) => sameRepo(e.repo, repo?.full)).map((e) => e.issue))];
   for (const issue of issues) {
     if (dryRun) {
       log(`#${issue}: decision calls outside a stage booked (dry run: not written)`);

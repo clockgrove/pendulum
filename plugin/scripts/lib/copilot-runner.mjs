@@ -36,7 +36,8 @@ import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, codexReadOnl
 import { RUNNER_CACHES, SESSIONS_HELD, preparePendulumHome } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, decoyLaunch } from "./codex-runner.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { commandText, simpleCommands } from "./logic.mjs";
+import { commandText, settingList } from "./inputs.mjs";
+import { simpleCommands } from "./logic.mjs";
 import { parseToml } from "./toml.mjs";
 
 import { RELAY_PING } from "./gateway-relay.mjs";
@@ -389,10 +390,7 @@ export function localTools({ harness, clone, commands = {}, path = "", off = [],
  * checkout.mjs installCommand before handing it to localTools).
  */
 export const stageCommands = (env = {}) => ({
-  validation: String(env.PENDULUM_LOCAL_VALIDATION || env.PENDULUM_VALIDATION || "")
-    .split(/\r?\n|,/)
-    .map((c) => commandText(c).trim())
-    .filter(Boolean),
+  validation: settingList(env.PENDULUM_LOCAL_VALIDATION || env.PENDULUM_VALIDATION).map(commandText).filter(Boolean),
   budget: String(env.PENDULUM_BUDGET_COMMAND || "").trim(),
   setup: env.PENDULUM_LOCAL_SETUP || "",
   install: env.PENDULUM_INSTALL || "auto",

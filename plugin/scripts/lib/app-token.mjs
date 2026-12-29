@@ -2,6 +2,7 @@
 // Node's crypto signs the RS256 JWT, so no dependency and no extra action is
 // needed; the same code serves the Action and `/pendulum doctor` on a laptop.
 // Only setup's app step creates an App (lib/app-manifest.mjs); everything here verifies and uses the one it is given.
+import { sameRepo } from "./logic.mjs";
 import { hosted } from "./hosted-calls.mjs";
 import { holdSecrets } from "./inputs.mjs";
 import { createSign } from "node:crypto";
@@ -219,7 +220,7 @@ function keptMinter({ owner, repo }, mint, held = null) {
   const checked = async () => {
     const minted = await mint();
     const repos = minted.repositories || [];
-    if (repos.length !== 1 || repos[0].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Error(`the App's token came back for ${repos.join(", ") || "no listed repository"}, not ${owner}/${repo}; refusing it`);
+    if (repos.length !== 1 || !sameRepo(repos[0], `${owner}/${repo}`)) throw new Error(`the App's token came back for ${repos.join(", ") || "no listed repository"}, not ${owner}/${repo}; refusing it`);
     return minted;
   };
   return async ({ stale = null } = {}) => {

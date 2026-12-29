@@ -85,9 +85,9 @@ const decisionText = (d) => {
 /** A decision's time for ordering: its last edit, else when it was made. */
 const decisionTime = (d) => Date.parse(d.seen ?? d.at) || 0;
 
-/** The decisions part: every live one (a dismissed review's word and its inline comments left out), oldest first. */
+/** The decisions part: every decision objectiveDecisions kept, oldest first. */
 export function decisionsText(decisions) {
-  const live = (decisions || []).filter((d) => String(d?.body ?? "").trim() && d.state !== "DISMISSED").sort((a, b) => decisionTime(a) - decisionTime(b));
+  const live = (decisions || []).filter((d) => String(d?.body ?? "").trim()).sort((a, b) => decisionTime(a) - decisionTime(b));
   return live.length ? live.map(decisionText).join("\n\n") : "(none recorded)";
 }
 
