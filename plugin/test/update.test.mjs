@@ -16,7 +16,7 @@ import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef } from "../scripts/lib/logic.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
 import { adviceSaid, droppedRedoBlock, exitSince, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
-import { SAFETY_MERGE, answerApplied, findingReads, pushAnswer, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
+import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -55,7 +55,7 @@ async function conflicted({ files = ["doc.txt"], outbox = {}, base = () => {}, b
   // The harness's git, with the checkout's own identity and hook.
   const git = (...a) => execFileSync("git", ["-C", r.work, ...a], { encoding: "utf8", env: { ...env, GIT_EDITOR: "true" }, stdio: "pipe" }).trim();
   const resolve = (f = files[0]) => writeFileSync(join(r.work, f), RESOLVED);
-  return { r, box, up, draft, git, resolve, from: draft.from, onto: draft.onto };
+  return { r, box, draft, git, resolve, from: draft.from, onto: draft.onto };
 }
 
 /**
@@ -521,55 +521,24 @@ test("#1206 T19: a new branch's catch-up conflict (the default branch changed a 
   assert.equal(r.run(r.origin, "show", `${head}:doc.txt`), RESOLVED.trim());
 });
 
-test("#1206 T20: the answer pass builds on the resolved merge and pushes both together", async () => {
-  const t = await conflicted({ outbox: { sandboxed: true } });
+test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendulum's update and conflict pass go first, then the answer's own commit goes on top, no force", async () => {
+  const t = await conflicted();
   const moved = [];
-  t.box.onMoved = (m) => moved.push(m);
-  const pushes = [];
-  t.box.beforePush = () => pushes.push(t.git("rev-parse", "HEAD"));
+  t.box.onMoved = (m) => moved.push(m.how);
+  // The review stage's update before the answer pass: the conflict pass resolves and commits, the check holds, it is pushed.
   t.resolve();
   t.git("commit", "-q", "-am", "resolve");
   assert.equal(await built(t.box, t.draft), "");
-  const merged = t.git("rev-parse", "HEAD");
-  const run = async () => {
-    assert.equal(t.box.expected(), t.from);
-    assert.equal(t.git("show", "HEAD:doc.txt"), RESOLVED.trim());
-    t.r.put(t.r.work, "answer.txt", "the reviewer's fix\n");
-    t.git("commit", "-q", "-m", "answer");
-  };
-  const answer = await pushAnswer({ outbox: t.box, up: t.up, run, endBeside: () => {} });
+  assert.equal(await t.box.push(), true, t.box.error);
+  const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  // The answer pass is an ordinary pass on the merge.
+  t.r.put(t.r.work, "answer.txt", "the reviewer's fix\n");
+  t.git("commit", "-q", "-m", "answer");
+  assert.equal(await t.box.push(), true, t.box.error);
   const head = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
-  assert.deepEqual(pushes, [head]);
-  assert.deepEqual([answer.answerFrom, answer.answerTo], [merged, head]);
   assert.equal(t.r.run(t.r.origin, "rev-parse", `${head}^`), merged);
   assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
-  assert.deepEqual(moved, [{ from: t.from, to: head, onto: t.onto, how: "resolved" }]);
-});
-
-test("a conflict pass that spent the budget still publishes its resolution without starting the answer", async () => {
-  const t = await conflicted({ outbox: { sandboxed: true } });
-  t.resolve();
-  assert.equal(await built(t.box, t.draft), "");
-  const merged = t.git("rev-parse", "HEAD");
-  const answer = await pushAnswer({ outbox: t.box, up: t.up, overBudget: true, run: assert.fail, endBeside: () => {} });
-  assert.deepEqual([answer.rec, answer.answerFrom, answer.answerTo, t.r.run(t.r.origin, "rev-parse", "pendulum/1")], [undefined, merged, merged, merged]);
-});
-
-test("an answer that throws pushes just the completed resolution and propagates the error", async () => {
-  const t = await conflicted({ outbox: { sandboxed: true } });
-  t.resolve();
-  assert.equal(await built(t.box, t.draft), "");
-  const merged = t.git("rev-parse", "HEAD");
-  const error = new Error();
-  const run = async () => {
-    t.git("commit", "-q", "--allow-empty", "-m", "unfinished");
-    throw error;
-  };
-  const moves = [];
-  t.box.onMoved = (m) => moves.push(m.how);
-  await assert.rejects(pushAnswer({ outbox: t.box, up: t.up, run, endBeside: () => {} }), (e) => e === error);
-  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), merged);
-  assert.deepEqual(moves, ["resolved"]);
+  assert.deepEqual(moved, ["resolved"], "the move is recorded as Pendulum's merge its conflict pass resolved");
 });
 
 test("#1321: a resumed work pass on a conflicting PR: Pendulum's hook refuses the agent's own rebase before it rewrites anything; the conflict pass's merge goes out first, then the work on top", async () => {
@@ -673,59 +642,86 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   return { r, box, head, main: tip, merge };
 }
 
-test("the answer starts on the rebase with the old lease and pushes one head after the checks beside it end", async () => {
-  const { r, box, head, main } = await movedMain({ outbox: { sandboxed: true } });
+async function stagedAnswer(opts = {}) {
+  const t = await movedMain({ ...opts, outbox: { sandboxed: true } });
+  const { r, box } = t;
+  await box.feed();
+  await box.putOn("refs/remotes/origin/pendulum/1");
   await box.fence();
   await box.refresh();
   const up = await box.update(box.author);
-  const events = [];
-  box.beforePush = () => events.push("push");
-  box.onMoved = (m) => events.push(m);
-  const run = async () => {
-    await box.fence();
-    assert.deepEqual([box.expected(), r.run(r.origin, "rev-parse", "pendulum/1")], [head, head]);
-    assert.deepEqual([box.fenceStart(), r.run(r.work, "rev-parse", "HEAD")], [up.sha, up.sha]);
-    r.put(r.work, "answer.txt", "fixed\n");
-    r.run(r.work, "commit", "-q", "-m", "answer");
-    events.push("pass");
-  };
-  const answer = await pushAnswer({ outbox: box, up, run, endBeside: () => events.push("end") });
-  const to = r.run(r.work, "rev-parse", "HEAD");
-  assert.deepEqual(events, ["pass", "end", "push", { from: head, to, onto: main, how: "rebase" }]);
-  assert.deepEqual([answer.answerFrom, answer.answerTo, box.expected()], [up.sha, to, to]);
-  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^^"), main);
-});
-
-test("a clean merge goes up once even when the answer pass returns without a commit", async () => {
-  const { r, box, head, main } = await movedMain({ before: { ".gitattributes": "generated.txt pendulum-generated\n", "generated.txt": "base\n" }, files: { "generated.txt": "work\n" }, main: { "generated.txt": "main\n" }, outbox: { sandboxed: true } });
-  await box.refresh();
-  const up = await box.update(box.author);
+  const pushes = [];
   const moves = [];
+  box.beforePush = () => pushes.push(r.run(r.work, "rev-parse", "HEAD"));
   box.onMoved = (m) => moves.push(m);
-  const run = async () => {
-    assert.equal(r.run(r.work, "rev-parse", "HEAD"), up.sha);
-    return { rec: { refusal: true } };
-  };
-  const answer = await pushAnswer({ outbox: box, up, run, endBeside: () => {} });
-  assert.deepEqual([answer.answerFrom, answer.answerTo, r.run(r.origin, "rev-parse", "pendulum/1")], [up.sha, up.sha, up.sha]);
-  assert.deepEqual(moves, [{ from: head, to: up.sha, onto: main, how: "merge" }]);
+  assert.equal((await box.stageUpdate(up)).code, 0);
+  return { ...t, up, pushes, moves };
+}
+
+test("#1842: a reset to origin during the answer keeps the rebase and the single push leases the old head", async () => {
+  const { r, box, up, head, main, pushes, moves } = await stagedAnswer();
+  await box.feed();
+  assert.deepEqual([box.expected(), r.run(r.origin, "rev-parse", "pendulum/1")], [head, head]);
+  assert.deepEqual([box.passHead(), box.fenceStart(), r.run(r.work, "rev-parse", "origin/pendulum/1")], [up.sha, up.sha, up.sha]);
+  r.run(r.work, "reset", "-q", "--hard", "origin/pendulum/1");
+  r.put(r.work, "answer.txt", "fixed\n");
+  r.run(r.work, "commit", "-q", "-m", "answer");
+  const to = r.run(r.work, "rev-parse", "HEAD");
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(pushes, [to]);
+  assert.deepEqual(moves, [{ from: head, to, onto: main, how: "rebase" }]);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), up.sha);
+  assert.equal(box.passHead(), to);
 });
 
-test("an answer with no commits pushes the update without counting it or a newer workflow merge as an answer", async () => {
-  const { r, box, head } = await movedMain({ outbox: { sandboxed: true } });
-  await box.refresh();
-  const up = await box.update(box.author);
-  const run = async () => {
-    r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
-    r.run(r.other, "commit", "-q", "-m", "new workflow");
-    r.run(r.other, "push", "-q", "origin", "HEAD:main");
-    return { rec: { timedOut: true } };
-  };
-  const answer = await pushAnswer({ outbox: box, up, run, endBeside: () => {} });
+test("#1842: resetting past the staged update to the leased head is still a rewrite", async () => {
+  const { r, box, head } = await stagedAnswer();
+  r.run(r.work, "reset", "-q", "--hard", head);
+  assert.equal(await box.push(), false);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head);
+});
+
+test("#1842: with no answer commit a clean merge goes up once and no update counts as the answer", async () => {
+  const { r, box, up, head, pushes, moves } = await stagedAnswer({ before: { ".gitattributes": "generated.txt pendulum-generated\n", "generated.txt": "base\n" }, files: { "generated.txt": "work\n" }, main: { "generated.txt": "main\n" } });
+  const answerFrom = box.passHead();
+  r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.other, "commit", "-q", "-m", "workflow");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.push(), true, box.error);
+  assert.deepEqual(pushes, [up.sha]);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), up.sha);
-  assert.deepEqual([answer.head, answer.answerFrom, answer.answerTo], [r.run(r.origin, "rev-parse", "pendulum/1"), up.sha, up.sha]);
-  assert.equal(answerApplied({ ...answer, answerQuestion: true }), false);
-  assert.equal(await findingReads({ git: box.git, base: box.base, head: answer.head }).diffOf(head), "");
+  assert.deepEqual(moves, [{ from: head, to: box.expected(), onto: r.run(r.origin, "rev-parse", "main"), how: "merge" }]);
+  assert.equal(answerApplied({ answerQuestion: true, answerFrom, answerTo: box.agentHead }), false);
+});
+
+test("#1842: two pushes by a person carry only the answer and drop the staged rebase once", async () => {
+  const { r, box, up, head, moves } = await stagedAnswer();
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "--detach", head);
+  r.put(r.other, "app.txt", "person\n");
+  r.run(r.other, "commit", "-q", "-m", "person");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const first = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.other, "more.txt", "more\n");
+  r.run(r.other, "commit", "-q", "-m", "person again");
+  const second = r.run(r.other, "rev-parse", "HEAD");
+  r.run(r.other, "push", "-q", "origin", "HEAD:refs/heads/aside");
+  // Move the ref again just as git receives the first replay.
+  writeFileSync(join(r.origin, "hooks", "pre-receive"), `#!/bin/sh
+read old new ref
+if [ "$old" = "${first}" ]; then
+  unset GIT_QUARANTINE_PATH
+  git update-ref "$ref" ${second} ${first}
+fi
+`, { mode: 0o755 });
+  r.put(r.work, "answer.txt", "fixed\n");
+  r.run(r.work, "commit", "-q", "-m", "answer");
+  const answer = r.run(r.work, "rev-parse", "HEAD");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), second);
+  assert.equal(box.took.renamed.get(answer), r.run(r.work, "rev-parse", "HEAD"));
+  assert.deepEqual(box.took.dropped, [{ sha: up.sha, why: "update", paths: [] }]);
+  assert.deepEqual(moves, []);
 });
 
 test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {

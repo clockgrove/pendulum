@@ -1671,11 +1671,10 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let planOut = null;
   // $PENDULUM_HANDOVER as laid at the stage's first render (layHandover): its base B, and the published hand-over's fate.
   let laid = null;
-  const render = async ({ checks = [], diff = null, prText = null } = {}) => {
+  const render = async ({ checks = [], diff = null } = {}) => {
     // The default branch as GitHub has it, handed to the checkout as a bundle (outbox.mjs feed): Pendulum runs no git there.
     const base = await outbox.feed();
-    // A conflict pass can leave Assumptions for the answer pass before the two go up together.
-    const pr = parsePrText(prText) ?? (prNumber ? await getPr(repo, prNumber, opts).catch(() => null) : await findPr(repo, branch, opts).catch(() => null));
+    const pr = prNumber ? await getPr(repo, prNumber, opts).catch(() => null) : await findPr(repo, branch, opts).catch(() => null);
     const comments = await listComments(repo, issue, opts).catch(() => null);
     const posted = comments ? planOf(comments, issue) : null;
     ({ plan, planFiles } = planScope(posted, record));
@@ -1757,7 +1756,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
      */
     scope: () => ({ plan: plan || "", planFiles, decisions }),
     // The output as Pendulum holds it in memory; never a file a command could have swapped.
-    beforeFix: (failures, { diff = null, prText = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff, prText }),
+    beforeFix: (failures, { diff = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff }),
     tick,
     clear: (names) => clearOut(dirs, names, env),
   };
