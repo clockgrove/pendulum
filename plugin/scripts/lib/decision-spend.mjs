@@ -10,10 +10,10 @@
 // cost or unknown (usage.mjs UNKNOWN_WHY, with each call's reason), never an estimate; a day of $0 known with nothing unknown is no
 // line.
 import { setTimeout as sleep } from "node:timers/promises";
-import { listComments, rest } from "./github.mjs";
+import { listComments, ownComment, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { sameRepo, decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
+import { sameRepo, decisionSpendEntries, decisionSpendMarker } from "./logic.mjs";
 import { HOSTED_LABEL, roundCallUsd } from "./adapters/decider.mjs";
 import { LOOKUP_MAX_MS } from "./gateway-relay.mjs";
 
@@ -150,7 +150,7 @@ export async function flushDecisionSpend(repo, opts, { role, dryRun = false, tim
  */
 export function* decisionsWriteSteps({ issue, role, days }) {
   const mark = decisionsMarker(issue, role);
-  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(`${mark}\n`);
+  const ours = (c) => ownComment(c) && (c.body || "").startsWith(`${mark}\n`);
   let sent = null;
   function* once() {
     const had = ((yield { read: "comments" }) || []).find(ours);

@@ -10,7 +10,7 @@ import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, repoOf, rest } from "./github.mjs";
-import { isSelf, marker, protectedTouched, selfLogin, sameRepo } from "./logic.mjs";
+import { isSelf, ownRecord, marker, protectedTouched, selfLogin, sameRepo } from "./logic.mjs";
 import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
@@ -61,8 +61,8 @@ export function localRouteEvent(events) {
  * Pendulum's mark of the pendulum:local label a local loop put on Objective `n` (#455): one comment whose marker names
  * that exact label event (localRouteMarker), which the scorer reads (bench/lib/objective.mjs localPendulumActions) so the
  * label counts as Pendulum's, not a person's. The event is read from the issue's timeline (localRouteEvent), by Pendulum's
- * own login (read once if unknown; unreadable, no mark). `check`: read the comments first and write nothing when this
- * login's mark of that event is there (a later tick's backfill). Never throws: {id, marked, why, person}, `marked` true
+ * own login (read once if unknown; unreadable, no mark). `check`: read the comments first and write nothing when Pendulum's
+ * mark of that event is there (a later tick's backfill). Never throws: {id, marked, why, person}, `marked` true
  * when the mark is written or already there, false with the cause otherwise (no such event yet, a failed read or write);
  * `person` when the label on now is another login's, which no mark may claim.
  */
@@ -78,7 +78,7 @@ export async function markLocalRoute(repo, n, opts, { check = false, timeline = 
   if (check) {
     const comments = await listComments(repo, n, opts).catch(() => null);
     if (!comments) return { id, marked: false, why: "the comments could not be read" };
-    if (comments.some((c) => isSelf(c) && String(c.body || "").startsWith(mark))) return { id, marked: true, why: null };
+    if (comments.some((c) => ownRecord(c) && String(c.body || "").startsWith(mark))) return { id, marked: true, why: null };
   }
   return prComment(repo, n, `${mark}\nPendulum: no Action runs Objectives in this repository, so a local loop took this Objective and labelled it \`${LOCAL_LABEL}\`; it stays that machine's.`, opts).then(
     () => ({ id, marked: true, why: null }),

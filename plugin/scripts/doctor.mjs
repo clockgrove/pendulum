@@ -36,7 +36,7 @@ import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/l
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
 import { LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, repoCheckout, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
-import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
+import { appIdOf, appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
 import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, rebaseEffortProblem, rebaseEffortSet, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
@@ -1068,10 +1068,10 @@ export function appIdVariableCheck({ variable, appId, repo }) {
 /**
  * Local mode (#564): the repository variable PENDULUM_APP_ID, from the variables list doctor read (`listed`), else, the
  * list refused, read alone with the gh login's token (`fallback`, unless it is `token`, the one refused), and its local
- * copy for `pendulum report` saved or brought up to date (lib/app-id.mjs learnAppId). A WARN, with the `gh variable set` line, when it is not set; a WARN when
- * neither token may read it and no local copy is there; a WARN for a copy whose place is not safe.
+ * copy for `pendulum report` saved or brought up to date (lib/app-id.mjs learnAppId). When a local App is configured,
+ * the variable must name it so other machines can verify its records.
  */
-export async function localAppIdCheck({ repo, listed, token = null, fallback = ghLoginToken, home = homedir() }) {
+export async function localAppIdCheck({ repo, listed, token = null, fallback = ghLoginToken, home = homedir(), appId = process.env.PENDULUM_LOCAL_APP_ID }) {
   const name = "app id variable";
   const fix = `${appIdSetLine(repo.full)} (setup's app step writes it for a new App)`;
   let r;
@@ -1079,6 +1079,12 @@ export async function localAppIdCheck({ repo, listed, token = null, fallback = g
     r = await learnAppId(repo, { listed, token, fallback, home });
   } catch (e) {
     return WARN(name, `${APP_ID_VARIABLE} was not read (${e.status ? `HTTP ${e.status}` : String(e.message).slice(0, 80)})`, "run doctor again");
+  }
+  const local = appIdOf(appId);
+  if (!listed?.vars && r.from === "unset" && !r.notId) return WARN(name, `${APP_ID_VARIABLE} could not be verified (HTTP 404)`, "give the token Variables: read, then run doctor again");
+  if (local && r.from !== "forbidden" && r.id !== local) {
+    const found = r.id ? `names App ${r.id}` : appIdWhyText(r);
+    return FAIL(name, `${APP_ID_VARIABLE} ${found}. Other machines and \`pendulum report\` need it to verify the local App's records (PENDULUM_LOCAL_APP_ID ${local})`, fix);
   }
   const copy = r.copy ? `; \`pendulum report\` takes the local copy, ${r.copy} (${r.file}), meanwhile` : "";
   if (r.problem) return WARN(name, `the local copy of Pendulum's App id for \`pendulum report\` is not taken: ${r.problem}`, "fix it as said, then run doctor again: it saves the copy");

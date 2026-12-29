@@ -82,7 +82,7 @@ export function resumeVerdict(facts, { next = null } = {}) {
   if (!issue.objective) return refuse("not-objective", "it is no Objective: its Objective label is off");
   if (issue.restart) return refuse("restart", `a restart is pending (\`${RESTART_LABEL}\`): the dispatcher restarts it from the issue's text`);
   // Draft on reads as an unread go on the timeline (requeuedIn): only Draft off makes a go unread worth waiting on.
-  if (lease?.unread || (facts.goUnread && !issue.draft)) return refuse("unread", "who holds it, or whether a person's go counts, could not be read for now");
+  if (lease?.unread || (facts.goUnread && !issue.draft)) return refuse("unread", lease?.why ?? "who holds it, or whether a person's go counts, could not be read for now");
   if (lease?.live) return refuse("lease", `${lease.holder} holds it for ${lease.action} until ${new Date(lease.expires).toISOString()}; a stage still runs`);
   const bare = reconcile({ ...facts, issue: { ...issue, draft: false }, go: null });
   // A local loop's lost stage waits for that machine's serve; any other's is relaunched or Blocked by the lost-stage rule.

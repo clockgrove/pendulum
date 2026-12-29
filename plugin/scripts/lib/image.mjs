@@ -2,7 +2,7 @@
 // in a fresh sandbox beside a clone at the default branch's head, installs the dependency store and the harness CLIs,
 // and snapshots it. Two records, each checked against the other:
 // - GitHub's, the index: one marker comment written by the Pendulum App on Pendulum's own image issue (label
-//   `pendulum:image`), the newest builds first. Only Pendulum's own login's issue and comment count (isSelf).
+//   `pendulum:image`), the newest builds first. Only Pendulum's own issue and comment count.
 // - The vendor's, the proof: the sandbox each image came from stays in Pendulum's own project, stopped, tagged with this
 //   repository's id, the head and the snapshot id. A snapshot is used or deleted only when that listing shows it.
 // Paths inside the image are constants, never read from a record.
@@ -11,7 +11,7 @@ import { SNAPSHOT_TAG } from "./adapters/sandbox.mjs";
 import { getRepo, listComments, onDefaultBranch, openRecordIssue, recordIssueRead, recordIssueSteps, rest, upsertComment } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { IMAGE_MAX_AGE_DAYS } from "./inputs.mjs";
-import { WAKE_SLACK_MS, dependencyFile, guardCovers, isSelf, marker, toolchainFile } from "./logic.mjs";
+import { WAKE_SLACK_MS, dependencyFile, guardCovers, ownRecord, marker, toolchainFile } from "./logic.mjs";
 
 /** The label on Pendulum's image issue (a hint to find it; anyone with triage can remove it) and its exact title. */
 export const IMAGE_LABEL = "pendulum:image";
@@ -135,7 +135,7 @@ export function* listImagesSteps({ actions = process.env.GITHUB_ACTIONS === "tru
   const issue = yield* recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }, { actions });
   if (!issue) return { issue: null, builds: [] };
   const head = marker(issue.number, "image");
-  const c = ((yield { read: "comments", issue: issue.number }) || []).filter((x) => isSelf(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
+  const c = ((yield { read: "comments", issue: issue.number }) || []).filter((x) => ownRecord(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
   return { issue: issue.number, builds: c ? imageRecordOf(c.body) : [] };
 }
 

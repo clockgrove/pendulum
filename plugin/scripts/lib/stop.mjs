@@ -13,7 +13,7 @@ import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mj
 import { log } from "./inputs.mjs";
 import { PAUSE_SIGNAL } from "./proc.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, ownRecord, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -131,7 +131,7 @@ export function goTrust(events, n, trusted) {
 }
 
 /** Whether Pendulum's own note (`mine`) on issue `n`'s timeline `events` already refused `activation` (refusedMarker). */
-export function goNoted(events, n, activation, mine = isSelf) {
+export function goNoted(events, n, activation, mine = ownRecord) {
   const noted = refusedMarker(n, activation);
   return (events || []).some((e) => e && (!e.event || e.event === "commented") && e.body?.startsWith(noted) && mine({ ...e, user: e.user ?? e.actor }));
 }

@@ -642,6 +642,15 @@ test("#1484: local mode: what Pendulum writes as the operator (its Waiting, acti
   assert.deepEqual([row.walkAway.humanActions, row.walkAway.firstHumanAction.kind, row.walkAway.stall], [1, "labeled pendulum:draft", null]);
 });
 
+test("the operator's push falls in the App's local progress window", () => {
+  const c = localMerge();
+  const app = "x[bot]";
+  c.issueComments = [{ ...c.issueComments[0], user: { login: app, type: "Bot" } }];
+  const mine = localPendulumActions(c, { app });
+  assert.equal(mine(c.issueTimeline[1].created_at, OPERATOR, "labeled pendulum:running"), true);
+  assert.equal(mine("2031-03-02T01:30:00Z", OPERATOR, "push"), true);
+});
+
 test("#1392: local mode: the Blocked label Pendulum lifts after its own resume record is Pendulum's act; lifted with no such record since the Block, it is the person's", () => {
   const stopped = (records) => {
     const c = localMerge(62);

@@ -4,8 +4,8 @@
 // issue asked it, and each writer comment since (session.mjs objectiveDecisions). Only a confident `no_decision` keeps
 // the Question open; a `decision`, a lower confidence, no answer or no decider resumes the work, as a writer's comment
 // always has.
-// Each verdict is kept on the issue, keyed by the newest comment and its version (its last edit), by Pendulum's own login
-// only, so no version of a comment is judged twice, on any route, in any stage: a `decision` as a short record, a `no
+// Each verdict is kept on the issue, keyed by the newest comment and its version (its last edit), by Pendulum,
+// so no version of a comment is judged twice, on any route, in any stage: a `decision` as a short record, a `no
 // decision` as a notice that is itself a Question notice (questionFormOf reads it) and points at the Question's first
 // notice, whose text the next judgement is given. An edited comment is a new version, judged once more.
 // Where it runs: the dispatcher and the launcher, which see the answer, have no stage harness, so they ask only with an
@@ -20,7 +20,8 @@ import { openDecider } from "./decider.mjs";
 import { listComments, primeSelf, upsertComment } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { carryDecisionSpend, decisionSpendBooked, flushDecisionSpend } from "./decision-spend.mjs";
-import { WHOLE_ANSWER, isSelf, lastRecord, marker, afterQuestion, prQuestion, questionFormOf, questionMarker, recordLine, selfLogin } from "./logic.mjs";
+import { appIdOf } from "./app-id.mjs";
+import { WHOLE_ANSWER, ownRecord, lastRecord, marker, afterQuestion, prQuestion, questionFormOf, questionMarker, recordLine, selfLogin } from "./logic.mjs";
 import { timelineOf } from "./relaunch.mjs";
 import { goTrust, labelTrust } from "./stop.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
@@ -72,20 +73,18 @@ export const answeredMarker = (issue, key) => marker(issue, "answered", key);
  * notices post as the App). Any other App or bot is not Pendulum.
  */
 export function pendulumNotice(c, appId = null) {
-  if (isSelf(c)) return true;
-  const app = c?.performed_via_github_app;
-  return !!appId && !!app && String(app.id) === String(appId).trim() && c.user?.login === `${app.slug}[bot]`;
+  return appId === null ? ownRecord(c) : ownRecord(c, { appId: appIdOf(appId) });
 }
 
 /**
  * The verdicts kept on the issue, by comment version (versionKey): `{verdict: "decision"}` from Pendulum's answered
  * records, `{verdict: "no_decision", notice}` from its unanswered notices (`notice`: the comment, its `root` and its
- * `form`). Pendulum's own login only (isSelf): it writes both with its own token, never through an App.
+ * `form`).
  */
 export function judgedOf(comments, { issue }) {
   const out = new Map();
   for (const c of comments || []) {
-    if (!isSelf(c)) continue;
+    if (!ownRecord(c)) continue;
     const body = c.body || "";
     const a = ANSWERED.exec(body);
     if (a && Number(a[1]) === Number(issue)) out.set(a[2], { verdict: "decision" });

@@ -3784,25 +3784,38 @@ export const setSelf = (login) => {
 };
 export const selfLogin = () => SELF;
 /** Whether this comment or review is Pendulum's own, by its exact login. */
-export const isSelf = (item) => !!SELF && loginKey(item?.user?.login) === SELF;
+const byLogin = (item, login) => !!login && loginKey(item?.user?.login) === login;
+export const isSelf = (item) => byLogin(item, SELF);
 /**
  * Pendulum's own App's id, the repository variable PENDULUM_APP_ID (an admin's; lib/app-id.mjs primePendulumApp), so
  * a process writing as a person (local mode) knows the App's comments from any other App's. Null until known.
  */
 let APP = null;
+let APP_UNSET = false;
 export const setPendulumApp = (id) => {
+  APP_UNSET = id === "";
   APP = Number.isSafeInteger(id) && id > 0 ? id : null;
   APP_BOT = null;
 };
 export const pendulumAppId = () => APP;
+/** A successful variables list can establish that no App is configured. Pass that as an empty value to stages. */
+export const pendulumAppRead = () => APP ?? (APP_UNSET ? "" : null);
+
+/** An installation's bot, never a person using an App token or the job token any workflow can use. */
+export const throughApp = (item) => {
+  const app = item?.performed_via_github_app;
+  if (item?.user?.type !== "Bot" || !Number.isSafeInteger(app?.id) || app.id <= 0 || app.id === ACTIONS_APP_ID) return false;
+  return typeof app.slug === "string" && !!app.slug && loginKey(app.slug) !== ACTIONS_APP && byLogin(item, loginKey(`${app.slug}[bot]`));
+};
+/** On Actions the minted login already identifies the App. Only a local reader can be missing its identity. */
+export const unverifiedApp = (item) => pendulumAppRead() === null && !SELF?.endsWith("[bot]") && throughApp(item);
 /**
  * Whether this comment came through Pendulum's own App: GitHub's `performed_via_github_app` is that id, its author the
  * App's bot. The first such comment also tells the App's bot login (isPendulumAppBot), which a review does not carry.
  */
-export const isPendulumApp = (item) => {
-  const app = item?.performed_via_github_app;
-  const ok = APP !== null && !!app && app.id === APP && loginKey(item?.user?.login) === loginKey(`${app.slug}[bot]`);
-  if (ok) APP_BOT ??= loginKey(item.user.login);
+export const isPendulumApp = (item, id = APP) => {
+  const ok = id !== null && item?.performed_via_github_app?.id === id && throughApp(item);
+  if (ok && id === APP) APP_BOT ??= loginKey(item.user.login);
   return ok;
 };
 // Pendulum's App's bot login, once a comment through that App (isPendulumApp) has shown it.
@@ -3821,12 +3834,12 @@ export const isPendulumAppBot = (item) => APP_BOT !== null && item?.user?.type =
 /** A GraphQL `actor` (`__typename login`, a person's `databaseId`) as REST gives a user: GraphQL names a Bot without REST's `[bot]` suffix. */
 export const actorUser = (actor) => ({ login: actor.__typename === "Bot" ? `${actor.login}[bot]` : actor.login, type: actor.__typename, id: actor.databaseId });
 /** Whether a record comment is Pendulum's own on any route: by this process's login, or through Pendulum's own App. */
-export const ownRecord = (item) => isSelf(item) || isPendulumApp(item);
+export const ownRecord = (item, { self = SELF, appId = APP } = {}) => byLogin(item, self) || isPendulumApp(item, appId);
 /**
- * Whether Pendulum may act on a marker in this comment or review: written by Pendulum's own login or by someone who can
+ * Whether Pendulum may act on a marker in this comment or review: written by Pendulum or by someone who can
  * push. Any other App, the job's own token (github-actions[bot]) included, is a stranger. Anyone can paste a marker.
  */
-export const trustedAuthor = (item) => isSelf(item) || pushAuthor(item);
+export const trustedAuthor = (item) => ownRecord(item) || pushAuthor(item);
 
 /**
  * GitHub's code scanning App: its alerts on a PR's lines (CodeQL's, say) are review comments by this login. A `[bot]`
@@ -3979,25 +3992,11 @@ export function mergeRead(...reads) {
   return out;
 }
 /**
- * Every read record on the issue, merged: only from Pendulum's own progress comments, written by `self` (the login
- * Pendulum posts as: the App's bot on Actions, the developer's login in local mode). Anyone else's record, a record
- * outside a progress comment, or one that does not parse counts for nothing: its decisions stay unread.
+ * Every read record on the issue, merged from Pendulum's own progress comments. Unreadable decisions stay unread.
  */
 export function decisionsReadOf(comments, { issue, self }) {
   if (!self) throw new Error("Pendulum's own login is unknown, so its read records cannot be told from anyone else's");
-  const progress = `<!-- pendulum:${issue}:progress:`;
-  const reads = [];
-  for (const c of comments || []) {
-    if (loginKey(c?.user?.login) !== loginKey(self) || !(c.body || "").startsWith(progress)) continue;
-    const m = DECISIONS_READ.exec(c.body || "");
-    if (!m) continue;
-    try {
-      const r = JSON.parse(m[1]);
-      if (r && typeof r === "object" && !Array.isArray(r)) reads.push(Object.fromEntries(Object.entries(r).filter(([, t]) => Number.isFinite(Date.parse(t)))));
-    } catch {
-      // a malformed record: nothing read
-    }
-  }
+  const reads = ownRecords(comments, { issue, self }, DECISIONS_READ).map((r) => Object.fromEntries(Object.entries(r).filter(([, t]) => Number.isFinite(Date.parse(t)))));
   return mergeRead(...reads);
 }
 /**
@@ -4008,19 +4007,19 @@ export const planAskedMarker = (asked) => `<!-- pendulum:plan-asked ${JSON.strin
 const PLAN_ASKED = /^<!-- pendulum:plan-asked (\{[^\n]*\}) -->$/m;
 /**
  * Every plan-time Question record on the issue, merged (the latest time per repository): only from Pendulum's own
- * progress comments, written by `self`, as decisionsReadOf. Anyone else's record counts for nothing. Without `self`, none.
+ * progress comments, as decisionsReadOf.
  */
 export function planAskedOf(comments, { issue, self }) {
   const asked = ownRecords(comments, { issue, self }, PLAN_ASKED).map((r) => Object.fromEntries(Object.entries(r).filter(([k, t]) => typeof k === "string" && Number.isFinite(Date.parse(t))).map(([k, t]) => [k.toLowerCase(), t])));
   return mergeRead(...asked);
 }
-/** The JSON objects a `marker` line holds in Pendulum's own progress comments on the issue (written by `self`), oldest first; none without `self`. */
+/** The JSON objects a `marker` line holds in Pendulum's own progress comments, oldest first. */
 function ownRecords(comments, { issue, self }, marker) {
-  if (!self) return [];
+  const login = loginKey(self);
   const progress = `<!-- pendulum:${issue}:progress:`;
   const out = [];
   for (const c of comments || []) {
-    if (loginKey(c?.user?.login) !== loginKey(self) || !(c.body || "").startsWith(progress)) continue;
+    if (!ownRecord(c, { self: login }) || !(c.body || "").startsWith(progress)) continue;
     const m = marker.exec(c.body || "");
     if (!m) continue;
     try {
@@ -4041,7 +4040,7 @@ export const planDecidedMarker = (decided) => `<!-- pendulum:plan-decided ${JSON
 const PLAN_DECIDED = /^<!-- pendulum:plan-decided (\{[^\n]*\}) -->$/m;
 /**
  * Every answered plan-time Question record on the issue, merged (a later comment's over an earlier's): only from
- * Pendulum's own progress comments, written by `self`, as planAskedOf. Anyone else's record counts for nothing.
+ * Pendulum's own progress comments, as planAskedOf.
  */
 export function planDecidedOf(comments, { issue, self }) {
   const out = {};
@@ -4740,7 +4739,7 @@ const ownOldest = (comments, head, self) => (comments || []).filter((x) => self(
  * The stage's own comment for `claim` among `comments`, or undefined: the one written last (its record's `at`, then
  * its id), should a list that lagged the stage's first write ever have left two.
  */
-export function stagePartComment(comments, issue, claim, { self = isSelf } = {}) {
+export function stagePartComment(comments, issue, claim, { self = ownRecord } = {}) {
   const head = `${stageMarker(issue, claim)}\n`;
   const at = (c) => Date.parse(sandboxRecordOf(c.body)?.at) || 0;
   return (comments || []).filter((x) => self(x) && (x.body || "").startsWith(head)).sort((a, b) => at(b) - at(a) || b.id - a.id)[0];
@@ -4754,7 +4753,7 @@ export function stagePartComment(comments, issue, claim, { self = isSelf } = {})
  * stage that writes has started). Pendulum's own comments only (anyone can paste a marker into theirs), the oldest when
  * there are two. Carries the claim comment's id and updated_at.
  */
-export function sandboxRecord(comments, issue, { self = isSelf } = {}) {
+export function sandboxRecord(comments, issue, { self = ownRecord } = {}) {
   const c = ownOldest(comments, marker(issue, "sandbox"), self);
   if (!c) return null;
   const base = { ...sandboxRecordOf(c.body), commentId: c.id, updatedAt: c.updated_at ?? null };

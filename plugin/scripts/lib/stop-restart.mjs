@@ -57,7 +57,7 @@ export function haltVerdict(kind, facts) {
   if (kind === "start") {
     if (!issue.draft) return { from, stage, already: true };
     if (!issue.restart && (exits.length || reconcile({ ...facts, issue: { ...issue, draft: false } }).lost)) return refuse("ran", "a stage has run on it already, so it goes on with a resume, from its branch and PR");
-    if (lease?.unread) return refuse("unread", "whether a stage still holds it could not be read for now");
+    if (lease?.unread) return refuse("unread", lease.why ?? "whether a stage still holds it could not be read for now");
     if (stage) return refuse("lease", `${stage.holder} holds it for ${stage.action} until ${stage.expires}; a stage still ends`);
     return { from, stage };
   }

@@ -13,7 +13,7 @@
 // review, the review's label off and put back at the dispatcher's next tick.
 import { project } from "./reconcile.mjs";
 import { addLabels, findPr, removeLabel, rest, upsertComment } from "./github.mjs";
-import { REVIEW_LABEL, isSelf, marker } from "./logic.mjs";
+import { REVIEW_LABEL, ownRecord, marker } from "./logic.mjs";
 import { endDrive } from "./overlap.mjs";
 import { accountPin, routeTwoLine } from "./accounts.mjs";
 
@@ -55,7 +55,7 @@ export const waitBack = (open) => (open && open.state !== "closed" && !open.draf
 
 /** The PR's account-wait record (accountWaitMark, Pendulum's own comment): {id, at} (its last write), or null. */
 export const accountWaitOf = (comments, issue) => {
-  const c = [...(comments || [])].reverse().find((x) => isSelf(x) && String(x.body || "").startsWith(accountWaitMark(issue)));
+  const c = [...(comments || [])].reverse().find((x) => ownRecord(x) && String(x.body || "").startsWith(accountWaitMark(issue)));
   return c ? { id: c.id, at: c.updated_at || c.created_at || null } : null;
 };
 
