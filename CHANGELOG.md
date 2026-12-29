@@ -4,6 +4,10 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.10](https://github.com/clockgrove/pendulum/releases/tag/v1.6.10) · 2026-12-29
+
+- **A loop no longer starts more stages than its memory holds** ([#1839](https://github.com/clockgrove/pendulum/issues/1839)). Pendulum counted memory that programs share once for each of them, and added what stages had held a minute ago to what was free now, so memory just let go of counted twice. Both are now read at the moment a start is decided, and each byte counts once.
+
 ### [1.6.9](https://github.com/clockgrove/pendulum/releases/tag/v1.6.9) · 2026-12-29
 
 - **GitHub's passing GraphQL failures no longer Block a stage** ([#1836](https://github.com/clockgrove/pendulum/issues/1836)). GitHub sometimes answers "Something went wrong while executing your query", and the same call works a moment later. Pendulum now retries it or waits it out, as it does for GitHub's other outages, so finished work is not lost to it.
