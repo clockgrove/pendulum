@@ -78,7 +78,7 @@ const FILE = new RegExp(`^(${KEY_SRC})\\.[0-9a-f]{16}\\.json$`);
 const TEMP = new RegExp(`^\\.${KEY_SRC}\\.[0-9a-f]{16}\\.tmp$`);
 const STARTED = new RegExp(`^(${KEY_SRC})\\.started\\.json$`);
 const QUOTA = new RegExp(`^(${KEY_SRC})\\.quota\\.json$`);
-const PROBE = new RegExp(`^(${KEY_SRC})\\.probe\\.json$`);
+const PROBE = new RegExp(`^(?:${KEY_SRC}\\.probe|github-content\\.[0-9a-f]{16})\\.json$`);
 const MAX_BYTES = 4096;
 
 /** A usage limit's window as the harness names it (usage.mjs providerRefusal `limitType`: `five_hour`, `codex/primary`), else null. */
@@ -225,7 +225,8 @@ function readDir(dir, now, uid) {
         if (now - st.mtimeMs > START_FORGET_MS && (STARTED.test(name) || QUOTA.exec(name)[1].includes("@"))) rmSync(file, { force: true });
         continue;
       }
-      // An account's last probe goes once no probe was made for as long as a hold can last.
+      // An account's last probe, and a login's or App token's record on new content (content-hold.mjs), go once unwritten
+      // for as long as a hold can last.
       if (PROBE.test(name)) {
         if (now - st.mtimeMs > HOLD_MAX_MS) rmSync(file, { force: true });
         continue;

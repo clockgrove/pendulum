@@ -7,13 +7,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentHold, quotaHold, restQuota, tickDeadlines, tickHoldUntil, tickLimit } from "../scripts/dispatch.mjs";
 import { RETRY_WAKE_MS, nextWake } from "../scripts/lib/logic.mjs";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WRITE_GAP_MS, contentHold, nextHold, noteAccount } from "../scripts/lib/content-hold.mjs";
 import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, contentHeld, contentOpen, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
-import { holdsDir } from "../scripts/lib/holds.mjs";
-import { processRecord } from "../scripts/lib/proc.mjs";
+import { HOLD_MAX_MS, accountHolds, holdsDir } from "../scripts/lib/holds.mjs";
+import { processRecord, processStopped } from "../scripts/lib/proc.mjs";
 import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
 
 const ORIGIN = "https://api.github.test";
@@ -588,15 +589,50 @@ test("a process that lost its turn while stopped leaves the new holder's alone",
   assert.ok(store.busy());
 });
 
-test("an App's token leaves no record behind", () => {
+test("the loop and its stages share the hold on their App token, and its record goes once no hold can last", () => {
   const dir = join(holdsDir(), "app");
   noteAccount(ORIGIN, "app", null, dir);
-  const store = contentHold(ORIGIN, "app", dir);
+  const hold = contentHold(ORIGIN, "app", dir).refused(START, null, START);
+  const [name] = readdirSync(dir);
+  assert.equal(JSON.parse(readFileSync(join(dir, name), "utf8")).until, hold.until);
+  const written = lstatSync(join(dir, name)).mtimeMs;
+  accountHolds({ dir }).until("a", written + HOLD_MAX_MS);
+  assert.equal(readdirSync(dir).length, 1);
+  accountHolds({ dir }).until("a", written + HOLD_MAX_MS + 1000);
+  assert.equal(readdirSync(dir).length, 0);
+});
+
+test("a waiter passed over while it was stopped takes a new place in the line", () => {
+  const dir = join(holdsDir(), "passed");
+  const holder = contentHold(ORIGIN, "passed", dir);
+  const waiter = contentHold(ORIGIN, "passed", dir);
+  assert.ok(holder.take());
+  assert.equal(waiter.take(), false);
+  rmSync(join(dir, readdirSync(dir).find((f) => f.includes(".wait."))));
+  assert.equal(waiter.take(), false);
+  holder.leave();
+  assert.ok(waiter.take());
+  waiter.leave();
+});
+
+test("a stopped process keeps no turn", { skip: process.platform === "win32" }, () => {
+  const dir = join(holdsDir(), "stopped");
+  const store = contentHold(ORIGIN, "stopped", dir);
   assert.ok(store.take());
-  store.sending(START);
-  store.landed(START);
-  assert.equal(store.read(START).sent, START);
-  assert.deepEqual(readdirSync(dir), []);
+  const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  store.leave();
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    writeFileSync(file, JSON.stringify(processRecord(child.pid)));
+    assert.equal(store.take(), false);
+    store.leave();
+    child.kill("SIGSTOP");
+    while (!processStopped(child.pid));
+    assert.ok(store.take());
+    store.leave();
+  } finally {
+    child.kill("SIGKILL");
+  }
 });
 
 test("a failed create releases a turn even without a hold", async () => {

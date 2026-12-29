@@ -136,7 +136,7 @@ function contentTurn(dir, name) {
   const leave = () => {
     active.delete(leave);
     // Another process may have taken it while this one was stopped.
-    if (mine && holderOf(file)?.pid === process.pid) remove(file);
+    if (mine && (holderOf(file)?.pid ?? process.pid) === process.pid) remove(file);
     if (ticket && !mine) remove(ticket.file);
     mine = false;
     ticket = null;
@@ -166,7 +166,11 @@ function contentTurn(dir, name) {
         ticket ??= lineUp(dir, `github-content.${name}.wait.`);
         return ticket.first() && claim();
       } catch (e) {
-        return ticket && e?.code === "EEXIST" ? false : local();
+        if (!ticket) return local();
+        // Passed over while it was stopped: back in line.
+        if (e?.code === "ENOENT") ticket = null;
+        else if (e?.code !== "EEXIST") return local();
+        return false;
       }
     },
   };
@@ -181,8 +185,6 @@ export function contentHold(origin, token, dir = holdsDir()) {
   const read = (now) => holdOf(MINE.get(name) ?? ownFile(dir, file, uid), now);
   const write = (record) => {
     try {
-      // An App's token is one process's own and short-lived: no file for others to find, or to be left behind.
-      if (id === null) throw new Error("this process's own");
       replaceFile(dir, "github-content", file, record, uid);
       MINE.delete(name);
     } catch {
