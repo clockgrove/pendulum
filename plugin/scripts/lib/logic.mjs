@@ -360,7 +360,7 @@ export function governingLock(path, present, texts = new Map()) {
   return [...byDir.values()][0] ?? [];
 }
 
-const jsonObject = (text) => {
+export const jsonObject = (text) => {
   if (typeof text !== "string") return null;
   try {
     const doc = JSON.parse(text);

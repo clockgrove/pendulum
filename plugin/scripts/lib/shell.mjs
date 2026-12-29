@@ -42,7 +42,9 @@ const RUN_WORDS = new Set(["run", "run-script", "rum", "urn"]);
 const SCRIPT_ALIASES = { t: ["test"], tst: ["test"], restart: ["stop", "start"] };
 // Options that move a package manager to another package: a directory (exact when literal) or the workspace's packages.
 const PM_DIR = new Set(["--prefix", "-C", "--dir", "--cwd"]);
-const PM_WORKSPACE = /^(-r|--recursive|-w|--workspace|-ws|--workspaces|--workspace-root|-F|--filter|--include-workspace-root)(=|$)/;
+export const PM_RECURSIVE = new Set(["-r", "--recursive", "-ws", "--workspaces"]);
+const PM_WORKSPACE = new Set([...PM_RECURSIVE, "-w", "--workspace", "--workspace-root", "-F", "--filter", "--include-workspace-root"]);
+const workspaceOption = (v) => PM_WORKSPACE.has(v.split("=")[0]);
 const PM_VALUED = new Set(["--filter", "-F", "--workspace", "-w", "--loglevel", "--registry", "--reporter", "--cache", "--userconfig", "--tag"]);
 // The install commands of each package manager, and the scripts an install runs (npm's documented lifecycle).
 const INSTALLS = { npm: new Set(["ci", "install", "i", "add", "clean-install", "ic", "install-clean", "isntall"]), pnpm: new Set(["install", "i", "add"]), yarn: new Set(["install", "add"]), bun: new Set(["install", "i", "add"]) };
@@ -135,7 +137,7 @@ export function wordScan(text) {
 const pathLooking = (v) => v.includes("/") || /\.[A-Za-z0-9]+$/.test(v);
 
 /**
- * Whether `command` is one simple command whose last word is its own last argument, so words appended to it are that
+ * The command node if `command` is one simple command whose last word is its own last argument, so words appended to it are that
  * command's arguments: it parses with no error into one statement, a plain command (no pipeline, `&&`/`||` list,
  * subshell, group or background job), with no redirection and nothing after it (a comment).
  */
@@ -152,7 +154,7 @@ export function simpleCommand(command) {
   const c = st.command;
   if (st.background || c?.type !== "Command" || !c.name) return false;
   if ([...(c.prefix || []), ...(c.suffix || [])].some((w) => w.type === "Redirect")) return false;
-  return text.slice(st.end).trim() === "";
+  return text.slice(st.end).trim() === "" && c;
 }
 
 /**
@@ -958,7 +960,7 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
         const prev = k > 0 && literal(words[k - 1]) ? words[k - 1].value : "";
         const lead = segments(w)[0]?.lit ?? "";
         // A workspace option Pendulum cannot read may pick any package.
-        if (PM_WORKSPACE.test(lead) || (PM_WORKSPACE.test(prev) && !prev.includes("="))) anyPackage = true;
+        if (workspaceOption(lead) || (workspaceOption(prev) && !prev.includes("="))) anyPackage = true;
         if (!lead.startsWith("-") && !(prev.startsWith("-") && !prev.includes("="))) {
           operands.push(w);
           first = false;
@@ -983,14 +985,14 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
           }
           if (value === null) unknown(v, "a package directory Pendulum cannot follow", mode.spec);
           else dirs = join(value, true, dirs) ?? [];
-        } else if (PM_WORKSPACE.test(v)) anyPackage = true;
+        } else if (workspaceOption(v)) anyPackage = true;
         if (PM_VALUED.has(opt) && !v.includes("=")) {
           if (words[k + 1]) role.set(words[k + 1], "skip");
           k += 1;
         }
         continue;
       }
-      if ((pm === "yarn" && (v === "workspace" || v === "workspaces")) || (pm === "pnpm" && v === "-r")) anyPackage = true;
+      if (pm === "yarn" && (v === "workspace" || v === "workspaces")) anyPackage = true;
       if (RUN_ALL.has(pm) && /[*?{]/.test(v)) unknown(v, "scripts Pendulum cannot name", mode.spec);
       if (first) sub = v;
       if (!RUN_WORDS.has(v) || !first) names.push(v);
@@ -1213,6 +1215,8 @@ const TEST_TOOLS = new Set(["vitest", "jest", "pytest", "mocha", "ava", "tap", "
 const SOURCE_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "go", "rs", "rb", "java", "kt", "cs", "cpp", "cc", "c", "h", "swift", "php", "ex", "exs", "gd", "sh", "json", "yml", "yaml", "toml", "md", "css", "html", "sql", "proto", "svelte", "vue"]);
 /** A literal word's text, else null (an expansion, a substitution, a glob). */
 const literalText = (w) => (w?.type === "Word" && literal(w) ? segments(w).map((x) => x.lit).join("") : null);
+/** A positional file glob expanded by the shell or quoted for the runner to expand. */
+export const fileGlob = (w) => w?.type === "Word" && w.value[0] !== "-" && (w.parts?.some((p) => p.type === "Glob" || p.type === "ExtendedGlob") || literalText(w)?.includes("*"));
 /** An option word naming shell code to run (`-c`, `-lc`): one dash, `c` among its letters. */
 const codeOption = (v) => typeof v === "string" && v.length > 1 && v[0] === "-" && v[1] !== "-" && v.includes("c");
 
