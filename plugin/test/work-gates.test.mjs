@@ -166,8 +166,9 @@ test("work keeps the plan hash and the decision calls see the early and later cr
   work.inputs.decisionRoute = "auto";
   const env = { TEST_KEY: "early" };
   const decisions = [];
+  let judged = null;
   const result = await workPlanGate(work, st, found, {
-    ...on, planGate: async ({ check }) => { await check(); return planned; },
+    ...on, planGate: async ({ check, text }) => { judged = text; await check(); return planned; },
     credentialEnv: async () => ({ env, billing: "api", basis: "test" }),
     answerGuard: async ({ prepare }) => { assert.equal(await prepare(), true); return false; },
     objectiveDecisions: async (_repo, { prNumber }) => { assert.equal(prNumber, prNow.number); return decisions; },
@@ -176,6 +177,7 @@ test("work keeps the plan hash and the decision calls see the early and later cr
   assert.equal(st.credentialBilling, "api");
   assert.equal(st.sandboxCheck.off, null);
   assert.equal(result.planned, planned);
+  assert.deepEqual(judged, { title: trusted.issueData.title, body: trusted.issueData.body, labels: trusted.labels }, "only the text the trust check read");
   assert.equal(result.planText, planned.record.sha256);
   assert.ok(result.passCap() > 0);
   assert.equal(await result.decisionsNow(), decisions);

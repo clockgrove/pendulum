@@ -166,10 +166,12 @@ test("review carries the initial reviews and the edit check uses the later harne
   const { job, st, on } = stage({ workReviewerModel: "work", reviewerModel: "other" });
   const planned = { ok: true, state: "same", record: { sha256: trusted.sha } };
   const env = { TEST_KEY: "early" };
-  on.planGate = async ({ check }) => { await check(); return planned; };
+  let judged = null;
+  on.planGate = async ({ check, text }) => { judged = text; await check(); return planned; };
   on.credentialEnv = async () => ({ env, billing: "api", basis: "test" });
   const result = await reviewPlanGate(job, st, found, on);
   assert.equal(result.planned, planned);
+  assert.deepEqual(judged, { title: trusted.issueData.title, body: trusted.issueData.body, labels: trusted.labels }, "only the text the trust check read");
   assert.equal(result.carry.reviews, found.reviewsNow);
   assert.deepEqual(result.covered, { reviewed: false, foundation: false });
   assert.equal(st.decisionCred, env);
