@@ -106,6 +106,14 @@ test("a failed fresh read posts nothing; an Objective the tick did not weigh kee
   assert.equal(notes(gh, 20).length, 1);
 });
 
+test("#1848: a send-back takes a work slot only once the daily cap allows it", () => {
+  const pick = (spentToday) => selectReady({ issues: [{ number: 5 }, { number: 7 }], statuses: { 7: "In review" }, sentBack: [7], maxConcurrent: 1, dailyUsd: 100, spentToday });
+  const held = pick(100);
+  assert.deepEqual(held.ready, []);
+  assert.deepEqual(held.skipped.filter((s) => s.code === DAILY_CAP).map((s) => s.number), [7, 5]);
+  assert.deepEqual(pick(0).ready, [7]);
+});
+
 test("selectReady marks the skips that decided nothing (UNDECIDED), which the hold pass leaves alone, apart from a named blocker and the cap", () => {
   const issue = (number, extra = {}) => ({ number, labels: [], body: "", ...extra });
   const summary = { issue_dependencies_summary: { blocked_by: 1, total_blocked_by: 1, blocking: 0, total_blocking: 0 } };
