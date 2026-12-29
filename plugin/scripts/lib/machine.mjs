@@ -366,7 +366,7 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
 export function placesBeside(box, urgent, last, unclaimed) {
   const { room, places = room, waiting = [], saturated } = box;
   const available = room + unclaimed;
-  if (!available || saturated || !waiting.length) return { open: available };
+  if (!available || (saturated && box.held !== 0) || !waiting.length) return { open: available };
   const ready = waiting.filter((x) => x.now);
   const p0 = ready.filter((x) => x.issue !== null);
   const open = p0.length ? Math.min(available, Math.max(urgent, places + unclaimed - p0.length)) : available;

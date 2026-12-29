@@ -762,6 +762,13 @@ test("#1825: on a saturated machine, where a waiting P0 finds no place either, a
   assert.equal(b.slots.left(), 1);
 });
 
+test("#1874: on a saturated machine that runs no stage, the loops still take turns for the first one", () => {
+  const { a, b } = twoLoops(4, { "o/a": 0, "o/b": 0 }, { mem: 40 });
+  b.loop.lastStart = 1;
+  a.loop.sayReady([{ ...P0, labels: [] }], a.slots);
+  assert.deepEqual([b.slots.left(), a.slots.left()], [0, 1]);
+});
+
 test("#1825: the place left for a P0 comes off the machine's free ones, not off what the loop's own cap leaves it", () => {
   const { a, b } = twoLoops(6, { "o/a": 1, "o/b": 1 });
   a.loop.sayReady([P0], a.slots);
