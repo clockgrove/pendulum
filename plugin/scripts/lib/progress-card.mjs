@@ -19,7 +19,7 @@ import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, cause
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
 import { outsideFailure, outsideFields } from "./base-wait.mjs";
-import { resumeReason, recordLine, waitingText, WHOLE_ANSWER } from "./logic.mjs";
+import { queueRedCause, resumeReason, recordLine, waitingText, WHOLE_ANSWER } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -177,7 +177,7 @@ export function stepOf(step, t, line = "") {
       Object.assign(e, { model: modelId(s.model), foundation: s.foundation === true, counts: true });
       break;
     case "queue":
-      Object.assign(e, { state: code(s.state), unsure: s.unsure === true });
+      Object.assign(e, { state: code(s.state), cancelled: text(s.cancelled), limit: text(s.limit), unsure: !!s.unsure });
       break;
     case "thirdParty":
       Object.assign(e, { reviewed: logins(s.reviewed), missing: logins(s.missing), waiting: logins(s.waiting), until: time(s.until), minutes: count(s.minutes), failed: text(s.failed, 200) });
@@ -451,7 +451,7 @@ function rowDetail(r, { at, max, data }) {
       break;
     case "queue": {
       const e = last((e) => e.state);
-      const cause = e?.unsure ? "Pendulum could not tell whose failure it was" : "the PR's own change";
+      const cause = queueRedCause(e);
       const said = { fixing: `${cause}; one fix`, requeued: "not this change; queued again", superseded: "not read: the branch moved on", pending: "read again by the next review", blocked: `${cause}; Blocked` }[e?.state];
       if (said) w.push(said);
       break;

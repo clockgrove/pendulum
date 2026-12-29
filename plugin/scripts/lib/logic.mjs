@@ -1473,6 +1473,15 @@ export const RESUME_REASONS = Object.freeze({
 /** The reason of a `resumed` record of cause `cause` (RESUME_REASONS), or null for no such cause. */
 export const resumeReason = (cause) => (Object.hasOwn(RESUME_REASONS, cause ?? "") ? RESUME_REASONS[cause] : null);
 
+/** A queue failure on the note, answer pass and card (which keeps only the fact of uncertain triage).
+ * With the failed check's detail, the same cause in the Block's sentence. */
+export function queueRedCause({ cancelled, limit, unsure } = {}, detail = null) {
+  if (cancelled) return `${cancelled}, no fix pass`;
+  if (limit) return detail ? `failed: ${limit},` : limit;
+  if (unsure) return detail ? `failed (${detail}); ${unsure},` : unsure === true ? "Pendulum could not tell whose failure it was" : unsure;
+  return detail ? `failed in this PR's own change (${detail})` : "the PR's own change";
+}
+
 /** How a Block says its fix pass got no judgement of progress (session.mjs validationLoop, queueRedSteps). */
 export const UNJUDGED_PROGRESS = "could not be judged for progress";
 
