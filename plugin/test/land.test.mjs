@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CHECKS_APPEAR_MS, GitHubError } from "../scripts/lib/github.mjs";
 import { LAND_EXIT, LAND_MISSING_MS, LAND_READ_FAILS, LAND_REFUSALS, LAND_UPDATE_MS, checkFacts, gateFacts, headCarries, landDecision, landLine, landMemory, landSteps, openedOut, prFacts, prNumberOf } from "../scripts/lib/land.mjs";
-import { parseArgs } from "../scripts/local.mjs";
+import { handoverRequest, parseArgs } from "../scripts/local.mjs";
+import { repoAtOrigin, saveLocalToken } from "../scripts/lib/local.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -404,6 +405,28 @@ test("land: GitHub's answers as the landing reads them", () => {
   assert.deepEqual([gateFacts({ repository: { mergeQueue: null, pullRequest: {} } }).entries, gateFacts({ repository: { mergeQueue: null, pullRequest: {} } }).queue], [0, false]);
 });
 
+test("handover requires the named repository at origin and every push destination", () => {
+  const fetch = `git@github.com:${ctx.repoFull}.git`;
+  const other = `${ctx.repoFull}-fork`;
+  const target = { command: "handover", dir: tmpdir(), fetch, pushes: [fetch] };
+  assert.throws(() => repoAtOrigin({ ...target, repo: other }), Error);
+  assert.throws(() => repoAtOrigin({ ...target, pushes: [fetch, `https://github.com/${other}`] }), Error);
+  assert.throws(() => repoAtOrigin({ ...target, pushes: [tmpdir()] }), Error);
+  assert.equal(repoAtOrigin({ ...target, fetch: tmpdir(), repo: ctx.repoFull }), ctx.repoFull);
+  assert.equal(repoAtOrigin(target), ctx.repoFull);
+});
+
+test("handover accepts SSH aliases that push to the named repository", () => {
+  const repo = ctx.repoFull;
+  const fetch = `git@github-work:${repo}.git`;
+  assert.equal(repoAtOrigin({ repo, fetch, pushes: [fetch, `ssh://git@ssh.github.com:443/${repo}.git`] }), repo);
+});
+
+test("repoAtOrigin keeps the spelling of --repo for token lookup", () => {
+  const repo = ctx.repoFull;
+  assert.equal(repoAtOrigin({ repo, fetch: `https://github.com/${repo.toUpperCase()}` }), repo);
+});
+
 test("land: `handover --json` and `--timeout` go with --push only (exit 64 before anything runs)", () => {
   assert.throws(() => parseArgs(["handover", "12", "--json"]), (e) => e.usage && /--json and --timeout go with --push/.test(e.message));
   assert.throws(() => parseArgs(["handover", "12", "--timeout", "60"]), (e) => e.usage);
@@ -413,6 +436,21 @@ test("land: `handover --json` and `--timeout` go with --push only (exit 64 befor
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8", env }).trim();
+
+test("handover preview accepts an origin that pushes to a fork", () => {
+  const checkout = mkdtempSync(join(tmpdir(), "pendulum-land-"));
+  git(checkout, "init", "-q");
+  git(checkout, "remote", "add", "origin", `https://github.com/${ctx.repoFull}`);
+  git(checkout, "remote", "set-url", "--push", "origin", "git@github.com:person/app.git");
+  const home = process.env.HOME;
+  process.env.HOME = mkdtempSync(join(tmpdir(), "pendulum-land-"));
+  try {
+    saveLocalToken(ctx.repoFull, "test_token");
+    assert.equal(handoverRequest(ctx.issue, { _: ["handover"], checkout }).repoFull, ctx.repoFull);
+  } finally {
+    process.env.HOME = home;
+  }
+});
 
 test("land: only a head whose change against its merge base is the diff shown merges: GitHub's branch update passes, anyone else's push does not", async () => {
   const root = mkdtempSync(join(tmpdir(), "pendulum-land-"));

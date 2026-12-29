@@ -144,13 +144,14 @@ test("#1642: the dispatcher's send-back writes nothing on the PR as it is decide
   });
 });
 
-test("#1681: a send-back the merge order holds takes no lease; one that goes on takes it, and waits when another pass has it", async () => {
+test("#1681: a send-back the merge order holds takes no lease; one that goes on takes it, and waits when another pass has it; one the dispatcher still has to find room for takes none here (#1848)", async () => {
   await asSelf(async () => {
     let asked = 0;
-    const send = (autoMerge, held) => act({ full: "acme/app" }, 40, { autoMerge, pr: { number: 41, head: SIBLINGS[40].head } }, { action: "send back", state: "In review" }, { prData: { ...prFor(40, { mergeable_state: "dirty" }), base: { ref: "main" } }, rebase: { recent: 0, already: false }, deferNotice: true, lease: async () => ((asked += 1), !held), merge: { memo: { comments: async () => [], openPrs: async () => Promise.reject(new Error("HTTP 502")) } } }, {});
+    const send = (autoMerge, held, deferNotice = false) => act({ full: "acme/app" }, 40, { autoMerge, pr: { number: 41, head: SIBLINGS[40].head } }, { action: "send back", state: "In review" }, { prData: { ...prFor(40, { mergeable_state: "dirty" }), base: { ref: "main" } }, rebase: { recent: 0, already: true }, deferNotice, lease: async () => ((asked += 1), !held), merge: { memo: { comments: async () => [], openPrs: async () => Promise.reject(new Error("HTTP 502")) } } }, {});
     // The order cannot be read, so it holds the PR this tick.
     assert.deepEqual([(await send(true, false)).action, asked], ["wait", 0]);
     assert.deepEqual([(await send(false, false)).sentBack, asked], [true, 1]);
+    assert.deepEqual([(await send(false, false, true)).sentBack, asked], [true, 1]);
     const other = await send(false, true);
     assert.deepEqual([other.action, other.how, other.sentBack], ["wait", "lease", undefined]);
   });

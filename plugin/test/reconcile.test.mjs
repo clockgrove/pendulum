@@ -4,16 +4,16 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { afterMerge, closeSteps, reviewBackSteps, startVerdict } from "../scripts/lib/act.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
-import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
+import { drawn, owedWait, reviewLeased, reviewStartAt, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady, marker, reviewRequestOf, setSelf } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
@@ -631,6 +631,18 @@ test("N1: a ready PR that conflicts goes back to a worker whatever exit came bef
   is({ exits: [moved], pr: dirty(), rebase: { rebases: 9, limit: 3 } }, "Blocked", "block");
   // Not conflicting: the wait's own rule, as before.
   is({ exits: [moved], pr: open() }, "In review", "start review");
+});
+
+test("#1849: a ready mark on a Question starts the lost review clock even without a review label", () => {
+  const f = facts({ exits: [exit("question", -60, { form: "pr", pr: 40 })], pr: open() });
+  const decision = reconcile(f);
+  const request = reviewRequestOf([{ event: "ready_for_review", actor: { type: "User" }, created_at: at(0) }], { labelled: f.pr.review });
+  assert.equal(reviewUnbegun({ facts: f, decision }), true);
+  assert.equal(sweepReview(f, decision), true);
+  const anchor = reviewStartAt({ facts: f, decision }, request);
+  assert.deepEqual(reviewLost({ anchor, now: NOW }), { wait: NOW + RUN_SHOWS_MS });
+  assert.equal(reviewLost({ anchor, now: NOW + RUN_SHOWS_MS }), "lost");
+  assert.equal(readyMark({ decision }), true);
 });
 
 test("#730: on the runners a review is judged lost from its job's state at once, a lease's expiry only where no job can be read; a stage held out to its deadline records a wait that is over at once", () => {

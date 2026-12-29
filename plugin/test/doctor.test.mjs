@@ -73,6 +73,26 @@ test("setup files: every repository file the setup command runs must be protecte
   assert.equal((await setupFilesCheck({ inputs: { setup, protectedAdditions: p.protectedList }, checkout: dir }))[0].status, "PASS", "what setup renders passes doctor");
 });
 
+test("doctor probes a Copilot token even on local login", async () => {
+  // Without a repository the write probe fails before making a request.
+  const rows = await credentialChecks({ inputs: { harness: "copilot", credential: "api" }, env: { COPILOT_GITHUB_TOKEN: "token" }, local: true });
+  assert.deepEqual(rows.map((row) => row.status), ["WARN", "FAIL"]);
+});
+
+test("#1860: a local plan uses the stage login for the reviewer probe too", async () => {
+  const { reviewerCredentialChecks } = await import("../scripts/doctor.mjs");
+  const inputs = { harness: "codex", reviewerHarness: "claude", credential: "plan" };
+  const calls = [];
+  const checks = async ({ inputs, probe }) => {
+    if (probe) calls.push([inputs.harness, inputs.credential]);
+    return [];
+  };
+  await reviewerCredentialChecks({ inputs, env: {}, local: true, probe: true, checks });
+  assert.deepEqual(calls, [["claude", "login"]]);
+  const rows = await credentialChecks({ inputs: { ...inputs, harness: "claude" }, env: { GITHUB_ACTIONS: "true" } });
+  assert.equal(rows[0].status, "FAIL");
+});
+
 test("doctor without --checkout takes the settings from the default branch's workflow on GitHub: copilot there gets copilot's checks (#236)", async () => {
   const { defaultsCheck, doctorSettingsSteps } = await import("../scripts/doctor.mjs");
   const flow = "on: issues\nenv:\n  PENDULUM_HARNESS: copilot\n  PENDULUM_MODEL: gpt-x\n  PENDULUM_RUNNER_NAME: no-setting\njobs: {}\n";

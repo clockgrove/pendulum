@@ -4,10 +4,10 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blockedCommand, blockedReasonOf, nowOf, nowText, progressNowOf, questionOf, sendBackOf } from "../scripts/lib/status.mjs";
-import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
+import { progressBody, progressCard, stepOf } from "../scripts/lib/progress-card.mjs";
 import { orderNote, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
 import { WHOLE_ANSWER, blockMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
-import { endStep, questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
+import { baseWaitStep, endStep, questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
 import { cardEnd } from "../scripts/lib/finish-card.mjs";
 import { heldOf, holdBody, holdRecord } from "../scripts/lib/cap-hold.mjs";
 
@@ -49,6 +49,13 @@ test("#1109 running: a send-back's rebase names itself, which rebase of the Obje
   assert.deepEqual(sendBack, { n: 3, limit: 5 });
   const now = nowOf({ state: "Running", progress: p, sendBack });
   assert.deepEqual([now.stageKind, now.rebase], ["rebase", { number: 3, sendBack: { n: 3, limit: 5 } }]);
+});
+
+test("#1847: the validation step and review status keep the outside red and its siblings", () => {
+  const wait = { commands: true, outside: true, shared: [41, 42], jobs: ["npm test"], branch: "main", sha: SHA };
+  const step = stepOf({ step: "commands", red: "base", ...baseWaitStep(wait) }, 0);
+  const now = nowOf({ state: "In review", number: 1, pr: { number: 2 }, baseWait: { wait } });
+  assert.deepEqual([step.waitOutside, step.waitShared, now.outside, now.shared], [true, wait.shared, true, wait.shared]);
 });
 
 test("waiting on a required check: its name, the head and the oldest pending required run's start", () => {

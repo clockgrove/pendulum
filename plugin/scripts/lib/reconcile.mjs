@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { askAhead, sameMoment } from "./moment.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
@@ -129,7 +129,7 @@ export function prStatus(f, d, done = null) {
   if (done?.updated) return "pendulum:checks";
   const action = done?.action ?? d.action;
   if (action === "send back") return "pendulum:fix-queued";
-  if (action === "start review" || action === "answer pass") return "pendulum:review-queued";
+  if (startStage(done?.action ? done : d) === "review") return "pendulum:review-queued";
   if (action === "nothing") return "pendulum:needs-person";
   if (action !== "wait") return null;
   const event = done?.how ? MERGE_WAITS[done.how] : d.event;
@@ -1216,6 +1216,26 @@ export function reconcile(facts) {
   return questionReady(facts) ? { ...d, answers: true } : d;
 }
 
+/** The stage a decision starts. A send-back starts a worker and a Question's answer runs on the stage that owns it. */
+export function startStage(decision) {
+  const action = decision?.action;
+  if (action === "start work" || action === "send back") return "work";
+  if (action === "start review") return "review";
+  return action === "answer pass" ? decision.stage : null;
+}
+
+/** A sandbox sweep can recover an unlabelled review only while the ready PR still answers a Question. */
+export function sweepReview(facts, decision) {
+  const { pr } = facts;
+  return !!pr && !pr.draft && !conflicts(pr) && (pr.review || (decision.answers === true && startStage(decision) === "review"));
+}
+
+/** A PR's review cue for both the dispatcher and the launcher, from its current label and GitHub's timeline. */
+export async function reviewRequest(repo, pr, opts) {
+  const events = await rest(`repos/${repo.full}/issues/${pr.number}/timeline?per_page=100`, { ...opts, paginate: true });
+  return { pr: pr.number, draft: pr.draft, labelled: pr.review, ...reviewRequestOf(events, { labelled: pr.review }) };
+}
+
 /**
  * Whether the Objective's open Question is one its PR asks and that PR is out of draft: the ready mark that answers it
  * (#339). True on every route and under any lease; a person's go after the Question takes its place. The Question is
@@ -1448,7 +1468,7 @@ const conflicts = (pr) => pr?.mergeableState === "dirty" || pr?.base === "confli
  * review has (inReview, logic.mjs staleDecision); the review label its rebase's delivery puts on starts the review.
  */
 function rebaseFirst(f, last) {
-  if (!conflicts(f.pr)) return null;
+  if (!conflicts(f.pr) || f.rebase?.reviewRunning) return null;
   const stale = inReview({ ...f, merge: null }, last);
   return stale.action === "send back" || stale.action === "block" ? stale : null;
 }

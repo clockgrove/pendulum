@@ -27,7 +27,7 @@ import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused,
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, stageOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, startOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -36,7 +36,7 @@ import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { redIssuesCited } from "./lib/red-hold.mjs";
 import { closeRedFix, isRedFix, redFixBegun, redFixMoot, tendRedFixes } from "./lib/red-fix.mjs";
-import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
+import { adoptBaseWait, baseChecks, baseWaitMoved, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
 import { recordOnPr, applyExit, askDroppedReview, reviewDropped, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, sayBlock, sayQuestion } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
@@ -50,7 +50,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, stoppedInReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, blockedOf, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, reviewRequest, self, startStage, stintOf, stoppedInReview, sweepReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -190,12 +190,19 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
  * fresh read agrees, else held); null in any other state, which keeps it.
  */
 /**
- * Whether a review is owed with nothing holding it (#730): reconcile says start review, the PR is open and ready, the
+ * Whether a review is owed with nothing holding it (#730): reconcile calls for a review stage, the PR is open and ready, the
  * Objective is not a local loop's and it has no lease. With no live review job it never began, judged from its cue
  * (relaunch.mjs reviewLost). Not a PR parked on its checks with no review label (#908): the checks pass puts the label
  * back when that wait is over, and the review is owed from then.
  */
-export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review" && !(decision.resumes === "checks" && !facts.pr.review);
+export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && startStage(decision) === "review" && !(decision.resumes === "checks" && !facts.pr.review);
+
+/** A PR Question's clock starts at the person's ready mark, never at the Question's own exit. */
+export function reviewStartAt({ facts, decision }, request) {
+  if (decision.answers) return request?.since ?? null;
+  const last = facts.exits.at(-1)?.at;
+  return [request?.labelledAt, decision.resumes ? last : null].filter(Boolean).sort().at(-1) ?? last;
+}
 
 /** Whether a review holds the Objective under a live lease on the runners or a sandbox: its job's state says at once whether it is lost. */
 /**
@@ -408,11 +415,7 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
  */
 export const jobMayReview = ({ issue, pr, reviewing }) => reviewing && pr?.mergeable_state === "dirty" && !hasLocalLabel(issue);
 
-/**
- * The stages a tick starts, in order (logic.mjs stageOrder), each `{issue, kind, ...its rank}`: the PRs sent back to
- * rebase (`sentBack`) and the other `ready` Objectives, by `ranks` (logic.mjs startRanks).
- */
-export const startOrder = ({ sentBack, ready, ranks }) => stageOrder([...sentBack.map((n) => [n, "rebase"]), ...ready.filter((n) => !sentBack.includes(n)).map((n) => [n, "work"])].map(([issue, kind]) => ({ issue, kind, ...ranks.get(issue) })));
+export { startOrder };
 
 /**
  * A tick's picks cut to the `room` there is (max_concurrent's, this machine's): the rest are skipped with `why`, coded
@@ -428,12 +431,12 @@ export function roomHold(picked, room, why) {
 
 /**
  * The starts a tick held, each `{number, reason}` of its `skipped`: every Queued Objective with no open blocker, and
- * every pick there was no room for (NO_ROOM), a rebase's included. serve's tick line names each, so none waits
+ * every pick held for a slot or daily_usd, including rebases. serve's tick line names each, so none waits
  * unsaid (local.mjs heldLines); a Waiting one's own label and comment say what it waits for.
  */
 export function heldStarts(skipped, { issues, statuses }) {
   const free = new Set(issues.filter((i) => statuses[i.number] === "Queued" && !openBlockersOf(i).count).map((i) => i.number));
-  return skipped.filter((s) => s.code === NO_ROOM || free.has(s.number)).map(({ number, reason }) => ({ number, reason }));
+  return skipped.filter((s) => s.code === NO_ROOM || s.code === DAILY_CAP || free.has(s.number)).map(({ number, reason }) => ({ number, reason }));
 }
 
 /**
@@ -951,14 +954,14 @@ export function* markerSteps(n, record, since, { claimPause, dryRun = false, own
  * flight}`), at `now` (ms): `{relaunch: true}` (name it again now), or `{due: kind, at}` (a wake of that kind at `at`).
  * A launch in flight is not named again before its marker turns into an outcome (a start-retry at its flight, Infinity
  * arming none); a failed start is tried again after its pause (logic.mjs startRetryAt); one that never ran gets
- * RELAUNCH_GRACE_MS for its own launch first, a wake of kind `grace`, or a start-retry when its launch job just failed
+ * RELAUNCH_GRACE_MS for its own launch first, a wake for its `stage`, or a start-retry when its launch job just failed
  * (`failed`: the tick names it), since that launch will not come.
  */
-export function relaunchAfter({ record, flight }, since, now, { grace, failed = false }) {
+export function relaunchAfter({ record, flight }, since, now, { stage, failed = false }) {
   if (flight !== null) return { due: "start-retry", at: flight };
   const again = startRetryAt(record, since, now);
   if (again !== null) return now >= again ? { relaunch: true } : { due: "start-retry", at: again };
-  return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
+  return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : stage === "work" ? "launch-grace" : "review-grace", at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
 export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
@@ -1639,6 +1642,22 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     log(`  #${n}: its stage was lost; relaunched once daily_usd allows (${spentNow.usageError ? "today's spend unread" : `${spendText({ usd: spentNow.spentToday, unknown: spentNow.unknownToday, byBilling: spentNow.billingToday })} of $${Number(inputs.dailyUsd)}`})`);
     return true;
   };
+  // A sandbox launch lost after its cue. A queued or running launch job gets to finish before another try.
+  const recoverLaunch = async (issue, record, stage, since) => {
+    const n = issue.number;
+    const settled = await settleMarkers(n, record, since);
+    if (settled.unread) {
+      await blockUnreadLaunch(issue, settled.unread, stage);
+      return false;
+    }
+    boxRecords.set(n, settled.record);
+    if (transientHold(settled.record, since)) vendorHeld.push({ n, at: refusalStreakAt(settled.record, since), flight: settled.flight !== null });
+    relaunchStage[n] = stage;
+    const next = relaunchAfter(settled, since, Date.now(), { stage, failed: n === failedLaunch });
+    if (!next.relaunch) due(n, next.due, next.at);
+    else if (stage !== "work" || !capHold(n)) relaunch.push(n);
+    return true;
+  };
   // What to do with one lost stage, decided on its timeline (labels and comments): `{relaunch, tries, record}` or
   // `{block, tries}` (relaunchDecision).
   const decideLost = async (issue, events, { lost, key, setup = null }) => {
@@ -1800,19 +1819,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (since && !launchedSince(record, "work", since)) {
             // A start that failed in this stint is tried again after its pause (the third failure Blocks, in the
             // launcher); one that never ran gets the grace for its own launch first.
-            const settled = await settleMarkers(issue.number, record, since);
-            if (settled.unread) {
-              await blockUnreadLaunch(issue, settled.unread, "work");
-              continue;
-            }
-            boxRecords.set(issue.number, settled.record);
-            if (transientHold(settled.record, since)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, since), flight: settled.flight !== null });
-            relaunchStage[issue.number] = "work";
-            // A launch whose job GitHub still lists queued or running is in flight (it may wait for a runner, or threw
-            // before it could record anything): it is not named again before its marker turns into an outcome.
-            const next = relaunchAfter(settled, since, Date.now(), { grace: "launch-grace", failed: issue.number === failedLaunch });
-            if (next.relaunch) relaunch.push(issue.number);
-            else due(issue.number, next.due, next.at);
+            await recoverLaunch(issue, record, "work", since);
             continue;
           }
         }
@@ -1950,13 +1957,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         continue;
       }
       if (!reviewUnbegun(r)) continue;
-      const labelled = r.facts.pr.review ? await objectiveLabeledAt(repo, r.facts.pr.number, REVIEW_LABEL, opts).catch(() => undefined) : null;
-      if (labelled === undefined) {
-        retry(`PR #${r.facts.pr.number}'s review label`);
+      const request = r.facts.pr.review || r.decision.answers ? await reviewRequest(repo, r.facts.pr, opts).catch(() => undefined) : null;
+      if (request === undefined) {
+        retry(`PR #${r.facts.pr.number}'s review request`);
         lostUnsure.add(i.number);
         continue;
       }
-      unbegunAt[i.number] = [labelled, r.decision.resumes ? r.facts.exits.at(-1)?.at : null].filter(Boolean).sort().at(-1) ?? r.facts.exits.at(-1)?.at;
+      // A bot's ready mark answers no Question: there is no start to wait for.
+      if (r.decision.answers && !request?.since) continue;
+      unbegunAt[i.number] = reviewStartAt(r, request);
       lostReviews.push(i);
     }
   }
@@ -2277,7 +2286,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               if (why === "retry") retry(`#${issue.number}'s merge order`);
               continue;
             }
-            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed${baseWaiting.why ? ` (${baseWaiting.why})` : ""}` : baseWaiting.resume === "reread" ? `${baseWaiting.why}, so the red is not ${baseWait.branch}'s to wait on` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
+            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? baseWaitMoved(baseWait, baseWaiting.why) : baseWaiting.resume === "reread" ? `${baseWaiting.why}, so the red is not ${baseWait.branch}'s to wait on` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);
@@ -2323,26 +2332,19 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (!read) continue;
           boxRecord = read.record;
         }
-        // A labelled PR with no review start since its label lost its review launch: the sweep names it again.
-        if (sandbox && reviewing && !pr.draft) {
-          const labelledAt = await objectiveLabeledAt(repo, open.number, REVIEW_LABEL, opts).catch(() => null);
+        // A launch can be lost after either a review label or a person's ready mark on a Question.
+        const sweep = sandbox && pr ? { ...recon[issue.number].facts, pr: prFact(pr) } : null;
+        if (sweep && sweepReview(sweep, reconcile(sweep))) {
+          const request = await reviewRequest(repo, sweep.pr, opts).catch(() => null);
+          if (!request?.since) retry(`PR #${open.number}'s review request`);
+          const askedAt = request?.since;
           const record = boxRecord;
           boxRecords.set(issue.number, record);
           const holds = stageHolds(record, Date.now(), inputs.timeoutMinutes * 60_000);
           if (holds) leaseDue(issue.number, record);
           if (quotaWaiting(record)) due(issue.number, "quota", Date.parse(record.quota.retryAt));
-          if (labelledAt && !launchedSince(record, "review", labelledAt) && !holds && !quotaWaiting(record)) {
-            const settled = await settleMarkers(issue.number, record, labelledAt);
-            if (settled.unread) {
-              await blockUnreadLaunch(issue, settled.unread, "review");
-              continue;
-            }
-            boxRecords.set(issue.number, settled.record);
-            if (transientHold(settled.record, labelledAt)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, labelledAt), flight: settled.flight !== null });
-            const next = relaunchAfter(settled, labelledAt, Date.now(), { grace: "review-grace", failed: issue.number === failedLaunch });
-            if (next.relaunch) relaunch.push(issue.number);
-            else due(issue.number, next.due, next.at);
-            relaunchStage[issue.number] = "review";
+          if (askedAt && !launchedSince(record, "review", askedAt) && !holds && !quotaWaiting(record)) {
+            if (!(await recoverLaunch(issue, record, "review", askedAt))) continue;
           }
         }
         // A fix pass in review that waits on CI for its head: the check event lost, the sweep names it once CI is done.
@@ -2358,7 +2360,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         }
         // Only a conflicting PR an Action's job may review needs the live jobs read (once per tick).
         // A failed read counts as "a review may be running" for every PR this tick: a later tick sends it back.
-        const jobs = jobMayReview({ issue, pr, reviewing });
+        const jobs = jobMayReview({ issue, pr, reviewing: reviewing || recon[issue.number].decision.answers === true });
         if (jobs && !liveJobs) {
           liveJobs = await activePendulumJobs(repo, readToken, { strict: true }).catch((e) => ({ failed: e }));
           if (liveJobs.failed) retry("live jobs");
@@ -2528,7 +2530,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // startsOf) must be a person who can push or a pinned maintainer (stop.mjs labelTrust), as for recovery above: one
   // anyone else started is held Queued, never run, with one note. Unread waits a tick. Checked on the picks alone, again
   // until every pick is one a person started; a requeue or restart this tick, or one named by hand, was a person's go.
-  const startChecked = new Set([...reset, ...restarted, ...(inputs.issue ? [inputs.issue] : [])]);
+  const startChecked = new Set([...sentBack, ...reset, ...restarted, ...(inputs.issue ? [inputs.issue] : [])]);
   const startRefused = async (n) => {
     timelines[n] ??= await timelineOf(repo, n, reads).catch(() => null);
     const events = timelines[n];
@@ -2592,6 +2594,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       ahead: Object.fromEntries(Object.entries(aheadOn).map(([n, on]) => [n, `#${on.number}`])),
       deferred,
       ...rankBy,
+      sentBack: inputs.issue ? [] : sentBack,
       running,
       held,
       maxConcurrent: inputs.issue ? running + 1 : inputs.maxConcurrent,
@@ -2622,7 +2625,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
     if (refused) picked = pick();
   }
-  // Queued work daily_usd held back starts when the UTC day turns (a spend that could not be read is a retry, above).
+  // Work daily_usd held back starts when the UTC day turns (a spend that could not be read is a retry, above).
   const capWake = dailyCapWake(picked.skipped, { usageError, now: now.getTime() });
   if (capWake) due(null, "daily-cap", capWake);
   // The Objectives daily_usd holds, each noted on its issue while it holds it, and the notes of those it no longer holds
@@ -2654,11 +2657,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Siblings on the same files (#277, #340, lib/overlap.mjs): every pick starts, since each has work of its own to
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
-  const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
+  const queued = picked.ready.filter((n) => !sentBack.includes(n));
+  const order = !inputs.issue && queued.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: queued, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
   const ranks = startRanks(rankBy);
-  // The PRs sent back to rebase take their place among the picks before the room is counted.
-  if (!inputs.issue) picked.ready = startOrder({ sentBack, ready: picked.ready, ranks }).map((s) => s.issue);
-  if (sentBack.length && !inputs.issue) roomHold(picked, Math.max(0, inputs.maxConcurrent - running), "max_concurrent reached");
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
   // refusal streak began (logic.mjs vendorEvidence): one that started since says the vendor serves others, and that

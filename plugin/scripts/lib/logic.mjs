@@ -1292,6 +1292,15 @@ export function stageOrder(stages) {
 }
 
 /**
+ * The stages a tick starts, in order (logic.mjs stageOrder), each `{issue, kind, ...its rank}`: the PRs sent back to
+ * rebase (`sentBack`) and the other `ready` Objectives, by `ranks` (logic.mjs startRanks).
+ */
+export const startOrder = ({ sentBack, ready, ranks }) => stageOrder([...sentBack.map((n) => [n, "rebase"]), ...ready.filter((n) => !sentBack.includes(n)).map((n) => [n, "work"])].map(([issue, kind]) => ({ issue, kind, ...ranks.get(issue) })));
+
+/** A failed spend read is Infinity (dispatch.mjs daySpend). A zero limit disables the cap. */
+export const dailyCapReached = (spentToday, dailyUsd) => Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd);
+
+/**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state, repo}],
  *               relationsUnread?: {why, next} when its blocked-by relations could not be read (relationFacts)}
@@ -1303,6 +1312,7 @@ export function stageOrder(stages) {
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
  *  waits:      {number: the number whose PR it waits for in the merge order} (startRanks)
  *  openPrs:    {number: its own open PR's number}, for each that has one, and
+ *  sentBack:   PRs already cleared for a rebase by the review pass. They compete for the same work slots and spend.
  *  paused:     the numbers of those whose stage is paused: under way (stageOrder); of equal ones the older PR first (#1696)
  *  ahead:      {number: the name of the one open blocker it may be built ahead on} (#1729, ahead-start.mjs): that
  *               blocker holds it no more; it starts after its equals (stageOrder) that no blocker holds
@@ -1313,13 +1323,14 @@ export function stageOrder(stages) {
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
  * those whose readiness this tick could not decide.
  */
-export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, paused = [], ahead = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, waits = {}, openPrs = {}, sentBack = [], paused = [], ahead = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const free = [];
   for (const issue of issues) {
     const state = statuses[issue.number] ?? "Queued";
     if (state === "Running") running += 1;
+    if (sentBack.includes(issue.number)) continue;
     if (NOT_READY_STATUSES.has(state)) {
       skipped.push({ number: issue.number, reason: state });
       continue;
@@ -1352,18 +1363,18 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, wai
   // Of equals, an Objective no blocker holds starts before one built ahead: the slot goes first to work nothing can undo.
   const early = (i) => (Object.hasOwn(ahead, i.number) ? 1 : 0);
   free.sort((a, b) => early(a) - early(b) || prRank(a) - prRank(b) || a.number - b.number);
-  const candidates = stageOrder(free.map(({ number }) => ({ number, kind: "work", ...ranks.get(number) })));
+  const candidates = startOrder({ sentBack, ready: free.map((i) => i.number), ranks });
   if (Number.isFinite(repoRunning)) running = repoRunning;
 
-  if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {
+  if (dailyCapReached(spentToday, dailyUsd)) {
     // A spend that could not be read is no figure: the gate holds, and says why.
     const said = Number.isFinite(spentToday) ? `${spendText({ usd: spentToday, unknown: unknownToday, byBilling: billingToday })} of $${Number(dailyUsd)}` : "today's spend could not be read";
-    for (const c of candidates) skipped.push({ number: c.number, reason: `daily_usd reached (${said})`, code: DAILY_CAP });
+    for (const c of candidates) skipped.push({ number: c.issue, reason: `daily_usd reached (${said})`, code: DAILY_CAP });
     return { ready: [], skipped, running, reason: "daily_usd reached" };
   }
   const slots = Math.max(0, Number(maxConcurrent) - running);
-  const ready = candidates.slice(0, slots).map((c) => c.number);
-  for (const c of candidates.slice(slots)) skipped.push({ number: c.number, reason: "max_concurrent reached" });
+  const ready = candidates.slice(0, slots).map((c) => c.issue);
+  for (const c of candidates.slice(slots)) skipped.push({ number: c.issue, reason: "max_concurrent reached", ...(c.kind === "rebase" ? { code: NO_ROOM } : {}) });
   return { ready, skipped, running, reason: ready.length ? "" : slots === 0 ? "max_concurrent reached" : "nothing ready" };
 }
 
@@ -1461,6 +1472,15 @@ export const RESUME_REASONS = Object.freeze({
 
 /** The reason of a `resumed` record of cause `cause` (RESUME_REASONS), or null for no such cause. */
 export const resumeReason = (cause) => (Object.hasOwn(RESUME_REASONS, cause ?? "") ? RESUME_REASONS[cause] : null);
+
+/** A queue failure on the note, answer pass and card (which keeps only the fact of uncertain triage).
+ * With the failed check's detail, the same cause in the Block's sentence. */
+export function queueRedCause({ cancelled, limit, unsure } = {}, detail = null) {
+  if (cancelled) return `${cancelled}, no fix pass`;
+  if (limit) return detail ? `failed: ${limit},` : limit;
+  if (unsure) return detail ? `failed (${detail}); ${unsure},` : unsure === true ? "Pendulum could not tell whose failure it was" : unsure;
+  return detail ? `failed in this PR's own change (${detail})` : "the PR's own change";
+}
 
 /** How a Block says its fix pass got no judgement of progress (session.mjs validationLoop, queueRedSteps). */
 export const UNJUDGED_PROGRESS = "could not be judged for progress";
@@ -5035,8 +5055,8 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
  *   record       its sandbox record (sandboxRecord), or null
  *   trusted      whether a comment's author is a maintainer (pushAuthor), and not Pendulum itself
  *   runningSince when the Objective's work stint began (its work lease's `since`: lib/reconcile.mjs stintOf)
- *   review       {pr, labelled, labelledAt, readyAt, since, draft} for its PR (reviewRequestOf): a sweep's or a stage
- *                end's only when the PR carries pendulum:review-trigger, a review event's always; null when unread
+ *   review       {pr, labelled, labelledAt, readyAt, since, draft} for its PR (reviewRequestOf): a labelled PR, a review
+ *                event or a sweep recovering a ready mark on a Question. Null when unread
  *   headSha      the pendulum/<n> branch's head now (for a finished check)
  *   staleMs      how long a stage the record says is running holds the sandbox before it counts as gone
  * Returns {stage}, {requeue: reason} or {skip: reason}. Nothing here takes a slot: an answered Question goes back to

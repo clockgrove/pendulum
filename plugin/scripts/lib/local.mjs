@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
-import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
+import { addLabels, listComments, primeSelf, prComment, repoOf, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
 import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
@@ -112,6 +112,8 @@ export const hasLocalLabel = (issue) => (issue?.labels || []).some((l) => (typeo
 /** True when this process is the local backend (pendulum run / serve set it). */
 export const isLocal = (env = process.env) => env.PENDULUM_LOCAL === "1";
 
+/** Local stages and doctor's local probes run on the CLI's own login, whatever the workflow declares. */
+export const LOCAL_CREDENTIAL = "login";
 
 /** ~/.config/pendulum: the literal path every sandbox denies, where local mode's key files sit. */
 export const pendulumKeyDir = (home = homedir()) => join(home, ".config", "pendulum");
@@ -3313,10 +3315,18 @@ const gitRan = (r) => {
   return r;
 };
 
-/** OWNER/NAME from a GitHub remote's URL (https, ssh or scp form), else null. */
-export function repoFromRemote(url) {
-  const m = /(?:^|[@/])github\.com[:/]([^/]+)\/([^/]+?)(\.git)?\/?$/.exec(url || "");
-  return m ? `${m[1]}/${m[2]}` : null;
+/** Infer only from github.com. For a push, an SSH alias can confirm the expected OWNER/NAME. */
+export function repoFromRemote(url, { push = false } = {}) {
+  try {
+    const remote = url.replace(/^((?:[^/@:]+@)?[^/@:]+):(?!\/\/)\/?/, "ssh://$1/");
+    if (!/^(?:https?|ssh|git):\/\//i.test(remote)) return null;
+    const u = new URL(remote);
+    if (!u.hostname || u.search || u.hash) return null;
+    if (u.hostname.toLowerCase() !== "github.com" && !(push && u.protocol === "ssh:")) return null;
+    return repoOf(u.pathname.slice(1).replace(/\/$/, "").replace(/\.git$/, "")).full;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -3332,25 +3342,44 @@ export function cloneTop(dir, instead = "--checkout CLONE") {
   return realpathSync(r.stdout.trim());
 }
 
+const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
+
 /**
- * The repository a command acts on: `repo` (--repo OWNER/NAME) when given, else the one the clone at `dir` has as its
- * origin remote, as `serve` finds it. A clone with no remote named origin, or an origin that is no GitHub repository,
- * throws one plain line naming the fix.
+ * A command using the clone's git and GitHub must agree on one repository. An alias or local mirror needs --repo.
+ * For a push to origin, every effective push URL must also identify that repository.
  */
-export function cloneRepo(dir, repo = null) {
-  if (repo) return repo;
-  const top = cloneTop(dir, "--repo OWNER/NAME");
-  const remotes = gitRan(gitTry(["-C", top, "remote"]));
-  if (remotes.status !== 0 || !remotes.stdout.split("\n").includes("origin")) throw new Error(`the clone at ${top} has no remote named origin; add the GitHub repository as origin (git remote add origin https://github.com/OWNER/NAME.git), or pass --repo OWNER/NAME`);
-  const url = gitRan(gitTry(["-C", top, "remote", "get-url", "origin"]));
-  const full = url.status === 0 ? repoFromRemote(url.stdout.trim()) : null;
-  if (!full) throw new Error(`the origin remote of the clone at ${top} is no github.com repository; pass --repo OWNER/NAME`);
-  return full;
+export function repoAtOrigin({ dir, repo, command, fetch, pushes = null }) {
+  const origin = repoFromRemote(fetch);
+  const full = origin || repo;
+  if (!full) throw new Error(`the origin remote of the clone at ${dir} is no github.com repository; pass --repo OWNER/NAME`);
+  if (repo && !sameRepo(full, repo)) throw new Error(`the clone at ${dir} is of ${full}, not ${repo}. Run ${command} in a clone of ${repo}`);
+  if (pushes) {
+    const targets = pushes.map((url) => repoFromRemote(url, { push: true }));
+    const other = targets.find((target) => target && !sameRepo(full, target));
+    if (other || !targets.length || targets.includes(null)) throw new Error(`origin at ${dir} ${other ? `pushes to ${other}` : "has an unverified push destination"}. Run ${command} in a clone of ${full} that pushes only to ${full}`);
+  }
+  return repo || full;
 }
+
+/**
+ * With no clone operation, --repo stands on its own. A command that also uses origin names itself for the check.
+ * Git expands URL rewrites and any separate push URLs for us.
+ */
+export function cloneRepo(dir, repo = null, { command, push = false } = {}) {
+  if (repo && !command && !push) return repo;
+  const top = command ? dir : cloneTop(dir, "--repo OWNER/NAME");
+  const remote = (...flags) => gitRan(gitTry(["-C", top, "remote", "get-url", ...flags, "origin"]));
+  const url = remote();
+  if (url.status !== 0) throw new Error(`the clone at ${top} has no remote named origin; add the GitHub repository as origin (git remote add origin https://github.com/OWNER/NAME.git)${command ? "" : ", or pass --repo OWNER/NAME"}`);
+  const destinations = push ? remote("--push", "--all") : null;
+  const pushes = destinations && (destinations.status === 0 ? destinations.stdout.trimEnd().split("\n") : []);
+  return repoAtOrigin({ dir: top, repo, command, fetch: url.stdout.trim(), pushes });
+}
+
 /** Clone `checkout` when its origin is `repoFull`, else null: a clone of another repository runs no serve of this one. */
 export function cloneOf(checkout, repoFull) {
   try {
-    return checkout && cloneRepo(checkout).toLowerCase() === repoFull.toLowerCase() ? checkout : null;
+    return checkout && sameRepo(cloneRepo(checkout), repoFull) ? checkout : null;
   } catch {
     return null;
   }

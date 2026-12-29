@@ -86,7 +86,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -123,10 +123,10 @@ import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, codexSessionRoot, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
 import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
-import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failedWorkflows, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
+import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failedWorkflows, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, unplacedCancelText, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
-import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
+import { baseCheckRecord, baseWaitFor, baseWaitRecord, outsideFailure } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, intermittentFact, intermittentOnBase, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -2497,7 +2497,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         log(`cancelled-job check failed: ${String(e?.message || e).slice(0, 160)}; triage and the fix pass as before`);
         return { unplaced: [], onlyCancels: false };
       });
-      if (onlyCancels && unplaced.length) return { green: false, stuck: { kind: "cancelled", reason: unplacedCancelReason(unplaced), cause: "pendulum" }, command, sha };
+      if (onlyCancels && unplaced.length) return { green: false, stuck: { kind: "cancelled", reason: unplacedCancelReason(unplacedCancelText(unplaced)), cause: "pendulum" }, command, sha };
     }
     // A red every failing job of which reads as a flake gets its failed jobs rerun once on this head (triage.mjs), and
     // the wait starts again; no fix pass is spent and no pass is counted. Any other red goes on to the fix pass.
@@ -3022,7 +3022,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       const wait = outsideWait(v, based, []);
       // Told once (shared-reds.mjs left): the notice names it, and its sighting keeps a later stage from another fix pass.
       if (sharedReds) await sharedReds.left({ failures: v.failures, branch: based.branch, sha: based.sha });
-      const reason = `red outside the change: ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"} in files this change does not touch, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
+      const reason = `red outside the change: ${outsideFailure(wait.jobs, wait.shared)}, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
       log(`${label} pass ${passes} red: ${reason}`);
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no further fix run: ${baseWaitText(wait)}`, { step: redStep, red: "base", ...baseWaitStep(wait) });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason, baseWait: wait };
@@ -5751,15 +5751,16 @@ const QUEUE_RED_RANK = { handed: 0, superseded: 1, requeued: 1, fixed: 1, blocke
  * committed: `sigs` its failure classes, `jobs` its failing jobs (queueJobs), `lead` their failure lines for a decision
  * call, at most QUEUE_LEAD_CHARS), `requeued` (not the PR's change, or not known to be: `kind` which; enqueued again
  * as any drop), `blocked` (the PR's own change, its fix pass before it making no progress) or `superseded` (the PR's head moved on before a stage read it).
- * `unsure` (queueRedOf's, never stored): the line for a person says that instead of "the PR's own change".
+ * `failure` (queueRedCause, never stored) carries the attribution for the line a person reads.
  */
 export function queueRedBody(issue, prNumber, rec) {
   const at = Number.isFinite(Date.parse(rec.at)) ? whenText(rec.at) : "an unknown time";
+  const cause = sanitize(queueRedCause(rec.failure));
   const said = {
-    handed: "the review stage reads whether the failure is the PR's own change",
-    fixed: `${rec.unsure || "the failure is the PR's own change"}: its fix pass committed, then the queue again`,
+    handed: rec.failure ? `${cause}: handed to the review stage for a fix pass` : "the review stage reads whether the failure is the PR's own change",
+    fixed: `${cause}: its fix pass committed, then the queue again`,
     requeued: `not known to be the PR's change (${rec.kind || "unknown"}): enqueued again as any drop`,
-    blocked: `${rec.unsure || "the PR's own change"}, past its fix passes: Blocked`,
+    blocked: `${cause}${rec.kind === "cancelled" ? "" : ", past its fix passes"}: Blocked`,
     superseded: "the PR's head moved on before it was read: nothing to do for it",
   }[rec.state] || rec.state;
   const json = { at: rec.at, state: rec.state, ...(rec.head ? { head: rec.head } : {}), ...(rec.after ? { after: rec.after } : {}), ...(rec.kind ? { kind: rec.kind } : {}), ...(rec.sigs?.length ? { sigs: rec.sigs } : {}), ...(rec.jobs?.length ? { jobs: rec.jobs } : {}), ...(rec.lead ? { lead: String(rec.lead).slice(0, QUEUE_LEAD_CHARS) } : {}), ...(rec.tries ? { tries: rec.tries } : {}), ...(Array.isArray(rec.ends) ? { ends: rec.ends } : {}), ...(rec.reads ? { reads: rec.reads } : {}) };
@@ -5909,7 +5910,7 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
   // PR's own change.
   const cancelReads = triage?.cache ?? new Map();
   const cancels = await redCancels(repo, failedRuns, { token, actionsToken, sha, required: names, cache: cancelReads }).catch(() => ({ all: [], unplaced: [], onlyCancels: false }));
-  if (cancels.onlyCancels && cancels.unplaced.length) return { kind: "cancelled", sha, reason: unplacedCancelReason(cancels.unplaced) };
+  if (cancels.onlyCancels && cancels.unplaced.length) return { kind: "cancelled", sha, reason: unplacedCancelText(cancels.unplaced) };
   const past = cancels.all.filter((c) => c.atLimit);
   // Triage first: its verdicts on this commit say whether the decision model may judge the red the default branch's.
   const verdict = await triage?.classify?.({ sha, failedRuns, required: names }).catch((e) => {
@@ -5954,7 +5955,7 @@ export function queueRedKind({ sha, detail, verdict, past = [], names = [], pass
   const reason = past.length ? `${past.map((c) => c.past).join("; ")} on the queue's commit ${sha.slice(0, 7)}` : first;
   // `unsure`: the change's only because no triage verdict cleared the floor (triage.mjs unsureRed), said as that.
   const unsure = past.length ? "" : verdict?.unsure?.text || "";
-  return { kind: "own", sha, reason, ...(past.length ? { limit: true } : {}), ...(unsure ? { unsure } : {}), red: { sha, failures, detail: { ...detail, queue: true }, tail, lead, command, queue: true, ...(unsure ? { unsure } : {}) }, sigs: [...new Set(detail.jobs.map(queueRedClass))], jobs: queueJobs(detail.jobs), passed };
+  return { kind: "own", sha, reason, ...(past.length ? { limit: true } : {}), ...(unsure ? { unsure } : {}), red: { sha, failures, detail: { ...detail, queue: true }, tail, lead, command, queue: true }, sigs: [...new Set(detail.jobs.map(queueRedClass))], jobs: queueJobs(detail.jobs), passed };
 }
 
 /**
@@ -6021,8 +6022,10 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // A job cancelled neither at its time limit nor by fail-fast (queueRedOf `cancelled`): no fix pass and no re-enqueue;
   // the stage Blocks saying so.
   if (q.kind === "cancelled") {
-    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: q.kind } };
-    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}`, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)}: ${q.reason}` };
+    const failure = { cancelled: q.reason };
+    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: q.kind, failure } };
+    const reason = unplacedCancelReason(queueRedCause(failure));
+    return { state: "blocked", cause: "pendulum", failure, line: `merge queue run red${where}: ${reason}`, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)}: ${reason}` };
   }
   if (q.kind !== "own") {
     yield { write: "queue-red", rec: { ...pending, state: "requeued", kind: q.kind } };
@@ -6057,25 +6060,31 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // them. It is Pendulum's (or the decider's outage), never the work's.
   const unknown = !!p?.unknown;
   const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? UNJUDGED_PROGRESS : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
-  if (unknown) {
-    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
+  const failure = q.limit ? { limit: q.reason } : { unsure: q.unsure };
+  const record = { ...pending, kind: q.kind, sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, failure, ...(over ? { state: "blocked" } : { tries: pending.tries + 1, ends: pending.ends ?? [] }) };
+  yield { write: "queue-red", rec: record };
+  return queueFixOutcome(q, record, p, over);
+}
+
+/** Give the log, Block and answer pass the same cause as the record just written. */
+function queueFixOutcome(q, record, p, over) {
+  const { failure } = record;
+  const red = { ...q.red, failure };
+  const why = queueRedCause(failure);
+  const sha = q.sha.slice(0, 7);
+  const line = `merge queue run red on ${sha}: ${q.reason}; `;
+  if (p?.unknown) {
     const fix = p.decider === false ? "without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch" : "Pendulum cannot tell whether its fix passes are getting closer, so it stops: fix it on the branch";
-    return { state: "blocked", cause: p.cause || "pendulum", unjudged: otherVersionJudges(p), line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume` };
+    return { state: "blocked", cause: p.cause || "pendulum", failure, unjudged: otherVersionJudges(p), line: `${line}again, after Pendulum's ${over}`, red, reason: `the merge queue's run on its commit ${sha} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume` };
   }
   if (over) {
-    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
-    // A job past its time limit (`limit`) is said as that, never as the PR's own change.
-    // One the change's only by default (`unsure`, queueRedOf) is said as that too.
-    const again = q.limit ? "again" : q.unsure ? `${q.unsure}, again` : "the PR's own change again";
-    const failed = q.limit ? `failed: ${q.reason},` : q.unsure ? `failed (${q.reason}); ${q.unsure},` : `failed in this PR's own change (${q.reason})`;
+    const again = failure.limit ? "again" : `${why} again`;
+    const failed = queueRedCause(failure, q.reason);
     const cause = p && !p.progress && p.undecided ? p.cause || "pendulum" : "work";
-    return { state: "blocked", cause, unjudged: cause === "pendulum" && otherVersionJudges(p), line: `merge queue run red${where}: ${q.reason}; ${again}, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} ${failed} after Pendulum's ${over}; fix it on the branch, then resume` };
+    return { state: "blocked", cause, failure, unjudged: cause === "pendulum" && otherVersionJudges(p), line: `${line}${again}, after Pendulum's ${over}`, red, reason: `the merge queue's run on its commit ${sha} ${failed} after Pendulum's ${over}; fix it on the branch, then resume` };
   }
-  // Started: counted on the record, so a pass that keeps committing nothing reaches the bound above.
-  const record = { ...pending, kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, tries: pending.tries + 1, ends: pending.ends ?? [], ...(q.unsure ? { unsure: q.unsure } : {}) };
-  yield { write: "queue-red", rec: record };
-  return { state: "fixing", line: `merge queue run red${where}: ${q.reason}; ${q.limit ? "" : q.unsure ? `${q.unsure}: ` : "the PR's own change, "}one fix pass (the answer pass)`, red: q.red, record };
+  return { state: "fixing", failure, line: `${line}${failure.limit ? "" : `${why}, `}one fix pass (the answer pass)`, red, record };
 }
 
 /** The fix pass for a red queue drop committed (readQueueRed `fixing`): its record is `fixed`, which counts toward the bound. */

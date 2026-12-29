@@ -34,7 +34,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneOf, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneOf, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -44,7 +44,7 @@ import { drive } from "./lib/steps.mjs";
 import { noServeOf } from "./lib/attention.mjs";
 import { PROJECTION, leaseOf } from "./lib/reconcile.mjs";
 import { objectiveState } from "./lib/status.mjs";
-import { TRIAGE_MODEL, checkSources, pendulumKeys, unseenChecks } from "./lib/triage.mjs";
+import { TRIAGE_MODEL, checkSources, jobCheckName, pendulumKeys, reportingJobs, unseenChecks } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
 import { GATEWAY, HOSTED, hostedOf } from "./lib/adapters/decider.mjs";
@@ -99,9 +99,12 @@ const PLAN_ROW = {
   fix: "plan limits assume ordinary individual use: use it only on your own repository, never for a product; Pendulum does not check whose repository it is (docs/INSTALL.md, Claude on your subscription)",
 };
 
+/** Use the stage's credential for both the rows and the probe. Secret checks still need the workflow's inputs. */
+const credentialInputs = (inputs, env, local) => local && !env.GITHUB_ACTIONS ? { ...inputs, credential: LOCAL_CREDENTIAL } : inputs;
+
 export async function credentialChecks({ inputs: asked, env: given = process.env, probe = false, local = backend(given).name === "local", now = Date.now() }) {
   // On an account its credential is the step's own input alone (lib/accounts.mjs routeInputs), as the stage runs it.
-  const inputs = routeInputs(asked, given);
+  const inputs = credentialInputs(routeInputs(asked, given), given, local);
   const out = [];
   const h = inputs.harness;
   if (!CLI[h]) return [FAIL("harness", `unknown harness ${h}`, "set harness to claude, codex or copilot")];
@@ -119,12 +122,16 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
   // CLAUDE_CODE_OAUTH_TOKEN secret (secretChecks checks it by name), which this shell never holds.
   if (h === "claude" && inputs.credential === "plan" && !planToken && !env.GITHUB_ACTIONS && !local) {
     out.push(credential("claude", "WARN", PLAN_ROW.detail, PLAN_ROW.fix));
-    if (probe) out.push(await probeHarness({ inputs: { ...inputs, credential: "login" }, env }));
+    if (probe) out.push(await probeHarness({ inputs: { ...inputs, credential: LOCAL_CREDENTIAL }, env }));
     return out;
   }
   const localFallback = !env.GITHUB_ACTIONS && ((inputs.credential === "api" && !hasApiCredential({ harness: h, inputs, env })) || (inputs.credential === "plan" && !planToken));
-  if (inputs.credential === "login" || localFallback) {
-    out.push(env.GITHUB_ACTIONS ? credential(h, "FAIL", "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : credential(h, "WARN", `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
+  const login = inputs.credential === "login" || localFallback;
+  if (login) out.push(env.GITHUB_ACTIONS ? credential(h, "FAIL", "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : credential(h, "WARN", `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
+  const copilotToken = h === "copilot" && (inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN);
+  if (copilotToken) out.push(await copilotWriteProbe({ repo: inputs.repo, token: copilotToken }));
+  else if (h === "copilot" && !login) out.push(credential("copilot", "FAIL", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
+  if (login) {
     if (probe) out.push(await probeHarness({ inputs, env }));
     return out;
   }
@@ -170,11 +177,6 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     // (Pendulum's never do): the Codex price table's dollars assume Standard (codex-prices.json).
     if (key && !gateway && !(env.GITHUB_ACTIONS && chatgptLogin(key))) out.push(WARN("codex tier", CODEX_TIER_ROW.detail, CODEX_TIER_ROW.fix));
   }
-  if (h === "copilot") {
-    const tok = inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN;
-    if (!tok) out.push(credential("copilot", "FAIL", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
-    else out.push(await copilotWriteProbe({ repo: inputs.repo, token: tok }));
-  }
   if (probe) out.push(await probeHarness({ inputs, env: given }));
   return out.map((c) => accountRow(c, given, h));
 }
@@ -187,15 +189,15 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
  * reviews stay on the work harness, and its credential is neither checked nor probed (`probe` spends a call on it);
  * with one, its rows, a failing check a WARN, since its reviews run on the work harness then.
  */
-export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env, checks = credentialChecks }) {
+export async function reviewerCredentialChecks({ inputs: asked, probe = false, env = process.env, local = backend(env).name === "local", checks = credentialChecks }) {
+  const inputs = credentialInputs(asked, env, local);
   const reviewer = repositoryReviewer(inputs);
   const rh = reviewer.harness;
   if (rh === inputs.harness) return [];
   // Checked with the models the reviewer runs there, not the work harness's.
-  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh, model: reviewer.model, subagentModel: "", reviewerModel: reviewer.model }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
-  if (inputs.reviewerHarness) return rows();
-  // A local stage runs on the machine's own login whatever the workflow's credential says (local.mjs stageEnv).
-  const subscription = await credentialEnv({ harness: rh, credential: (local ?? backend(env).name === "local") ? "login" : inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
+  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh, model: reviewer.model, subagentModel: "", reviewerModel: reviewer.model }, env, probe, local })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
+  if (reviewer.from === "setting") return rows();
+  const subscription = await credentialEnv({ harness: rh, credential: inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
   if (!subscription) return [PASS("reviewer harness", `Pendulum's default reviewer harness (${rh}) runs only on a ${rh} subscription login, and none is here (an API key never carries the default review), so reviews stay on ${inputs.harness}; set PENDULUM_REVIEWER_HARNESS to ${rh} to review there on any credential`)];
   return (await rows()).map((c) => (c.status === "FAIL" ? WARN(c.name, `${c.detail}: Pendulum's default reviewer harness (${rh}) cannot run, so reviews stay on ${inputs.harness}`, c.fix) : c));
 }
@@ -443,20 +445,25 @@ export async function probeHarness({ inputs, env = process.env }) {
 // ----------------------------------------------------------------- github
 
 /**
- * The secrets a job needs, by name: the App's two and the harness credential the workflow names. An entry that is a list
+ * The secrets a job needs, by name: the App's two and the harness credentials the workflow names. An entry that is a list
  * is met by any one of its names (Codex: the gateway key or CODEX_API_KEY).
  */
 export function neededSecrets(inputs, accounts = "") {
+  const app = ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"];
+  if (localRoute(inputs.route)) return app; // The local workflow only wakes other repositories.
+  const reviewer = repositoryReviewer(inputs);
+  const required = new Set([inputs.harness]);
+  if (reviewer.from === "setting") required.add(reviewer.harness);
   const declared = routeAccounts(accounts);
   const kind = (h) => (h === "claude" && inputs.credential === "plan" ? "plan" : "api");
-  // Each account's own (lib/accounts.mjs routeSecretSuffix, #267): the repository's harness's declared accounts, else its
+  // Each account's own (lib/accounts.mjs routeSecretSuffix, #267): each required harness's declared accounts, else its
   // one account on today's secrets, and every other harness's declared accounts.
   const cred = [];
   for (const h of Object.keys(ROUTE_SECRETS)) {
-    const names = declared.ok && declared.accounts[h].length ? declared.accounts[h] : h === inputs.harness ? [h] : [];
+    const names = declared.ok && declared.accounts[h].length ? declared.accounts[h] : required.has(h) ? [h] : [];
     for (const name of names) for (const n of ROUTE_SECRETS[h][kind(h)]) cred.push(Array.isArray(n) ? n.map((x) => `${x}${routeSecretSuffix(name, h)}`) : `${n}${routeSecretSuffix(name, h)}`);
   }
-  return ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", ...cred];
+  return [...app, ...cred];
 }
 
 /**
@@ -628,8 +635,9 @@ export async function secretChecks({ inputs, repo, accounts = "" }) {
 
 /** secretChecks' row from the secret `names` the repository can read (a Set): FAIL naming each needed one missing, else PASS. */
 export function secretsVerdict(names, inputs, accounts = "") {
-  const missing = neededSecrets(inputs, accounts).filter((n) => ![].concat(n).some((x) => names.has(x)));
-  const present = neededSecrets(inputs, accounts).map((n) => [].concat(n).filter((x) => names.has(x)).join(", "));
+  const needed = neededSecrets(inputs, accounts);
+  const missing = needed.filter((n) => ![].concat(n).some((x) => names.has(x)));
+  const present = needed.map((n) => [].concat(n).filter((x) => names.has(x)).join(", "));
   return [missing.length ? FAIL("secrets", `missing ${missing.map(secretName).join(", ")} (repository, or organization secrets visible to it)`, "add them: gh secret set NAME, or at the organization with --repos") : PASS("secrets", `${present.join(", ")} exist; the job mints the App token`)];
 }
 
@@ -1490,9 +1498,11 @@ export function unreadableRunners(labels) {
 }
 
 /** A parsed workflow's jobs: `check` (the job's name, else its id), `runner` (runnerLabel) and the text of its `run` steps. */
-function jobsOf(doc) {
+export function jobsOf(doc) {
   return Object.entries(doc?.jobs || {}).map(([id, job]) => ({
-    check: typeof job?.name === "string" && !job.name.includes("${{") ? job.name : id,
+    check: jobCheckName(id, job),
+    uses: job?.uses,
+    strategy: job?.strategy,
     runner: runnerLabel(job?.["runs-on"]),
     commands: (Array.isArray(job?.steps) ? job.steps : []).map((s) => (typeof s?.run === "string" ? s.run : "")).filter(Boolean),
   }));
@@ -1545,7 +1555,8 @@ export function ciRunner(ci, { commands = [], checks = [] } = {}) {
     const j = jobs.find((job) => job.commands.some((r) => r.includes(c)));
     if (j) return { runner: j.runner, linux, job: `its ${j.check} job, which runs ${c}` };
   }
-  const req = jobs.find((j) => checks.some((c) => makesCheck(j, c)));
+  const required = new Set(checks.flatMap((c) => checkJobs(ci.jobs, c).hits.map(([, j]) => j)));
+  const req = jobs.find((j) => required.has(j));
   if (req) return { runner: req.runner, linux, job: `its ${req.check} job, a required check` };
   const j = (linux.length > 1 && jobs.find((x) => !/-latest"?\]?$/.test(x.runner))) || jobs[0];
   return { runner: j.runner, linux, job: `its ${j.check} job` };
@@ -1589,7 +1600,7 @@ export function runnerMatchCheck(pendulumText, ci, hints = {}) {
 /**
  * Find a workflow (other than pendulum.yml) with pull_request and merge_group triggers, or with `name`, the workflow of
  * that name, or with `checks` (the required checks' names), each check's makers by event (checkWorkflows). Each
- * workflow's `on:` is read from its parsed YAML (workflowEvents). `jobs`: its jobs (workflowJobs).
+ * workflow's `on:` is read from its parsed YAML (workflowEvents). `jobs`: its jobs (jobsOf).
  * `unread`: the workflows that could not be read or parsed here, whose triggers are unknown (each with its reason).
  */
 export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], memo = null } = {}) {
@@ -1631,30 +1642,36 @@ export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], m
   return found ? { ...found, unread } : { found: false, pendulumParses, unread };
 }
 
-/** Whether a workflow job (workflowJobs) makes the check `name`: its own name, a matrix leg's, or a called workflow's job. */
-const makesCheck = (job, name) => name === job.check || name.startsWith(`${job.check} (`) || name.startsWith(`${job.check} / `);
+/**
+ * The same job templates and preference for literal names as a stage reading a check run. A job named only by an
+ * expression could make any check, an App's too, so it counts as the maker of none.
+ */
+const checkJobs = (jobs, name) => reportingJobs(jobs.filter((j) => /[\p{L}\p{N}]/u.test(j.check.replace(/\$\{\{[\s\S]*?\}\}/g, ""))).map((j) => [j.check, j]), name);
 
 /** The events on which a check a workflow makes reaches a pull request (its own head) or the merge queue's commit. */
 const PR_EVENTS = ["pull_request", "pull_request_target"];
 
 /**
  * ciWorkflowTriggers with the required checks known, decided per check: `byCheck` holds, for each of `checks`, the
- * workflows (other than pendulum.yml) with a job that makes it (makesCheck), split by the events they run on: `pr` (on
+ * workflows (other than pendulum.yml) with a job that makes it (checkJobs), split by the events they run on: `pr` (on
  * pull_request or pull_request_target), `mg` (on merge_group) and `other` (neither: a release, a schedule), each a list
  * of {name, path}. A workflow on other events never counts as making a check a pull request or the queue gets. `unread`:
  * the workflows that could not be read or parsed, any of which could make any check. `found`, `name`, `path` and `jobs`
- * are the pull_request makers' (ciRunner's). The reading stops once every check has a maker on pull_request and one on
+ * are the pull_request makers' (ciRunner's). The reading stops once every check has a literal maker on pull_request and one on
  * merge_group: no later workflow can change the row.
  */
 async function checkWorkflows(repo, opts, list, checks, memo = null) {
   const pendulum = list.find((w) => /(^|\/)pendulum\.ya?ml$/.test(w.path));
   const pendulumParses = pendulum ? pendulum.name !== pendulum.path : null;
   const unread = [];
-  const byCheck = checks.map((check) => ({ check, pr: [], mg: [], other: [] }));
+  const rows = () => checks.map((check) => ({ check, pr: [], mg: [], other: [] }));
+  // A later literal maker replaces an expression-only match, even across workflows and triggers.
+  const literal = rows();
+  const possible = rows();
   const prMakers = [];
   const same = [];
   for (const w of list) {
-    if (byCheck.every((c) => c.pr.length && c.mg.length)) break;
+    if (literal.every((c) => c.pr.length && c.mg.length)) break;
     if (/pendulum\.ya?ml$/.test(w.path) || w.state !== "active") continue;
     let doc;
     try {
@@ -1672,8 +1689,10 @@ async function checkWorkflows(repo, opts, list, checks, memo = null) {
     const onMg = events.includes("merge_group");
     const me = { name: w.name, path: w.path };
     let makes = false;
-    for (const c of byCheck) {
-      if (!jobs.some((j) => makesCheck(j, c.check))) continue;
+    for (const [i, check] of checks.entries()) {
+      const match = checkJobs(jobs, check);
+      if (!match.hits.length) continue;
+      const c = match.literal ? literal[i] : possible[i];
       makes = true;
       if (onPr) c.pr.push(me);
       if (onMg) c.mg.push(me);
@@ -1683,7 +1702,10 @@ async function checkWorkflows(repo, opts, list, checks, memo = null) {
     const twice = makes ? sameOnPrAndQueue(doc) : [];
     if (twice.length) same.push({ path: w.path, jobs: twice });
   }
-  return { same, found: prMakers.length > 0, name: prMakers.map((w) => w.name).join(", "), path: prMakers.map((w) => w.path).join(", "), paths: prMakers.map((w) => w.path), jobs: prMakers.flatMap((w) => w.jobs), pendulumParses, unread, checks, byCheck };
+  const byCheck = literal.map((c, i) => c.pr.length || c.mg.length || c.other.length ? c : possible[i]);
+  const onPr = new Set(byCheck.flatMap((c) => c.pr.map((w) => w.path)));
+  const makers = prMakers.filter((w) => onPr.has(w.path));
+  return { same: same.filter((w) => onPr.has(w.path)), found: makers.length > 0, name: makers.map((w) => w.name).join(", "), path: makers.map((w) => w.path).join(", "), paths: makers.map((w) => w.path), jobs: makers.flatMap((w) => w.jobs), pendulumParses, unread, checks, byCheck };
 }
 
 /**
@@ -3465,7 +3487,7 @@ async function main() {
   // The repository and the App's credentials doctorSettings reads GitHub with: this shell's, else the local workflow's.
   const pre = resolveInputs({ args, env: process.env.GITHUB_ACTIONS ? process.env : { ...workflowSettings(found ? found.wf : readWorkflowEnv(checkout)).kept, ...process.env } });
   // No --repo (nor GITHUB_REPOSITORY): the clone's origin, as `pendulum serve` finds it.
-  const repo = repoOf(pre.repo || cloneRepo(checkout));
+  const repo = repoOf(cloneRepo(checkout, pre.repo, found && !found.noClone ? { command: "doctor" } : {}));
   let token = pre.appToken || null;
   let app = null;
   if (!token && pre.appId && pre.appPrivateKey) {

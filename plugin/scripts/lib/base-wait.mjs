@@ -47,6 +47,13 @@ const SHA = /^[0-9a-f]{40,64}$/;
 /** A record's JSON as a comment's marker holds it: no `<` or `>`, so nothing in it ends the HTML comment. */
 export const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 
+/** Only a command wait can be red outside the change. Its siblings are Objective numbers, never free text. */
+export const outsideFields = ({ commands, outside, shared }) => commands === true && outside === true ? { outside: true, shared: Array.isArray(shared) ? shared.filter((n) => Number.isSafeInteger(n) && n > 0) : [] } : {};
+
+const siblings = (shared) => shared?.length ? `, the same way in ${shared.map(quietRef).join(", ")}` : "";
+
+export const outsideFailure = (jobs, shared, format = String) => `${jobs.map((j) => format(j)).join(", ")} ${jobs.length > 1 ? "fail" : "fails"} in files this change does not touch${siblings(shared)}`;
+
 /**
  * The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs (`commands`: they are
  * local validation commands, #1103, with `codes`, each one's exit on `sha`), then a line for people (`adopted`: the
@@ -56,19 +63,32 @@ export const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c"
  * Objective's own fix pass, fenced to its files, left it as it was.
  */
 export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, commands = false, adopted = false, outside = false, shared = [] }) {
-  const out = commands && outside;
-  const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}), ...(out ? { outside: true, shared: shared ?? [] } : {}) });
-  if (out) return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} on ${String(head).slice(0, 7)} in files this change does not touch, and not on \`${branch}\`${shared?.length ? `, the same way as in the stage of ${shared.map(quietRef).join(", ")}, so no fix pass here` : `; its fix pass, fenced to this Objective's files, committed nothing`}. Waiting for \`${branch}\`'s head to move from ${String(sha).slice(0, 7)}; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.`;
+  const out = outsideFields({ commands, outside, shared });
+  const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}), ...out });
+  if (out.outside) return `${MARK(issue)}${data} -->\nPendulum: on ${String(head).slice(0, 7)}, ${outsideFailure(jobs, out.shared)}, and not on \`${branch}\`${out.shared.length ? ", so no fix pass here" : "; its fix pass, fenced to this Objective's files, committed nothing"}. Waiting for \`${branch}\`'s head to move from ${String(sha).slice(0, 7)}; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.`;
   const until = commands ? `Waiting for \`${branch}\`'s head to move from that commit; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.` : `Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
   const how = adopted ? `still ${jobs.length > 1 ? "fail" : "fails"} with the same exit on \`${branch}\` (${String(sha).slice(0, 7)}), as Pendulum's one run there for every Objective waiting on this red found, so the red on ${String(head).slice(0, 7)} is still not this change's` : `${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's`;
   return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${how}. ${until}`;
 }
 
-/**
- * What a base wait waits for, as a stage's end and its progress say it: the jobs to pass on the default branch's head,
- * or, for local validation commands (`commands`, #1103), that head to move from the commit they fail on.
- */
-export const baseWaitFor = (wait) => (wait.outside ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, for ${wait.jobs.join(", ")}, red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map(quietRef).join(", ")}` : ""}` : wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
+/** The commit a command wait names failed the commands only for an ordinary base red. */
+function commandRed(wait, format, moved = false) {
+  const jobs = wait.jobs.map((j) => format(j)).join(", ");
+  if (wait.outside) return `${jobs} ${wait.jobs.length > 1 ? "are" : "is"} red outside the change${siblings(wait.shared)}`;
+  return `where ${jobs} ${moved ? "failed" : wait.jobs.length > 1 ? "fail" : "fails"}`;
+}
+
+/** What the stage waits for, in plain text or status's code spans. */
+export function baseWaitFor(wait, format = String) {
+  const branch = format(wait.branch);
+  if (!wait.commands) return `${wait.jobs.map((j) => format(j)).join(", ")} to pass on ${branch}'s head`;
+  return `${branch}'s head to move from ${format(String(wait.sha).slice(0, 7))}${wait.outside ? ". " : ", "}${commandRed(wait, format)}`;
+}
+
+export function baseWaitMoved(wait, why) {
+  const moved = `${wait.branch}'s head moved from ${wait.sha.slice(0, 7)}`;
+  return wait.outside ? `${moved}. ${commandRed(wait, String)}` : `${moved}, ${commandRed(wait, String, true)}${why ? ` (${why})` : ""}`;
+}
 
 /**
  * The PR's newest base-wait record, by Pendulum itself or someone who can push (a local loop writes as its developer):
@@ -78,9 +98,7 @@ export function baseWaitRecord(comments, issue) {
   return newestRecord(comments, MARK(issue), (d, jobs, c) => {
     if (!isSha(d.head)) return null;
     const commands = d.commands === true;
-    const outside = commands && d.outside === true;
-    const shared = outside && Array.isArray(d.shared) ? d.shared.filter((n) => Number.isSafeInteger(n) && n > 0) : [];
-    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, ...(commands ? { codes: codesOf(d.codes, jobs) } : {}), commands, ...(outside ? { outside, shared } : {}), updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
+    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, ...(commands ? { codes: codesOf(d.codes, jobs) } : {}), commands, ...outsideFields(d), updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
   });
 }
 
@@ -270,7 +288,7 @@ export function baseChecks() {
     state(wait, tip) {
       const on = `${wait.branch}@${tip.slice(0, 7)}`;
       const names = wait.jobs.join(", ");
-      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, ${wait.outside ? `and ${names} ${wait.jobs.length > 1 ? "are" : "is"} red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map(quietRef).join(", ")}` : ""}` : `where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}`}` };
+      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, ${wait.outside ? "and " : ""}${commandRed(wait, String)}` };
       // A red outside the change (#1223) passes on the default branch's head alone, so no check of a new head says it is
       // fixed: the stage that goes on runs the commands on the PR updated with it.
       if (wait.outside) return { resume: "moved", tip, why: `${wait.branch}'s head moved to ${tip.slice(0, 7)}` };
