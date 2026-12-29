@@ -320,6 +320,11 @@ function leaseComments(comments, issue, now) {
  */
 export function leaseTake(comments, issue, who, stamp, { gone = () => false, adopt = () => false, writersKnown = true } = {}) {
   let left = comments || [];
+  // A pick can still see Queued while an earlier stage's records are unread.
+  if (left.some(unverifiedApp)) {
+    const unread = [exitsOf(left, issue), ledgerOf(left, issue)].find((r) => r?.unread);
+    if (unread) return unread;
+  }
   let held = leaseOf(left, issue, stamp, { writersKnown });
   if (held?.unread) return held;
   const drop = [];
@@ -360,9 +365,12 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
-  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (retryLease(e, opts) ? null : Promise.reject(e)));
-  if (!mine) {
-    await contentOpen(path, opts, end);
+  let mine;
+  try {
+    mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false });
+  } catch (e) {
+    if (!retryLease(e, opts)) throw e;
+    await contentOpen(path, opts, end, e.key);
     return takeLease(repo, issue, who, opts, { now, gone, adopt, end });
   }
   // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
@@ -758,7 +766,9 @@ export async function writeExit(repo, issue, fields, opts) {
   // Its table in the Objective's zone, read from its issue, never this process's own (the dispatcher takes none); a
   // failed read writes the record all the same, its table in the repository's setting.
   const [comments, objective] = await Promise.all([listComments(repo, issue, { ...opts, fresh: true }), getIssue(repo, issue, { ...opts }).catch(() => null)]);
-  const { records = [], commentId = null } = exitsOf(comments, issue);
+  const { records = [], commentId = null, unread, why } = exitsOf(comments, issue);
+  if (unread) throw new Error(why ?? "The exit records could not be read.");
+  if (fields.kind === "stopped" || fields.event === "resume") opts = { ...opts, person: true };
   const body = exitsBody(issue, [...records, exitRecord(fields)], { body: objective?.body });
   if (commentId) await rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body } });
   else await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });

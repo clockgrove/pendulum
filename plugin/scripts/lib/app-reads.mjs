@@ -1,10 +1,11 @@
 // Local mode's App has one installation quota for both its read-only token (READS) and its issues token (WRITES).
 import { ACTIVE_LABEL } from "./active.mjs";
+import { noteAccount } from "./content-hold.mjs";
 import { permissionRefused } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { prNumberOf } from "./land.mjs";
 import { sameRepo, writersListed, writersRepo } from "./logic.mjs";
-import { quotaResource } from "./network.mjs";
+import { githubOrigin, quotaResource } from "./network.mjs";
 import { RENEW_BEFORE_MS } from "./app-token.mjs";
 import { PR_STATUS, STATE_LABELS } from "./reconcile.mjs";
 import { AFTER_PREFIX } from "./waiting-note.mjs";
@@ -69,8 +70,9 @@ export const READS = Object.freeze({
   "actions/jobs/#/logs": "GitHub sends the reader on to a file, and whether a log can be read is itself an answer (github.mjs jobLogRead)",
 });
 
-// Only these writes of the login's may go through the App. Creates, cues and unlisted writes keep their author.
+// Only these writes of the login's may go through the App. A PR comment carries the Objective's number, never the PR's.
 const WRITES = Object.freeze({
+  "POST issues/#/comments": ({ body, number }) => typeof body?.body === "string" && body.body.startsWith(`<!-- pendulum:${number}:`),
   "PATCH issues/comments/#": () => true,
   "DELETE issues/comments/#": () => true,
   "POST issues/#/labels": ({ body, display }) => Array.isArray(body?.labels) && body.labels.length > 0 && body.labels.every(display),
@@ -87,8 +89,8 @@ const repoPath = (url) => new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").s
  * (app-token.mjs readerMinter, or readerFromParent in a stage).
  */
 export class AppReader {
-  constructor({ repo, login, mint, notice = null, cues = () => [], now = Date.now, note = log }) {
-    Object.assign(this, { repo, login, mint, cues, now, note });
+  constructor({ repo, login, mint, notice = null, appId = null, variable = () => null, compatible = () => true, cues = () => [], now = Date.now, note = log }) {
+    Object.assign(this, { repo, login, mint, appId, variable, compatible, cues, now, note });
     this.cur = null;
     this.renewing = null;
     this.askAt = -Infinity; // no reader token is asked for before this
@@ -103,6 +105,8 @@ export class AppReader {
       if (opts?.stale !== this.writer?.token && Date.parse(this.writer?.expiresAt) - this.now() > RENEW_BEFORE_MS) return this.writer;
       try {
         const m = await (pending ??= notice(opts));
+        if (!m?.token) throw new Error("The App issued no issues token.");
+        noteAccount(githubOrigin(), m.token, m.botId ?? null);
         this.writers.add(m.token);
         this.writer = m;
         this.writerAskAt = -Infinity;
@@ -172,14 +176,21 @@ export class AppReader {
     if (n && url && this.here(url)) this.denied.add(n);
   }
 
+  /** Notices can ping from any bot. Only the repository variable can authorize new records. */
+  posts(number = null, ping = false) {
+    if (!this.notice || this.denied.has(number) || this.heldNow("core")) return false;
+    return !!ping || (this.now() >= this.writerAskAt && !!this.appId && this.variable() === this.appId && (number === null || this.compatible(number)));
+  }
+
   /** The issue number the App may write on. Unplaced comments and start labels stay with the login. */
-  writeTarget(url, purpose, body, comments) {
-    if (!this.notice || this.now() < this.writerAskAt || !Object.hasOwn(WRITES, purpose) || !this.here(url)) return null;
+  writeTarget(url, purpose, body, comments, { person = false, ping = false } = {}) {
+    if (person || !this.notice || (!ping && this.now() < this.writerAskAt) || !Object.hasOwn(WRITES, purpose) || !this.here(url)) return null;
     const [, , , , place, id] = repoPath(url);
     const number = Number(place === "comments" ? comments.get(Number(id))?.issue_url?.split("/").at(-1) : place);
     if (!Number.isSafeInteger(number) || number <= 0 || this.denied.has(number)) return null;
+    if (purpose === "POST issues/#/comments" && !this.posts(number, ping)) return null;
     const display = (l) => typeof l === "string" && (l === ACTIVE_LABEL || STATE_LABELS.includes(l) || Object.hasOwn(PR_STATUS, l) || l.startsWith(AFTER_PREFIX)) && !this.cues().includes(l);
-    return WRITES[purpose]({ url, body, display }) ? number : null;
+    return WRITES[purpose]({ url, body, number, display }) ? number : null;
   }
 
   heldNow(resource) {

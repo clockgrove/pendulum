@@ -2,28 +2,109 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppReader, setAppReader } from "../scripts/lib/app-reads.mjs";
-import { RENEW_BEFORE_MS } from "../scripts/lib/app-token.mjs";
-import { appWriteSteps, callPurpose, landedEdit, noteCall } from "../scripts/lib/github.mjs";
-import { REVIEW_LABEL } from "../scripts/lib/logic.mjs";
+import { RENEW_BEFORE_MS, noticeSteps, stageToken } from "../scripts/lib/app-token.mjs";
+import { appCreateSteps, appWriteSteps, callPurpose, contentHeld, contentOpen, landedEdit, noteCall } from "../scripts/lib/github.mjs";
+import { contentHold, noteAccount } from "../scripts/lib/content-hold.mjs";
+import { RATE_LIMIT_SPENT, githubOrigin } from "../scripts/lib/network.mjs";
+import { REVIEW_LABEL, marker } from "../scripts/lib/logic.mjs";
 import { restSyncCall } from "../scripts/lib/rest-sync.mjs";
 
 const repo = "acme/work";
 const login = () => "person";
-const notice = ({ stale } = {}) => ({ token: stale ? "replacement" : "issues" });
-const writer = (cues = () => []) => new AppReader({ repo, login, notice, cues, note: () => {} });
+const notice = ({ stale } = {}) => ({ token: stale ? "replacement" : "issues", botId: 81 });
+const writer = (cues = () => []) => new AppReader({ repo, login, notice, appId: 8, variable: () => 8, cues, note: () => {} });
 const issue = `https://api.github.test/repos/${repo}/issues`;
 const comment = `${issue}/comments/19`;
 const edit = callPurpose(comment, "PATCH");
 const labels = `${issue}/3/labels`;
 const comments = new Map([[19, { issue_url: `${issue}/3` }], [20, { issue_url: `${issue}/4` }]]);
-const target = (app, method, url, body) => app.writeTarget(url, callPurpose(url, method), body, comments);
+const target = (app, method, url, body, opts) => app.writeTarget(url, callPurpose(url, method), body, comments, opts);
 const goes = (...args) => target(...args) !== null;
 
-test("the App edits and deletes existing issue comments, while the login creates them", () => {
+test("the App edits and deletes existing issue comments", () => {
   const app = writer();
   assert.ok(goes(app, "PATCH", comment));
   assert.ok(goes(app, "DELETE", comment));
-  assert.equal(goes(app, "POST", `${issue}/3/comments`), false);
+});
+
+const post = (app, n, body, opts) => target(app, "POST", `${issue}/${n}/comments`, { body }, opts);
+
+test("the App posts a marker on its own issue only", () => {
+  const app = writer();
+  const body = marker(3, "plan");
+  assert.equal(post(app, 3, body), 3);
+  assert.equal(post(app, 4, body), null);
+  assert.equal(post(app, 3, "text"), null);
+  assert.equal(post(app, 3, `text\n${body}`), null);
+  assert.equal(post(app, 3, body, { person: true }), null);
+});
+
+test("a different repository App cannot authorize this writer", () => {
+  const app = new AppReader({ repo, login, notice, appId: 8, variable: () => 9 });
+  assert.equal(post(app, 3, marker(3, "lease")), null);
+});
+
+test("a mention can use the notice App without record authorization", () => {
+  const app = new AppReader({ repo, login, notice, appId: 8, compatible: () => false });
+  assert.equal(post(app, 3, marker(3, "question"), { ping: true }), 3);
+});
+
+test("a permission refusal hands a create to the login", () => {
+  const steps = appCreateSteps(writer(), 3);
+  assert.ok(steps.next().value.post);
+  assert.ok(steps.throw({ status: 403 }).value.login);
+});
+
+test("a create that spends the installation quota and the next create use the login", () => {
+  const app = writer();
+  const steps = appCreateSteps(app, 3);
+  steps.next();
+  const resetAt = app.now() + RENEW_BEFORE_MS;
+  assert.ok(steps.throw({ status: 403, rateLimited: true, code: RATE_LIMIT_SPENT, resetAt }).value.login);
+  assert.equal(app.held.get("core"), resetAt);
+  assert.ok(appCreateSteps(app, 4).next().value.login);
+  assert.equal(app.posts(), false);
+});
+
+test("a create held for content never changes author", () => {
+  const steps = appCreateSteps(writer(), 3);
+  steps.next();
+  const limit = { status: 403, code: RATE_LIMIT_SPENT, heldUntil: 100 };
+  assert.throws(() => steps.throw(limit), (e) => e === limit);
+});
+
+test("a failed bot lookup keeps the token and the next mint supplies the stage host", () => {
+  const app = {};
+  const minted = { token: "issues", appSlug: "test" };
+  const first = noticeSteps(app, minted);
+  first.next();
+  assert.equal(first.throw({ status: 503 }).value.token, minted.token);
+  const next = noticeSteps(app, minted);
+  next.next();
+  next.next({ type: "Bot", id: 81 });
+  assert.equal(noticeSteps({ ...app }, minted).next().value.botId, 81);
+});
+
+test("a stage receives the bot account with its issues token", () => {
+  const minted = notice();
+  assert.equal(stageToken(minted).botId, minted.botId);
+});
+
+test("after a mint, a pick and a lease wait on the bot account alone", async (t) => {
+  const app = writer();
+  setAppReader(app);
+  t.after(() => setAppReader(null));
+  const { token } = await app.notice();
+  const now = Date.now();
+  const origin = githubOrigin();
+  noteAccount(origin, login(), 82);
+  const { until } = contentHold(origin, token).refused(now, null, now);
+  await app.notice({ stale: token });
+  assert.equal(contentHeld(null, login), until);
+  const path = `repos/${repo}/issues/3/comments`;
+  await assert.rejects(contentOpen(path, { token: login }, now), { heldUntil: until });
+  app.notePull({ number: 3, pull_request: {}, url: `${issue}/3` });
+  assert.equal(contentHeld(path, login), null);
 });
 
 test("a display batch goes to the App only if every label is for display", () => {

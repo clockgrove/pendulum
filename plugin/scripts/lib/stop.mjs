@@ -566,7 +566,7 @@ export function stopIO(repo, opts) {
       case "queue": return mergeQueueEntry(repo, s.pr, opts);
       case "pull": return getPr(repo, s.pr, opts);
       case "project": return findProject(repo, opts);
-      case "comment": return upsertComment(repo, s.number, s.key, s.body, opts);
+      case "comment": return upsertComment(repo, s.number, s.key, s.body, { ...opts, person: true });
       case "dequeue": return dequeuePr(repo, s.id, opts);
       case "draft": return setDraft(repo, s.pr, true, opts);
       case "unlabel": return removeLabel(repo, s.number, s.label, opts);

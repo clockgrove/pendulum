@@ -12,7 +12,7 @@ import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBef
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageReadsApp } from "../scripts/stage-host.mjs";
 import { committedWorkflowEnv, committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
@@ -748,6 +748,24 @@ test("leftHere: another release's stage (its record's form) is neither taken up 
   assert.deepEqual(loop.leftHere(new Map()), []);
   assert.equal(liveStage(join(dev, ".pendulum", "8")), null);
   assert.equal(existsSync(join(usageDir, STAGE_RECORD)), false);
+});
+
+test("a stage launched from the fetched pin reads records from the same running release", () => {
+  const ws = mkdtempSync(join(tmpdir(), "pin-"));
+  const dir = join(ws, "usage-work-1");
+  mkdirSync(dir);
+  writeFileSync(join(dir, STAGE_RECORD), JSON.stringify({ ...processRecord(), release: "clockgrove/pendulum@v1.1.0" }));
+  assert.ok(stageReadsApp(ws, { version: "1.1.0", commit: "a".repeat(40) }));
+});
+
+test("a previous release keeps login authorship until its host records the stage end", () => {
+  const ws = mkdtempSync(join(tmpdir(), "takeup-"));
+  const dir = join(ws, "usage-work-1");
+  mkdirSync(dir);
+  writeFileSync(join(dir, STAGE_RECORD), JSON.stringify({ ...processRecord(), release: "v1.0.0" }));
+  assert.equal(stageReadsApp(ws, { version: "1.1.0" }), false);
+  writeFileSync(join(dir, STAGE_EXIT), JSON.stringify({ code: 0 }));
+  assert.equal(stageReadsApp(ws, { version: "1.1.0" }), true);
 });
 
 test("liveStage: a stage whose host wrote its exit record has ended, though the host's pid is not yet reaped; its record stays for its loop to collect (#1156)", () => {

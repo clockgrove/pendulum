@@ -4,7 +4,9 @@
 // applied to GitHub (card, label, draft, comment, review request).
 import { ciCardNote } from "./ci-request.mjs";
 import { lfsCardNote } from "./lfs-request.mjs";
-import { pendulumBuild } from "./release.mjs";
+import { pendulumBuild, runningPendulum } from "./release.mjs";
+import { stageReadsApp } from "../stage-host.mjs";
+import { appIdOf } from "./app-id.mjs";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -19,7 +21,6 @@ import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, 
 import { MEMORY_PAUSE, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   githubNow,
-  noticeToken,
   addLabels,
   awaitChecks,
   checkRuns,
@@ -183,7 +184,9 @@ export async function openAccess({ inputs, repo, args, given }) {
   // the same way: this process's alone, never the harness's or a command's.
   const readerToken = args.reader === "ipc" ? readerFromParent({ issued: keeper.issued }) : null;
   if (readerToken) {
-    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken, notice, cues: () => [inputs.objectiveLabel, ...inputs.redFixLabels] });
+    const release = runningPendulum();
+    const compatible = (n) => stageReadsApp(join(given, "../..", String(n)), release);
+    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken, notice, appId: appIdOf(process.env.PENDULUM_NOTICE_APP_ID), variable: () => appIdOf(process.env.PENDULUM_APP_ID_CONFIRMED), compatible, cues: () => [inputs.objectiveLabel, ...inputs.redFixLabels] });
     notice = reader.notice;
     await Promise.all([reader.renew(), notice?.().catch(() => null)]);
     setAppReader(reader);
@@ -4125,29 +4128,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   return stored;
 }
 
-/**
- * Post a notice as the App when there is one (`notice`, local mode). The App's token goes as a getter whose refresh
- * asks `notice` for a new one in place of the one GitHub refused, so a 401 on it is refreshed once (github.mjs
- * refreshedOn401). Any failure on that path (no token from the parent, or GitHub refusing the App's post: uninstalled,
- * rate limited) posts it again with the local `token`, logged: a comment no one is told of beats none. `post` takes the
- * request options.
- */
-export async function noticePost({ notice, token, what, post }) {
-  if (!notice) return post({ token });
-  let current;
-  try {
-    current = await noticeToken(notice);
-  } catch (e) {
-    log(`${what}: no notice token (${e.message.slice(0, 160)}); posting with the local token`);
-    return post({ token });
-  }
-  try {
-    return await post({ token: current });
-  } catch (e) {
-    if (e.noticeEdit) throw e;
-    log(`${what}: the App's post failed (${e.message.slice(0, 160)}); posting with the local token`);
-    return post({ token });
-  }
+/** A mention asks for a token even after a failed mint. Its POST uses the same hold and fallback as every issue record. */
+export function noticePost({ notice, token, what, post }) {
+  return post({ token, ping: notice && what });
 }
 
 /**
@@ -7024,7 +7007,8 @@ async function mergeMoment(repo, ctx, opts) {
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message, node }, opts);
   // The build is observed on the PR. Its removal and retry history belongs to the Objective.
   const queueNote = (s) => {
-    if (s.write === "queue-build") return upsertComment(repo, prNumber, s.mark, `Pendulum first saw the merge queue waiting for checks on ${s.head}.`, opts);
+    // This marker carries the PR's own number.
+    if (s.write === "queue-build") return upsertComment(repo, prNumber, s.mark, `Pendulum first saw the merge queue waiting for checks on ${s.head}.`, { ...opts, person: true });
     const mark = s.write === "requeue-wait" ? requeueWaitMarker(issue) : marker(issue, "requeue", s.key ?? String(s.tryNo));
     return upsertComment(repo, issue, mark, s.body, opts);
   };
