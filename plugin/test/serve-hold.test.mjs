@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, tickWakeAt, unstartStep } from "../scripts/local.mjs";
@@ -314,6 +314,21 @@ test("unstart: a failed start goes back to Queued and is held for a doubling bac
   assert.ok(loop.startHolds()[7], "still held before the backoff ends");
   now += 2000;
   assert.deepEqual(loop.startHolds(), {}, "free to pick once it ends");
+});
+
+test("a missing Node holds work, resumes and reviews until the first tick with a match", async () => {
+  const major = Number(process.versions.node.split(".")[0]) + 1;
+  const loop = bareLoop({ nodeRange: `${major}.x` });
+  const home = mkdtempSync(join(tmpdir(), "node-"));
+  const env = { HOME: home, PATH: home };
+  symlinkSync(process.execPath, join(home, "node"));
+  const held = await loop.machineWait(env);
+  assert.ok(held.work);
+  assert.equal(held.all, held.work);
+  const bin = join(home, ".asdf/installs/nodejs", String(major), "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "node"), `#!/bin/sh\necho v${major}.0.0\n`, { mode: 0o755 });
+  assert.deepEqual(await loop.machineWait(env), { work: null, all: null });
 });
 
 test("machineFault: the same failed start on two Objectives is the machine's: no start is counted while new starts are held, said once, until the disk probe passes; a cause on one Objective alone is its own (#370)", async () => {
@@ -913,15 +928,13 @@ test("#1884 serve takes up stages during its first fetch and starts work, resume
   assert.equal(lines.filter((l) => l.includes(cause) && l.includes(`v${version}`)).length, 1);
 });
 
-test("#1884 during the startup fetch a stage paused past the claim pause waits here without resuming or being Blocked", async (t) => {
+async function pausedPastClaim(t, hold) {
   const issue = listed({ 8: ["pendulum:running"] }).get(8);
   const lease = { route: "local", action: "work", live: false, renewed: Date.now() - LEASE_PAUSE_MS - 1 };
   const resumed = [];
   let decision;
   await served(t, [{
-    pendulum: { version: "1.4.13", release: true, root: "/f" }, pins: ["v1.4.14"], settingsBranch: "main", settingsRead: {},
-    followPin: Local.prototype.followPin,
-    releaseOpts: { git: () => new Promise(() => {}) },
+    ...hold,
     pausedHere: async () => [8],
     resume: async (n) => resumed.push(n),
     async dispatchTick(inputs, { localHeld }) {
@@ -929,7 +942,21 @@ test("#1884 during the startup fetch a stage paused past the claim pause waits h
       return { ready: [] };
     },
   }], { forS: 0 });
-  assert.deepEqual([resumed, decision.state, decision.action], [[], "Running", "wait"]);
+  return [resumed, decision.state, decision.action];
+}
+
+test("#1884 during the startup fetch a stage paused past the claim pause waits here without resuming or being Blocked", async (t) => {
+  const hold = {
+    pendulum: { version: "1.4.13", release: true, root: "/f" }, pins: ["v1.4.14"], settingsBranch: "main", settingsRead: {},
+    followPin: Local.prototype.followPin,
+    releaseOpts: { git: () => new Promise(() => {}) },
+  };
+  assert.deepEqual(await pausedPastClaim(t, hold), [[], "Running", "wait"]);
+});
+
+test("a machine hold keeps a paused lease past the claim pause without resuming it", async (t) => {
+  const hold = { machineWait: async () => ({ work: "node", all: "node" }) };
+  assert.deepEqual(await pausedPastClaim(t, hold), [[], "Running", "wait"]);
 });
 
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {

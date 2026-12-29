@@ -26,13 +26,17 @@
 //   with the token in its environment, are put back to what Pendulum pinned and are read-only to its commands; the
 //   checkout's harness configuration is restored to the commit (local.mjs clearHarnessConfig), and so is anything of
 //   that kind in the agent's temp directory, an added directory whose .github agents and skills Copilot loads.
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { exec, laneState, SAFE_PATH } from "./proc.mjs";
-import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, codexReadOnly, copilotHomeFiles, copilotLocalSettings, credentialPaths, fenceClear, gitGuards } from "./local.mjs";
+import Range from "../../vendor/semver/classes/range.js";
+import SemVer from "../../vendor/semver/classes/semver.js";
+import { sandboxRoots } from "./accounts.mjs";
+import { exec, laneState, SAFE_PATH, whichSync } from "./proc.mjs";
+import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, cliInstall, codexReadOnly, copilotHomeFiles, copilotLocalSettings, credentialPaths, fenceClear, gitGuards, isScript, realish, toolchainLocations } from "./local.mjs";
 import { RUNNER_CACHES, SESSIONS_HELD, preparePendulumHome } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, decoyLaunch } from "./codex-runner.mjs";
 import { untarAsAgent } from "./untar.mjs";
@@ -303,9 +307,7 @@ export function stageNode(layout, path = "") {
 }
 
 /**
- * Local mode's toolchain for Copilot's commands on Linux (#111): the stage's node, which a developer's version manager
- * (nvm, mise, asdf, Volta) keeps in their home, where Copilot's sandbox binds nothing. The first `node` on the stage's
- * PATH by its real path; a version manager's shim (whose real path is not a `node`) gives way to the node running Pendulum
+ * Local mode's first `node` on PATH by its real path. A shim (a script or a link to the manager) gives way to the node running Pendulum
  * (`execPath`), which is what the shim chose. Returns {bin, toolchain: {node, npm}, dirs, denied}, or null with no node:
  * - `bin` leads each command's PATH (bwrapShim `pathFirst`), so a command finds this node before a shim it cannot run;
  * - `dirs`: its install prefix (`bin`'s parent; npm is bin/npm -> ../lib), read-only in commands' policy, and nothing
@@ -317,41 +319,83 @@ export function stageNode(layout, path = "") {
  * `toolchain` is what the probe proves (probeDriver).
  */
 export function localToolchain({ path = "", off = [], home = homedir(), execPath = process.execPath } = {}) {
-  const real = (f) => {
-    try {
-      return realpathSync(f);
-    } catch {
-      return null;
-    }
-  };
-  const first = absolutePath(path)
-    .split(":")
-    .map((d) => join(d, "node"))
-    .find((f) => {
-      try {
-        accessSync(f, constants.X_OK);
-        return statSync(f).isFile();
-      } catch {
-        return false;
-      }
-    });
+  const first = whichSync("node", { PATH: absolutePath(path) });
   if (!first) return null;
-  let node = real(first);
-  if (!node || basename(node) !== "node") node = real(execPath);
+  let node = realOf(first);
+  if (!node || basename(node) !== "node" || isScript(node)) node = realOf(execPath);
   if (!node || basename(node) !== "node") return null;
+  return nodeInstall(node, home, [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/")));
+}
+
+function nodeInstall(node, home, fenced) {
   const bin = dirname(node);
   const npm = join(bin, "npm");
   const toolchain = { node, npm: existsSync(npm) ? npm : "" };
   const prefix = basename(bin) === "bin" ? dirname(bin) : bin;
-  const fenced = [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/"));
-  const bound = SYSTEM_BOUND.some((d) => within(bin, d));
-  const safe = !bound && fenceClear(prefix, home, fenced);
+  const safe = !system(node) && fenceClear(prefix, home, fenced);
   return { bin, toolchain, dirs: safe ? [prefix] : [], denied: safe && existsSync(join(prefix, "etc")) ? [join(prefix, "etc")] : [] };
+}
+
+/** No usable root declaration leaves the stage on PATH's Node. */
+function nodeRange(range) {
+  try {
+    return typeof range === "string" && range.trim() ? new Range(range, { includePrerelease: true }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ask the real binary outside the checkout, with no settings from the shell. */
+export const nodeVersion = (bin, path = SAFE_PATH) => execFileSync(bin, ["--version"], { cwd: "/", env: { PATH: path }, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
+
+/** Each installed binary once, even where several version aliases lead to it. */
+function installedNodes(home, env, os) {
+  const bins = new Set();
+  for (const { root, node, install } of toolchainLocations(home, env, os)) {
+    if (!node) continue;
+    const top = realOf(join(root, node));
+    if (!top) continue;
+    for (const entry of entries(top)) {
+      const bin = realOf(join(top, entry, install || "", "bin", "node"));
+      if (bin && within(bin, top) && basename(bin) === "node" && isExe(bin)) bins.add(bin);
+    }
+  }
+  return bins;
+}
+
+/** Only a known mismatch calls for a different Node. Doctor also asks for the version without a range. */
+export function localNode({ checkout, range, env = process.env, path = env.PATH || "", home = env.HOME || homedir(), os = process.platform, off = [], run }) {
+  const roots = [...off, ...sandboxRoots(realish(checkout), home, os)];
+  const node = localToolchain({ path, home, off: roots });
+  const wanted = nodeRange(range);
+  if (!node || (!wanted && !run)) return { node };
+  const bin = node.toolchain.node;
+  const read = (file) => {
+    try {
+      return new SemVer(String((run || nodeVersion)(file)).trim());
+    } catch {
+      return null;
+    }
+  };
+  const found = roots.some((d) => within(bin, d)) ? null : read(bin);
+  const first = { node, version: found?.raw };
+  if (!wanted || !found || wanted.test(found)) return first;
+  const fenced = [...roots, ...credentialPaths(home, env)];
+  let best = null;
+  for (const file of installedNodes(home, env, os)) {
+    if (file === bin) continue;
+    const candidate = nodeInstall(file, home, fenced);
+    if (!candidate.dirs.length) continue;
+    const version = read(file);
+    if (version && wanted.test(version) && (!best || version.compare(best.version) > 0)) best = { node: candidate, version: version.raw };
+  }
+  if (best) return { ...best, path: `${best.node.bin}:${path}` };
+  return { ...first, problem: { detail: `PATH has Node ${found.raw}, but package.json requires ${wanted.raw}`, fix: `install Node ${wanted.raw} with your version manager` } };
 }
 
 /**
  * Local mode's toolchain for Claude Code's and Copilot's commands on Linux (#111, #137, #371): their sandboxes show
- * nothing of the home but what their settings name. The stage's node (localToolchain), the repository's package manager
+ * nothing of the home but what their settings name. The stage's node (localNode), the repository's package manager
  * (localPackageManager) and every other tool the repository's own commands run (repositoryTools), the latter two linked
  * from `<usageDir>/toolbin`, which no sandbox may write. Returns {lead, readable, denied, probe, unresolved}: the
  * directories to put first on each command's PATH (after Pendulum's git), those readable read-only, those denied, what the
@@ -360,11 +404,14 @@ export function localToolchain({ path = "", off = [], home = homedir(), execPath
  * On macOS as well, where Seatbelt hides the home from Pendulum's commands and Codex's, so a version manager's shim there
  * would not run either; the probes that prove `probe` run on Linux only.
  */
-export function localTools({ harness, clone, commands = {}, path = "", off = [], usageDir, os = process.platform, home = homedir() }) {
+export function localTools({ harness, clone, commands = {}, env = process.env, path = env.PATH || "", off = [], usageDir, os = process.platform, home = env.HOME || homedir(), checkout = clone, range, selection }) {
   if (!["claude", "codex", "copilot"].includes(harness) || !["linux", "darwin"].includes(os)) return { lead: [], readable: [], denied: [], probe: null, unresolved: [] };
-  const toolchain = localToolchain({ path, off, home });
+  selection ??= localNode({ checkout, range, env, path, off, home, os });
+  const { node: toolchain, problem, path: resolved } = selection;
+  if (problem) throw new Error(`${problem.detail}. ${problem.fix}`);
+  path = resolved ?? path;
   const pm = localPackageManager({ clone, path, off, home });
-  const repo = repositoryTools({ clone, commands, path, off, home, skip: pm ? [pm.name] : [] });
+  const repo = repositoryTools({ clone, commands, path, off, home, selection, skip: pm ? [pm.name] : [] });
   const toolBin = join(usageDir, "toolbin");
   // A system node's folder can't lead: it would put every system tool first. Its link does, or the node beside the harness
   // (lib/local.mjs harnessLinks), the one serve runs on, would run the repository's commands.
@@ -400,7 +447,7 @@ export const stageCommands = (env = {}) => ({
 });
 
 /** The tools the stage's node gives (localToolchain) and Pendulum's own git: never resolved as a repository's tool. */
-const STAGE_OWN = new Set(["node", "npm", "npx", "corepack", "git"]);
+const STAGE_OWN = new Set(["node", "npm", "npx", "git"]);
 /** At most this many package.json scripts are followed, and this many command words resolved. */
 const MAX_SCRIPTS = 32;
 const MAX_WORDS = 64;
@@ -573,6 +620,30 @@ export function installRoot(real) {
 /** Never made visible from a package.json script, which the agent writes: Pendulum's own front end, the harnesses, their sandboxes. */
 const NEVER_FROM_SCRIPTS = ["pendulum", "claude", "codex", "copilot", "srt", "bwrap"];
 
+/** A switched Node may need PATH's Corepack. Probe it only outside the checkout, on that Node. */
+function corepackRuns(real, nodeBin, clone, home) {
+  if (sandboxRoots(realish(clone), home).some((d) => within(real, d))) return false;
+  try {
+    nodeVersion(real, `${nodeBin}:${SAFE_PATH}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function toolPaths(real, root, script, safe) {
+  if (system(real)) return { dirs: [], denied: [] };
+  if (root && safe(root)) {
+    // Keep etc out of every allow rule so none outranks its denial.
+    const etc = join(root, "etc");
+    if (isDir(etc)) return { dirs: readdirSync(root).filter((e) => e !== "etc").map((e) => join(root, e)), denied: [etc] };
+    return { dirs: [root], denied: [] };
+  }
+  const bin = dirname(real);
+  if (!script && /^s?bin$/.test(basename(bin)) && safe(dirname(bin))) return { dirs: [bin, join(dirname(bin), "lib")].filter(isDir), denied: [] };
+  return safe(real) ? { dirs: [real], denied: [] } : null;
+}
+
 /**
  * The tools the repository's own commands run (repositoryWords), each resolved on the stage's PATH to its real path on
  * this machine, for Claude Code's and Copilot's commands on Linux (#371). Returns {tools, unresolved}:
@@ -589,9 +660,10 @@ const NEVER_FROM_SCRIPTS = ["pendulum", "claude", "codex", "copilot", "srt", "bw
  *   home, which is not made visible), Pendulum's or a harness's own from a script, or one only reachable through a
  *   directory the rules above keep out. Named, never guessed.
  * A word that is the stage's own (node, npm, git: STAGE_OWN), in `skip` (the package manager), the repository's own
- * file (in the clone) or, in a script, a dependency's (node_modules/.bin) is left out. Nothing is run.
+ * file (in the clone) or, in a script, a dependency's (node_modules/.bin) is left out. Only a fallback Corepack is probed.
  */
-export function repositoryTools({ clone, commands = {}, path = "", off = [], home = homedir(), skip = [] }) {
+export function repositoryTools({ clone, commands = {}, path = "", off = [], home = homedir(), skip = [], selection }) {
+  const nodeBin = selection?.path && selection.node.bin;
   const fenced = [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/"));
   const safe = (d) => dirname(d) !== home && fenceClear(d, home, fenced);
   const dirs = absolutePath(path).split(":").filter(Boolean);
@@ -601,6 +673,7 @@ export function repositoryTools({ clone, commands = {}, path = "", off = [], hom
   const unresolved = [];
   for (const { word, from } of clone ? repositoryWords({ clone, commands }) : []) {
     if (STAGE_OWN.has(word) || skip.includes(word)) continue;
+    if (word === "corepack" && (!nodeBin || isExe(join(nodeBin, word)))) continue;
     const absolute = word.startsWith("/");
     if (!absolute && !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(word)) continue;
     // A script's word its package manager finds in node_modules/.bin is a dependency's, in the clone. Before the install
@@ -644,24 +717,17 @@ export function repositoryTools({ clone, commands = {}, path = "", off = [], hom
       unresolved.push({ word, from, why: "Pendulum's or a harness's own, never made visible from a package.json script" });
       continue;
     }
-    root ??= installRoot(real);
-    const bin = dirname(real);
-    let own;
-    let denied = [];
-    if (system(real)) own = [];
-    else if (root && safe(root)) {
-      // An install with an `etc`: its other entries, so no sandbox's allow rule can outrank the deny of its `etc`.
-      if (isDir(join(root, "etc"))) {
-        denied = [join(root, "etc")];
-        own = readdirSync(root).filter((e) => e !== "etc").map((e) => join(root, e));
-      } else own = [root];
-    } else if (!script && /^s?bin$/.test(basename(bin)) && safe(dirname(bin))) own = [bin, join(dirname(bin), "lib")].filter(isDir);
-    else own = safe(real) ? [real] : null;
+    root ??= word === "corepack" ? cliInstall(real) : installRoot(real);
+    const own = toolPaths(real, root, script, safe);
     if (!own) {
       unresolved.push({ word, from, why: `${real} sits in or above a directory a sandbox may write, the home or a credential store` });
       continue;
     }
-    tools.push({ word, from, real, dirs: own, denied, link: !absolute });
+    if (word === "corepack" && (!safe(real) || !corepackRuns(real, nodeBin, clone, home))) {
+      unresolved.push({ word, from, why: "cannot run with the selected Node" });
+      continue;
+    }
+    tools.push({ word, from, real, ...own, link: !absolute });
   }
   return { tools, unresolved };
 }

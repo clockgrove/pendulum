@@ -9,14 +9,14 @@
 // step of every worker job, where a FAIL Blocks the Objective with that line.
 import { homedir, platform } from "node:os";
 import { pathToFileURL } from "node:url";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { CLAUDE_EFFORTS, PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CLI, VERCEL_GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
-import { TOOLCHAIN_RULE, claudeEnvText, localPackageManager, localToolchain, localTools, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
+import { TOOLCHAIN_RULE, claudeEnvText, localNode, localPackageManager, localTools, nodeVersion, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
@@ -55,8 +55,6 @@ import { openRedIssues } from "./lib/red-hold.mjs";
 import { readAlerts } from "./lib/red-fix.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
-import Range from "../vendor/semver/classes/range.js";
-import SemVer from "../vendor/semver/classes/semver.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
 import { Binary, ContextAccess, FunctionCall, Grouping, IndexAccess, Literal, Logical, Unary } from "../vendor/@actions/expressions/dist/ast.js";
 import { renderWorkflow, usesTag } from "./setup.mjs";
@@ -3002,38 +3000,9 @@ const localCommands = (checkout, env) => {
   return { ...c, install: checkout ? installCommand(checkout, c.install) : null };
 };
 
-/** Ask the Node selected for stage commands, from outside the checkout. Never run a binary the repository supplies. */
-function localNode({ checkout, env, off, run = (bin) => execFileSync(bin, ["--version"], { cwd: "/", env: { PATH: SAFE_PATH }, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }) }) {
-  const node = localToolchain({ path: env.PATH || "", off });
-  const bin = node?.toolchain.node;
-  let version = "";
-  if (bin && !bin.startsWith(join(realish(checkout), sep))) {
-    try {
-      version = String(run(bin)).trim();
-    } catch {
-      // Doctor can still show the path.
-    }
-  }
-  return { node, version };
-}
-
-/** Once at serve startup and beside doctor's Node row, reusing the version doctor already read. */
-export function localNodeChecks({ checkout, env = process.env, version }) {
-  const range = readJson(join(checkout, "package.json"))?.engines?.node;
-  if (typeof range !== "string" || !range.trim()) return [];
-  try {
-    const wanted = new Range(range, { includePrerelease: true });
-    const found = new SemVer(version ?? localNode({ checkout, env }).version);
-    if (!wanted.test(found)) return [WARN("engines.node", `Local stages use Node ${found.raw}, outside the range ${wanted.raw} in package.json`, "start the loop with a Node version in that range first in PATH")];
-  } catch {
-    // An invalid range or unknown version cannot establish a mismatch.
-  }
-  return [];
-}
-
 /**
  * Local mode: the stage's node, the repository's package manager and the tools its own commands run as local mode
- * resolves them for its sandboxed commands (copilot-runner.mjs localToolchain, localPackageManager, repositoryTools;
+ * resolves them for its sandboxed commands (copilot-runner.mjs localNode, localPackageManager, repositoryTools;
  * #111, #137, #371), one row each, so a developer can see the resolution before a run. On Linux a command word of the
  * repository's commands that Claude Code's and Copilot's commands would not find is a WARN naming each (`commands`: the
  * settings' commands, localCommands). node's version is asked of the resolved binary itself, from `/` (no repository in reach);
@@ -3041,17 +3010,15 @@ export function localNodeChecks({ checkout, env = process.env, version }) {
  * FAIL (the pre-start probe would Block); one resolved but kept out of the sandboxes (it sits in or above what a sandbox
  * may write, or a credential store) a WARN. `os`: on Linux and macOS every sandbox shows them read-only.
  */
-export function localToolchainRows({ checkout, env = process.env, commands = localCommands(checkout, env), os = platform(), run }) {
+export function localToolchainRows({ checkout, env = process.env, commands = localCommands(checkout, env), os = platform(), run = nodeVersion, selection = localNode({ checkout, env, os, run }) }) {
   const out = [];
   const sandboxed = ["linux", "darwin"].includes(os);
   const off = [join(checkout, ".pendulum"), stageTmpBase()];
-  const { node, version } = localNode({ checkout, env, off, run });
+  const { node, version, problem, path = env.PATH || "" } = selection;
   if (!node) out.push(FAIL("node", "no node on PATH", "install Node.js, or activate your version manager in this shell"));
-  else {
-    out.push(PASS("node", `${version ? `${version} ` : ""}→ ${node.toolchain.node}${sandboxed ? (node.dirs.length ? ` (${node.dirs[0]} read-only in the sandboxes)` : " (the system's)") : ""}`));
-    out.push(...localNodeChecks({ checkout, version }));
-  }
-  const pm = localPackageManager({ clone: checkout, path: env.PATH || "", off });
+  else if (problem) out.push(FAIL("engines.node", problem.detail, problem.fix));
+  else out.push(PASS("node", `${version ? `${version} ` : ""}→ ${node.toolchain.node}${sandboxed ? (node.dirs.length ? ` (${node.dirs[0]} read-only in the sandboxes)` : " (the system's)") : ""}`));
+  const pm = localPackageManager({ clone: checkout, path, off });
   if (pm) {
     const pinned = pinnedVersion(checkout);
     const what = `${pm.name}${pinned ? ` ${pinned}` : ""}`;
@@ -3061,7 +3028,7 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
   }
   if (sandboxed) {
     const pmName = packageManagerOf(checkout);
-    const { tools, unresolved } = repositoryTools({ clone: checkout, commands, path: env.PATH || "", off, skip: pmName ? [pmName] : [] });
+    const { tools, unresolved } = repositoryTools({ clone: checkout, commands, path, off, selection, skip: pmName ? [pmName] : [] });
     const seen = tools.map((t) => `${t.word} → ${t.real}`).join(", ");
     if (unresolved.length) out.push(WARN("repository tools", `${unresolved.map((u) => `${u.word} (${u.from}): ${u.why}`).join("; ")}; a stage's commands cannot run ${unresolved.length === 1 ? "it" : "them"}${seen ? `. Visible: ${seen}` : ""}`, "put each on PATH in the shell that starts serve, or pin its version (.tool-versions, mise.toml) where a version manager has several"));
     else if (tools.length) out.push(PASS("repository tools", `${seen} (read-only in the sandboxes)`));
@@ -3079,12 +3046,12 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
  * credential. A PASS names the links at the top of the folder `harness` stages run on (`loginEnv`: the account's
  * environment) that lead into the hidden home (local.mjs harnessHiddenLinks), which a stage neither follows nor needs.
  */
-export function homeReadRows({ checkout, env = process.env, home = homedir(), local = true, commands = {}, harness = null, loginEnv = env }) {
+export function homeReadRows({ checkout, env = process.env, home = homedir(), local = true, commands = {}, harness = null, loginEnv = env, selection }) {
   if (!local || env.GITHUB_ACTIONS) return [];
   const off = [checkout, stageTmpBase(home)].filter(Boolean);
-  const path = env.PATH || "";
+  const { node, path = env.PATH || "" } = selection ?? localNode({ checkout, env, home });
   const pm = localPackageManager({ clone: checkout, path, off, home });
-  const resolved = [...(localToolchain({ path, off, home })?.dirs || []), ...(pm?.dirs || []), ...repositoryTools({ clone: checkout, commands, path, off, home, skip: pm ? [pm.name] : [] }).tools.flatMap((t) => t.dirs)];
+  const resolved = [...(node?.dirs || []), ...(pm?.dirs || []), ...repositoryTools({ clone: checkout, commands, path, off, home, selection, skip: pm ? [pm.name] : [] }).tools.flatMap((t) => t.dirs)];
   // The credential stores as a stage of this harness has them (its own login apart), which serve fences `read` with.
   const stores = credentialPaths(home, loginEnv, { own: harness ? stageLogin(harness, loginEnv, home) : null });
   const reads = stageReads({ home, env, credentials: stores, off, tools: resolved });
@@ -3120,7 +3087,7 @@ export function homeReadRows({ checkout, env = process.env, home = homedir(), lo
  * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them. It fills
  * this machine's package-manager cache (lib/pm-cache.mjs) as a stage's start does.
  */
-export async function claudeLocalStart({ checkout, env = process.env, commands = localCommands(checkout, env), check = claudeLocalCheck }) {
+export async function claudeLocalStart({ checkout, env = process.env, commands = localCommands(checkout, env), check = claudeLocalCheck, selection }) {
   const ws = mkdtempSync(join(dirname(stageTmpBase()), "doctor-"));
   const tmp = stageTemp("doctor-");
   try {
@@ -3134,7 +3101,7 @@ export async function claudeLocalStart({ checkout, env = process.env, commands =
     // The package manager it pins, from this machine's cache as a stage gets it (lib/pm-cache.mjs); else its Corepack fetches it.
     const pm = cloneManager(clone);
     if (pm) await fillManager(pm, { env }).then((dir) => layManager(pm, dir, corepack)).catch(() => null);
-    const tools = localTools({ harness: "claude", clone, commands, path: env.PATH || "", off: [ws, join(checkout, ".pendulum"), dirname(tmp)], usageDir: usage });
+    const tools = localTools({ harness: "claude", clone, checkout, commands, env, selection, off: [ws, checkout, dirname(tmp)], usageDir: usage });
     const gitBin = join(usage, "gitbin");
     mkdirSync(gitBin);
     writeFileSync(join(gitBin, "git"), gitGuardScript(realpathSync(whichSync("git"))), { mode: 0o755 });
@@ -3556,10 +3523,10 @@ async function main() {
   results.push(...(await localAccountChecks({ env: process.env, local, checkout: clone })));
   results.push(...machineChecks({ env, local, settings: stage }));
   if (committed) results.push(...workflowSourceChecks(readWorkflowEnv(checkout), committed));
-  if (local) results.push(...workflowEnvChecks(wf));
-  if (local) results.push(...localToolchainRows({ checkout, env: process.env, commands: localCommands(checkout, env) }));
-  results.push(...homeReadRows({ checkout, env: process.env, local, commands: local ? localCommands(checkout, env) : {}, harness: inputs.harness, loginEnv: declared?.ok ? accountEnv(process.env, defaultAccount(declared, inputs.harness)) : process.env }));
-  if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, env, commands: localCommands(checkout, env) }));
+  const selection = local ? localNode({ checkout, range: committed?.nodeRange, run: nodeVersion }) : null;
+  if (local) results.push(...workflowEnvChecks(wf), ...localToolchainRows({ checkout, selection, commands: localCommands(checkout, env) }));
+  results.push(...homeReadRows({ checkout, selection, local, commands: local ? localCommands(checkout, env) : {}, harness: inputs.harness, loginEnv: declared?.ok ? accountEnv(process.env, defaultAccount(declared, inputs.harness)) : process.env }));
+  if (local && !selection.problem && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, env, selection }));
   if (app?.error) results.push(FAIL("app token", app.error, "check PENDULUM_APP_ID, the private key, and that the App is installed on this repository"));
   const appVar = process.env.GITHUB_ACTIONS && !local ? appIdVariableCheck({ variable: appIdVariable(), appId: pre.appId, repo }) : null;
   if (appVar) results.push(appVar);
@@ -3577,13 +3544,13 @@ async function main() {
   }
   results.push(...(await sandboxStorageChecks({ inputs, repo, token })));
   results.push(vercelSdkCheck());
-  results.push(...(await repositoryChecks({ inputs, checkout, runSetup: !!args["run-setup"], local, wf })));
+  results.push(...(await repositoryChecks({ inputs, checkout, env: selection?.path ? { ...process.env, PATH: selection.path } : process.env, runSetup: !!args["run-setup"] && !selection?.problem, local, wf })));
   results.push(...(await runnerChecks({ inputs, srt: local })));
   if (!local) results.push(...(await harnessVersionChecks({ inputs })));
   // The sandbox probe (#805): the repository's own commands once in the local worker's sandbox, each gap with its fix.
   // A runner's install and validation run as the agent uid with no proxy in front, so only local mode has one to probe.
   let probe = null;
-  if (args.probe && local && !process.env.GITHUB_ACTIONS) {
+  if (args.probe && local && !selection.problem && !process.env.GITHUB_ACTIONS) {
     try {
       const { probeHere } = await import("./local.mjs");
       probe = await probeHere({ checkout, repo: repo.full });

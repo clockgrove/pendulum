@@ -86,13 +86,13 @@ import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
-import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
+import { bwrapShim, claudeEnvText, localNode, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, readerLacks, readerMinter } from "./lib/app-token.mjs";
 import { AppReader, setAppReader } from "./lib/app-reads.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { localDatabaseChecks, localNodeChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
+import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -1747,6 +1747,7 @@ export class Local {
     const committed = committedWorkflowEnv(this.dev);
     // serve reads the default branch's workflow again at each tick (refreshSettings), and follows its Pendulum pin (followPin).
     this.settingsBranch = committed.branch;
+    this.nodeRange = committed.nodeRange;
     this.pins = committed.pins || [];
     // A workflow that does not parse holds settings no one can read (protected paths, maintainers, caps): nothing starts.
     if (committed.parseError) throw new Error(`local mode reads its settings from the default branch's .github/workflows/pendulum.yml: ${committed.error}; fix the file on ${committed.branch} and start again`);
@@ -1959,6 +1960,10 @@ export class Local {
   async init({ serve = false } = {}) {
     // What this process said before it started again (restartOn): the reads below may wait without end.
     if (serve) this.sayReady();
+    else {
+      const wait = this.nodeWait();
+      if (wait) throw new Error(wait);
+    }
     await this.startVariables({ serve });
     this.takeSettings();
     await this.checkTokenOnce();
@@ -1973,7 +1978,7 @@ export class Local {
       await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
-    for (const c of [...localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf }), ...(serve ? localNodeChecks({ checkout: this.dev }) : [])]) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
+    for (const c of localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf })) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
     this.codexSelfTest(this.harness, accountEnv(process.env, this.startAccount));
     await ensureLabel(this.repo, LOCAL_LABEL, "0e8a16", "Pendulum: run this Objective in a developer's local loop, not on Actions", this.opts).catch((e) => log(`label ${LOCAL_LABEL}: ${e.message.slice(0, 120)}`));
     return this;
@@ -2589,7 +2594,7 @@ export class Local {
     // (#1370). Never in or above what a sandbox may write (this repository's Objectives, the stages' temp directories), the
     // home or a credential store. A command word not made visible is named once per loop.
     const commands = stageCommands(base);
-    const tools = localTools({ harness, clone, commands: { ...commands, install: installCommand(clone, commands.install) }, path: base.PATH, off: [this.dev, join(this.dev, ".pendulum"), dirname(stageTmp)], usageDir });
+    const tools = localTools({ harness, clone, checkout: this.dev, range: this.nodeRange, commands: { ...commands, install: installCommand(clone, commands.install) }, path: base.PATH, off: [this.dev, join(this.dev, ".pendulum"), dirname(stageTmp)], usageDir });
     for (const u of tools.unresolved) {
       if (TOOLS_SAID.has(u.word)) continue;
       TOOLS_SAID.add(u.word);
@@ -4802,14 +4807,21 @@ export class Local {
     return true;
   }
 
+  /** A missing Node holds starts before dispatch takes a lease. Check again on the next tick. */
+  nodeWait(env = process.env) {
+    const { problem } = localNode({ checkout: this.dev, range: this.nodeRange, env });
+    return problem ? `${problem.detail}. ${problem.fix}` : null;
+  }
+
   /**
    * Each tick: the machine holds' probes (machineProbe), each at most once every MACHINE_PROBE_EVERY_MS. A hold whose
    * probe passes ends, said once, and the Objectives it held are free to pick again. Returns what the holds still on
    * hold: `work`, the reason no new work starts (serve's dispatch), and `all`, the reason no resume or review starts
    * either (any hold but a clone's); each null with none.
    */
-  async machineWait() {
-    const out = { work: null, all: null };
+  async machineWait(env = process.env) {
+    const wait = this.nodeWait(env);
+    const out = { work: wait, all: wait };
     for (const [key, h] of [...(this.machineHolds ?? [])]) {
       const now = (this.clock ?? Date.now)();
       if (h.probedAt === undefined || now - h.probedAt >= (this.machineProbeEveryMs ?? MACHINE_PROBE_EVERY_MS)) {
@@ -5189,8 +5201,8 @@ export class Local {
     // The stage started: this loop's count of failed starts for it is over.
     this.startFailures?.delete(issue);
     log(`#${issue} work: ${stageEndText(work)}`);
-    // Work taken up at startup can finish before the switch. Leave its review to pendingReviews on the next tick.
-    if (work.exit !== "delivered" || this.waitingForFirstPin()) return work;
+    // While new stages must wait, leave the review to pendingReviews on the next tick.
+    if (work.exit !== "delivered" || this.waitingForFirstPin() || (this.serving && this.nodeWait())) return work;
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait, lease });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
@@ -5480,8 +5492,7 @@ export class Local {
       }
       // A failed fetch reads nothing and changes nothing; the variables are read with each read that gets through.
       if (!read.unfetched) {
-        this.settingsReadAt = step.readAt;
-        this.settingsRead = read;
+        Object.assign(this, { settingsReadAt: step.readAt, settingsRead: read, nodeRange: read.nodeRange });
         await this.readVariables();
       }
     }
@@ -6431,8 +6442,8 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       steps.mark("setup");
-      // During a switch the dispatcher still needs to know which paused stages this loop will resume.
-      const paused = machine.all ? [] : await reads.during(() => this.pausedHere(busy));
+      // Even while starts wait, the dispatcher needs to know which paused stages this loop will resume.
+      const paused = await reads.during(() => this.pausedHere(busy));
       reads.keepTexts((p) => this.keptPage(p));
       steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).

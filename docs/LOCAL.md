@@ -661,9 +661,11 @@ Each stage reads the token once from a pipe, never its environment or a file, an
 
 ### What a stage reads under your home
 
-Every sandbox, file tools included, hides your home; a stage reads only:
-- **Its own:** the Objective's clone, caches, usage and temp directories.
-- **Resolved tools**, read-only: PATH's first `node` and its prefix; the pnpm or yarn `packageManager` or the lockfile names; each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
+Every sandbox hides your home. These paths remain readable.
+- **The Objective's clone**, caches, usage and temp directories.
+- **Resolved tools** (read-only) include Node, the project's pnpm or yarn, and validation, setup and install tools (including `package.json` scripts and mise, asdf, Volta, pyenv and rbenv pins).
+  - If PATH's Node falls outside `engines.node` in the default branch's root `package.json`, stages use the newest match installed by nvm, Volta, mise, asdf or fnm. Pendulum keeps its Node.
+    Without a match, `doctor` and each tick say what to install. Objectives stay Queued until a match appears.
   - A tool's own install (pyenv version, Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
   - Never a harness, `pendulum`, `srt`, `bwrap` or anything sandbox-writable.
   - `serve` names any unresolved word, rustup's proxies among them.
@@ -678,11 +680,10 @@ Without the outer sandbox, Codex's commands list your home and read files made m
 
 ### The sandbox probes
 
-Before every Copilot start, and Claude Code's on Linux, a probe runs one sandboxed command against a local stand-in model (no network or bill).
-The command must not see secrets or write your home.
-It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
-A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe (`claude sandbox: start`), fills the package-manager cache, lists tools and `home reads`, and, like `serve`, warns if PATH's Node falls outside `engines.node`.
+Before each Copilot or Linux Claude Code start, a local stand-in model runs one sandboxed command (no network or bill).
+It must run Node and the toolchain, read `.git/config` without writing it, and have no access to secrets, home writes or off-list hosts.
+Failure Blocks the stage (`sandbox`).
+`pendulum doctor` runs the Claude Code probe, fills the package-manager cache and lists tools and `home reads`.
 
 ## Known limits
 

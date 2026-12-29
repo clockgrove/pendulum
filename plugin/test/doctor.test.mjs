@@ -238,27 +238,24 @@ test("doctor FAILs a Node.js below 24, the floor, naming node_version (#654)", (
   assert.match(old.fix, /node_version \(or PENDULUM_NODE_VERSION\) to 24\.0 or newer/);
 });
 
-test("#1886: serve and doctor warn once only when the stage's Node falls outside the root engines.node", async () => {
-  const { localNodeChecks, localToolchainRows } = await import("../scripts/doctor.mjs");
+test("#1886: doctor fails only a known Node mismatch with no installed match", async () => {
+  const { localToolchainRows } = await import("../scripts/doctor.mjs");
+  const { localNode } = await import("../scripts/lib/copilot-runner.mjs");
   const checkout = clone(null);
   const env = { PATH: clone(null) };
   const version = "v24.11.1";
-  writeFileSync(join(env.PATH, "node"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  writeFileSync(join(env.PATH, "node"), "", { mode: 0o755 });
+  const check = (range, found = version) => localToolchainRows({ checkout, env, selection: localNode({ checkout, env, range, run: () => found }) })[0];
+  assert.equal(check().status, "PASS");
+  assert.equal(check("?").status, "PASS");
   const range = "^22.14 || >=26";
-  const file = join(checkout, "package.json");
-  writeFileSync(file, JSON.stringify({ engines: { node: range } }));
-  const warnings = localToolchainRows({ checkout, env }).filter((row) => row.status !== "PASS");
-  assert.deepEqual(warnings.map((row) => row.status), ["WARN"]);
-  const [row] = warnings;
+  const row = check(range);
+  assert.equal(row.status, "FAIL");
   assert.ok(row.detail.includes(range));
   assert.ok(row.detail.includes(version));
-  assert.ok(row.fix);
-  assert.deepEqual(localNodeChecks({ checkout, env }), warnings);
-  assert.deepEqual(localToolchainRows({ checkout, env, run: () => "v26.0.0" }).map((row) => row.status), ["PASS"]);
-  assert.deepEqual(localNodeChecks({ checkout, version: "v27.0.0-rc.1" }), [], "a prerelease above the range's floor, as npm judges it");
-  writeFileSync(file, "{}");
-  assert.deepEqual(localNodeChecks({ checkout, env }), []);
-  assert.deepEqual(localNodeChecks({ checkout: clone(null), env }), []);
+  assert.ok(row.fix.includes(range));
+  assert.equal(check(range, "v26.0.0").status, "PASS");
+  assert.equal(check(range, "v27.0.0-rc.1").status, "PASS");
 });
 
 test("doctor and serve FAIL an srt below 0.0.83, naming the update, from its package's version field (#657)", () => {

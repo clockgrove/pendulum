@@ -13,20 +13,20 @@ import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
-import { committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
+import { committedWorkflowEnv, committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 
 const LOCAL_MJS = fileURLToPath(new URL("../scripts/local.mjs", import.meta.url));
 const ident = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", env: { ...process.env, ...ident } }).trim();
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...ident } }).trim();
 
 /** A repository's origin and a developer's clone of it whose default branch carries `workflow(env, pin)`. */
 function adopter(env, pin = "v0.9.30") {
   const root = mkdtempSync(join(tmpdir(), "ad-"));
   const origin = join(root, "origin.git");
   const dev = join(root, "dev");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
   execFileSync("git", ["clone", "-q", origin, dev], { stdio: "ignore" });
   git(dev, "checkout", "-q", "-b", "main");
   const push = (e, p) => {
@@ -1035,6 +1035,19 @@ test("pendulum status and the tick line give the age of serve's last settings re
   loop.settingsFailed = null;
   loop.writeServeRecord();
   assert.equal(localServeStatus(dev).settingsAt, null, "a read that got through clears it");
+});
+
+test("the Node range follows the settings ref even when the working tree and origin tracking ref lag", async () => {
+  const { dev, push } = adopter({ PENDULUM_MODEL: "m1" });
+  const file = join(dev, "package.json");
+  writeFileSync(file, JSON.stringify({ engines: { node: "^26" } }));
+  git(dev, "add", "package.json");
+  push({ PENDULUM_MODEL: "m2" }, "v0.9.30");
+  git(dev, "checkout", "-q", "--detach", "HEAD~1");
+  writeFileSync(file, JSON.stringify({ engines: { node: "^24" } }));
+  assert.equal(committedWorkflowEnv(dev).nodeRange, "^26");
+  git(dev, "update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal((await committedWorkflowNow(dev, "main")).nodeRange, "^26");
 });
 
 test("refreshSettings: the default branch is fetched every few minutes, and never with the developer's credential helper", async () => {

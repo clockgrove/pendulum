@@ -1178,16 +1178,17 @@ export function credentialPaths(home = homedir(), env = process.env, { own = nul
  * Where version managers and language toolchains keep their installs and package stores under the home directory, each
  * as {env, at, mac, parts}: the folder the variable `env` names in the shell that starts serve (a `:` list for GOPATH),
  * else the default under the home, `mac` where macOS keeps it elsewhere (none: only where the variable names one).
+ * `node`: where Node versions live, each with `bin/node` under `install` if given.
  * `parts`: the folders of it a command reads, where the whole is wider than a toolchain (GOPATH holds `src`, a
  * developer's own projects: its module cache and installed binaries alone). Read-only to a stage's commands where
  * present. Policy, owned by a person: a tool kept elsewhere under the home is named in machine.json's `read`.
  */
 export const TOOLCHAIN_HOMES = [
-  { env: "NVM_DIR", at: ".nvm" },
-  { env: "VOLTA_HOME", at: ".volta" },
-  { env: "MISE_DATA_DIR", at: ".local/share/mise" },
-  { env: "ASDF_DATA_DIR", at: ".asdf" },
-  { env: "FNM_DIR", at: ".local/share/fnm", mac: "Library/Application Support/fnm" },
+  { env: "NVM_DIR", at: ".nvm", node: "versions/node" },
+  { env: "VOLTA_HOME", at: ".volta", node: "tools/image/node" },
+  { env: "MISE_DATA_DIR", at: ".local/share/mise", node: "installs/node" },
+  { env: "ASDF_DATA_DIR", at: ".asdf", node: "installs/nodejs" },
+  { env: "FNM_DIR", at: ".local/share/fnm", mac: "Library/Application Support/fnm", node: "node-versions", install: "installation" },
   { env: "PNPM_HOME", at: ".local/share/pnpm", mac: "Library/pnpm" },
   { env: "BUN_INSTALL", at: ".bun" },
   { env: "DENO_INSTALL", at: ".deno" },
@@ -1231,15 +1232,20 @@ export function toolchainHomes(home = homedir(), env = process.env, { credential
   return out;
 }
 
-/** TOOLCHAIN_HOMES on this machine as [{name, root, set, folders}]: each root (`set`: named by its variable), and the folders of it toolchainHomes' rule takes. */
-function toolchainRoots(home, env, { credentials, off, platform }) {
-  const fenced = (p) => credentials.some((c) => within(p, c)) || off.some((x) => within(p, x) || within(x, p));
-  const taken = (d) => isFolder(d) && within(d, home) && d !== home && !within(realish(home), realish(d)) && !fenced(d) && !fenced(realish(d));
+/** Toolchain roots on this machine, including installs outside the hidden home. */
+export function toolchainLocations(home, env, platform) {
   return TOOLCHAIN_HOMES.flatMap((t) => {
     const named = String(env[t.env] || "").split(":").filter((d) => isAbsolute(d)).map((d) => resolve(d));
     const def = platform === "darwin" ? t.mac || t.at : t.at;
-    return (named.length ? named : def ? [join(home, def)] : []).map((root) => ({ name: t.env, root, set: named.length > 0, folders: (t.parts ? t.parts.map((p) => join(root, p)) : [root]).filter(taken) }));
+    return (named.length ? named : def ? [join(home, def)] : []).map((root) => ({ ...t, root, set: named.length > 0 }));
   });
+}
+
+/** The folders of each root that toolchainHomes' rule takes. */
+function toolchainRoots(home, env, { credentials, off, platform }) {
+  const fenced = (p) => credentials.some((c) => within(p, c)) || off.some((x) => within(p, x) || within(x, p));
+  const taken = (d) => isFolder(d) && within(d, home) && d !== home && !within(realish(home), realish(d)) && !fenced(d) && !fenced(realish(d));
+  return toolchainLocations(home, env, platform).map(({ env: name, root, set, parts }) => ({ name, root, set, folders: (parts ? parts.map((p) => join(root, p)) : [root]).filter(taken) }));
 }
 
 /**
@@ -1414,6 +1420,22 @@ export function homeBut(home, keeps = []) {
   return out;
 }
 
+/** A script can have the same name as the binary it launches. */
+export function isScript(real) {
+  const head = Buffer.alloc(2);
+  try {
+    const fd = openSync(real, "r");
+    try {
+      readSync(fd, head, 0, head.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+    return head.toString() === "#!";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Links for a harness CLI in `dir` (a folder no sandbox may write, inside what the harness's sandbox reads), first on the
  * PATH of what starts it there: `<harness>` to its real file, since the folder its own PATH entry is in (`~/.local/bin`)
@@ -1431,18 +1453,7 @@ export function harnessLinks(harness, dir, { env = process.env, home = homedir()
   } catch {
     return null;
   }
-  const head = Buffer.alloc(2);
-  try {
-    const fd = openSync(real, "r");
-    try {
-      readSync(fd, head, 0, 2, 0);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // unread: linked as it is
-  }
-  const links = [[harness, real], ...(head.toString() === "#!" ? [["node", realpathSync(execPath)]] : [])];
+  const links = [[harness, real], ...(isScript(real) ? [["node", realpathSync(execPath)]] : [])];
   mkdirSync(dir, { recursive: true });
   for (const [name, to] of links) {
     rmSync(join(dir, name), { force: true });
@@ -1510,18 +1521,7 @@ export function codexWrapper(env = process.env, home = homedir()) {
   const bin = whichPath("codex", env);
   const real = codexRelease(bin)?.at(-1);
   if (!real || within(real, realish(def))) return null;
-  const head = Buffer.alloc(2);
-  try {
-    const fd = openSync(real, "r");
-    try {
-      readSync(fd, head, 0, 2, 0);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return null;
-  }
-  return head.toString() === "#!" ? { bin, real } : null;
+  return isScript(real) ? { bin, real } : null;
 }
 
 /**
@@ -3520,20 +3520,29 @@ export function committedWorkflowEnv(dir, { git = (args) => spawnSync("git", ["-
   if (ok(git(["rev-parse", "--git-dir"])) === null) return { wf: {}, pins: [], branch: null, error: "no git clone here", noClone: true };
   const branch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(ok(git(["ls-remote", "--symref", "origin", "HEAD"])) || "")?.[1] || (ok(git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "").trim().replace(/^origin\//, "") || null;
   if (!branch) return { wf: {}, pins: [], branch: null, error: "origin's default branch could not be read" };
-  git(["fetch", "-q", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
-  return committedWorkflow(ok(git(["show", `refs/remotes/origin/${branch}:.github/workflows/pendulum.yml`])), branch);
+  const ref = `refs/remotes/origin/${branch}`;
+  git(["fetch", "-q", "origin", `+refs/heads/${branch}:${ref}`]);
+  const show = (file) => ok(git(["show", `${ref}:${file}`]));
+  return committedWorkflow(show(WORKFLOW_FILE), branch, show("package.json"));
 }
 
 /**
  * committedWorkflowEnv's answer for the workflow file's text on origin/<branch> (null: no such file; one that does not
  * parse is the `error`, with `parseError`, and no settings: `serve`, `run` and `review` do not start on it).
  */
-function committedWorkflow(text, branch) {
-  if (text === null) return { wf: {}, pins: [], branch, error: `origin/${branch} has no .github/workflows/pendulum.yml` };
+function committedWorkflow(text, branch, manifest) {
+  const source = { branch };
   try {
-    return { wf: workflowEnv(text), pins: workflowPins(text), branch, error: null, text };
+    const range = JSON.parse(manifest)?.engines?.node;
+    if (typeof range === "string") source.nodeRange = range;
+  } catch {
+    // An unreadable package.json declares no range.
+  }
+  if (text === null) return { wf: {}, pins: [], ...source, error: `origin/${branch} has no .github/workflows/pendulum.yml` };
+  try {
+    return { wf: workflowEnv(text), pins: workflowPins(text), ...source, error: null, text };
   } catch (e) {
-    return { wf: {}, pins: [], branch, error: `origin/${branch}'s ${e.message}`, parseError: true };
+    return { wf: {}, pins: [], ...source, error: `origin/${branch}'s ${e.message}`, parseError: true };
   }
 }
 
@@ -3553,8 +3562,11 @@ export async function committedWorkflowNow(dir, branch, { token = "", timeoutMs 
   const safe = ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${helper}`, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
   const fetched = await git([...safe, "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "origin", `+refs/heads/${branch}:${own}`]).catch((e) => ({ code: null, thrown: e }));
   if (fetched?.code !== 0) return { wf: {}, pins: [], branch, error: `origin/${branch} could not be fetched`, unfetched: true, cause: fetchCause(fetched, token, timeoutMs) };
-  const r = await git(["-c", "core.fsmonitor=", "show", `${own}:.github/workflows/pendulum.yml`]).catch(() => null);
-  return committedWorkflow(r?.code === 0 ? String(r.stdout) : null, branch);
+  const show = async (file) => {
+    const r = await git(["-c", "core.fsmonitor=", "show", `${own}:${file}`]).catch(() => null);
+    return r?.code === 0 ? String(r.stdout) : null;
+  };
+  return committedWorkflow(await show(WORKFLOW_FILE), branch, await show("package.json"));
 }
 
 /**
