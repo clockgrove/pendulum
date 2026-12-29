@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -247,6 +247,14 @@ test("a Codex stage's tools are resolved as Claude Code's and Copilot's are, on 
     assert.deepEqual([got.lead, got.readable], [[path], [join(h, ".nvm", "versions", "node", "v24")]], os);
   }
   assert.deepEqual(localTools({ harness: "codex", clone, path, off: [], usageDir: usage, os: "win32", home: h }).lead, []);
+});
+
+test("#1886: a system node first on PATH leads the stage's commands, before the node its harness runs on", (t) => {
+  const path = ["/usr/bin", "/bin"].find((d) => existsSync(join(d, "node")));
+  if (!path) return t.skip("no system node here");
+  const { h, clone, usage } = home();
+  const { lead } = localTools({ harness: "codex", clone, path, off: [], usageDir: usage, os: "linux", home: h });
+  assert.equal(realpathSync(join(lead[0], "node")), realpathSync(join(path, "node")));
 });
 
 test("Codex's profile with the home hidden is refused by name where Linux would not pass it as one argument", () => {

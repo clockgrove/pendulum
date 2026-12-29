@@ -3022,7 +3022,7 @@ export function localNodeChecks({ checkout, env = process.env, version }) {
   const range = readJson(join(checkout, "package.json"))?.engines?.node;
   if (typeof range !== "string" || !range.trim()) return [];
   try {
-    const wanted = new Range(range);
+    const wanted = new Range(range, { includePrerelease: true });
     const found = new SemVer(version ?? localNode({ checkout, env }).version);
     if (!wanted.test(found)) return [WARN("engines.node", `Local stages use Node ${found.raw}, outside the range ${wanted.raw} in package.json`, "start the loop with a Node version in that range first in PATH")];
   } catch {

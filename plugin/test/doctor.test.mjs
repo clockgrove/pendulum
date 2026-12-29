@@ -255,6 +255,7 @@ test("#1886: serve and doctor warn once only when the stage's Node falls outside
   assert.ok(row.fix);
   assert.deepEqual(localNodeChecks({ checkout, env }), warnings);
   assert.deepEqual(localToolchainRows({ checkout, env, run: () => "v26.0.0" }).map((row) => row.status), ["PASS"]);
+  assert.deepEqual(localNodeChecks({ checkout, version: "v27.0.0-rc.1" }), [], "a prerelease above the range's floor, as npm judges it");
   writeFileSync(file, "{}");
   assert.deepEqual(localNodeChecks({ checkout, env }), []);
   assert.deepEqual(localNodeChecks({ checkout: clone(null), env }), []);
