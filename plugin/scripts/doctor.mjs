@@ -55,6 +55,8 @@ import { openRedIssues } from "./lib/red-hold.mjs";
 import { readAlerts } from "./lib/red-fix.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
+import Range from "../vendor/semver/classes/range.js";
+import SemVer from "../vendor/semver/classes/semver.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
 import { Binary, ContextAccess, FunctionCall, Grouping, IndexAccess, Literal, Logical, Unary } from "../vendor/@actions/expressions/dist/ast.js";
 import { renderWorkflow, usesTag } from "./setup.mjs";
@@ -3000,6 +3002,35 @@ const localCommands = (checkout, env) => {
   return { ...c, install: checkout ? installCommand(checkout, c.install) : null };
 };
 
+/** Ask the Node selected for stage commands, from outside the checkout. Never run a binary the repository supplies. */
+function localNode({ checkout, env, off, run = (bin) => execFileSync(bin, ["--version"], { cwd: "/", env: { PATH: SAFE_PATH }, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }) }) {
+  const node = localToolchain({ path: env.PATH || "", off });
+  const bin = node?.toolchain.node;
+  let version = "";
+  if (bin && !bin.startsWith(join(realish(checkout), sep))) {
+    try {
+      version = String(run(bin)).trim();
+    } catch {
+      // Doctor can still show the path.
+    }
+  }
+  return { node, version };
+}
+
+/** Once at serve startup and beside doctor's Node row, reusing the version doctor already read. */
+export function localNodeChecks({ checkout, env = process.env, version }) {
+  const range = readJson(join(checkout, "package.json"))?.engines?.node;
+  if (typeof range !== "string" || !range.trim()) return [];
+  try {
+    const wanted = new Range(range);
+    const found = new SemVer(version ?? localNode({ checkout, env }).version);
+    if (!wanted.test(found)) return [WARN("engines.node", `Local stages use Node ${found.raw}, outside the range ${wanted.raw} in package.json`, "start the loop with a Node version in that range first in PATH")];
+  } catch {
+    // An invalid range or unknown version cannot establish a mismatch.
+  }
+  return [];
+}
+
 /**
  * Local mode: the stage's node, the repository's package manager and the tools its own commands run as local mode
  * resolves them for its sandboxed commands (copilot-runner.mjs localToolchain, localPackageManager, repositoryTools;
@@ -3010,20 +3041,15 @@ const localCommands = (checkout, env) => {
  * FAIL (the pre-start probe would Block); one resolved but kept out of the sandboxes (it sits in or above what a sandbox
  * may write, or a credential store) a WARN. `os`: on Linux and macOS every sandbox shows them read-only.
  */
-export function localToolchainRows({ checkout, env = process.env, commands = localCommands(checkout, env), os = platform(), run = (bin) => execFileSync(bin, ["--version"], { cwd: "/", env: { PATH: SAFE_PATH }, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }) }) {
+export function localToolchainRows({ checkout, env = process.env, commands = localCommands(checkout, env), os = platform(), run }) {
   const out = [];
   const sandboxed = ["linux", "darwin"].includes(os);
   const off = [join(checkout, ".pendulum"), stageTmpBase()];
-  const node = localToolchain({ path: env.PATH || "", off });
+  const { node, version } = localNode({ checkout, env, off, run });
   if (!node) out.push(FAIL("node", "no node on PATH", "install Node.js, or activate your version manager in this shell"));
   else {
-    let version = "";
-    try {
-      version = String(run(node.toolchain.node)).trim();
-    } catch {
-      // not run: the path alone
-    }
     out.push(PASS("node", `${version ? `${version} ` : ""}→ ${node.toolchain.node}${sandboxed ? (node.dirs.length ? ` (${node.dirs[0]} read-only in the sandboxes)` : " (the system's)") : ""}`));
+    out.push(...localNodeChecks({ checkout, version }));
   }
   const pm = localPackageManager({ clone: checkout, path: env.PATH || "", off });
   if (pm) {

@@ -681,7 +681,7 @@ Before every Copilot start, and Claude Code's on Linux, a probe runs one sandbox
 The command must not see secrets or write your home.
 It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
 A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager, tools and home folders (`home reads`) stages read.
+`pendulum doctor` runs the Claude Code probe (`claude sandbox: start`), fills the package-manager cache, lists tools and `home reads`, and, like `serve`, warns if PATH's Node falls outside `engines.node`.
 
 ## Known limits
 

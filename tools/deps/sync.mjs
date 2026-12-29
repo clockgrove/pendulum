@@ -12,19 +12,21 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "..", "..", "plugin", "vendor");
-/** Per library: the published paths Pendulum imports (an ES module tree), its licence and its package.json. */
+/** Per library: the published paths Pendulum imports, its licence and its package.json. */
 export const VENDORED = {
   "@actions/expressions": (p) => p === "LICENSE" || p === "package.json" || /^dist\/.+\.js$/.test(p),
-  yaml: (p) => p === "LICENSE" || p === "package.json" || p.startsWith("browser/"),
+  // RFC 8785 JSON canonicalization (JCS), by one of the RFC's authors: the canonical form of the usage record a sealed session binds (lib/seal.mjs).
+  canonicalize: (p) => p === "LICENSE" || p === "package.json" || p === "lib/canonicalize.js",
+  // npm's Range and SemVer classes and the comparisons they load for engines.node.
+  semver: (p) => p === "LICENSE" || p === "package.json" || /^(?:classes\/(?:range|semver|comparator)|internal\/[^/]+|functions\/(?:cmp|compare|eq|neq|gt|gte|lt|lte))\.js$/.test(p),
   "smol-toml": (p) => p === "LICENSE" || p === "package.json" || /^dist\/[^/]+\.js$/.test(p),
-  unbash: (p) => p === "LICENSE" || p === "package.json" || /^dist\/[^/]+\.js$/.test(p),
   // Its one self-contained build, the Public Suffix List and tldts-core bundled in: the CommonJS one, which Node loads
   // as its package.json says (no `type`), where the ES module build would be reparsed with a warning on every start.
   // And the list's rules as it publishes them (dist/cjs/src/data/trie.js, data only): its API answers for one name, never
   // whether a rule lies below one, which a host label's wildcard needs (lib/local.mjs suffixRuleUnder).
-  // RFC 8785 JSON canonicalization (JCS), by one of the RFC's authors: the canonical form of the usage record a sealed session binds (lib/seal.mjs).
-  canonicalize: (p) => p === "LICENSE" || p === "package.json" || p === "lib/canonicalize.js",
   tldts: (p) => p === "LICENSE" || p === "package.json" || p === "dist/index.cjs.min.js" || p === "dist/cjs/src/data/trie.js",
+  unbash: (p) => p === "LICENSE" || p === "package.json" || /^dist\/[^/]+\.js$/.test(p),
+  yaml: (p) => p === "LICENSE" || p === "package.json" || p.startsWith("browser/"),
 };
 
 /** Every file under `dir`, relative; a link or anything but a directory or a regular file throws (a link would pass a byte check and break every installed copy). */

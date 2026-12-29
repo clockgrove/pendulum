@@ -238,6 +238,28 @@ test("doctor FAILs a Node.js below 24, the floor, naming node_version (#654)", (
   assert.match(old.fix, /node_version \(or PENDULUM_NODE_VERSION\) to 24\.0 or newer/);
 });
 
+test("#1886: serve and doctor warn once only when the stage's Node falls outside the root engines.node", async () => {
+  const { localNodeChecks, localToolchainRows } = await import("../scripts/doctor.mjs");
+  const checkout = clone(null);
+  const env = { PATH: clone(null) };
+  const version = "v24.11.1";
+  writeFileSync(join(env.PATH, "node"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  const range = "^22.14 || >=26";
+  const file = join(checkout, "package.json");
+  writeFileSync(file, JSON.stringify({ engines: { node: range } }));
+  const warnings = localToolchainRows({ checkout, env }).filter((row) => row.status !== "PASS");
+  assert.deepEqual(warnings.map((row) => row.status), ["WARN"]);
+  const [row] = warnings;
+  assert.ok(row.detail.includes(range));
+  assert.ok(row.detail.includes(version));
+  assert.ok(row.fix);
+  assert.deepEqual(localNodeChecks({ checkout, env }), warnings);
+  assert.deepEqual(localToolchainRows({ checkout, env, run: () => "v26.0.0" }).map((row) => row.status), ["PASS"]);
+  writeFileSync(file, "{}");
+  assert.deepEqual(localNodeChecks({ checkout, env }), []);
+  assert.deepEqual(localNodeChecks({ checkout: clone(null), env }), []);
+});
+
 test("doctor and serve FAIL an srt below 0.0.83, naming the update, from its package's version field (#657)", () => {
   // srt as npm installs it: the link on PATH to its package's dist/cli.js, which here prints another dotted number first.
   const installed = (version) => {
