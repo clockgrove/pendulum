@@ -14,6 +14,7 @@
 // itself when its holder dies: a record whose process is gone (another boot, no such pid, or a pid whose start time
 // differs) holds nothing, so a crash, a SIGKILL or a reboot leaves nothing held. The highest generation is never
 // removed (a name removed could be taken again by a loop that read the slot before), only the generations below it.
+import { sameRepo } from "./logic.mjs";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { availableParallelism, cpus as osCpus, homedir, loadavg, totalmem } from "node:os";
@@ -311,9 +312,9 @@ export const working = (holders) => holders.filter((h) => !h.idle);
  */
 export function placeTaken({ repo, issue, dir = slotsDir(), budget = machineBudget().stages }) {
   const all = slotHolders(dir, { reap: false });
-  const mine = all.find((h) => h.repo === repo && h.issue === issue);
+  const mine = all.find((h) => sameRepo(h.repo, repo) && h.issue === issue);
   const others = working(all).filter((h) => h !== mine);
-  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => h.repo === repo).length >= mine.cap);
+  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => sameRepo(h.repo, repo)).length >= mine.cap);
 }
 
 let self = null;

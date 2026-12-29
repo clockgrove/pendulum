@@ -31,7 +31,7 @@ import { appPermissionsText, mintInstallationToken } from "./lib/app-token.mjs";
 import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPermissions, saveAppIdVariable, webOrigin } from "./lib/app-manifest.mjs";
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
-import { cloneRepo, pendulumDir } from "./lib/local.mjs";
+import { cloneRepo, pendulumDir, repoCheckout } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
@@ -1488,23 +1488,24 @@ async function main() {
     }
   }
   // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
-  const ownClone = () => {
-    try {
-      return cloneRepo(checkout) === repo.full;
-    } catch {
-      return false;
-    }
-  };
-  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
-    process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
-    try {
-      const { probeHere } = await import("./local.mjs");
-      const rows = probeRows(await probeHere({ checkout, repo: repo.full }));
-      for (const r of rows) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
-      // Reported, not failed on: setup did its own work; serve holds new starts on a sandbox gap until it is fixed.
-    } catch (e) {
-      process.stdout.write(`probe: could not run (${String(e?.message || e).slice(0, 300)}); pendulum doctor --probe runs it again\n`);
-    }
+  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt")) await probeSetup(checkout, repo.full);
+}
+
+/** Probe only where origin identifies the repository setup just configured. */
+async function probeSetup(checkout, repo) {
+  try {
+    if (!repoCheckout({ checkout, repo }, { requireOrigin: true }).checkout) return;
+  } catch {
+    return;
+  }
+  process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
+  try {
+    const { probeHere } = await import("./local.mjs");
+    const rows = probeRows(await probeHere({ checkout, repo }));
+    for (const r of rows) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
+    // Reported, not failed on: setup did its own work; serve holds new starts on a sandbox gap until it is fixed.
+  } catch (e) {
+    process.stdout.write(`probe: could not run (${String(e?.message || e).slice(0, 300)}); pendulum doctor --probe runs it again\n`);
   }
 }
 

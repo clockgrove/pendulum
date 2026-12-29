@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // The Vercel adapter's SDK, @vercel/sandbox, installed on first use from the lockfile in vercel/ beside this file, never
-// into the plugin: Claude Code's plugin installer refuses a package.json with npm `overrides` (the zod one there), and
-// Codex and Copilot installs run no npm at all. `npm ci --ignore-scripts` (the lockfile exactly as pinned, the override
-// applied, no package's install scripts) runs in a temp directory under Pendulum's cache, which is then renamed to
+// into the plugin: Codex and Copilot installs run no npm at all. `npm ci --ignore-scripts` (the lockfile exactly as
+// pinned, no package's install scripts) runs in a temp directory under Pendulum's cache, which is then renamed to
 // ~/.cache/pendulum/adapters/vercel/<SHA-256 of the lockfile>; the rename is atomic, so two processes installing at once
 // leave one whole copy, and the `installed.json` in it says the install finished. A later use finds it and runs no npm;
 // a changed lockfile is another folder, installed again. The SDK is imported from there by absolute path.

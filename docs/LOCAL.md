@@ -473,9 +473,10 @@ It must be a regular file of yours, with one link, writable by no one else.
 - **Used in place:** a stage uses the folder or token file in place, never a copy.
   Every other login is hidden from the stage ([Logins and credential stores](#logins-and-credential-stores)).
 - **The pause notice:** a usage-limit pause posts one comment on the issue, updated in place.
-  It names the account, its reset and window (Claude Code's `five_hour` or `seven_day`, Codex's `codex/primary`), and each free account with its label.
+  It names the account, reset, window and available moves.
 
-**Moving an Objective.** Apply `pendulum:account:<name>` to pin all the Objective's stages to that account.
+**Moving an Objective.** Apply `pendulum:account:<name>` to pin the work to that account.
+A reviewer on another harness uses automatic choice or waits for its own account to reset.
 - A paused Objective resumes on it at once if the account is free; a running stage finishes where it started.
 - Removing the label returns it to the default account.
 - Pendulum acts on the label only when its last applier can push or is a maintainer the workflow names.

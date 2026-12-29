@@ -16,7 +16,7 @@ import { orChain } from "./shell.mjs";
 import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, input as settingInput, log, regenerateAfter, validationRun } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
@@ -620,9 +620,6 @@ export const handoverFollow = (inputs, { installTree, local = false, sandboxed =
 
 /** Whether hand-over `h` (handoff.mjs handoverChecker `toValidate`) carries Pendulum's workflow file, changed. */
 export const carriesWorkflow = (h) => !!h?.kept?.[WORKFLOW_FILE];
-
-/** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
-const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
 
 /**
  * The setup, install and validation a hand-over's validation runs with when it changes the workflow file (#1369):

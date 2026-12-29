@@ -1101,6 +1101,16 @@ export async function postNote(repo, issue, text, opts) {
 }
 
 /**
+ * A refused push leaves the pass's text and hand-over off GitHub. Keep the existing PR's managed lines in sync
+ * without acknowledging the pass's patch or withdrawal, and never open a PR for work that did not land.
+ */
+export function prPublication(fields) {
+  if (!fields.outbox?.failed) return fields;
+  const { pr, branch, base, issue, splitPart } = fields;
+  return pr ? { pr, branch, base, issue, splitPart } : null;
+}
+
+/**
  * Open or update the branch's one PR from pr.md. A new PR opens as a draft (Pendulum marks it ready once its own
  * validation is green); its body ends with Pendulum's closing line. Without pr.md an existing PR is left as it is, and
  * a new one gets the issue's title and `fallbackBody`, sanitised. Returns the PR, or null when there is nothing to open.
@@ -1112,9 +1122,12 @@ export async function postNote(repo, issue, text, opts) {
  * the comment are put right on every publish, so a write GitHub refused is made again on the next. The harness's text
  * is held to closedHarnessText, so nothing it leaves open runs into Pendulum's text after it.
  */
-export async function publishPr(repo, { branch, base, issue, issueTitle, prText, fallbackBody = "", splitPart = false, pr = null, handover = undefined, written = () => {} }, opts) {
+export async function publishPr(repo, fields, opts) {
   // A stopped stage opens no PR and rewrites none from a half-written pr.md (stop.mjs holdIfStopped).
   await holdIfStopped();
+  const publication = prPublication(fields);
+  if (!publication) return null;
+  const { branch, base, issue, issueTitle, prText, fallbackBody = "", splitPart = false, pr = null, handover, written = () => {} } = publication;
   const parsed = prText ? parsePrText(prText) : null;
   const existing = pr || (await findPr(repo, branch, opts));
   const posted = await handoverPosted(repo, issue, opts);
@@ -1317,6 +1330,8 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   };
   return {
     refused: () => refused,
+    /** Whether a session may discard its directory: unchanged, or its last patch or withdrawal acknowledged. */
+    settled: () => !refused && !held && (!last || last.written === true),
     /** The open hand-over PR ({number, branch}) the last now() found carrying the hand-over (undefined then), or null. */
     carried: () => carriedPr,
     /**
@@ -1327,8 +1342,10 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     written: () => {
       const l = last;
       return (carried) => {
-        if (l && carried === l.sent) shown = l.validation;
-        if (l?.commit && carried === l.sent) l.commit();
+        if (!l || carried !== l.sent) return;
+        l.written = true;
+        shown = l.validation;
+        l.commit?.();
       };
     },
     /**
@@ -1450,14 +1467,15 @@ export const upFrontText = ({ issue, named }, posted) => (named.length && !poste
  * The whole change is a hand-over (nothing to push, so no PR): Pendulum's comment on the issue carries it, with the
  * pendulum:handover label.
  */
-export async function handoverOnIssue(repo, { issue, handover, defaultBranch }, opts) {
+export async function handoverOnIssue(repo, { issue, handover, defaultBranch, written = () => {} }, opts) {
   const posted = await handoverPosted(repo, issue, opts);
   // "": the worker withdrew the hand-over Pendulum published, with no PR to say so: the comment says so, the label goes.
   if (!handover) {
-    if (posted?.patch) await syncHandover(repo, { issue, posted, text: handoverWithdrawnText(issue), label: false }, opts);
+    if (posted?.patch) await syncHandover(repo, { issue, posted, text: handoverWithdrawnText(issue), label: false, onWritten: () => written("") }, opts);
+    else written("");
     return;
   }
-  await syncHandover(repo, { issue, posted, text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch, validation: handover.validation ?? null }), label: true }, opts);
+  await syncHandover(repo, { issue, posted, text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch, validation: handover.validation ?? null }), label: true, onWritten: () => written(handover.patch) }, opts);
 }
 
 /** The hand-over comment once a stage with no PR has withdrawn it: no patch, nothing to apply. */

@@ -234,7 +234,7 @@ export async function requeuedIn(events, label, trusted, since) {
 export const isDraft = (issue) => names(issue).includes(DRAFT_LABEL);
 
 /** The open issues that block `issue`, among the Blocked-by relations read onto it (`blockedBy`: withBlockers), each named as logic.mjs blockerName names it. */
-export const blockersOn = (issue) => openBlockersOf({ blockedBy: issue?.blockedBy ?? [] }, issueRepo(issue)).names;
+export const blockersOn = (issue) => openBlockersOf(issue ?? {}, issueRepo(issue)).names;
 
 /**
  * `issue` as read, with its Blocked-by relations on it (`blockedBy`: github.mjs blockedByRelations) where GitHub's
@@ -247,8 +247,8 @@ export async function withBlockers(repo, issue, opts, read = blockedByRelations)
   return blockedBy ? { ...issue, blockedBy } : issue;
 }
 
-/** Whether GitHub's summary counts a blocker on `issue` whose relations are not on it (withBlockers could not read them): unknown, never none. */
-export const blockersUnread = (issue) => issue?.issue_dependencies_summary?.total_blocked_by > 0 && !Array.isArray(issue.blockedBy);
+/** Whether GitHub's summary counts a blocker on `issue` missing from the relations withBlockers read: unknown, never none. */
+export const blockersUnread = (issue) => openBlockersOf(issue ?? {}).unseen > 0;
 
 /**
  * Whether the issue's Objective may run, and if not why: the one answer the dispatcher, the launcher, the worker, the

@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { unwrapMarkdown } from "../scripts/lib/unwrap.mjs";
 import { acceptanceEntries } from "../scripts/lib/logic.mjs";
+import { keyedLines } from "../scripts/lib/one-repo.mjs";
+import { bodyTextProblems } from "../scripts/lib/file-plan.mjs";
 
 // A plan comment rendered each 120-column line break as a break on GitHub.
 test("unwrap: a paragraph's and a list item's wrapped lines join; fences, tables, headings and hard breaks keep theirs", () => {
@@ -80,4 +82,18 @@ test("unwrap: a fence nested in an Acceptance list item keeps every acceptance e
   const entries = acceptanceEntries(unwrapMarkdown(body));
   assert.deepEqual(entries, acceptanceEntries(body));
   assert.equal(entries.length, 2);
+});
+
+test("#1862: only the outer fence ends an example in a plan or Acceptance list", () => {
+  const body = [
+    "## Goal", "g", "````", "```", "````", "## Acceptance", "- A.",
+    "```", "~~~", "```", "- B.", "```", "```js", "Needs-Host: a", "```",
+    "    ````", "```", "- name: build", "Needs-Repository: o/r", "Needs-Handover: a", "```", "    `````",
+    "- C.", "## Context", "Needs-Repository: o/s", "Needs-Handover: b", "Needs-Host: c", "~~~", "Needs-Host: d",
+  ].join("\n");
+  assert.deepEqual(keyedLines(body, "Needs-Repository", { loose: true }), ["o/s"]);
+  assert.deepEqual(keyedLines(body, "Needs-Handover", { loose: true }), ["b"]);
+  assert.deepEqual(keyedLines(body, "Needs-Host"), ["c"]);
+  assert.deepEqual(acceptanceEntries(body).map((e) => e.text), ["A.", "B.", "C."]);
+  assert.deepEqual(bodyTextProblems(body), []);
 });

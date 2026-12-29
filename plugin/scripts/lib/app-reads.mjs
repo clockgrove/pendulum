@@ -4,7 +4,7 @@
 // the login everywhere else, for every write, and whenever the App gives no answer. Off without an App: no process sets
 // a reader (setAppReader), and every call goes with its caller's token.
 import { log } from "./inputs.mjs";
-import { writersListed, writersRepo } from "./logic.mjs";
+import { sameRepo, writersListed, writersRepo } from "./logic.mjs";
 import { quotaResource } from "./network.mjs";
 import { RENEW_BEFORE_MS } from "./app-token.mjs";
 
@@ -76,7 +76,7 @@ const REFUSED = new Set([401, 403, 404]);
  */
 export class AppReader {
   constructor({ repo, login, mint, now = Date.now, note = log }) {
-    Object.assign(this, { repo: repo.toLowerCase(), login, mint, now, note });
+    Object.assign(this, { repo, login, mint, now, note });
     this.cur = null;
     this.renewing = null;
     this.askAt = -Infinity; // no token is asked for before this
@@ -123,10 +123,10 @@ export class AppReader {
   /** Whether the App may answer a REST read of `url`, `purpose` its callPurpose. */
   answers(url, purpose) {
     const [repos, owner, name] = new URL(url).pathname.replace(/^\/(api\/v3\/)?/, "").split("/");
-    if (repos !== "repos" || `${owner}/${name}`.toLowerCase() !== this.repo) return false;
+    if (repos !== "repos" || !sameRepo(`${owner}/${name}`, this.repo)) return false;
     const how = Object.hasOwn(READS, purpose) ? READS[purpose] : null;
     if (!how || typeof how === "string") return false;
-    return !how.writers || (writersListed() && String(writersRepo()).toLowerCase() === this.repo);
+    return !how.writers || (writersListed() && sameRepo(writersRepo(), this.repo));
   }
 
   /**

@@ -5,7 +5,7 @@
 // blockers clear, and says so once it starts, or once it is stopped or closed first. Both are drawn by the dispatcher's
 // tick from the relations it already read for the starts, on every route, and written only when they change.
 import { createHash } from "node:crypto";
-import { blockerName, lastRecord, marker, recordLine, STATE_LABELS as LABEL_STATES } from "./logic.mjs";
+import { unseenBlockers, blockerHere, blockerName, lastRecord, marker, recordLine, STATE_LABELS as LABEL_STATES } from "./logic.mjs";
 import { whenText } from "./clock.mjs";
 import { addLabels, listComments, ownComment, removeLabel, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
@@ -14,15 +14,13 @@ export const AFTER_PREFIX = "pendulum:after:";
 /** GitHub's longest label name. */
 const LABEL_MAX = 50;
 
-const sameRepo = (b, here) => !b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase();
-
 /**
  * The label a dependent of blocker `b` ({number, repo}) carries: `pendulum:after:<N>` for one of `here`, else
  * `pendulum:after:<owner>-<repo>-<N>`, or, where that passes GitHub's 50 characters, `pendulum:after:<hash>-<N>`, the
  * hash the first 8 hex digits of the SHA-256 of its `owner/repo` (lower case), so every name fits and none collides.
  */
 export const afterLabel = (b, here) => {
-  if (sameRepo(b, here)) return `${AFTER_PREFIX}${b.number}`;
+  if (blockerHere(b, here)) return `${AFTER_PREFIX}${b.number}`;
   const full = String(b.repo).toLowerCase();
   const named = `${AFTER_PREFIX}${full.replace("/", "-")}-${b.number}`;
   return named.length <= LABEL_MAX ? named : `${AFTER_PREFIX}${createHash("sha256").update(full).digest("hex").slice(0, 8)}-${b.number}`;
@@ -92,7 +90,7 @@ export function waitingWrites({ number, here, state, labels = [], blockedBy, tot
   let note = null;
   if (waiting || existing) {
     const phase = was === "started" ? "started" : waiting ? "waiting" : state === "Running" || state === "In review" ? "started" : "cleared";
-    const unseen = Number.isInteger(total) ? Math.max(0, total - blockedBy.length) : 0;
+    const unseen = unseenBlockers(total, blockedBy);
     const body = waitingNoteBody(number, { blockers: blockedBy, unseen, children, here, phase, objectiveLabel, zone });
     if (existing?.body !== body) note = { id: existing?.id ?? null, body };
   }

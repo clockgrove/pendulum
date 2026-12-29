@@ -21,11 +21,11 @@ async function pass(validation) {
   r.put(r.work, "golden.txt", "v1\n");
   r.run(r.work, "commit", "-q", "-m", "declare golden.txt");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
+  const box = await open(r, { regenerate: regen });
   r.put(r.work, "src.txt", "v2\n");
   r.put(r.work, "golden.txt", "v2\n");
   r.run(r.work, "commit", "-q", "-m", "work");
-  const inputs = resolveInputs({ env: { PENDULUM_VALIDATION: validation, PENDULUM_REGENERATE: "echo regeneration >> order.log && sh gen.sh" } });
+  const inputs = resolveInputs({ env: { PENDULUM_VALIDATION: validation, PENDULUM_REGENERATE: regen } });
   const regeneration = openRegeneration({ command: inputs.regenerate, generated: (paths) => box.generated(paths), touched: () => box.touched(), after: inputs.regenerateAfter });
   const v = await validationLoop({ checkout: r.work, commands: inputs.validationRun, regeneration, harness: "codex", maxUsd: 0, session: {}, taskCard: "", env: { ...process.env, ...quiet }, deadlineAt: Date.now() + 60_000 });
   return { green: v.green, order: readFileSync(join(r.work, "order.log"), "utf8").split("\n").filter(Boolean) };

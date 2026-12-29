@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, branchMoved, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { QUESTION_CAUSE, CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, branchMoved, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry, unjudgedEntries } from "../scripts/lib/handoff.mjs";
-import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
+import { GITHUB_COMMENT_MAX, nextOf, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { exitRecord as recordOfExit } from "../scripts/lib/reconcile.mjs";
-import { owedAnswer } from "../scripts/review.mjs";
+import { owedAnswer, reviewConflictExit } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
 import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 
@@ -930,6 +930,20 @@ test("#1108: a work pass still cut off, its commands green on the head a conflic
   assert.deepEqual(exit({ green: false, passes: 2, lastOutput: "", command: "required checks ci", usage: [], conflict: true, commandsGreen: true }), { exit: "delivered", reason: "" });
   const none = exit({ green: false, passes: 1, lastOutput: "", command: "required checks ci", usage: [], conflict: true, commandsGreen: false });
   assert.deepEqual([none.exit, none.cause], ["blocked", "outage"]);
+});
+
+test("#1854: review offers a manual merge only for the conflict itself", () => {
+  const conflict = { unresolved: "file", fix: "merge" };
+  const exit = (pass, unresolvedCause) => reviewConflictExit({ ...conflict, pass, unresolvedCause });
+  const cap = exit({ budgetExceeded: true });
+  assert.deepEqual([cap.cause, nextOf(cap.cause), cap.fix], ["max-usd", "resume", undefined]);
+  assert.equal(exit({ refusal: { status: 401 } }).cause, "setup");
+  assert.equal(exit({ refusal: { status: 402 } }).cause, "provider-quota");
+  const cut = exit({ cutOff: {} }, "outage");
+  assert.deepEqual([cut.cause, cut.fix], ["outage", undefined]);
+  assert.equal(exit(ok).fix, conflict.fix);
+  assert.equal(exit(null).fix, conflict.fix);
+  assert.equal(exit(ok, QUESTION_CAUSE).exit, "question");
 });
 
 test("#1113: a send-back's conflict left unresolved by a pass cut off after its reruns Blocks as an outage; any other keeps the work's", () => {

@@ -6,8 +6,9 @@ import { ACTIONS_APP_ID, HUNG_CODE, QUEUE_CLEARED_MAX, STALL_DEFAULTS, hungOutco
 import { mergeBlockReason, queueRedBody, queueRedKind, queueRedMarker, queueRedRecords, queueRedSteps, queueTryEnd, requeueBody, slowHangSteps } from "../scripts/lib/session.mjs";
 import { exitRecord, exitsBody, lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
-import { unsureRed } from "../scripts/lib/triage.mjs";
+import { jobCancel, unsureRed } from "../scripts/lib/triage.mjs";
 import { openProgressCheck } from "../scripts/lib/fix-progress.mjs";
+import { stepOf } from "../scripts/lib/progress-card.mjs";
 import { HEAD, SELF, mergeOf, stepName } from "./fixtures/merge-steps.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 
@@ -293,6 +294,23 @@ test("queue red: the PR's own change gets one fix pass; red again the same way a
   const moved = await stepsOf(queueRedSteps({ issue: ISSUE, head: "e".repeat(40) }), inOrder({ comments: [[handedAt(at)]], "queue-red": null }, stepName));
   assert.equal(moved.value.state, "superseded");
   assert.ok(!moved.asked.some((s) => s.read === "red"), "the drop is not read");
+});
+
+test("#1859: the queue note and the card carry the stopped job through the fix pass and the Block", async () => {
+  const read = async (red, comments = []) => {
+    const { value, records } = await reviewReads([...comments, handedAt(ago(comments.length ? MIN : 2 * MIN))], red);
+    const card = stepOf({ step: "queue", ...value.failure }, Date.now());
+    const field = red.limit ? "limit" : "cancelled";
+    assert.deepEqual([records[0].failure?.[field], card[field]], [red.reason, red.reason]);
+    return value;
+  };
+  const cancel = await read({ kind: "cancelled", sha: HEAD, reason: jobCancel({ name: "quality", conclusion: "cancelled" }).text });
+  assert.equal(cancel.state, "blocked");
+  const timedOut = jobCancel({ name: "quality", conclusion: "timed_out" }, "jobs:\n  quality:\n    timeout-minutes: 20");
+  const limit = ownRed(1, { limit: true, reason: timedOut.past });
+  const fix = await read(limit);
+  assert.equal(fix.state, "fixing");
+  assert.equal((await read(limit, [fixedOf(fix.record)])).state, "blocked");
 });
 
 test("queue red: a job cancelled at its time limit gets one fix pass, said as the limit, never as the PR's own change, and so is its Block (#519)", async () => {

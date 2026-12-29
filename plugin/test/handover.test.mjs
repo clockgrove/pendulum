@@ -16,7 +16,7 @@ import { exec } from "../scripts/lib/proc.mjs";
 import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
 import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
-import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
+import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
 import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock } from "../scripts/lib/session.mjs";
@@ -672,7 +672,42 @@ test("hand-over: the commit hook names the hand-over when it refuses a protected
   assert.equal(commit(".agents/skills/review/SKILL.md"), "pendulum: refusing commit on protected path(s): .agents/skills/review/SKILL.md\npendulum: Pendulum never pushes a protected path; keep the change out of your commits: make it under $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr)");
 });
 
-test("hand-over: every route's work stage says the plan's need as it is written, and every publish carries the checked hand-over (worker, review's answer pass, a session's deliver)", () => {
+test("#1858: a session can discard its hand-over only once the comment holds its patch", async () => {
+  let edit = "edited";
+  const checker = handoverChecker(() => edit, { handover: async () => ({ ok: true, patch: "checked", files: [] }) });
+  const handover = await checker.now();
+  checker.written()("stale");
+  assert.equal(checker.settled(), false);
+  checker.written()(handover.patch);
+  assert.equal(checker.settled(), true);
+  edit = { problem: "unreadable" };
+  await checker.now();
+  assert.equal(checker.settled(), false);
+  edit = "";
+  await checker.now();
+  assert.equal(checker.settled(), false);
+  checker.written()("");
+  assert.equal(checker.settled(), true);
+  edit = undefined;
+  await checker.now();
+  assert.equal(checker.settled(), true);
+});
+
+test("#1855: a refused push keeps the PR's text and the posted hand-over", () => {
+  const issue = 7;
+  const footer = prFooter(issue, false);
+  const pr = { title: "v2", body: `v2\n\n${footer}\n` };
+  const pass = { issue, pr, prText: "v3\n\nv3", handover: { patch: "change" }, written: () => {}, outbox: { failed: true } };
+  const held = prPublication(pass);
+  const text = prTextOf({ issue, existing: pr, parsed: held.prText && parsePrText(held.prText), footer });
+  assert.deepEqual([text.title, text.body], [pr.title, pr.body]);
+  assert.equal(held.handover, undefined);
+  assert.equal(held.written, undefined);
+  assert.equal(prPublication({ ...pass, pr: null }), null);
+  assert.equal(prPublication({ ...pass, outbox: { failed: false } }).prText, pass.prText);
+});
+
+test("hand-over: every route's work stage says the plan's need as it is written, and every publish carries the checked hand-over (worker, review's answer pass)", () => {
   // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
@@ -689,13 +724,6 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
   assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: \(validating \|\| owing\) && validation\.green \}\),/);
   assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
-  const local = src("local.mjs");
-  const deliver = local.slice(local.indexOf("async function deliver("));
-  assert.match(deliver, /const read = \(\) => sessionHandover\(dir, issue, \{ protectedList, scratch: tmp\.pendulum \}\);\n\s+const checker = handoverChecker\(read, outbox, /);
-  assert.match(deliver, /if \(!ahead && !openNow && handover === ""\) await handoverOnIssue\(/, "a session's withdrawal with no PR, on the issue (#875 finding 8)");
-  assert.match(deliver, /publishPr\(repo, \{[^\n]*pr: open, handover, written: \(v\) => \{ held = v; \} \}, opts\)/);
-  assert.match(deliver, /if \(handover === undefined \|\| held === handover\) dropSessionHandover\(dir, issue\);/, "the session's directory goes only once the comment holds it (#875)");
-  assert.match(deliver, /if \(only\?\.handoverOnly\) \{/);
 });
 
 const APP = { id: 42, slug: "acme-pendulum" };
