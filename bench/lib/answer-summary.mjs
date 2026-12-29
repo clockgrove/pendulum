@@ -108,6 +108,7 @@ async function heldOn(c, p, { issue, pr, ids }) {
   const threads = await Promise.all(ids.map((id) => c.thread(pr.number, id)));
   return {
     summaries: comments.filter((x) => x.body.startsWith(`<!-- pendulum:${issue}:answers:`)).length,
+    heads: ids.map((id) => answers.get(String(id))?.head),
     replies: ids.map((id) => lines.filter((r) => r.in_reply_to_id === id && r.body.startsWith("<!-- pendulum:")).length),
     resolved: threads.map((t) => t?.isResolved === true),
     settled: ids.map((id) => answers.get(String(id))?.settled === true),
@@ -139,12 +140,15 @@ function casesOf(c, p, on) {
       const thread = await c.thread(first.pr.number, id);
       await c.api(`repos/${c.repo}/pulls/${first.pr.number}/comments/${id}/replies`, { method: "POST", body: { body: "Not so: read it again." } });
       await c.mutate("mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
-      const did = await stagesToTheEnd({ ...on, ...first });
+      const { head } = first.pr;
+      const { commit } = await c.api(`repos/${c.repo}/contents/notes/${first.issue}-answer.md`, { method: "PUT", body: { branch: head.ref, message: "Clarify the first line", content: Buffer.from("One means one.\n").toString("base64") } });
+      const did = await stagesToTheEnd({ ...on, ...first, pr: { ...first.pr, head: commit } });
       const held = await heldOn(c, p, first);
       c.evidence.reopened = { ...did, ...held };
       return [
         ["one more worker pass and one more check", did.workers === 1 && did.checks === 1],
         ["still one summary, and no other reply", held.summaries === 1 && same(held.replies, [0, 0, 1])],
+        ["only the reopened finding has an answer on the new head", same(held.heads, [commit.sha, head.sha, head.sha])],
         ["its thread is resolved again and its answer settled", held.resolved[0] && held.settled.every(Boolean)],
       ];
     },
@@ -184,5 +188,5 @@ export async function runAnswerSummary(c, { sha }) {
     p.remove();
   }
   c.evidence.usd = 0;
-  return failed.length ? c.fail(failed.join(" | ")) : c.pass("one summary per head whatever write a stage ended at, one worker pass per answer, a reopened thread answered again, old replies taken on");
+  return failed.length ? c.fail(failed.join(" | ")) : c.pass("one summary per PR across heads, one worker pass per answer, a reopened thread answered again, old replies taken on");
 }

@@ -10,7 +10,7 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, openPrStates, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, noteLabels, onDefaultBranch, openPrStates, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
@@ -183,7 +183,7 @@ export function prFinder(repo, opts, known = {}) {
       const out = new Map();
       for (const pr of all || []) {
         const n = objectiveOfPr(pr, repo.full);
-        if (n) out.set(n, pr);
+        if (n) out.set(n, noteLabels(repo, pr));
       }
       return out;
     }));

@@ -8,7 +8,7 @@ import { restingLease } from "../scripts/lib/active.mjs";
 import { Local } from "../scripts/local.mjs";
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
-const pull = (o = {}) => ({ number: 9, state: "open", draft: false, head: "a".repeat(40), base: "clean", review: false, mergedAt: null, status: ["pendulum:building"], ...o });
+const pull = (o = {}) => ({ number: 9, state: "open", draft: false, head: "a".repeat(40), base: "clean", review: false, mergedAt: null, labels: ["pendulum:building"], ...o });
 const facts = ({ issue = {}, labels, ...o }) => ({ now: NOW, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: true, ...issue }, labels: ["pendulum:objective", ...labels], lease: null, exits: [], ledger: null, pr: null, holder: "box", go: null, maxParts: 6, pauseMs: 86_400_000, read: { comments: [] }, ...o });
 const lease = (o = {}) => ({ holder: "box:work:7", action: "work", live: true, paused: false, since: "2026-12-15T11:50:00Z", ...o });
 
@@ -34,7 +34,7 @@ test("#1824: a stop with no stage running takes the Running and building labels 
 });
 
 test("#1824: a run's end shows its Objective queued after a merged part, Waiting behind a blocker, and with no label once it closed", () => {
-  const merged = { labels: ["pendulum:in-review", "pendulum:merging"], pr: pull({ state: "merged", mergedAt: "2026-12-15T11:40:00Z", status: [] }) };
+  const merged = { labels: ["pendulum:in-review", "pendulum:merging"], pr: pull({ state: "merged", mergedAt: "2026-12-15T11:40:00Z", labels: [] }) };
   const next = facts({ ...merged, exits: [{ kind: "followed", stage: "merge", followed: 9, at: "2026-12-15T11:41:00Z" }] });
   assert.deepEqual(steps(next), [["state", "Queued"], ["status", "pendulum:queued", null]]);
   const blocked = { ...next, issue: { ...next.issue, blocked: ["#3"] } };
@@ -60,7 +60,7 @@ test("#1824: a lease whose holder runs nothing holds the labels no more than a p
 });
 
 test("#1824: a reviewed PR a run leaves unmerged shows what its merge waits for", () => {
-  const reviewed = facts({ autoMerge: true, labels: ["pendulum:in-review", "pendulum:reviewing"], pr: pull({ status: ["pendulum:reviewing"] }), exits: [{ kind: "delivered", stage: "review", pr: 9, at: "2026-12-15T11:40:00Z" }], ledger: { items: [], proofs: [] } });
+  const reviewed = facts({ autoMerge: true, labels: ["pendulum:in-review", "pendulum:reviewing"], pr: pull({ labels: ["pendulum:reviewing"] }), exits: [{ kind: "delivered", stage: "review", pr: 9, at: "2026-12-15T11:40:00Z" }], ledger: { items: [], proofs: [] } });
   const left = (how) => steps(reviewed, { merge: { how, report: {} } }).at(-1)[1];
   assert.deepEqual(["pending", "in-queue", "lease", "held", "behind", "red"].map(left), ["pendulum:checks", "pendulum:merging", "pendulum:merging", "pendulum:needs-person", "pendulum:checks", "pendulum:checks"]);
 });

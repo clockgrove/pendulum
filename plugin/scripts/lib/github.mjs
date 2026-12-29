@@ -11,7 +11,7 @@ import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
-import { issueTypesOf } from "./issue-meta.mjs";
+import { issueTypesOf, labelNames } from "./issue-meta.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
 import { noteAnswer, noteFailed, notePage, noteWait } from "./tick-reads.mjs";
 import { drive } from "./steps.mjs";
@@ -1511,8 +1511,17 @@ export const repoOf = (full) => {
 
 // ------------------------------------------------------------------ issues
 
+// One tick or stage's display writes share GitHub's latest list. The facts it decided on stay as read.
+const LABELS = Symbol("labels");
+export const labelScope = (repo) => ({ ...repo, [LABELS]: new Map() });
+export const labelsNow = (repo, number, shown) => repo?.[LABELS]?.get(number) ?? shown;
+export function noteLabels(repo, item) {
+  if (Array.isArray(item?.labels)) repo[LABELS]?.set(item.number, item.labels);
+  return item;
+}
+
 export async function getIssue(repo, number, opts) {
-  return rest(`repos/${repo.full}/issues/${number}`, opts);
+  return noteLabels(repo, await rest(`repos/${repo.full}/issues/${number}`, opts));
 }
 
 /** recentlyClosedByLabel's `since` for a window opening at `from` (ms): the hour it falls in, so one URL an hour. */
@@ -1527,7 +1536,7 @@ export async function recentlyClosedByLabel(repo, label, hours, opts) {
   const from = Date.now() - hours * 3600_000;
   const since = closedSince(from);
   const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, paginate: true });
-  return (items || []).filter((i) => !i.pull_request && !(Date.parse(i.updated_at) < from));
+  return (items || []).filter((i) => !i.pull_request && !(Date.parse(i.updated_at) < from)).map((i) => noteLabels(repo, i));
 }
 
 /**
@@ -1551,7 +1560,7 @@ export async function closedPrsUpdatedSince(repo, since, opts) {
 export const openIssuesOf = (items) => (items || []).filter((i) => !i.pull_request && i.state === "open");
 
 export async function listIssuesByLabel(repo, label, opts) {
-  return openIssuesOf(await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true }));
+  return openIssuesOf(await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true })).map((i) => noteLabels(repo, i));
 }
 
 /**
@@ -1685,18 +1694,22 @@ export async function readWatched(repo, number, opts) {
   const issue = watchedIssue(d?.repository?.issue);
   if (!issue) return getIssue(repo, number, opts);
   noteIssueRead(`repos/${repo.full}/issues/${number}`, issue);
-  return { ...issue, repository_url: `${API()}/repos/${repo.full}` };
+  return noteLabels(repo, { ...issue, repository_url: `${API()}/repos/${repo.full}` });
 }
 
 export async function addLabels(repo, number, labels, opts) {
-  return rest(`repos/${repo.full}/issues/${number}/labels`, { ...opts, method: "POST", body: { labels } });
+  const answer = await rest(`repos/${repo.full}/issues/${number}/labels`, { ...opts, method: "POST", body: { labels } });
+  return noteLabels(repo, { number, labels: answer }).labels;
 }
 
 export async function removeLabel(repo, number, label, opts) {
   try {
-    await rest(`repos/${repo.full}/issues/${number}/labels/${encodeURIComponent(label)}`, { ...opts, method: "DELETE" });
+    const labels = await rest(`repos/${repo.full}/issues/${number}/labels/${encodeURIComponent(label)}`, { ...opts, method: "DELETE" });
+    return noteLabels(repo, { number, labels }).labels;
   } catch (e) {
     if (e.status !== 404) throw e;
+    const shown = labelsNow(repo, number);
+    if (shown) repo[LABELS].set(number, labelNames(shown).filter((l) => l !== label));
   }
 }
 
@@ -1881,15 +1894,22 @@ export async function markedComment(repo, number, mark, opts) {
 }
 
 /**
- * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `head`: Pendulum's own text
+ * The whole comment to write, or null when unchanged. `head`: Pendulum's own text
  * after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a function making it
  * from the head the comment has now (null with no comment).
  */
-export async function upsertComment(repo, number, mark, body, opts, { head = "" } = {}) {
-  const existing = await markedComment(repo, number, mark, opts);
+export function commentChange(existing, mark, body, head = "") {
   const now = existing ? /^[^\n]*/.exec(existing.body)[0].slice(mark.length).replace(/\r$/, "") : null;
   if (typeof head === "function") head = head(now);
   const text = `${mark}${head}\n${body}`;
+  return existing?.body === text ? null : text;
+}
+
+/** Post or edit the marked comment, returning it as read when it already says exactly that. */
+export async function upsertComment(repo, number, mark, body, opts, { head } = {}) {
+  const existing = await markedComment(repo, number, mark, opts);
+  const text = commentChange(existing, mark, body, head);
+  if (text === null) return existing;
   if (existing) return rest(`repos/${repo.full}/issues/comments/${existing.id}`, { ...opts, method: "PATCH", body: { body: text } });
   return rest(`repos/${repo.full}/issues/${number}/comments`, { ...opts, method: "POST", body: { body: text } });
 }
@@ -1908,11 +1928,11 @@ export const ownHeadPrs = (list) => (Array.isArray(list) ? list.filter(headInRep
 
 /** The open PR from branch `head` of `repo` itself (ownHeadPrs), or null. */
 export async function findPr(repo, head, opts) {
-  return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts))[0] ?? null;
+  return noteLabels(repo, ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts))[0] ?? null);
 }
 
 export async function getPr(repo, number, opts) {
-  return rest(`repos/${repo.full}/pulls/${number}`, opts);
+  return noteLabels(repo, await rest(`repos/${repo.full}/pulls/${number}`, opts));
 }
 
 /** Queue membership at the PR head, never the queue's synthetic merge commit. */
@@ -1974,12 +1994,12 @@ export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 250
 }
 
 export async function createPr(repo, { head, base, title, body, draft }, opts) {
-  return rest(`repos/${repo.full}/pulls`, { ...opts, method: "POST", body: { head, base, title, body, draft: !!draft } });
+  return noteLabels(repo, await rest(`repos/${repo.full}/pulls`, { ...opts, method: "POST", body: { head, base, title, body, draft: !!draft } }));
 }
 
 /** Change a PR's title or body. */
 export async function updatePr(repo, number, fields, opts) {
-  return rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields });
+  return noteLabels(repo, await rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields }));
 }
 
 /** A reply in a review comment's thread. */

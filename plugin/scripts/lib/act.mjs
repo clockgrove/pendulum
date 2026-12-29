@@ -2,7 +2,7 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { addLabels, checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, primeWriters, removeLabel, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { checkRuns, commitStatuses, getIssue, getPr, getPrSettled, graphql, listComments, listTimeline, markReady, ownHeadPrs, primeWriters, requiredChecks, rest, reviewThreads, statusChecks, strictUpToDate, textChangedIn, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { beginActive, endActive } from "./active.mjs";
 import { draftedOf } from "./attention.mjs";
@@ -12,9 +12,10 @@ import { applyStop, dropDropped, heldText } from "./stop.mjs";
 import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, startStage, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { recordOnPr, applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
-import { REBASE_LIMIT, REVIEW_LABEL, evaluateChecks } from "./logic.mjs";
+import { REBASE_LIMIT, evaluateChecks } from "./logic.mjs";
 import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
 import { drive } from "./steps.mjs";
+import { askReview } from "./labels.mjs";
 import { waitOut } from "./moment.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
 
@@ -380,10 +381,8 @@ export const reviewBackIO = (repo, { issue, prNumber, local, ciChecks }, opts) =
  * review. The record comes last: a step that fails leaves the stop's records, and the next pass does all of it again.
  */
 export async function backToReview(repo, issue, prNumber, opts) {
-  await markReady(repo, await getPr(repo, prNumber, opts), opts);
-  // Removed, then added: a label an earlier try left on fires no event.
-  await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-  await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+  const pr = await markReady(repo, await getPr(repo, prNumber, opts), opts);
+  await askReview(repo, pr, opts);
   await writeExit(repo, issue, { kind: "waiting", stage: "review", pr: prNumber, event: "resume", until: new Date(githubNow()).toISOString(), reason: "resumed after a person's stop: its review goes on" }, opts);
   return true;
 }

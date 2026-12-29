@@ -337,12 +337,12 @@ test("#1738: a parent holds its sub-issues while its compare can start or runs, 
   // One that cannot start (Blocked, asking, waiting on a blocker of its own, refused a start) holds nobody.
   assert.deepEqual([held({ state: "Blocked" }), held({ state: "Question" }), held({ state: "Queued", blocked: 1 }), held({ state: "Queued", refused: true })], [[], [], [], []]);
   // The held sub-issue names its parent as what it waits on: a label and a comment, as any wait.
-  const w = waitingWrites({ number: 11, here: HERE, state: "Waiting", labels: [], blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }], comments: [], own: ownAll });
-  assert.deepEqual([w.add, w.note?.id], [["pendulum:after:7"], null]);
+  const w = waitingWrites({ number: 11, here: HERE, state: "Waiting", blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }], comments: [], own: ownAll });
+  assert.deepEqual([w.want, w.note?.id], [["pendulum:after:7"], null]);
   assert.ok(w.note.body.length > 0);
   // The parent's own state is not in it: a change of that is no edit of every sub-issue (#1776).
-  const next = waitingWrites({ number: 11, here: HERE, state: "Waiting", labels: w.add, blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: ["pendulum:running"], compares: true }], comments: [{ id: 1, body: w.note.body }], own: ownAll });
-  assert.deepEqual(next, { add: [], remove: [], note: null });
+  const next = waitingWrites({ number: 11, here: HERE, state: "Waiting", blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: ["pendulum:running"], compares: true }], comments: [{ id: 1, body: w.note.body }], own: ownAll });
+  assert.deepEqual(next, { want: w.want, note: null });
 });
 
 test("#1738: a blocker between a parent and its own sub-issue is refused at filing, and starts no stage while it is on GitHub", () => {

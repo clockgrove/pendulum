@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { answersOf } from "../scripts/lib/answers.mjs";
 import { PLACEHOLDER_MARKER, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
-import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
+import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, answerLanded, handsToReview, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
 import { EARLIER_FILE, earlierReview } from "../scripts/lib/handoff.mjs";
@@ -548,7 +548,7 @@ test("#350: a moved head honours a stop before the review label goes back on", a
   assert.equal(moved.result, pr.head.sha);
   assert.deepEqual(moved.names, ["pr", "stop", "unlabel", "label"], "the stop check, then the review label off and on again");
   // A label that will not come off is no matter; the head not moved reads nothing more.
-  assert.deepEqual((await runSteps(headMovedSteps("a".repeat(40)), { pr, unlabel: new Error("HTTP 404") })).names, ["pr", "stop", "unlabel", "label"]);
+  assert.deepEqual((await runSteps(headMovedSteps("a".repeat(40)), { pr, unlabel: refusal(404) })).names, ["pr", "stop", "unlabel", "label"]);
   const same = await runSteps(headMovedSteps(pr.head.sha), { pr });
   assert.deepEqual([same.result, same.names], [null, ["pr"]]);
 });

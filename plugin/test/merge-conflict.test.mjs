@@ -224,11 +224,11 @@ test("#205: an Objective edited while its PR waits in the merge queue is taken o
     // A dequeue GitHub refuses still ends "edited": the caller Blocks.
     assert.equal((await queued("changed", { dequeue: refusal(422) })).value, "edited");
     // An edit no decider here could judge: out of the queue, and the review stage judges it.
-    const unjudged = await queued("unjudged", { dequeue: null, unlabel: null, label: null });
-    assert.deepEqual([unjudged.value, unjudged.names.slice(-5)], ["text-edit", ["edit", "removal-record", "dequeue", "unlabel", "label"]]);
+    const unjudged = await queued("unjudged", { dequeue: null, label: null });
+    assert.deepEqual([unjudged.value, unjudged.names.slice(-4)], ["text-edit", ["edit", "removal-record", "dequeue", "label"]]);
     assert.equal(mergeBlockReason("text-edit"), null, "no Block");
     // Out of the queue: an unjudged edit goes to the review stage too, never a merge; the label goes on even when it was not there.
-    const out = await mergeOf({}, { edit: "unjudged", unlabel: refusal(404), label: null });
+    const out = await mergeOf({}, { pr: prOf({ labels: [{ name: REVIEW_LABEL }] }), edit: "unjudged", unlabel: refusal(404), label: null });
     assert.deepEqual([out.value, out.names.slice(-3)], ["text-edit", ["edit", "unlabel", "label"]]);
   });
 });
@@ -260,7 +260,7 @@ test("#331 #368: code scanning's open comment at the merge goes to the answer pa
     const report = {};
     const back = await threadPass([thread], "a ruleset", {}, { report });
     assert.equal(back.value, "answer-threads");
-    assert.deepEqual(back.names.slice(-5), ["threads", "rounds", "rounds-record", "unlabel", "label"], "a round taken and recorded, the review label back on");
+    assert.deepEqual(back.names.slice(-4), ["threads", "rounds", "rounds-record", "label"], "a round taken and recorded, the review label back on");
     assert.ok(!back.names.includes("merge"), "no merge GitHub would refuse");
     assert.equal(mergeBlockReason("answer-threads", report), null, "not a Block");
     // Code scanning's thread is the answer pass's on any repository: the rule is not even read.
@@ -651,7 +651,7 @@ test("#1637: a review that ended on a conflict runs again once the conflict is g
     const writes = (r) => r.names.filter((n) => ["unlabel", "label", "merge"].includes(n));
 
     const owed = await pass({}, [review]);
-    assert.deepEqual([owed.value, writes(owed)], ["re-review", ["unlabel", "label"]]);
+    assert.deepEqual([owed.value, writes(owed)], ["re-review", ["label"]]);
 
     // Delivered, and its review label came off with no review run (#1683).
     const work = { kind: "delivered", stage: "work", pr: 12 };
