@@ -40,7 +40,6 @@ const dropped = (removals, more = {}) => ({
   "not-started": [[]],
   "failure-lines": "",
   "queue-red": null,
-  unlabel: null,
   label: null,
   "requeue-notice": null,
   "requeue-wait": null,
@@ -216,7 +215,7 @@ test("queue red: a red run on the queue's commit goes to the review stage once p
   const r = await mergeOf({ report }, dropped([drop]));
   assert.equal(r.value, "queue-red");
   assert.deepEqual(writes(r, "queue-red").map((s) => [s.rec.at, s.rec.state, s.rec.head]), [[drop.at, "handed", HEAD]]);
-  assert.deepEqual(r.names.slice(r.names.indexOf("queue-red")), ["queue-red", "unlabel", "label"], "the review label back on, and nothing enqueued");
+  assert.deepEqual(r.names.slice(r.names.indexOf("queue-red")), ["queue-red", "label"], "the review label back on, and nothing enqueued");
   assert.equal(report.watch, undefined);
   // Not read yet (the stage did not run): handed again, with the one record.
   const handed = redComment({ at: drop.at, state: "handed", head: HEAD });

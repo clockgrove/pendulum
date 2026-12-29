@@ -53,8 +53,9 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { LastReads } from "./lib/quiet.mjs";
 import { TickReads, pacedRound, quotasOf } from "./lib/tick-reads.mjs";
-import { JSON_ACCEPT, ReadCache, callPurpose, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, labelScope, callPurpose, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
+import { askReview } from "./lib/labels.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
@@ -7072,7 +7073,8 @@ export const deliveryCard = (repo, issue, opts, extra = {}) => progressReporter(
  */
 async function deliverOn(issue, flags, card) {
   const clone = sessionClone(flags);
-  const { dir, repo, opts } = clone;
+  const { dir, opts } = clone;
+  const repo = labelScope(clone.repo);
   const branch = `pendulum/${issue}`;
   const current = sh("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]);
   if (current !== branch) throw new Error(`the clone is on ${current}; deliver runs on ${branch}`);
@@ -7292,8 +7294,7 @@ async function deliverOn(issue, flags, card) {
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
     // The label from a person's token fires the Action's review job, as the App's does.
-    await removeLabel(repo, pr.number, REVIEW_LABEL, opts).catch(() => {});
-    await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
+    await askReview(repo, pr, opts);
   }
   const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : (end.fix ?? null);
   const ended = { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, question: end.question ?? "", cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers };

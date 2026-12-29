@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { githubNow, ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, removeLabel, repoOf } from "./lib/github.mjs";
+import { githubNow, ReadCache, getPr, keepStageReads, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady, labelScope, repoOf } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -50,6 +50,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { GitRefusal, openStageHosts, stageReadsFile, prepareClone, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
+import { askReview } from "./lib/labels.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { randomBytes } from "node:crypto";
@@ -156,7 +157,7 @@ async function main() {
   const inputs = routeInputs(resolveInputs({ args }));
   if (!inputs.repo) throw new Error("--repo OWNER/NAME (or GITHUB_REPOSITORY) is required");
   if (!inputs.issue) throw new Error("--issue N is required");
-  const repo = repoOf(inputs.repo);
+  const repo = labelScope(repoOf(inputs.repo));
   const issue = inputs.issue;
   // The key that opens an earlier stage's sealed session (lib/seal.mjs): the one a sandbox stage's launcher handed over,
   // else derived from the App's private key.
@@ -2148,12 +2149,9 @@ async function main() {
         log(`PR #${pr.number} rebased onto ${defaultBranch} as ${outbox.expected().slice(0, 7)}; it merges once its required checks are green`);
       });
     }
-    // Remove, then add: a label already present (a harness applied it early) fires no labeled event.
+    // A reviewed rebase keeps its cue. A new review needs a fresh label event.
     if (decision.exit === "delivered") {
-      if (!(rebaseMode && reviewed)) await removeLabel(repo, pr.number, REVIEW_LABEL, token).catch(() => {});
-      // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge waits, in the merge order
-      // (overlap.mjs orderSteps).
-      await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      await exitStep(decision, "the review label could not be applied, so no review job would run", () => rebaseMode && reviewed ? addLabels(repo, pr.number, [REVIEW_LABEL], token) : askReview(repo, pr, token));
     }
   }
   // A provider refused a relayed call for its own budget or credits: a Block names it first.

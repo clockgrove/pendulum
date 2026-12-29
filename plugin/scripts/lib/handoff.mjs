@@ -1152,7 +1152,7 @@ export async function publishPr(repo, fields, opts) {
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
   else out = await createPr(repo, { head: branch, base, title, body, draft: true }, opts);
-  activePr(out.number);
+  activePr(out);
   out = await closingChecked(repo, out, { issue, splitPart, harnessBody, footer, head }, opts);
   // Now the PR's number is known: a new PR's comment names it; with no hand-over, an earlier notice or hand-over there
   // is put right (the PR carries none).

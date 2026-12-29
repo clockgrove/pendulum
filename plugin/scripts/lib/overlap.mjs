@@ -10,7 +10,7 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
 // plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
-import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, openPrStates, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, inMergeQueue, labelRequest, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, openPrStates, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
@@ -178,15 +178,19 @@ export const objectiveOfPr = (pr, repoFull) => (sameRepo(pr?.head?.repo?.full_na
 
 export function prFinder(repo, opts, known = {}) {
   let listed = null;
-  const load = () =>
-    (listed ??= rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true }).then((all) => {
+  const load = () => {
+    if (listed) return listed;
+    const { read } = labelRequest(repo);
+    listed = rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true }).then((all) => {
       const out = new Map();
       for (const pr of all || []) {
         const n = objectiveOfPr(pr, repo.full);
-        if (n) out.set(n, pr);
+        if (n) out.set(n, read(pr));
       }
       return out;
-    }));
+    });
+    return listed;
+  };
   const find = async (n) => (Object.hasOwn(known, n) ? known[n] : ((await load()).get(n) ?? null));
   /** Every open PR of Pendulum's from the same one listing, each `{issue, pr}`: the merge order's "open-prs" answer. */
   find.all = async () => [...(await load())].map(([issue, pr]) => ({ issue, pr }));

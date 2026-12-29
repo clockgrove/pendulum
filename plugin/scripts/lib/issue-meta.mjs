@@ -10,7 +10,7 @@ import { DEFAULTS } from "./inputs.mjs";
 /** The priority labels: exactly one on every issue. */
 export const PRIORITIES = ["P0", "P1", "P2"];
 
-const labelNames = (labels) => (labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean);
+export const labelNames = (labels) => (labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean);
 
 /**
  * The issue types an owner's issues take, by name, from GET orgs/{owner}/issue-types (`list`): the enabled ones. An

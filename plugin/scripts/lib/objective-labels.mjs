@@ -5,6 +5,7 @@
 // the same labels, and neither writes over a stage that runs.
 import { ACTIVE_LABEL, draftStatus, restingLease, showStatus, tidyActive } from "./active.mjs";
 import { recordDone } from "./finish-card.mjs";
+import { labelRequest, labelScope } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { waitingLabels } from "./issue-meta.mjs";
 import { PROJECTION, STATE_LABELS, prStatus, project, reconcile, shownState, stageRuns } from "./reconcile.mjs";
@@ -50,7 +51,8 @@ function mergeLeaves(facts, { how, report }) {
  * since its holder shows its own as it ends, nor while a restart is pending, which is the dispatcher's.
  */
 export function* labelSteps(issue, facts) {
-  const { issue: is, lease, labels } = facts;
+  const { issue: is, lease } = facts;
+  let { labels } = facts;
   if (is.restart || lease?.unread || (lease?.live && !lease.paused)) return;
   const n = issue.number;
   const open = facts.pr?.state === "open" ? facts.pr : null;
@@ -58,7 +60,7 @@ export function* labelSteps(issue, facts) {
   if (!is.open) {
     const on = labels.filter((l) => STATE_LABELS.includes(l));
     if (on.length) yield { write: "done-record", labels: on };
-    yield { write: "state", state: "Done" };
+    labels = (yield { write: "state", state: "Done" }) ?? labels;
     shows = [goneShows(n, labels)];
   } else if (is.draft || !is.objective) {
     let pr = open;
@@ -73,7 +75,7 @@ export function* labelSteps(issue, facts) {
     const merge = decision.action === "merge" ? yield { read: "merge", pr: open.number } : null;
     // A branch behind its base is updated by the next pass, and its checks run again.
     const done = merge ? mergeLeaves(facts, merge) : decision.action === "update branch" ? { updated: true } : null;
-    yield { write: "state", state: shownState(decision, issue, labels) };
+    labels = (yield { write: "state", state: shownState(decision, issue, labels) }) ?? labels;
     shows = [standingShows(n, labels, facts, decision, done)];
   }
   if (labels.includes(ACTIVE_LABEL)) yield { write: "active" };
@@ -88,6 +90,8 @@ export function* labelSteps(issue, facts) {
  */
 export async function settleLabels(repo, issue, read, opts, { over = null, merge = () => null } = {}) {
   const n = issue.number;
+  repo = labelScope(repo);
+  labelRequest(repo).read(issue);
   const facts = { ...read, lease: restingLease(read.lease, over) };
   try {
     await drive(labelSteps(issue, facts), async (s) => {

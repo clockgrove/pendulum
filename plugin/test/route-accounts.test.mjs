@@ -15,7 +15,8 @@ import { credentialEnv } from "../scripts/lib/harness.mjs";
 import { accountRow, credentialChecks, neededSecrets, routeAccountChecks, secretReferences, secretsVerdict, workflowSecretChecks } from "../scripts/doctor.mjs";
 import { narrowPermissions } from "../scripts/lib/app-token.mjs";
 import { twoAccountsHold } from "../scripts/dispatch.mjs";
-import { accountWaitOf, accountWaitVerdict } from "../scripts/lib/account-wait.mjs";
+import { accountWaitBody, accountWaitMark, accountWaitOf, accountWaitVerdict } from "../scripts/lib/account-wait.mjs";
+import { commentChange } from "../scripts/lib/github.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 
 const { keptArgs, pickRunner, workflowSettings, workflowText } = await import("../scripts/setup.mjs");
@@ -452,6 +453,14 @@ test("a narrowed App token that would hold none of the asked permissions is not 
   assert.deepEqual(narrowPermissions({ metadata: "write", actions: "read" }, granted), { metadata: "read" }, "no higher than the grant, none it lacks");
   assert.deepEqual(narrowPermissions({ contents: "write" }, { contents: "admin" }), { contents: "write" }, "write asked of an admin grant stays write");
   assert.deepEqual(narrowPermissions({ administration: "admin" }, { administration: "write" }), { administration: "write" }, "admin asked of a write grant is write");
+});
+
+test("a review waiting again on the same two accounts edits its wait record", () => {
+  const mark = accountWaitMark(8);
+  const line = routeTwoLine(["pendulum:account:claude", "pendulum:account:claude-2"]);
+  const body = (at) => accountWaitBody(line, null, new Date(at));
+  const first = commentChange(null, mark, body("2026-11-15T03:00:00Z"));
+  assert.notEqual(commentChange({ body: first }, mark, body("2026-11-15T04:00:00Z")), null);
 });
 
 test("the dispatcher's tick puts a waiting review's label back once one account label is left, and not before (#267)", () => {
