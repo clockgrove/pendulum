@@ -197,19 +197,22 @@ test("checkoutProblem: every file is hashed against the manifest taken at the fe
   assert.match(checkoutProblem(c), /extra\.mjs was added|\.git\/info\/exclude changed/);
 });
 
-test("pruneReleases: the newest three checkouts stay, and the one serve runs or any live serve runs whatever its age; a fetch under way stays", () => {
+test("pruneReleases: an old checkout past the newest three goes unless a live serve runs it; every checkout and fetch of the last hour stays (#1879)", () => {
   pruneCase();
 });
 
 function pruneCase() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const root = releasesDir(home);
-  const names = ["v1.0.0-a", "v1.0.1-b", "v1.0.2-c", "v1.0.3-d", "v1.0.4-e", "v1.0.5-f", "v1.0.6-g", "v1.0.7-h.part"];
+  const names = ["v1.0.0-a", "v1.0.1-b", "v1.0.2-c", "v1.0.3-d", "v1.0.4-e", "v1.0.5-f", "v1.0.6-g.part"];
   names.forEach((n, i) => {
     mkdirSync(join(root, n), { recursive: true });
-    const at = new Date(Date.now() - (names.length - i) * 60_000);
+    const at = new Date(Date.now() - (names.length + 1 - i) * 60 * 60_000);
     utimesSync(join(root, n), at, at);
   });
+  // Fetched just now by loops that started together, which have not named them yet.
+  const fresh = ["v1.1.0-h", "v1.1.0-i", "v1.1.0-j", "v1.1.0-k", "v1.1.0-l.part"];
+  for (const n of fresh) mkdirSync(join(root, n));
   mkdirSync(join(root, ".home"));
   // Another live serve on this machine runs from the oldest but one; a dead one's name keeps nothing.
   const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
@@ -223,7 +226,7 @@ function pruneCase() {
   } finally {
     other.kill();
   }
-  assert.deepEqual(readdirSync(root).sort(), [".home", ".in-use", "v1.0.0-a", "v1.0.1-b", "v1.0.4-e", "v1.0.5-f", "v1.0.6-g", "v1.0.7-h.part"]);
+  assert.deepEqual(readdirSync(root).sort(), [".home", ".in-use", "v1.0.0-a", "v1.0.1-b", ...fresh]);
   assert.deepEqual(readdirSync(join(root, ".in-use")), [String(other.pid)], "a dead process's name goes");
 }
 
