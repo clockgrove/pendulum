@@ -14,7 +14,7 @@ import { getCommit, getIssue, githubNow, inMergeQueue, listComments, listIssuesB
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, priorityOf, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { sameRepo, REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, priorityOf, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -173,7 +173,7 @@ async function prFiles(repo, pr, opts) {
  * The Objective a listed PR is Pendulum's for: the issue number of its `pendulum/<n>` head branch, when that branch is in
  * the repository itself (`repoFull`), not a fork's; 0 for any other PR.
  */
-export const objectiveOfPr = (pr, repoFull) => (pr?.head?.repo?.full_name?.toLowerCase() === String(repoFull).toLowerCase() ? Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0 : 0);
+export const objectiveOfPr = (pr, repoFull) => (sameRepo(pr?.head?.repo?.full_name, repoFull) ? Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0 : 0);
 
 export function prFinder(repo, opts, known = {}) {
   let listed = null;

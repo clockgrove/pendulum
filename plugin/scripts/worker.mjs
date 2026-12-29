@@ -27,7 +27,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
+import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -756,7 +756,7 @@ async function main() {
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   let outbox;
   try {
-    outbox = await openOutbox({ branch, defaultBranch, stack, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+    outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, stack, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
@@ -1090,7 +1090,7 @@ async function main() {
   // A conflict pass runs on Pendulum's draft merge (a send-back's, or one before a resumed work pass): the checkout goes on
   // it now, after setup and the install.
   if (rebaseDraft || firstDraft) {
-    const on = await outbox.putOnFromMirror("draft", (rebaseDraft || firstDraft).sha);
+    const on = await outbox.putOnDraft(rebaseDraft || firstDraft);
     if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
     if (on.warning) log(`warning: ${on.warning}`);
   }
@@ -1339,7 +1339,7 @@ async function main() {
       const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
       // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
       // One of another repository is left out: its number means nothing here.
-      const own = (listed || []).filter((x) => String(issueRepo(x)).toLowerCase() === repo.full.toLowerCase());
+      const own = (listed || []).filter((x) => sameRepo(issueRepo(x), repo.full));
       const children = await pooled(own, ISSUE_READS, async (c) => ({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) }));
       // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
@@ -1780,7 +1780,7 @@ async function main() {
     if (draft.problem) outbox.block(`Pendulum could not merge ${defaultBranch} into ${branch} in its mirror: ${draft.problem.slice(0, 200)}; nothing was pushed; ${await unpushed()}`);
     else if (caught) outbox.block(`${caught}; nothing was pushed; ${await unpushed()}`);
     else {
-      const on = await outbox.putOnFromMirror("draft", draft.sha);
+      const on = await outbox.putOnDraft(draft);
       if (on.warning) log(`warning: ${on.warning}`);
       if (on.code !== 0) outbox.block(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}: ${on.error}; nothing was pushed; ${await unpushed()}`);
       else {

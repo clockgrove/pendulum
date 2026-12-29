@@ -11,6 +11,7 @@
 // of Pendulum's, first, pointing to that comment. Before any code, a plan with a Needs-Handover line gets a notice in
 // the same comment; the issue's prose never does: a path named in passing is no need.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
+import { codeFence } from "./unwrap.mjs";
 import { createHash } from "node:crypto";
 import { dirname, extname } from "node:path/posix";
 import { WORKFLOWS_DIR, lastRecord, marker, protectedTouched, recordLine } from "./logic.mjs";
@@ -309,25 +310,17 @@ const HTML_RUNS = ["pre", "script", "style", "textarea", "details"];
  */
 export function closedHarnessText(text) {
   const lines = String(text ?? "").split("\n");
-  let fence = null;
+  const fence = codeFence();
   const open = Object.fromEntries(HTML_RUNS.map((t) => [t, 0]));
   const out = lines.map((line) => {
-    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
-      return line;
-    }
-    if (f && !(f[1][0] === "`" && f[2].includes("`"))) {
-      fence = f[1];
-      return line;
-    }
+    if (fence.read(line, 3)) return line;
     for (const t of HTML_RUNS) {
       open[t] += (line.match(new RegExp(`<${t}(?=[\\s>/]|$)`, "gi")) || []).length;
       open[t] = Math.max(0, open[t] - (line.match(new RegExp(`</${t}\\s*>`, "gi")) || []).length);
     }
     return /^ {0,3}#{1,6}[ \t]+(?:workflow[ \t-]*)?hand-?over\b/i.test(line) ? line.replace(/#/, "\\#") : line;
   });
-  if (fence) out.push(fence);
+  if (fence.open) out.push(fence.open);
   for (const t of HTML_RUNS) for (let i = 0; i < open[t]; i += 1) out.push(`</${t}>`);
   return out.join("\n");
 }

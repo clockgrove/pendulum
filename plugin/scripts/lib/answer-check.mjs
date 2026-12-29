@@ -20,7 +20,7 @@ import { openDecider } from "./decider.mjs";
 import { listComments, primeSelf, upsertComment } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { carryDecisionSpend, decisionSpendBooked, flushDecisionSpend } from "./decision-spend.mjs";
-import { WHOLE_ANSWER, isSelf, lastRecord, marker, questionMarker, recordLine, selfLogin } from "./logic.mjs";
+import { WHOLE_ANSWER, isSelf, lastRecord, marker, afterQuestion, prQuestion, questionFormOf, questionMarker, recordLine, selfLogin } from "./logic.mjs";
 import { timelineOf } from "./relaunch.mjs";
 import { goTrust, labelTrust } from "./stop.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
@@ -185,7 +185,7 @@ const said = (v) => (v.verdict ? `${v.verdict}${typeof v.confidence === "number"
  * `prepare()`, when given, runs once before the call (the stage's harness env); false from it is no call and no verdict.
  */
 export async function judgeAnswer({ check, repo, issue, comments, decisions, since, appId = null, prepare = null }) {
-  const fresh = (decisions || []).filter((d) => Date.parse(d.created_at ?? d.at) > Date.parse(since));
+  const fresh = (decisions || []).filter((d) => afterQuestion(d, since));
   if (!fresh.length) return { resume: false, none: true };
   const newest = fresh.at(-1);
   const key = versionKey(newest);
@@ -244,8 +244,47 @@ export const postAnswered = (repo, a, { opts, extra = "" }) =>
 const unwritten = (what, issue) => (e) => log(`#${issue}: the ${what} was not written (${String(e?.status ?? e?.message ?? "error").slice(0, 80)}); the comment is judged again where it is next read`);
 
 /**
+ * A PR Question waits for ready while its PR is open. Once closed, a comment on the issue can answer it.
+ * An unread PR or comment list leaves the decision for a later tick.
+ */
+export function* answerSteps({ issue, state, held = false, graceMs = 0, now = Date.now() }) {
+  if (state !== "Question" || held) return null;
+  const question = yield { read: "asked" };
+  const asked = question?.at;
+  if (!asked) return null;
+  let pr;
+  try {
+    pr = yield { read: "pr" };
+  } catch {
+    return { retry: "PR" };
+  }
+  if (pr === undefined) return { retry: "PR" };
+  try {
+    let comments;
+    if (pr) {
+      if (prQuestion(question)) return null;
+      comments = yield { read: "comments" };
+      if (!comments) return { retry: "comments" };
+      if (questionFormOf(comments, { issue, since: asked }) !== "issue") return null;
+    }
+    const decisions = yield { read: "decisions", prNumber: pr?.number ?? null };
+    const answer = decisions.find((d) => afterQuestion(d, asked));
+    if (!answer) return null;
+    const deadline = Date.parse(answer.created_at ?? answer.at) + graceMs;
+    if (graceMs && now <= deadline) {
+      // The launch has the whole second of its deadline.
+      return { due: deadline + 1000 };
+    }
+    comments ??= yield { read: "comments" };
+    return comments ? { asked, comments, decisions } : { retry: "comments" };
+  } catch {
+    return { retry: "comments" };
+  }
+}
+
+/**
  * The dispatcher's or the launcher's screen of an answer it found (dispatch.mjs, launch.mjs): `check` is
- * openAnswerCheck with no stage, so it judges only on the gateway. Returns `{requeue, why, judged?}`: false for a
+ * openAnswerCheck with no stage, so it judges only on the gateway. Returns `{requeue, why, judged?}`: false for no new comment, a
  * version judged no decision before (`judged`) or one the check reads as no decision now (its notice posted, unless
  * `dryRun`); true otherwise. A decision it reads is recorded, so the work stage does not judge it again. The call ran
  * outside any stage: its cost goes in the notice or the record it writes (decision-spend.mjs carryDecisionSpend), else
@@ -254,7 +293,7 @@ const unwritten = (what, issue) => (e) => log(`#${issue}: the ${what} was not wr
 export async function screenAnswer({ check, repo, issue, since, comments, decisions, label, appId = null, opts, dryRun = false, role = "dispatcher" }) {
   const r = await judgeAnswer({ check, repo, issue, comments, decisions, since, appId });
   const carry = (write) => carryDecisionSpend(repo.full, issue, write, { dryRun });
-  if (r.none) return { requeue: true, why: "no writer comment since the Question to judge" };
+  if (r.none) return { requeue: false, why: "no writer comment since the Question to judge" };
   if (r.judged && !r.resume) return { requeue: false, judged: true, why: "the newest writer comment was judged before as no decision" };
   if (r.open) {
     if (!dryRun) await carry((extra) => postUnanswered(repo, r.open, { label, opts, extra })).catch(unwritten("unanswered notice", issue));
@@ -276,7 +315,7 @@ export async function screenAnswer({ check, repo, issue, since, comments, decisi
  */
 export async function questionResumedAt(events, { objectiveLabel, trusted, exits = [] }) {
   const i = exits.findLastIndex((x) => x.kind === "question");
-  if (i < 0 || exits[i].form === "pr" || exits.slice(i + 1).some((x) => x.kind === "blocked" || x.kind === "delivered")) return null;
+  if (i < 0 || prQuestion(exits[i]) || exits.slice(i + 1).some((x) => x.kind === "blocked" || x.kind === "delivered")) return null;
   const asked = exits[i].at;
   // GitHub's times have one-second precision: an activation in the record's own second counts as after it.
   for (const e of activationEvents(events, objectiveLabel, { assumeObjective: true })) if (Date.parse(e.created_at) >= Date.parse(asked) && (await trusted(e.actor ?? null, e)) === true) return null;

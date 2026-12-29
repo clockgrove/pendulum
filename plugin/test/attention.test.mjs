@@ -189,31 +189,42 @@ test("an early lost-stage judgement leaves a stint alone once that stage's exit 
   assert.equal(stintUnended(null, lease, "review"), false);
 });
 
-test("pendulum status: an In-review row whose review stage went silent carries its attention, in its JSON and its text; a live one none", async () => {
+async function reviewStatus(comments, total = 0, blocked = []) {
   const onIssue = (c) => ({ ...c, issue_url: `https://api.github.com/repos/${REPO}/issues/${N}` });
-  const world = (comments) => ({
-    issues: [{ ...issue(), title: "Add sync", html_url: `https://github.com/${REPO}/issues/${N}`, created_at: at(-60), assignees: [], sub_issues_summary: { total: 0 } }],
-    comments: comments.map(onIssue),
-    pulls: [{ ...openPr(), html_url: `https://github.com/${REPO}/pull/77`, created_at: at(-1), head: { ref: `pendulum/${N}`, sha: "a".repeat(40) }, base: { ref: "main" } }],
-    issueTypes: [],
-  });
-  const repo = { owner: "acme", name: "widgets", full: REPO };
-  // Pendulum's plan comment with its ledger, so a reviewed PR is one reconcile merges.
   const plan = comment(`<!-- pendulum:${N}:plan -->\n## Plan\n\n${ledgerLine(LEDGER)}\n### Plan ledger`, at(-50));
-  const view = async (comments) => {
-    try {
-      return (await driveWith(world([plan, ...comments]), statusReads(repo), { login: "pendulum[bot]" })).value;
-    } finally {
-      setSelf("pendulum[bot]");
-    }
+  const world = {
+    issues: [{ ...issue(), title: "Add sync", html_url: `https://github.com/${REPO}/issues/${N}`, created_at: at(-60), assignees: [], sub_issues_summary: { total: 0 }, issue_dependencies_summary: { total_blocked_by: total } }],
+    blockedBy: { [N]: blocked },
+    comments: [plan, ...comments].map(onIssue),
+    pulls: [{ ...openPr(), html_url: `https://github.com/${REPO}/pull/77`, created_at: at(-1), head: { ref: `pendulum/${N}`, sha: "a".repeat(40), repo: { id: 1 } }, base: { ref: "main", repo: { id: 1 } } }],
+    issueTypes: [],
   };
-  const v = await view([exitsC([delivered]), card("review", at(2), "waiting")]);
+  const repo = { owner: "acme", name: "widgets", full: REPO };
+  try {
+    return (await driveWith(world, statusReads(repo), { login: "pendulum[bot]" })).value;
+  } finally {
+    setSelf("pendulum[bot]");
+  }
+}
+
+test("#1866: status shows the missing dependency holding a reviewed PR", async () => {
+  const [row] = (await reviewStatus([exitsC([{ ...delivered, stage: "review" }])], 2, [{ number: 3, state: "closed" }])).objectives;
+  assert.deepEqual([row.now.kind, row.now.unseen], ["waiting-on", 1]);
+});
+
+test("#1866: counting a closed blocker preserves the missing review label warning", async () => {
+  const [row] = (await reviewStatus([exitsC([delivered])], 1, [{ number: 3, state: "closed" }])).objectives;
+  assert.equal(row.attention?.kind, "review-unlabelled");
+});
+
+test("pendulum status: an In-review row whose review stage went silent carries its attention, in its JSON and its text; a live one none", async () => {
+  const v = await reviewStatus([exitsC([delivered]), card("review", at(2), "waiting")]);
   const [row] = v.objectives;
   assert.equal(row.attention.kind, "exit-missing");
   assert.equal(row.attention.command, `pendulum resume ${N} --repo ${REPO}`);
   assert.ok(renderStatus(v).split("\n").includes(`  - ${attentionText(N, row.attention)}`));
   // The same review still running under its renewed lease: nothing to tell, whatever time it is.
-  const live = await view([exitsC([delivered]), card("review", at(2)), leaseC({ since: new Date(Date.now() - 28 * 60_000).toISOString(), renewed: new Date(Date.now() - 60_000).toISOString() })]);
+  const live = await reviewStatus([exitsC([delivered]), card("review", at(2)), leaseC({ since: new Date(Date.now() - 28 * 60_000).toISOString(), renewed: new Date(Date.now() - 60_000).toISOString() })]);
   assert.equal(live.objectives[0].attention, null);
 });
 

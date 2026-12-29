@@ -2343,7 +2343,7 @@ async function main() {
   // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
   const aheadNotes = await listComments(repo, issue, token);
   const built = aheadRefs(aheadNotes, issue, { writersKnown });
-  const outbox = await openOutbox({ branch, defaultBranch, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
   // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
@@ -2866,7 +2866,7 @@ async function main() {
   // Set every time, null included: a later reviewer call that reads the whole PR gets no file its prompt does not name.
   io.set({ earlier, ruleFiles });
   if (scoped) log(`the answer gate doubted ${listed(scoped.doubted)} of the commits since ${sinceReviewed.slice(0, 7)}: the reviewer reads only those files' changes, the other ${scoped.rest.length} named`);
-  // The files the default branch declares generated (`pendulum-generated`): listed in the reviewer's prompt, not shown.
+  // Files the stage can regenerate are listed with their counts in the reviewer's prompt.
   const generated = await outbox.generated(diffPaths(reviewDiff)).catch(() => new Set());
   // The project this Objective is part of (project-review.mjs, #1738): the lines of its parent's list it is the home of,
   // which this review judges, and the files this PR deletes that an open line of that parent's list still needs: it
@@ -3688,7 +3688,7 @@ async function main() {
       }
       await endBeside();
       if (!up.sha) {
-        const on = await outbox.putOnFromMirror("draft", draft.sha);
+        const on = await outbox.putOnDraft(draft);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
         // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: resolveMerge builds it.

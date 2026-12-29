@@ -10,7 +10,7 @@ import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, repoOf, rest } from "./github.mjs";
-import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
+import { isSelf, marker, protectedTouched, selfLogin, sameRepo } from "./logic.mjs";
 import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
@@ -3341,8 +3341,6 @@ export function cloneTop(dir, instead = "--checkout CLONE") {
   }
   return realpathSync(r.stdout.trim());
 }
-
-const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 /**
  * A command using the clone's git and GitHub must agree on one repository. An alias or local mirror needs --repo.

@@ -350,7 +350,7 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   files(r.other, { "b.txt": "b1\n", "golden.json": golden("a0", "b1") });
   r.run(r.other, "commit", "-q", "-m", "main");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r);
+  const box = await open(r, { regenerate: "sh gen.sh" });
   const up = await box.update({ name: "pendulum", email: "p@p" });
   assert.ok(up.sha, "no conflict is left for a pass");
   assert.deepEqual([up.draft.conflicts, up.draft.generated], [[], ["golden.json"]]);
@@ -643,7 +643,7 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
 }
 
 async function stagedAnswer(opts = {}) {
-  const t = await movedMain({ ...opts, outbox: { sandboxed: true } });
+  const t = await movedMain({ ...opts, outbox: { sandboxed: true, ...opts.outbox } });
   const { r, box } = t;
   await box.feed();
   await box.putOn("refs/remotes/origin/pendulum/1");
@@ -714,7 +714,7 @@ test("#1842: resetting past the staged update to the leased head is still a rewr
 });
 
 test("#1842: with no answer commit a clean merge goes up once and no update counts as the answer", async () => {
-  const { r, box, up, head, pushes, moves } = await stagedAnswer({ before: { ".gitattributes": "generated.txt pendulum-generated\n", "generated.txt": "base\n" }, files: { "generated.txt": "work\n" }, main: { "generated.txt": "main\n" } });
+  const { r, box, up, head, pushes, moves } = await stagedAnswer({ outbox: { regenerate: "sh gen.sh" }, before: { ".gitattributes": "generated.txt pendulum-generated\n", "generated.txt": "base\n" }, files: { "generated.txt": "work\n" }, main: { "generated.txt": "main\n" } });
   const answerFrom = box.passHead();
   r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
   r.run(r.other, "commit", "-q", "-m", "workflow");

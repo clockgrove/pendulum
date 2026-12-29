@@ -2,7 +2,7 @@
 // Objective is the home of, which the reviewer then judges, and the deletions the pull request may not make yet. Each
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
-import { acceptanceEntries, lastRecord, marker, recordLine } from "./logic.mjs";
+import { blockerHere, sameRepo, issueRepo, acceptanceEntries, lastRecord, marker, recordLine } from "./logic.mjs";
 import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
 
 /**
@@ -18,7 +18,7 @@ export async function projectParent({ issue, read, here, objectiveLabel }) {
 }
 
 /** Whether issue `i`, as GitHub lists it, is one of repository `here`. */
-const inRepo = (i, here) => String(i?.repository_url ?? "").toLowerCase().split("/repos/").at(-1) === String(here ?? "").toLowerCase();
+const inRepo = (i, here) => sameRepo(issueRepo(i), here);
 
 /**
  * The project Objective `issue` is part of, or null: `{parent, title, body, compared, record, lines}`, its parent's
@@ -113,7 +113,7 @@ export async function waitsOf({ issue, carriers, blockers, children, here }) {
   while (todo.length) {
     const n = todo.pop();
     if (Object.hasOwn(waits, n)) continue;
-    const blocking = (await blockers(n)).filter((b) => b.state === "open" && (!b.repo || String(b.repo).toLowerCase() === String(here).toLowerCase())).map((b) => b.number);
+    const blocking = (await blockers(n)).filter((b) => b.state === "open" && blockerHere(b, here)).map((b) => b.number);
     // What `issue` itself waits for through its own sub-issues is no cycle of a sibling's, and is not followed.
     const kids = n === issue ? [] : (await children(n)).filter((c) => c.state === "open" && inRepo(c, here)).map((c) => c.number);
     waits[n] = [...new Set([...blocking, ...kids])];

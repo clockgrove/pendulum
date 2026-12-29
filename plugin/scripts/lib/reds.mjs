@@ -13,7 +13,7 @@
 import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
-import { filesDiff, trustedAuthor } from "./logic.mjs";
+import { sameRepo, filesDiff, trustedAuthor } from "./logic.mjs";
 import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, fileLines, isAggregate, logRead, namedFiles, needsOf, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
@@ -72,7 +72,7 @@ export function intermittentOn(name, runs) {
  * its own branch; a pull request's, on its head) is not: nothing runs it for the default branch again, so its red is
  * no base failure and no wait depends on it.
  */
-export const branchRun = (run, branch, repo) => !run || (run.head_branch === branch && (run.head_repository?.full_name ?? repo.full) === repo.full);
+export const branchRun = (run, branch, repo) => !run || (run.head_branch === branch && (run.head_repository?.full_name == null || sameRepo(run.head_repository.full_name, repo.full)));
 
 /** The workflow run a check suite came from, or null when GitHub names none (not an Actions suite). */
 export const suiteRun = async (repo, suite, actions) => (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`, actions))?.workflow_runs?.[0] ?? null;

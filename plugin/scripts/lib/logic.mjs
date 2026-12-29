@@ -1,6 +1,8 @@
 // Pure logic shared by the Pendulum scripts: no I/O, no GitHub, no harness.
 // Everything here is covered by test/ with `node --test`.
 
+import { commandText } from "./inputs.mjs";
+import { codeFence } from "./unwrap.mjs";
 import { parseToml } from "./toml.mjs";
 import { commandRefs as shellRefs, commandWords } from "./shell.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -11,26 +13,18 @@ import { timeRead } from "./stage-time.mjs";
 import { HOSTED } from "./adapters/decider.mjs";
 
 /** usage.mjs refusalCause, which harness.mjs reads too (usage.mjs noResetLimit). */
-export { refusalCause };
+export { commandText, refusalCause };
 
 // ---------------------------------------------------------------- validation commands
-
-/**
- * Validation commands run at the same time by default (#907). An adopter marks a command `serial:` when it must run
- * alone: after every command before it, and before every command after it.
- */
-const SERIAL = /^serial:\s*/;
-
-/** A validation command as it runs, without its `serial:` mark. */
-export const commandText = (command) => String(command).replace(SERIAL, "");
 
 /** The commands in run order as groups: each run of consecutive unmarked commands is one group, each `serial:` command its own. */
 export function validationGroups(commands) {
   const groups = [];
   for (const command of commands || []) {
-    const serial = SERIAL.test(command);
-    if (!serial && groups.at(-1) && !groups.at(-1).serial) groups.at(-1).commands.push(commandText(command));
-    else groups.push({ serial, commands: [commandText(command)] });
+    const text = commandText(command);
+    const serial = text !== command;
+    if (!serial && groups.at(-1) && !groups.at(-1).serial) groups.at(-1).commands.push(text);
+    else groups.push({ serial, commands: [text] });
   }
   return groups.map((g) => g.commands);
 }
@@ -1065,6 +1059,12 @@ export function priorityOf(issue) {
   return best;
 }
 
+/** GitHub ignores case in both parts of owner/name. An absent name never identifies a repository. */
+export const sameRepo = (a, b) => typeof a === "string" && !!a && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+/** A dependency without a repository belongs to the issue's own repository. */
+export const blockerHere = (b, here) => !b.repo || sameRepo(b.repo, here);
+
 /** The `owner/name` of an issue as GitHub's REST API gives it (its `repository.full_name`, else its `repository_url`), or null. */
 export const issueRepo = (i) => i?.repository?.full_name ?? /\/repos\/([^/]+\/[^/]+)$/.exec(String(i?.repository_url ?? ""))?.[1] ?? null;
 
@@ -1080,14 +1080,14 @@ export const crossWakes = (items, { here, objectiveLabel }) =>
   (items || [])
     .filter((i) => i?.state === "open" && (i.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === objectiveLabel))
     .map((i) => ({ repo: issueRepo(i), issue: i.number }))
-    .filter((w) => w.repo && Number.isSafeInteger(w.issue) && w.repo.toLowerCase() !== String(here).toLowerCase());
+    .filter((w) => w.repo && Number.isSafeInteger(w.issue) && !sameRepo(w.repo, here));
 
 /**
  * A blocking issue's name (#1007): `#n` in the Objective's own repository (`here`, `owner/name`), else `owner/name#n`,
  * since GitHub's issue dependencies cross repositories. `b`: {number, repo}, `repo` the blocker's `owner/name`
  * (issueRepo), null when unknown, which is read as `here`. GitHub's names ignore case, and so does this comparison.
  */
-export const blockerName = (b, here) => (!b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase() ? `#${b.number}` : `${b.repo}#${b.number}`);
+export const blockerName = (b, here) => (blockerHere(b, here) ? `#${b.number}` : `${b.repo}#${b.number}`);
 
 /**
  * Whether the listing's GitHub dependency summary (`issue_dependencies_summary`) says an issue has no blocker at all:
@@ -1096,6 +1096,9 @@ export const blockerName = (b, here) => (!b.repo || String(b.repo).toLowerCase()
  * themselves, each with its state (openBlockersOf), which count one as soon as it is added.
  */
 export const noBlockersCounted = (issue) => issue?.issue_dependencies_summary?.total_blocked_by === 0;
+
+/** A counted dependency absent from the list may be private. Even a closed one counts until we can read it. */
+export const unseenBlockers = (total, relations) => Number.isInteger(total) ? Math.max(0, total - relations.length) : 0;
 
 /**
  * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its read relations (`blockedBy`:
@@ -1111,7 +1114,7 @@ export function openBlockersOf(issue, here = null) {
   const total = issue.issue_dependencies_summary?.total_blocked_by;
   const read = issue.blockedBy ?? [];
   const names = read.filter((r) => r.state === "open").map((r) => blockerName(r, here));
-  const unseen = Number.isInteger(total) ? Math.max(0, total - read.length) : 0;
+  const unseen = unseenBlockers(total, read);
   // A parent whose next stage compares its list with its goal (project.mjs projectHolds) starts before its sub-issues.
   const children = issue.compares ? 0 : openChildrenOf(issue).open;
   return { count: names.length + unseen + children, names, unseen, children };
@@ -1205,7 +1208,7 @@ export const DONE_WINDOW_HOURS = 48;
 export function closedCardTidies(closed, { repo, objectiveLabel, now }) {
   const out = [];
   for (const c of closed || []) {
-    if (String(c.repo || "").toLowerCase() !== String(repo).toLowerCase()) continue;
+    if (!sameRepo(c.repo, repo)) continue;
     const labels = c.labels || [];
     if (labels.includes(objectiveLabel) && !(now - Date.parse(c.closedAt) >= DONE_WINDOW_HOURS * 3600_000)) continue;
     out.push({ number: c.number, itemId: c.itemId, labels: labels.filter((n) => STATE_LABELS[n]) });
@@ -1257,7 +1260,7 @@ export function startRanks({ issues, repo = null, statuses = {}, waits = {}, ope
   const ranks = new Map(issues.map((i) => [i.number, { priority: priorityOf(i), waitedFor: false, underWay: Object.hasOwn(openPrs, i.number) || paused.includes(i.number), compares: !!i.compares }]));
   const edges = issues
     .filter((i) => !STOPPED.has(statuses[i.number]))
-    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerName(b, repo) === `#${b.number}`).map((b) => b.number), waits[i.number], i.comparing?.number].filter((n) => ranks.has(n)).map((n) => [ranks.get(i.number), ranks.get(n)]));
+    .flatMap((i) => [...(i.blockedBy ?? []).filter((b) => b.state === "open" && blockerHere(b, repo)).map((b) => b.number), waits[i.number], i.comparing?.number].filter((n) => ranks.has(n)).map((n) => [ranks.get(i.number), ranks.get(n)]));
   for (const [, on] of edges) on.waitedFor = true;
   // Until nothing moves: a priority only ever rises, so a cycle ends too.
   for (let moved = true; moved; ) {
@@ -2996,14 +2999,9 @@ function acceptanceRead(body) {
   // The section's heading level while inside it, else 0.
   let level = 0;
   let current = null;
-  let fence = false;
+  const fence = codeFence();
   for (const raw of String(body || "").replace(/\r\n?/g, "\n").split("\n")) {
-    if (/^\s*(```|~~~)/.test(raw)) {
-      fence = !fence;
-      if (!level) outside.push(raw);
-      continue;
-    }
-    if (fence) {
+    if (fence.read(raw)) {
       if (!level) outside.push(raw);
       continue;
     }
@@ -3671,7 +3669,7 @@ let WRITERS = freshWriters(null);
 export const loginKey = (l) => String(l ?? "").trim().replace(/^@/, "").toLowerCase();
 const loginSet = (logins) => new Set((logins || []).map(loginKey).filter(Boolean));
 export const setWriters = (repoFull, logins) => {
-  const same = WRITERS.repo === repoFull;
+  const same = sameRepo(WRITERS.repo, repoFull);
   WRITERS = { ...freshWriters(repoFull), listed: true, logins: loginSet(logins), ...(same ? { maintainers: WRITERS.maintainers, checks: WRITERS.checks } : {}) };
 };
 /** A maintainers entry as `{login, id}`: `login#id` pins the account by its numeric id; a bare login has id null. */
@@ -3687,7 +3685,7 @@ export function parseMaintainer(entry) {
  * A bare login is trusted for nothing (doctor names the `login#id` to write).
  */
 export const setMaintainers = (repoFull, entries) => {
-  if (WRITERS.repo !== repoFull) WRITERS = freshWriters(repoFull);
+  if (!sameRepo(WRITERS.repo, repoFull)) WRITERS = freshWriters(repoFull);
   const parsed = (entries || []).map(parseMaintainer).filter(Boolean);
   WRITERS.maintainers = new Set(parsed.filter((m) => m.id).map((m) => m.id));
 };
@@ -3708,7 +3706,7 @@ export const FAILED_READ_MS = 60_000;
 export const AUTHOR_READS_MAX = 30;
 /** The permission reads of this window, for `repoFull` when given (another repository's list starts over). */
 const checksNow = (repoFull) => {
-  if (repoFull !== undefined && WRITERS.repo !== repoFull) WRITERS = freshWriters(repoFull);
+  if (repoFull !== undefined && !sameRepo(WRITERS.repo, repoFull)) WRITERS = freshWriters(repoFull);
   if (Date.now() - WRITERS.checks.since >= VERIFIED_TTL_MS) WRITERS.checks = freshChecks();
   return WRITERS.checks;
 };
@@ -3941,7 +3939,16 @@ export function restartedAt(comments) {
   return last;
 }
 
-export function maintainerDecisions(comments) {
+// A push can dismiss an approval without its author withdrawing a word. Only that dismissal has a commit.
+export function reviewStands(timeline) {
+  const stale = new Set();
+  for (const { event, dismissed_review: review } of timeline) {
+    if (event === "review_dismissed" && review?.state?.toUpperCase() === "APPROVED" && review.dismissal_commit_id) stale.add(Number(review.review_id));
+  }
+  return (state, id) => state !== "DISMISSED" || stale.has(id);
+}
+
+export function maintainerDecisions(comments, timeline = []) {
   const all = comments || [];
   // A restart (stop.mjs restartObjective) starts from the issue's current text: what was said before it is no decision.
   const since = Date.parse(restartedAt(all));
@@ -3953,9 +3960,12 @@ export function maintainerDecisions(comments) {
   const pendulumThread = (c) => c?.kind === "line" && pendulumReviews.has(c.pull_request_review_id);
   // Each review's state (APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED), its body empty or not: an inline comment
   // carries the state of the review it was posted in.
+  const stands = reviewStands(timeline);
+  const reviewId = (c) => c.kind === "review" ? c.id : c.kind === "line" ? c.pull_request_review_id : null;
   const reviewStates = new Map(all.filter((c) => c?.kind === "review").map((r) => [r.id, r.state ?? null]));
-  const stateOf = (c) => (c.kind === "review" ? (c.state ?? null) : c.kind === "line" ? (reviewStates.get(c.pull_request_review_id) ?? null) : null);
+  const stateOf = (c) => reviewStates.get(reviewId(c)) ?? null;
   return all
+    .filter((c) => stands(stateOf(c), reviewId(c)))
     .filter((c) => c?.user?.type !== "Bot" && !(c.body || "").includes("<!-- pendulum:") && (c.body || "").trim() && !pendulumThread(c) && !(Date.parse(c.created_at) <= since))
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     .map((c) => ({ author: c.user?.login ?? "?", authorId: c.user?.id ?? null, at: c.created_at, body: c.body.trim(), key: `${c.kind || "comment"}:${c.id}`, kind: c.kind || "comment", state: stateOf(c), seen: latest(c.created_at, c.updated_at), ...(c.on ? { on: c.on } : {}), ...(typeof c.html_url === "string" && c.html_url ? { url: c.html_url } : {}) }));
@@ -4668,7 +4678,7 @@ const isoOrNull = (t) => (t && Number.isFinite(Date.parse(t)) ? new Date(Date.pa
  */
 export function launchEvent(name, payload = {}, { issue = null, repoFull = "" } = {}) {
   if (issue) return { kind: "swept", issue: Number(issue), at: null };
-  const sameRepo = (full) => !repoFull || full === repoFull;
+  const own = (full) => !repoFull || sameRepo(full, repoFull);
   if (name === "issue_comment") {
     if (payload.action !== "created") return { skip: `issue_comment ${payload.action}` };
     if (payload.issue?.pull_request) return { skip: "a comment on a pull request" };
@@ -4684,14 +4694,14 @@ export function launchEvent(name, payload = {}, { issue = null, repoFull = "" } 
     if (!n) return { skip: `${name} on a branch that is not pendulum/<issue>` };
     // A fork's run can carry a pendulum/<n> branch name too; only this repository's own branch is an Objective's. A
     // check suite names no repository: the caller compares its head with the branch's (launchDecision headSha).
-    if (name === "workflow_run" && !sameRepo(s.head_repository?.full_name)) return { skip: "a workflow run from another repository" };
+    if (name === "workflow_run" && !own(s.head_repository?.full_name)) return { skip: "a workflow run from another repository" };
     return { kind: "checks", issue: n, at: isoOrNull(s.updated_at), sha: s.head_sha ?? null };
   }
   if (name === "pull_request") {
     const pr = payload.pull_request || {};
     const n = branchIssue(pr.head?.ref);
     if (!n) return { skip: "not a pendulum/<issue> branch" };
-    if (!sameRepo(pr.head?.repo?.full_name)) return { skip: "a PR from another repository" };
+    if (!own(pr.head?.repo?.full_name)) return { skip: "a PR from another repository" };
     const labelled = payload.action === "labeled" && payload.label?.name === REVIEW_LABEL;
     if (!labelled && payload.action !== "ready_for_review") return { skip: `pull_request ${payload.action}` };
     return { kind: "review", issue: n, pr: pr.number ?? null, at: isoOrNull(pr.updated_at), sha: pr.head?.sha ?? null, ready: payload.action === "ready_for_review", human: payload.sender?.type !== "Bot", draft: !!pr.draft };
@@ -5062,7 +5072,7 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
  * Returns {stage}, {requeue: reason} or {skip: reason}. Nothing here takes a slot: an answered Question goes back to
  * Queued and the dispatcher, the one place max_concurrent and daily_usd are decided, starts it.
  */
-export function launchDecision({ ev, state, record = null, trusted = false, fromSelf = false, closed = false, runningSince = null, review = null, headSha = null, checksDone = false, now = Date.now(), staleMs = 4 * 3600_000 }) {
+export function launchDecision({ ev, state, question, record = null, trusted = false, fromSelf = false, closed = false, runningSince = null, review = null, headSha = null, checksDone = false, now = Date.now(), staleMs = 4 * 3600_000 }) {
   if (ev.skip) return { skip: ev.skip };
   if (ev.kind === "stage") {
     // The running stage's own requests: only Pendulum's, and only for the claim the record still carries.
@@ -5098,6 +5108,8 @@ export function launchDecision({ ev, state, record = null, trusted = false, from
   if (ev.kind === "comment") {
     if (!ev.human) return { skip: "a comment by a bot" };
     if (!trusted) return { skip: "a comment by someone who is not a maintainer" };
+    if (prQuestion(question)) return { skip: "the Question waits for its PR to be marked ready" };
+    if (question && !afterQuestion(ev, question.at)) return { skip: "the comment did not follow the Question" };
     // A maintainer's comment on a Question may be its answer: back to Queued once the answer check lets it through
     // (launch.mjs, lib/answer-check.mjs), as re-applying the label does.
     return state === "Question" ? { requeue: "a maintainer answered the Question" } : { skip: `${state}: a comment starts nothing` };
@@ -5145,6 +5157,8 @@ export const WHOLE_ANSWER = "if you agree, close this issue as completed. If som
  * notice and the resume never disagree.
  */
 export const questionForm = ({ pr = null, askOnIssue = false } = {}) => (askOnIssue || !pr ? "issue" : "pr");
+/** A Question asked on the PR waits for ready. An issue Question can be answered by a comment alone. */
+export const prQuestion = (question) => question?.form === "pr";
 /** The Question notice's marker: one comment per run (`runId`), the form (questionForm) its last field. */
 export const questionMarker = (issue, { stage, runId, form }) => marker(issue, "question", `${stage}:${runId}:${form}`);
 const QUESTION_NOTICE = /^<!-- pendulum:(\d+):question:\S*:(issue|pr) -->/;
@@ -5169,18 +5183,8 @@ export function questionFormOf(comments, { issue, since }) {
   return best?.form ?? null;
 }
 
-/**
- * A comment that may answer a Question: a maintainer decision (objectiveDecisions: people with write access, never
- * Pendulum's own marked comments) made after the Question was asked, older than `graceMs` (on the sandbox route, the
- * comment's own launch gets that long; on any other route nothing launches on a comment, so the grace is 0). Whether it
- * gives a decision is the answer check's (lib/answer-check.mjs); with no decider, it resumes the Question.
- */
-export function missedAnswer(decisions, { questionSince, now = Date.now(), graceMs }) {
-  const since = Date.parse(questionSince);
-  if (!Number.isFinite(since)) return null;
-  // No grace: any answer since the Question, whatever this machine's clock says of GitHub's time.
-  return (decisions || []).find((d) => Date.parse(d.created_at ?? d.at) > since && (graceMs <= 0 || now - Date.parse(d.created_at ?? d.at) > graceMs)) ?? null;
-}
+/** Only a comment made after the Question can answer it. Editing an older comment does not make it new. */
+export const afterQuestion = (comment, since) => Date.parse(comment.created_at ?? comment.at) > Date.parse(since);
 
 /** How long the sweep leaves a sandbox whose stage ended moments ago to its launcher's end, which answers it first. */
 export const END_GRACE_MS = 10 * 60_000;

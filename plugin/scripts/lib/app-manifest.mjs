@@ -22,6 +22,7 @@
 // Where the browser cannot reach this machine's 127.0.0.1 (a remote shell; WSL with localhost forwarding off), the
 // address GitHub sent it to is pasted on stdin instead, or opened from this machine (`curl '<address>'`): the same
 // check takes it.
+import { sameRepo } from "./logic.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -253,8 +254,8 @@ export function preflightProblems({ repo, repoData, org = false, replace = false
       continue;
     }
     const list = got(`the repositories ${o}'s ${n} serves`, orgSecrets[n]?.repos);
-    const repos = (list?.repositories || []).map((r) => String(r.full_name || "").toLowerCase());
-    const others = repos.filter((r) => r !== repo.full.toLowerCase());
+    const repos = (list?.repositories || []).map((r) => r.full_name);
+    const others = repos.filter((r) => !sameRepo(r, repo.full));
     if (others.length || (list?.total_count ?? 0) > repos.length) out.push(`${o}'s ${n} also serves ${others.join(", ") || "other repositories"}: saving it for ${repo.name} alone would take it from them; use --secret-scope repo`);
     else if (list && !replace) out.push(`${o}'s ${n} already serves ${repoData.full_name}: pass --replace to overwrite it`);
   }

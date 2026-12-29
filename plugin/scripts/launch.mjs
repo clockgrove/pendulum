@@ -46,7 +46,7 @@ import { currentImage, imagePaths } from "./lib/image.mjs";
 import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
 import { drive } from "./lib/steps.mjs";
 import { applyExit, doctorBlock, objectiveDecisions } from "./lib/session.mjs";
-import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
+import { answerSteps, openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { objectiveInputs, routeAccountCheck } from "./lib/objective-trust.mjs";
 import { chatgptLogin, routeInputs, routeSecretSuffix } from "./lib/accounts.mjs";
@@ -359,7 +359,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
     const names = inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
     checksDone = head === record.head && names.length > 0 && !!(await checksOn(repo, head, names, opts).catch(() => null))?.done;
   }
-  return { labels, project, state, closed: !!(cause || hold), issueClosed: issueData.state !== "open", record, runningSince: due ? stintOf(facts.lease) : null, review, headSha: head, checksDone, eventAt: at, comments };
+  return { labels, project, state, question: facts.exits.findLast((x) => x.kind === "question"), closed: !!(cause || hold), issueClosed: issueData.state !== "open", record, runningSince: due ? stintOf(facts.lease) : null, review, headSha: head, checksDone, eventAt: at, comments };
 }
 
 /**
@@ -867,7 +867,7 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
   if (ctx.skip) return out({ exit: "skipped", reason: ctx.skip });
   const trusted = launchTrust(ev);
   const fromSelf = ev.kind === "stage" && isSelf({ user: ev.sender });
-  const decide = (c, e = ev) => launchDecision({ ev: e, state: c.state, record: c.record, trusted, closed: c.closed, fromSelf, runningSince: c.runningSince, review: c.review, headSha: c.headSha, checksDone: c.checksDone, staleMs: inputs.timeoutMinutes * 60_000 });
+  const decide = (c, e = ev) => launchDecision({ ev: e, state: c.state, question: c.question, record: c.record, trusted, closed: c.closed, fromSelf, runningSince: c.runningSince, review: c.review, headSha: c.headSha, checksDone: c.checksDone, staleMs: inputs.timeoutMinutes * 60_000 });
   const decision = decide(ctx);
   seen.stage = decision.stage ?? null;
   if (gate) {
@@ -882,21 +882,17 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
   const run = { inputs, defaults: { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, inputs[k]])), reviewerSet: inputs.reviewerSet }, eventName, runId, repo, n, ev, tokens, opts, decide, out, watch, seen, seal };
   if (decision.block) return out(await block(run, `launcher: ${decision.block}`));
   if (decision.requeue && ev.kind === "comment") {
-    // The answer check (lib/answer-check.mjs) on the gateway, when this job has a key: a comment that gives no
-    // decision on the Question keeps it open, with one notice; one judged no decision before never resumes it; a
-    // decision is recorded for the work stage. A read that fails requeues it, as before: the work stage judges it.
-    const asked = exitsOf(ctx.comments, n).records?.findLast((x) => x.kind === "question")?.at ?? null;
-    const pr = asked ? await findPr(repo, `pendulum/${n}`, opts).then((p) => ({ p: p ?? null }), () => null) : null;
-    const decisions = pr ? await objectiveDecisions(repo, { issue: n, prNumber: pr.p?.number ?? null }, opts, { strict: true, quiet: true }).catch(() => null) : null;
-    if (decisions) {
-      // Whatever the screen wrote or failed to write, its call's spend is written before the launcher goes on (a notice
-      // that failed books it again): the launcher's decisions comment, as the dispatcher's job does on its way out.
-      const screen = await screenAnswer({ check: openAnswerCheck({ inputs }), repo, issue: n, since: asked, comments: ctx.comments, decisions, label: inputs.objectiveLabel, appId: inputs.appId || null, opts, role: "launcher" }).finally(() => flushDecisionSpend(repo, opts, { role: "launcher" }));
-      if (!screen.requeue) return out({ exit: "skipped", reason: `#${n} (comment): the Question stays open: ${screen.why}` });
-    }
+    const found = await drive(answerSteps({ issue: n, state: ctx.state }), (s) => {
+      if (s.read === "asked") return ctx.question;
+      if (s.read === "pr") return findPr(repo, `pendulum/${n}`, opts);
+      if (s.read === "comments") return ctx.comments;
+      return objectiveDecisions(repo, { issue: n, prNumber: s.prNumber }, opts, { strict: true, quiet: true });
+    });
+    if (!found?.decisions) return out({ exit: "skipped", reason: `#${n} (comment): ${found?.retry ? `retry reading ${found.retry} next tick` : "no new answer to an issue Question"}` });
+    const screen = await screenAnswer({ check: openAnswerCheck({ inputs }), repo, issue: n, since: found.asked, comments: found.comments, decisions: found.decisions, label: inputs.objectiveLabel, appId: inputs.appId || null, opts, role: "launcher" }).finally(() => flushDecisionSpend(repo, opts, { role: "launcher" }));
+    if (!screen.requeue) return out({ exit: "skipped", reason: `#${n} (comment): the Question stays open: ${screen.why}` });
+    await writeExit(repo, n, { kind: "answered", stage: "launch", reason: decision.requeue }, opts);
   }
-  // The answer taken is a record (reconcile.mjs: `answered`): every later pass reads the Objective as Queued for its answer pass.
-  if (decision.requeue && ev.kind === "comment") await writeExit(repo, n, { kind: "answered", stage: "launch", reason: decision.requeue }, opts);
   if (decision.requeue) return out(await requeue(run, ctx.project, decision.requeue));
   if (decision.tick) return out({ exit: "tick", reason: `#${n}: ${decision.tick}` });
 

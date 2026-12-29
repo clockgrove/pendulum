@@ -18,7 +18,7 @@ import { choiceLabels, choiceOf, chosenInputs, foundationLabel, hostsOf, hostsPr
 import { planComment, planTextMarker, stampPlan } from "./handoff.mjs";
 import { waitOnAccounts } from "./account-wait.mjs";
 import { ACCOUNT_LABEL_PREFIX, NO_ACCOUNT, accountLabelNote, routeAccount, routeAccounts, routeAutoAccounts } from "./accounts.mjs";
-import { JOB_TOKEN_LOGIN, actorUser, isPendulumAppBot, isSelf, learnPendulumApp, pinnedMaintainer, selfLogin, writersRepo } from "./logic.mjs";
+import { sameRepo, JOB_TOKEN_LOGIN, actorUser, isPendulumAppBot, isSelf, learnPendulumApp, pinnedMaintainer, selfLogin, writersRepo } from "./logic.mjs";
 import { redFixAlerts } from "./red-fix.mjs";
 
 const WRITE = new Set(["admin", "write", "maintain"]);
@@ -58,7 +58,7 @@ const sameActor = (a, b) => !!a?.login && !!b?.login && a.login === b.login && a
 function vouchesGiven(repo, actor, permission) {
   // An App, a mannequin or any other non-person never vouches: its GraphQL login may be a person's login without `[bot]`.
   if (actor.__typename !== "User") return false;
-  if (writersRepo() === repo.full && pinnedMaintainer({ id: actor.databaseId })) return true;
+  if (sameRepo(writersRepo(), repo.full) && pinnedMaintainer({ id: actor.databaseId })) return true;
   const p = permission(actor.login);
   return p === undefined ? undefined : WRITE.has(p);
 }

@@ -32,6 +32,19 @@ export function manualConflict(draft, defaultBranch, branch, cause = "") {
 export const manualMergeFix = (defaultBranch, branch) => `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving those files, and pushing it.`;
 
 /**
+ * The parents to commit and revisions to diff for a draft. Built ahead, the explicit merge base is not a
+ * parent. A base merged with a later catch-up exists only in the mirror, so send it with the draft.
+ */
+export function draftPlan({ from, onto, since, under }) {
+  return {
+    parents: under ? [onto] : [from, onto],
+    branch: under ? [under, from] : [`${onto}...${from}`],
+    main: under ? [under, onto] : [`${from}...${onto}`],
+    extra: under && under !== since ? { "draft-base": under } : {},
+  };
+}
+
+/**
  * #1465: what the conflict pass is given for the conflicted file `path` of `draft` (outbox.mjs draft), from its
  * `shapes`: {lines, main, branch}. `lines`: each side's count of lines its change to the whole file adds and removes,
  * a fact the brief states and nothing decides on; `main` and `branch`, each {version, change}: git's arguments that
@@ -41,9 +54,9 @@ export const manualMergeFix = (defaultBranch, branch) => `Fix by merging \`origi
 export function rebuildOf(draft, path) {
   const shape = draft.shapes.get(path);
   if (!shape) return null;
-  const at = { main: draft.onto, branch: draft.from };
-  const side = (s, o) => ({ version: ["show", `${at[s]}:${path}`], change: ["diff", `${at[o]}...${at[s]}`, "--", path] });
-  return { lines: { main: lines(shape.main), branch: lines(shape.branch) }, main: side("main", "branch"), branch: side("branch", "main") };
+  const plan = draftPlan(draft);
+  const side = (head, range) => ({ version: ["show", `${head}:${path}`], change: ["diff", ...range, "--", path] });
+  return { lines: { main: lines(shape.main), branch: lines(shape.branch) }, main: side(draft.onto, plan.main), branch: side(draft.from, plan.branch) };
 }
 
 /**
@@ -139,7 +152,8 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
     : "";
   const both = ` Where each side added a different file at one path and each is an item of its own (one of a series, or applied, run or read once as a unit), keep the default branch's file there exactly as it is and write the branch's, whole, at a new path, the next free one where the repository numbers or orders them; carry into it whatever has to change with its place, and update what lists or refers to it. Only where the project can have just one file at that path, combine them there, keeping all that both bring. A file one side deleted can be kept, adapted or deleted; where you delete one the other side changed, carry that change to where the file's content moved.`;
   const choose = `The Objective is \`$PENDULUM_IN/issue.md\`, and the maintainers' decisions and answers are below where there are any: what one of them settles is settled, so apply it. Where both sides give one thing two different values and nothing settles it, choose as the pendulum-objective-plan skill's Question rule says: choose the value that keeps both changes working, and record it as an item under Assumptions in \`$PENDULUM_OUT/pr.md\` (where that file is not there yet, start it as a copy of \`$PENDULUM_IN/pr.md\`; change nothing else of it), saying both values, the one the merge has and why. Ask a Question only where that rule calls for one: write \`$PENDULUM_OUT/${EXIT_FILE}\` as {"exit": "question", "questions": [{"question": "...", "test": "contract" | "decision" | "access", "existing": "..."}]}, and nothing of the merge is pushed until it is answered.${unasked ? " The Question your last pass asked named no test of that rule, so it was not asked: choose, and record the choice." : ""}`;
-  const how = `Pendulum builds the merge commit, with ${draft.from} and ${draft.onto} as its parents, from what you leave: every change and deletion of a tracked file in your working tree, and each new file you staged. So \`git add\` each new file the merge needs (one you renumber or move a file to, a new test); a new file left unstaged is not in the merge. You need not commit. Run no reset, stash, rebase or checkout of a commit: each replaces files in your working tree, your own work among them. A change to a protected path is not pushed: leave those as the draft has them. Never fetch or pull. The branch's version of a file is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Run the tests that cover what you resolved. Then stop.`;
+  const plan = draftPlan(draft);
+  const how = `Pendulum builds the merge commit, with ${plan.parents.join(" and ")} as its ${plan.parents.length === 1 ? "parent" : "parents"}, from what you leave: every change and deletion of a tracked file in your working tree, and each new file you staged. So \`git add\` each new file the merge needs (one you renumber or move a file to, a new test); a new file left unstaged is not in the merge. You need not commit. Run no reset, stash, rebase or checkout of a commit: each replaces files in your working tree, your own work among them. A change to a protected path is not pushed: leave those as the draft has them. Never fetch or pull. The branch's version of a file is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${plan.branch.join(" ")}\`. Run the tests that cover what you resolved. Then stop.`;
   const decided = decisionsSection(decisions, undefined, { reviewer: true });
   return `${head}${relocked}\n\n${files.map(entry).join("\n")}\n\n${whole}${rebuild}${both}${regenerated(regenerate)}\n\n${choose}\n\n${how}${decided ? `\n\n${decided}` : ""}`;
 }
@@ -189,7 +203,7 @@ export function droppedRedoBlock({ what, kept, pass, died = false, lostAgain = f
  *   test of the Question rule (logic.mjs standingQuestions) stops with cause QUESTION_CAUSE and the questions as the
  *   reason, which every route asks (logic.mjs questionAsked); nothing is built or pushed, and the next pass has the
  *   answer among its decisions;
- * - the merge, built from what the pass chose and checked on exact facts (outbox.mjs result): its two parents, no
+ * - the merge, built from what the pass chose and checked on exact facts (outbox.mjs result): its parents, no
  *   conflict marker line the merge added, no unmerged path, no protected path changed. A failed fact gets one more pass
  *   told the fact, when `more()` says one may run (the stage's caps and deadline) and it ran a turn; then the merge is
  *   built and checked again. That pass is also told, and a merge that fails no fact gets it to be told (adviceSaid): the
