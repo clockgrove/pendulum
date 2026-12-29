@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
-import { factsOf } from "../scripts/lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
 import { startRanks } from "../scripts/lib/logic.mjs";
@@ -829,6 +829,25 @@ test("#1884 serve takes up stages during its first fetch and starts work, resume
   const tick = lines.find((l) => l.includes("tick: "));
   assert.deepEqual([tick.split(ref).length - 1, tick.split(`v${version}`).length - 1], [1, 1]);
   assert.equal(lines.filter((l) => l.includes(cause) && l.includes(`v${version}`)).length, 1);
+});
+
+test("#1884 during the startup fetch a stage paused past the claim pause waits here without resuming or being Blocked", async (t) => {
+  const issue = listed({ 8: ["pendulum:running"] }).get(8);
+  const lease = { route: "local", action: "work", live: false, renewed: Date.now() - LEASE_PAUSE_MS - 1 };
+  const resumed = [];
+  let decision;
+  await served(t, [{
+    pendulum: { version: "1.4.13", release: true, root: "/f" }, pins: ["v1.4.14"], settingsBranch: "main", settingsRead: {},
+    followPin: Local.prototype.followPin,
+    releaseOpts: { git: () => new Promise(() => {}) },
+    pausedHere: async () => [8],
+    resume: async (n) => resumed.push(n),
+    async dispatchTick(inputs, { localHeld }) {
+      decision = reconcile(factsOf({ issue, lease, comments: [], now: Date.now(), maxParts: inputs.maxParts, localHeld: localHeld[8] }));
+      return { ready: [] };
+    },
+  }], { forS: 0 });
+  assert.deepEqual([resumed, decision.state, decision.action], [[], "Running", "wait"]);
 });
 
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {

@@ -814,6 +814,24 @@ test("#1884 only a loop that has yet to run on its pin holds starts throughout t
   assert.equal(await switched.followPin(), false);
 });
 
+test("#1884 a loop started on a workflow pinning main keeps starting stages while it fetches a later tag", async () => {
+  const loop = fetchingPin();
+  const { pins, repin } = loop;
+  Object.assign(loop, { pins: ["main"], repin: null, settingsRead: {} });
+  await loop.followPin();
+  Object.assign(loop, { pins, repin });
+  assert.equal(await loop.followPin(), false);
+});
+
+test("#1884 a stale matching pin after a failed settings read leaves the first fetched pin to hold starts", async () => {
+  const loop = fetchingPin();
+  const { pins, repin } = loop;
+  Object.assign(loop, { pins: [`v${loop.pendulum.version}`], repin: null, settingsFailed: { at: Date.now() } });
+  await loop.followPin();
+  Object.assign(loop, { pins, repin, settingsRead: {}, settingsFailed: null });
+  assert.equal(await loop.followPin(), true);
+});
+
 test("#1884 a failed restart ends the initial hold on the running release", async () => {
   const loop = fetchingPin();
   const own = loop.stageRoot();
@@ -839,7 +857,7 @@ test("followPin: once fetched, every stage starts on the new pin, and serve star
   fx.release("9.9.9");
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const execs = [];
-  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", settingsBranch: "main", pins: ["v0.9.30"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", settingsBranch: "main", settingsRead: {}, pins: ["v0.9.30"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: (...args) => execs.push(args) });
   const own = loop.stageRoot();
   await loop.followPin();
   loop.pins = ["v9.9.9"];
@@ -926,8 +944,8 @@ test("followPin: a failed fetch is tried again after ten minutes, a corrected pi
   try {
     // #7's stage is in flight here, being set up.
     const one = [7];
-    const loop = Object.assign(Object.create(Local.prototype), { inherited: holderId(), settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "9.9.8", commit: older, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
-    assert.equal(await loop.followPin(one), false, "the fetch starts, and stages go on starting meanwhile");
+    const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", settingsRead: {}, pins: ["v9.9.9"], pendulum: { version: "9.9.8", commit: older, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
+    assert.equal(await loop.followPin(one), true);
     assert.equal(loop.repin.state, "fetching");
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "ready");

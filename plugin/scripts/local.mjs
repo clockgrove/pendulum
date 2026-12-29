@@ -444,6 +444,7 @@ const harnessLimited = (r, harness) => [r.usageLimit, r.limitRefused].some((x) =
 const probeServed = (rec) => !!rec && rec.ok === true && !rec.noRun && !rec.timedOut && !rec.stopped && rec.exitCode === 0 && (rec.harness !== "claude" || rec.subtype === "success") && servedPass(rec);
 /** A pinned release serve could not fetch or start is tried again after this long (followPin). */
 export const PIN_RETRY_MS = 10 * 60_000;
+const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
 /**
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
  * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
@@ -5543,7 +5544,7 @@ export class Local {
 
   /** Hold starts only at startup, until the switch or a failed attempt. A loop restarted by a switch is already running. */
   waitingForFirstPin() {
-    return !this.ranPinned && !this.inherited && (this.repin?.state === "fetching" || this.repin?.state === "ready");
+    return !this.pinSettled && !this.inherited && takingPin(this.repin);
   }
 
   /**
@@ -5566,13 +5567,14 @@ export class Local {
     this.pendulum ??= runningPendulum();
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
+    // Remember a failed attempt before replacing it. The clone's pin alone cannot settle startup.
+    if ((this.repin && !takingPin(this.repin)) || (!d.follow && this.settingsRead)) this.pinSettled = true;
     const ref = d.follow ? d.ref : null;
     if (this.repin && this.repin.ref !== ref) {
       log(`clockgrove/pendulum@${this.repin.ref} is no longer the workflow's pin: serve stays on ${name}`);
       this.repin = null;
     }
     if (d.same) {
-      if (this.pins?.length) this.ranPinned = true;
       this.pinNoted = null;
       return false;
     }
@@ -5606,7 +5608,7 @@ export class Local {
         });
     }
     const r = this.repin;
-    if (r.state !== "fetching" && r.state !== "ready") return false;
+    if (!takingPin(r)) return false;
     const own = [...(this.probeRun ? ["the sandbox probe"] : []), ...(this.probing?.size ? [`${this.probing.size} account probe(s)`] : [])];
     const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set(), busy: own.length > 0 });
     if (step === "switch") return this.stopping ? false : this.restartOn(r);
@@ -6395,7 +6397,8 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       steps.mark("setup");
-      const paused = holdAll ? [] : await reads.during(() => this.pausedHere(busy));
+      // During a switch the dispatcher still needs to know which paused stages this loop will resume.
+      const paused = machine.all ? [] : await reads.during(() => this.pausedHere(busy));
       reads.keepTexts((p) => this.keptPage(p));
       steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
@@ -6406,9 +6409,9 @@ export class Local {
       // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
       const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
       // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (stageOrder).
-      const due = new Map([
+      const due = new Map(holdAll ? [] : [
         ...paused.map((n) => [n, { issue: n, kind: "resume", ...rank(this.listing?.issues.get(n) ?? {}, n) }]),
-        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }])),
+        ...pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }]),
       ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).

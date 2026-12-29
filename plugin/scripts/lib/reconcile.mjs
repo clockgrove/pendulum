@@ -1435,6 +1435,8 @@ function lostLease(f, lease) {
   if (lease.route === "local") {
     if (!STAGE_ACTIONS.has(lease.action)) return null;
     if (f.resume) return { state, lost: true, action: stage === "review" ? "start review" : "start work", stage, why: "its stage was lost on this machine; resumed" };
+    // The dispatching loop is back and holds this stage even while a release switch delays its resume.
+    if (f.localHeld) return { state, action: "wait", event: "local-pause", until: null, why: f.localHeld };
     const until = lease.renewed + f.pauseMs;
     if (f.now < until) return { state, lost: true, action: "wait", event: "local-pause", until, why: `the local loop holding it (${lease.holder}) is away; its serve resumes it` };
     return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume`, why: "its local loop never came back" };

@@ -1117,7 +1117,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
-      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: openBlockersOf(issue, repo.full), ...extra });
+      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, localHeld: localHeld?.[n], reads, blocked: openBlockersOf(issue, repo.full), ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
       const stamp = keptStamp(issue, facts.read, { given, listedAt });
