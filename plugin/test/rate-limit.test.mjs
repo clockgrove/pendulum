@@ -7,13 +7,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentHold, quotaHold, restQuota, tickDeadlines, tickHoldUntil, tickLimit } from "../scripts/dispatch.mjs";
 import { RETRY_WAKE_MS, nextWake } from "../scripts/lib/logic.mjs";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentHold, nextHold } from "../scripts/lib/content-hold.mjs";
-import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
-import { holdsDir } from "../scripts/lib/holds.mjs";
-import { processRecord } from "../scripts/lib/proc.mjs";
+import { WRITE_GAP_MS, contentHold, nextHold, noteAccount } from "../scripts/lib/content-hold.mjs";
+import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, contentHeld, contentOpen, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { HOLD_MAX_MS, accountHolds, holdsDir } from "../scripts/lib/holds.mjs";
+import { processRecord, processStopped } from "../scripts/lib/proc.mjs";
 import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
 
 const ORIGIN = "https://api.github.test";
@@ -32,12 +33,12 @@ async function clocks(fn) {
   const saved = { retry: { sleep: RETRY.sleep, now: RETRY.now, random: RETRY.random }, outage: { sleep: OUTAGE.sleep, now: OUTAGE.now, random: OUTAGE.random } };
   let t = START;
   const held = [];
-  const sleep = (ms) => new Promise((resolve) => held.push({ ms, resolve }));
+  const sleep = (ms) => new Promise((resolve) => held.push({ ms, at: t + ms, resolve }));
   const release = async () => {
     await new Promise((r) => setImmediate(r));
-    const next = held.shift();
+    const next = held.sort((a, b) => a.at - b.at).shift();
     if (!next) return null;
-    t += Math.max(0, next.ms);
+    t = Math.max(t, next.at);
     next.resolve();
     await new Promise((r) => setImmediate(r));
     return next.ms;
@@ -359,25 +360,332 @@ test("#20: a Block's record goes before its draft; a Question's refused record t
   assert.deepEqual(w.done, [], "a PR that was a draft already stays one");
 });
 
-test("a limit on creating content is one hold for the account: a refusal met together never lengthens it, one after it doubles it, and one process at a time tries past it", () => {
+test("a refusal met together never lengthens the hold, one after it doubles it", () => {
   const first = nextHold(null, { sentAt: START, now: START + 1000 });
   assert.equal(first.until, START + 61_000, "GitHub's documented minute");
   assert.deepEqual(nextHold(first, { sentAt: START, now: START + 2000 }), first);
   assert.equal(nextHold(first, { sentAt: first.until, now: first.until }).until, first.until + 120_000);
   assert.equal(nextHold(first, { askedMs: 5000, sentAt: first.until, now: first.until }).until, first.until + 5000, "the time GitHub gives stands");
-  const [a, b] = [contentHold(ORIGIN, "one"), contentHold(ORIGIN, "one")];
-  const hold = a.refused(START, null, START + 1000);
-  assert.deepEqual(b.read(hold.until), hold, "read by every process of the account");
-  assert.equal(a.take(hold), true);
-  assert.equal(b.take(hold), false);
-  a.landed(hold, hold.until);
-  assert.equal(b.read(hold.until), null);
+});
+
+test("a refusal received in the send millisecond counts only once", () => {
+  const first = nextHold(null, { sentAt: START, now: START });
+  assert.equal(nextHold(first, { sentAt: START, now: START + 1 }).n, 1);
+});
+
+test("a token known only on disk shares the account's one content record", async () => {
+  const dir = join(holdsDir(), "names");
+  noteAccount(ORIGIN, "a", 7, dir);
+  const other = await import("../scripts/lib/content-hold.mjs?other");
+  other.noteAccount(ORIGIN, "b", 7, dir);
+  const a = contentHold(ORIGIN, "a", dir);
+  const b = contentHold(ORIGIN, "b", dir);
+  assert.equal(b.key, a.key);
+  b.refused(START, null, START);
+  assert.equal(readdirSync(dir).filter((f) => f.startsWith("github-content.")).length, 1);
+});
+
+test("a success on another token resets consecutive refusals for the whole account", () => {
+  noteAccount(ORIGIN, "first", 8);
+  noteAccount(ORIGIN, "next", 8);
+  const a = contentHold(ORIGIN, "first");
+  const b = contentHold(ORIGIN, "next");
+  assert.equal(a.refused(0, null, 0).until, 60_000);
+  const twice = a.refused(65_000, null, 65_000);
+  assert.equal(twice.until, 185_000);
+  assert.equal(twice.n, 2);
+  b.sending(twice.until);
+  b.landed(twice.until);
+  assert.equal(a.read(twice.until).sent, twice.until);
+  const after = a.refused(186_000, null, 186_000);
+  assert.equal(after.n, 1);
+  assert.equal(after.until, 246_000);
+});
+
+test("an earlier send's success leaves a newer refusal standing", () => {
+  const a = contentHold(ORIGIN, "late");
+  const b = contentHold(ORIGIN, "late");
+  a.refused(0, null, 0);
+  a.sending(START);
+  const newer = b.refused(START, null, START + 1);
+  a.landed(START + 2);
+  assert.equal(b.read(START + 2).until, newer.until);
+});
+
+test("the first create takes its turn without sleeping", async () => {
+  await clocks(async ({ held, now }) => {
+    const gate = contentGate("POST", ORIGIN, "alone", true);
+    const result = gate.enter({});
+    await settle();
+    assert.equal(held.length, 0);
+    assert.equal(await result, false);
+    assert.equal(contentHold(ORIGIN, "alone").read(now()).sent, now());
+    gate.landed();
+  });
+});
+
+function burst(id) {
+  const tokens = ["x", "y", "z"].map((t) => t + id);
+  for (const token of tokens) noteAccount(ORIGIN, token, id);
+  return tokens.flatMap((token) => Array.from({ length: 3 }, () => contentGate("POST", ORIGIN, token, true)));
+}
+
+test("nine creates on three tokens send a second apart without a hold", async () => {
+  await clocks(async ({ release, now }) => {
+    const sent = [];
+    const calls = burst(9).map(async (gate) => {
+      await gate.enter({});
+      sent.push(now() - START);
+      await OUTAGE.sleep(300);
+      gate.landed();
+    });
+    while ((await release()) !== null);
+    await Promise.all(calls);
+    assert.deepEqual(sent, Array.from({ length: 9 }, (_, i) => i * 1000));
+  });
+});
+
+test("an opening admits three successes and just one refusal before everyone waits again", async () => {
+  await clocks(async ({ release, now }) => {
+    waitOutages();
+    const gates = burst(10);
+    const store = contentHold(ORIGIN, "x10");
+    store.refused(now(), null, now());
+    const sent = [];
+    const calls = gates.map(async (gate) => {
+      await gate.enter({});
+      sent.push(now());
+      if (sent.length <= 3) gate.landed();
+      else gate.failed({ rateLimited: true, status: 429 }, now());
+    });
+    const done = Promise.allSettled(calls);
+    while ((await release()) !== null);
+    const [wake] = sent;
+    assert.ok(wake >= START + LIMIT_WAIT_MS);
+    assert.deepEqual(sent, [wake, wake + 1000, wake + 2000, wake + 3000]);
+    const hold = store.read(now());
+    assert.equal(hold.n, 1);
+    assert.equal((await done).filter((r) => r.reason?.resetAt === hold.until).length, 5);
+  });
+});
+
+test("a new arrival cannot pass a waiting create", () => {
+  const first = contentHold(ORIGIN, "line");
+  const waiting = contentHold(ORIGIN, "line");
+  assert.ok(first.take());
+  assert.equal(waiting.take(), false);
+  first.leave();
+  assert.equal(first.take(), false);
+  assert.ok(waiting.take());
+  waiting.leave();
+  first.leave();
+});
+
+test("an unwritable folder still gives this process one turn and one last send", () => {
+  const dir = join(holdsDir(), "unwritable");
+  mkdirSync(holdsDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(dir, "");
+  const a = contentHold(ORIGIN, "local", dir);
+  const b = contentHold(ORIGIN, "local", dir);
+  assert.ok(a.take());
+  a.sending(START);
+  assert.equal(b.take(), false);
+  a.landed(START);
+  assert.ok(b.take());
+  assert.equal(b.read(START).sent, START);
+  b.leave();
+});
+
+test("a lease waits for the turn and declines a hold that appeared meanwhile", async () => {
+  await clocks(async ({ held, release, now }) => {
+    const owner = contentHold(ORIGIN, "lease");
+    assert.ok(owner.take());
+    const lease = contentGate("POST", ORIGIN, "lease", false);
+    const call = lease.enter({}).catch((e) => e);
+    await settle();
+    assert.equal(held.length, 1);
+    const hold = owner.refused(now(), WRITE_GAP_MS, now());
+    owner.leave();
+    await release();
+    assert.equal(held.length, 0);
+    assert.equal((await call).heldUntil, hold.until);
+    assert.equal(owner.read(now()).n, 1);
+  });
+});
+
+test("an unanswered create keeps the turn past the gap but a waiter can give up", async () => {
+  await clocks(async ({ release, now, held }) => {
+    const owner = contentGate("POST", ORIGIN, "slow", true);
+    await owner.enter({});
+    const waiter = contentGate("POST", ORIGIN, "slow", true);
+    const end = now() + WRITE_GAP_MS;
+    const result = waiter.enter({ end }).catch((e) => e);
+    await release();
+    assert.equal(held.length, 0);
+    assert.equal((await result).heldUntil, end + WRITE_GAP_MS);
+    const store = contentHold(ORIGIN, "slow");
+    assert.ok(store.busy());
+    owner.landed();
+    assert.ok(store.take());
+    store.leave();
+  });
+});
+
+test("GitHub's own time for a request over, an unanswered create no longer holds up the next", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = contentGate("POST", ORIGIN, "lost", true);
+  await slow.enter({});
+  const next = contentHold(ORIGIN, "lost");
+  assert.equal(next.take(), false);
+  t.mock.timers.tick(RETRY.gatewayMs);
+  assert.ok(next.take());
+  slow.landed();
+  assert.ok(next.busy(), "a late answer leaves the next one's turn alone");
+  next.leave();
+});
+
+test("taking turns holds no start; a limit does", () => {
+  const store = contentHold(githubOrigin(), "starts");
+  assert.ok(store.take());
+  store.sending(START);
+  assert.equal(contentHeld(null, "starts"), null);
+  store.leave();
+});
+
+test("a stage that stopped waiting for outages still takes its turn", async () => {
+  await clocks(async ({ release }) => {
+    waitOutages();
+    stopWaiting();
+    const [first, last] = [1, 2].map(() => contentGate("POST", ORIGIN, "ending", true));
+    await first.enter({});
+    const sent = last.enter({});
+    await release();
+    first.landed();
+    while ((await release()) !== null);
+    assert.equal(await sent, true);
+    last.landed();
+  });
+});
+
+test("a waiter that died in the line holds up nobody", () => {
+  const dir = join(holdsDir(), "line-dead");
+  const store = contentHold(ORIGIN, "behind", dir);
+  assert.ok(store.take());
+  const name = readdirSync(dir).find((f) => f.endsWith(".turn")).replace(/turn$/, "wait.0");
+  store.leave();
+  writeFileSync(join(dir, name), JSON.stringify({ ...processRecord(), start: "1", order: 1 }), { mode: 0o600 });
+  assert.ok(store.take());
+  store.leave();
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".wait.")), []);
+});
+
+test("a process that lost its turn while stopped leaves the new holder's alone", () => {
+  const dir = join(holdsDir(), "resumed");
+  const store = contentHold(ORIGIN, "resumed", dir);
+  assert.ok(store.take());
+  const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  writeFileSync(file, JSON.stringify(processRecord(process.ppid)));
+  store.leave();
+  assert.ok(store.busy());
+});
+
+test("the loop and its stages share the hold on their App token, and its record goes once no hold can last", () => {
+  const dir = join(holdsDir(), "app");
+  noteAccount(ORIGIN, "app", null, dir);
+  const hold = contentHold(ORIGIN, "app", dir).refused(START, null, START);
+  const [name] = readdirSync(dir);
+  assert.equal(JSON.parse(readFileSync(join(dir, name), "utf8")).until, hold.until);
+  const written = lstatSync(join(dir, name)).mtimeMs;
+  accountHolds({ dir }).until("a", written + HOLD_MAX_MS);
+  assert.equal(readdirSync(dir).length, 1);
+  accountHolds({ dir }).until("a", written + HOLD_MAX_MS + 1000);
+  assert.equal(readdirSync(dir).length, 0);
+});
+
+test("a waiter passed over while it was stopped takes a new place in the line", () => {
+  const dir = join(holdsDir(), "passed");
+  const holder = contentHold(ORIGIN, "passed", dir);
+  const waiter = contentHold(ORIGIN, "passed", dir);
+  assert.ok(holder.take());
+  assert.equal(waiter.take(), false);
+  rmSync(join(dir, readdirSync(dir).find((f) => f.includes(".wait."))));
+  assert.equal(waiter.take(), false);
+  holder.leave();
+  assert.ok(waiter.take());
+  waiter.leave();
+});
+
+test("a stopped process keeps no turn", { skip: process.platform === "win32" }, () => {
+  const dir = join(holdsDir(), "stopped");
+  const store = contentHold(ORIGIN, "stopped", dir);
+  assert.ok(store.take());
+  const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  store.leave();
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    writeFileSync(file, JSON.stringify(processRecord(child.pid)));
+    assert.equal(store.take(), false);
+    store.leave();
+    child.kill("SIGSTOP");
+    while (!processStopped(child.pid));
+    assert.ok(store.take());
+    store.leave();
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("a failed create releases a turn even without a hold", async () => {
+  const gate = contentGate("POST", ORIGIN, "throw", true);
+  const failure = new Error();
+  await assert.rejects(withRetry("POST", () => { throw failure; }, createAgain(null), { gate }), (e) => e === failure);
+  assert.equal(contentHold(ORIGIN, "throw").busy(), false);
+});
+
+test("aborting during the gap releases the turn", async () => {
+  await clocks(async ({ release }) => {
+    const store = contentHold(ORIGIN, "abort");
+    store.sending(START);
+    const stop = new AbortController();
+    const gate = contentGate("POST", ORIGIN, "abort", true);
+    const call = gate.enter({ signal: stop.signal });
+    await settle();
+    assert.ok(store.busy());
+    stop.abort();
+    const ended = assert.rejects(call, (e) => e === stop.signal.reason);
+    await release();
+    await ended;
+    assert.equal(store.busy(), false);
+  });
+});
+
+test("a bound shorter than the remaining gap gives up the turn without sending", async () => {
+  await clocks(async ({ held }) => {
+    const store = contentHold(ORIGIN, "bound");
+    store.sending(START);
+    const gate = contentGate("POST", ORIGIN, "bound", true);
+    const ended = assert.rejects(gate.enter({ end: START }), { heldUntil: START + WRITE_GAP_MS });
+    await settle();
+    assert.equal(held.length, 0);
+    await ended;
+    assert.equal(store.busy(), false);
+  });
+});
+
+test("waiting for a lease to be possible does not spend a send", async () => {
+  noteAccount(githubOrigin(), "open", 11);
+  await clocks(async ({ now }) => {
+    await contentOpen("issues", { token: "open" });
+    assert.equal(contentHold(githubOrigin(), "open").read(now()), null);
+  });
 });
 
 test("a refused create and the next create behind it leave the login's REST quota alone", async () => {
   const token = "creates";
+  noteAccount(githubOrigin(), token, 12);
   const gate = contentGate("POST", githubOrigin(), token, false);
   const since = spentMeetings();
+  await gate.enter({});
   const refusal = answerError("POST", 403, new Headers({ "retry-after": "60" }), "{}");
   assert.throws(() => gate.failed(refusal, Date.now()), (e) => e === refusal);
   await assert.rejects(gate.enter({}), { heldUntil: refusal.heldUntil });
@@ -398,7 +706,18 @@ test("Actions backs off an untimed content hold even when it ended during the ti
   assert.equal(Date.parse(wake.at), now + 2 * RETRY_WAKE_MS);
 });
 
-test("a create behind that limit: outside a stage it keeps one bound, a turn left by a gone process is free, and a failed cleanup never fails a create that landed", async () => {
+test("a dead holder loses the account's turn", () => {
+  const dir = join(holdsDir(), "dead");
+  const store = contentHold(ORIGIN, "gone", dir);
+  assert.ok(store.take());
+  const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
+  store.leave();
+  writeFileSync(file, JSON.stringify({ ...processRecord(), start: "1" }));
+  assert.ok(store.take());
+  store.leave();
+});
+
+test("outside a stage a create keeps one bound, and a failed cleanup never fails a create that landed", async () => {
   const what = "POST repos/o/r/issues/7/comments";
   const dir = holdsDir();
   const turnFile = () => join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
@@ -416,15 +735,7 @@ test("a create behind that limit: outside a stage it keeps one bound, a turn lef
     assert.ok(now() - START <= RETRY.maxWaitMs, `${now() - START}`);
     resetNetwork();
 
-    const store = contentHold(ORIGIN, "two");
-    for (const left of [JSON.stringify({ ...processRecord(), start: "1" }), ""]) {
-      const hold = store.refused(now(), 1, now());
-      assert.equal(store.take(hold), true);
-      writeFileSync(turnFile(), left);
-      assert.equal(store.take(hold), true, `a leftover turn: ${left}`);
-      store.leave(hold);
-    }
-    store.refused(now(), 1, now() - 1);
+    contentHold(ORIGIN, "two").refused(now(), 1, now() - 1);
     const landed = create(async () => {
       const turn = turnFile();
       rmSync(turn);

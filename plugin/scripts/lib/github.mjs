@@ -16,7 +16,7 @@ import { countResponse, hosted } from "./hosted-calls.mjs";
 import { noteAnswer, noteFailed, notePage, noteWait } from "./tick-reads.mjs";
 import { drive } from "./steps.mjs";
 import { READS_AT_ONCE, askOnce, waitOut } from "./moment.mjs";
-import { LIMIT_WAIT_MS, WRITE_GAP_MS, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
+import { LIMIT_WAIT_MS, WRITE_GAP_MS, accountOf, contentHold, createsContent, nextHold, noteAccount } from "./content-hold.mjs";
 import { whenText } from "./clock.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, fetchFailureCode, networkBack, noteLimit, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, resetCode, limitBound, limitText, secondaryKey, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
@@ -514,8 +514,23 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
   let reached = false;
   // The secondary limit this call met on a core request (nextHold).
   let limited = null;
+  const tryOnce = async (n) => {
+    const waited = gate && (await gate.enter({ deadlineAt, signal, end }));
+    let sentAt;
+    try {
+      if (waited && limitBound() !== null) end = bound();
+      sentAt = OUTAGE.now();
+      if (gate) signal?.throwIfAborted();
+      const answer = await attempt(n, reached);
+      // An answer from elsewhere (an edit through GraphQL, #1019) leaves the quota spent.
+      if (quota && answer?.spentStill !== true) clearSpent(quota);
+      gate?.landed();
+      return { answer };
+    } catch (e) {
+      return { e, sentAt, held: gate?.failed(e, sentAt) };
+    }
+  };
   for (let n = 1; ; n += 1) {
-    let e;
     if (origin && waitingOutages() && outageOn(origin)) {
       await hostBack(origin, outageOn(origin).code, { deadlineAt, signal });
       end = bound();
@@ -527,20 +542,9 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     // A quota given up on whose reset is still ahead: not sent, as the limit this process gave up on.
     const spent = quota ? spentOn(quota) : null;
     if (spent) throw spent;
-    // Last before the request: what throws in between would keep the account's turn (contentGate).
-    // Its wait is the call's own bound too, never a new one, except in a stage, which waits to its deadline (limitBound).
-    if (gate && (await gate.enter({ deadlineAt, signal, end })) && limitBound() !== null) end = bound();
-    const sentAt = OUTAGE.now();
-    try {
-      const answer = await attempt(n, reached);
-      // An answer from elsewhere (an edit through GraphQL, #1019) leaves the quota spent.
-      if (quota && answer?.spentStill !== true) clearSpent(quota);
-      gate?.landed();
-      return answer;
-    } catch (err) {
-      e = err;
-    }
-    const held = gate?.failed(e, sentAt);
+    const result = await tryOnce(n);
+    if ("answer" in result) return result.answer;
+    const { e, held, sentAt } = result;
     if (!notDone(e)) reached = true;
     // Ended by its caller: no wait and no retry follows.
     if (signal?.aborted) throw e;
@@ -734,107 +738,140 @@ export { LIMIT_WAIT_MS };
 /** The quota of a quotaKey (`core`, `graphql`...). */
 const quotaResourceOf = (key) => String(key ?? "").split(" ")[1];
 
-// How many creates of this process wait on a hold (contentGate): the progress card's goes after them (contentHeld).
+// Concurrent creates share the first lookup. Only the caller's own token can identify its account.
+const lookingUp = new Map();
+async function identify(origin, token, deadlineAt, signal) {
+  if (!token || accountOf(origin, token) !== undefined || origin !== new URL(API()).origin) return;
+  const key = quotaKey(origin, token);
+  if (!lookingUp.has(key)) {
+    const read = rest("user", { token, appAsked: true, noRateWait: true, holdWait: false, deadlineAt, signal }).catch((e) => {
+      if (e.status >= 400 && e.status < 500 && !e.rateLimited) noteAccount(origin, token, null);
+    });
+    lookingUp.set(key, read.finally(() => lookingUp.delete(key)));
+  }
+  await lookingUp.get(key);
+}
+
+// A progress card goes after the creates already waiting here (contentHeld).
 let waitingCreates = 0;
 
-/**
- * The way through GitHub's limit on creating content (content-hold.mjs) for one create on `url`, `what` its method and path,
- * for withRetry. `enter`: while a hold stands, waits for its end within the process's bound (limitBound: a stage's
- * deadline, else the call's retry bound) and then for this process's turn, one create at a time, a second between;
- * resolves to whether it waited; past the bound it throws the limit as an outage of the account's creates, the request not
- * sent. `landed()` ends the hold, `leave()` the turn alone. `failed(e, sentAt)` records a refusal and returns whether to
- * go again (through `enter`). `wait` false: the refusal or the hold is thrown at once, with `heldUntil`.
- */
+/** A lease declines a standing hold, but waits its turn like every other create. */
 export function contentGate(what, url, token, wait) {
-  const origin = new URL(url).origin;
+  const { origin, host } = new URL(url);
   let turn = null;
-  const of = () => contentHold(origin, tokenOf(token));
+  let given = null;
+  let writer;
   const thrown = (key, until, e = new GitHubError("", 403, "", { rateLimited: true })) => {
     const now = OUTAGE.now();
-    if (!e.message) e.message = `${what} not sent: ${limitText("content", new URL(url).host, whenText(until))}`;
+    if (!e.message) e.message = `${what} not sent: ${limitText("content", host, whenText(until))}`;
     return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: now, resetAt: until, heldUntil: until, key, endpoint: what });
   };
-  return {
-    async enter({ deadlineAt, signal, end }) {
-      const store = of();
-      let waited = false;
-      try {
-        for (;;) {
-          const now = OUTAGE.now();
-          const hold = store.read(now);
-          if (!hold) return waited;
-          const mine = hold.until <= now && store.take(hold);
-          if (mine) {
-            turn = { store, hold };
-            return waited;
-          }
-          const until = Math.max(hold.until, now + WRITE_GAP_MS);
-          if (!wait) throw thrown(store.key, until);
-          if (!waited) waitingCreates += 1;
-          waited = true;
-          if (hold.until <= now) {
-            // Another create has the turn: its answer says whether GitHub takes new content again.
-            const limit = Math.min(limitBound() ?? end, deadlineAt);
-            if (stoppedWaiting() || until > limit) throw thrown(store.key, until);
-            await OUTAGE.sleep(WRITE_GAP_MS, signal);
-            signal?.throwIfAborted();
-          } else if (waitingOutages() || stoppedWaiting()) {
-            const past = spentOn(store.key);
-            if (past) throw past;
-            goingQuiet();
-            await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt, resetAt: hold.until, key: store.key, signal, limit: limitBound() ?? end });
-          } else {
-            if (hold.until > end) throw thrown(store.key, hold.until);
-            log(`GitHub ${what}: ${limitText("content", new URL(url).host, whenText(hold.until))}`);
-            await pauseFor(jitter(hold.until - now, true));
-          }
+  const leave = () => {
+    clearTimeout(given);
+    turn?.leave();
+    turn = null;
+  };
+  const acquire = async ({ deadlineAt = Infinity, signal, end = callEnd() }, ready) => {
+    signal?.throwIfAborted();
+    writer = await currentToken(token);
+    const limit = Math.min(limitBound() ?? end, deadlineAt);
+    const since = OUTAGE.now();
+    await identify(origin, writer, limit, signal);
+    const store = contentHold(origin, writer);
+    let waited = false;
+    let taken = false;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const now = OUTAGE.now();
+        const hold = store.read(now);
+        const held = hold?.until > now;
+        // Even a hold that ended during the wait calls for a fresh lease stamp.
+        if (!wait && (held || (hold?.n && hold.at >= since))) throw thrown(store.key, hold.until);
+        if (!held && !taken && store.take()) {
+          taken = true;
+          continue; // Read again under the turn, including after every sleep.
         }
-      } finally {
-        if (waited) waitingCreates -= 1;
+        const due = hold && hold.sent + WRITE_GAP_MS;
+        if (!held && taken && !(due > now)) {
+          ready?.(store, now, hold);
+          turn = store;
+          // GitHub ends a request after this long: an answer still missing then is the network's, and holds up nobody else.
+          given = setTimeout(store.leave, RETRY.gatewayMs).unref();
+          return waited;
+        }
+        if (!waited) waitingCreates += 1;
+        waited = true;
+        if (!held) {
+          const until = due > now ? due : now + WRITE_GAP_MS;
+          if ((hold?.n && stoppedWaiting()) || until > limit) throw thrown(store.key, until);
+          await waitOut(() => OUTAGE.sleep(until - now, signal));
+          continue;
+        }
+        store.leave();
+        taken = false;
+        if (waitingOutages() || stoppedWaiting()) {
+          const past = spentOn(store.key);
+          if (past) throw past;
+          goingQuiet();
+          await hostBack(origin, RATE_LIMIT_SPENT, { deadlineAt: limit, resetAt: hold.until, key: store.key, signal, limit });
+        } else {
+          if (hold.until > limit) throw thrown(store.key, hold.until);
+          log(`GitHub ${what}: ${limitText("content", host, whenText(hold.until))}`);
+          await waitOut(() => OUTAGE.sleep(Math.min(jitter(hold.until - now, true), limit - now), signal));
+        }
       }
+    } finally {
+      if (!turn) store.leave();
+      if (waited) waitingCreates -= 1;
+    }
+  };
+  return {
+    enter: (opts) => acquire(opts, (store, now, hold) => store.sending(now, hold)),
+    open: (opts) => acquire(opts),
+    get token() {
+      return writer;
     },
     landed() {
-      turn?.store.landed(turn.hold, OUTAGE.now());
-      turn = null;
+      turn.landed(OUTAGE.now());
+      leave();
     },
-    leave() {
-      turn?.store.leave(turn.hold);
-      turn = null;
-    },
+    leave,
     failed(e, sentAt) {
-      const had = turn;
-      turn = null;
-      if (!githubLimit(e) || e.code === RATE_LIMIT_SPENT) return void had?.store.leave(had.hold);
-      const store = of();
-      const hold = store.refused(sentAt, e.waitMs ?? null, OUTAGE.now());
-      noteLimit(store.key, hold.until, { asked: e.waitMs > 0 });
-      had?.store.leave(had.hold);
-      if (!wait) throw thrown(store.key, hold.until, e);
-      return true;
+      try {
+        if (!githubLimit(e) || e.code === RATE_LIMIT_SPENT) return false;
+        const store = turn ?? contentHold(origin, tokenOf(token));
+        const hold = store.refused(sentAt, e.waitMs ?? null, OUTAGE.now());
+        noteLimit(store.key, hold.until, { asked: e.waitMs > 0 });
+        if (!wait) throw thrown(store.key, hold.until, e);
+        return true;
+      } finally {
+        leave();
+      }
     },
   };
 }
 
 /**
- * Until when (ms) a create on `path` with `token` waits, or null when none does: the hold's end, or a second from now
- * while another create has the turn past it or waits for it here. Text that can wait (a progress card) goes after them.
+ * Until when (ms) GitHub's limit holds a create on `path` with `token`, or null when it does not: the hold's end, or a
+ * second from now while another create tries it past that end or waits for it here. Taking turns alone holds nothing. Text that can wait (a progress card) goes after them.
  */
 export function contentHeld(path, token) {
   const store = contentHold(new URL(API()).origin, tokenOf(token));
   const now = OUTAGE.now();
   const hold = store.read(now);
-  if (!hold) return null;
-  return hold.until > now ? hold.until : waitingCreates > 0 || store.busy(hold) ? now + WRITE_GAP_MS : null;
+  if (!hold?.n) return null;
+  return hold.until > now ? hold.until : waitingCreates > 0 || store.busy() ? now + WRITE_GAP_MS : null;
 }
 
 /** The bound (ms) of one call's waits outside a stage, for a caller that waits (contentOpen) and calls again within it. */
 export const callEnd = () => RETRY.now() + RETRY.maxWaitMs;
 
-/** Wait out a hold on creating content, as a create would (contentGate `enter`), sending nothing; until `end` (callEnd) at most outside a stage. */
+/** Wait for a turn without recording a send; until `end` (callEnd) at most outside a stage. */
 export async function contentOpen(path, { token, deadlineAt = Infinity, signal = null } = {}, end = callEnd()) {
   const url = `${API()}/${path}`;
   const gate = contentGate(`POST ${path}`, url, token, true);
-  await gate.enter({ deadlineAt, signal, end: Math.min(end, deadlineAt) });
+  await gate.open({ deadlineAt, signal, end: Math.min(end, deadlineAt) });
   gate.leave();
 }
 
@@ -1256,7 +1293,9 @@ export async function rest(path, opts = {}) {
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.
   let sent = { token: null, at: 0 };
   const one = async (_n, reached) => {
-    sent = { token: await currentToken(token), at: Date.now() };
+    // A create already refreshed its token to take the corresponding account's turn.
+    if (gate) sent = { token: gate.token, at: Date.now() };
+    else sent = { token: await currentToken(token), at: Date.now() };
     const key = reads ? readKey(url, { raw: raw ? accept : null, token: sent.token }) : null;
     const kept = key ? reads.get(key) : undefined;
     let res;
@@ -1311,7 +1350,7 @@ export async function rest(path, opts = {}) {
     const data = text.trim() ? JSON.parse(text) : null;
     noteCommentNodes(data);
     if (method === "POST") commentPosted(path, data);
-    if (method === "GET" && path === "user" && sent.at) noteAccount(sent.token, data?.id);
+    if (method === "GET" && path === "user" && sent.token) noteAccount(new URL(url).origin, sent.token, data?.id);
     if (method === "GET") noteIssueRead(path, data);
     else noteCommentWrite({ method, path, data, status: res.r?.status ?? 200 });
     if (!paginate) return data;
