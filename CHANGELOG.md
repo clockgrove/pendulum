@@ -4,6 +4,10 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.9](https://github.com/clockgrove/pendulum/releases/tag/v1.6.9) · 2026-12-29
+
+- **GitHub's passing GraphQL failures no longer Block a stage** ([#1836](https://github.com/clockgrove/pendulum/issues/1836)). GitHub sometimes answers "Something went wrong while executing your query", and the same call works a moment later. Pendulum now retries it or waits it out, as it does for GitHub's other outages, so finished work is not lost to it.
+
 ### [1.6.8](https://github.com/clockgrove/pendulum/releases/tag/v1.6.8) · 2026-12-28
 
 - **No stage starts past what memory holds** ([#1833](https://github.com/clockgrove/pendulum/issues/1833)). When no more stages fit in memory, a loop still started one more every minute or so, and their tests later filled the machine. A stage now starts only while memory holds every running one and the new one, each at the average peak measured on that machine.
