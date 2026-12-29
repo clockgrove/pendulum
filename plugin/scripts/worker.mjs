@@ -194,7 +194,7 @@ export async function workBegin({ repo, issue, token, inputs, deadlineAt }, st, 
     await on.finish("skipped", what);
     return null;
   }
-  st.stopLease = on.keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  st.stopLease = on.keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => st.progress.lost(other) });
   return { begun };
 }
 
@@ -872,6 +872,7 @@ async function main() {
   const app = keeper.app;
   const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, keeper, app, pendulumTree, records, tmp, protectedList, usageDir });
   st.progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
+  set.watch(st.progress);
   st.progress.commits(st.checkout);
 
   // While the work pass runs on the local route (not a send-back's): the pause's record a usage limit leaves for the next
@@ -905,16 +906,8 @@ async function main() {
   const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     keeper.stop();
-    // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
-    // now (#910): its lease goes first, so the next stage, which waits for it (act.mjs), starts while this one prices its
-    // passes (the relay's endPass lookups, up to ENDPASS_LOOKUP_MS), archives and writes its spend line. Its usage record
-    // still holds the final totals: it is written below as before.
-    // Only once that record reads back (act.mjs endLease): else the lease stays and expires into the lost-stage rule.
-    const handedOn = !!st.leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
-    if (handedOn) {
-      await st.stopLease();
-      await endLease(repo, issue, st.leased, token, { exit: { kind: exit, stage: "work" } });
-    }
+    // Only the lease holder edits the shared progress card, through its final spend write.
+    st.quiet ||= !st.leased;
     // Its loop's pause for the machine's memory: the work pass's record goes with it, as with a usage limit's, for the next work stage.
     const memory = wait?.event === MEMORY_PAUSE ? { ...stagePause(), continue: await pauseRead() } : null;
     // Totals once the relay has closed: every call in flight is priced by then.
@@ -997,7 +990,7 @@ async function main() {
     // here, the state drawn from it, and the lease released once the record reads back (act.mjs endLease); an exit with
     // no record (an outage's) leaves the lease to expire into the lost-stage rule. A stage that never began holds
     // nothing and records nothing.
-    if (st.leased && !handedOn) {
+    if (st.leased) {
       await st.stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "work", pr: st.pr?.number ?? null, reason, delivers, rebase: rebasing, whole, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));

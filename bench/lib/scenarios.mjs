@@ -22,7 +22,7 @@ import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { prNotes, HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { progressStage, spendParts, stageSections, sumSpend, prNotes, HOLD_LABEL, WAKE_SLACK_MS, acceptanceEntries, blockCauseOf, blockNextOf, bodyFindingId, bodyFindings, issueRepo, ledgerOfComment, marker, parseWake, setSelf, lastRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { closedMark, lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
@@ -38,8 +38,23 @@ import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { PRIORITIES } from "../../plugin/scripts/lib/issue-meta.mjs";
 import { overlapOf, placeAt } from "../../plugin/scripts/lib/overlap.mjs";
 import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
+import { buildReport, readReport, reportScope } from "../../plugin/scripts/lib/report.mjs";
 import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
 import { intermittentOn } from "../../plugin/scripts/lib/reds.mjs";
+
+/** Compare the actual progress comment with the report built from stage records. */
+async function checkProgress(c, n, comments) {
+  const isStage = (x) => ["work", "review"].includes(progressStage(x.body));
+  const cards = comments.filter((x) => x.user?.type === "Bot" && stageSections([x], n).some(isStage));
+  const stages = stageSections(cards, n).filter(isStage);
+  const lines = stages.map((x) => spendParts(x.body)).filter(Boolean);
+  const read = await readReport(repoOf(c.repo), reportScope({ issue: [String(n)] }), { token: ghLoginToken(), appId: APP_ID, stages: true });
+  const { totals, breakdowns } = buildReport(read);
+  const usd = breakdowns.stage.filter((r) => r.stages).flatMap((r) => Object.values(r.cost.usd)).reduce((a, b) => a + b, 0);
+  const sum = sumSpend(lines);
+  Object.assign(c.evidence, { cards: cards.length, sections: stages.length, stageUsd: sum.usd, reported: totals.stages, reportedUsd: usd });
+  return cards.length === 1 && stages.length > 1 && lines.length === stages.length && totals.stages === stages.length && usd.toFixed(6) === sum.usd.toFixed(6);
+}
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -2186,7 +2201,7 @@ export const SCENARIOS = [
     cost: "one small Objective (a work stage and a review stage with its answer rounds)",
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["digitGap"],
-    steps: ["file the Objective; wait for it to end", "read the answer rounds record on the issue and the PR's pendulum:review-trigger label events", "assert a round was taken without a review label of its own"],
+    steps: ["file the Objective; wait for it to end", "compare the progress card’s stages and spend with the report", "read the answer rounds record on the issue and the PR's pendulum:review-trigger label events", "assert a round was taken without a review label of its own"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -2204,7 +2219,9 @@ export const SCENARIOS = [
       if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
       // The rounds taken on this PR (session.mjs answerRoundsOf): the record's JSON line on the issue.
       const head = `<!-- pendulum:${n}:answer-rounds-record `;
-      const line = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "answer-rounds"))).flatMap((x) => x.body.split("\n")).find((l) => l.startsWith(head) && l.endsWith(" -->"));
+      const comments = await c.issueComments(n);
+      if (!(await checkProgress(c, n, comments))) return c.fail(`#${n} should have one progress card with every stage and matching report totals`);
+      const line = comments.filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "answer-rounds"))).flatMap((x) => x.body.split("\n")).find((l) => l.startsWith(head) && l.endsWith(" -->"));
       const rec = line ? JSON.parse(line.slice(head.length, -4)) : null;
       const rounds = Number(rec?.pr) === pr.number && Array.isArray(rec.rounds) ? rec.rounds.length : 0;
       const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === "pendulum:review-trigger").length;
@@ -2567,7 +2584,7 @@ export const SCENARIOS = [
           if (wait.held) return c.fail(`#${n} ended ${wait.held} with no base-wait record: the red on main was read as the PR's own`);
           if (!wait.commands) return c.notExercised(`PR #${pr.number} waits on ${wait.jobs.join(", ")}, a required check: the red was not the local commands'`);
           // The passes each of its stages recorded so far (the ledger line of its progress comments): none a fix pass.
-          const fixes = (await c.issueComments(n)).flatMap((x) => ledgerOfComment(x.body)?.ledger ?? []).filter((e) => passKind(e.label) === "fix").length;
+          const fixes = stageSections(await c.issueComments(n), n).flatMap((x) => ledgerOfComment(x.body)?.ledger ?? []).filter((e) => passKind(e.label) === "fix").length;
           if (fixes) return c.fail(`#${n} spent ${fixes} fix pass(es) on a red the default branch shares`);
           (c.evidence.baseWaits ??= []).push(wait.id);
         }
@@ -2679,7 +2696,7 @@ export const SCENARIOS = [
       const job = await c.waitFor(`the Action's review job on PR #${pr.number}`, async () => (await c.jobs((j) => j.name === `review (pendulum/${n})` && j.status === "completed" && j.started_at >= labelledAt))[0], { every: 15_000, until: Date.now() + 15 * 60_000, soft: true });
       if (!job) return c.notExercised(`no review job ran for PR #${pr.number} within 15 minutes of its label`);
       c.evidence.job = job.html_url;
-      const cards = (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:progress:`));
+      const cards = stageSections(await c.issueComments(n), n);
       if (cards.length) return c.fail(`${cards.length} progress comment(s) on #${n} for a stage that never ran: ${cards.map((x) => x.html_url).join(", ")}`);
       const labels = (await c.pull(pr.number)).labels.map((l) => l.name);
       if (!labels.includes(REVIEW)) return c.fail(`the review job took ${REVIEW} off PR #${pr.number}; the local loop needs it`);

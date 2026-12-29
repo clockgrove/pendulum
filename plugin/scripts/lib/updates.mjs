@@ -10,7 +10,7 @@
 // and the PR's merge ends it. The count is a fact of Pendulum's own records, never a timer or a threshold. The comment
 // holds nothing and decides nothing; `pendulum report` lists it under faults.
 import { getPr, githubNow, listComments, listReviews, rest } from "./github.mjs";
-import { prNotes, MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, quietRef, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { withStageSections, prNotes, MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, quietRef, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { recordAuthor } from "./reconcile.mjs";
 import { readyAt, recordMove } from "./overlap.mjs";
 import { noticePost } from "./session.mjs";
@@ -56,7 +56,7 @@ export const sentBackAt = (comments, issue, head, own = ownDefault) => !!head &&
 export function movesOf(comments, issue, own = ownDefault) {
   const homes = [marker(issue, "progress").replace(" -->", ":"), marker(issue, "overlap").replace(" -->", ":")];
   const seen = new Map();
-  for (const c of comments || []) {
+  for (const c of withStageSections(comments, issue)) {
     if (!own(c) || !homes.some((h) => startsWith(c, h))) continue;
     for (const m of movedIn(c.body)) if (!seen.has(moveKey(m))) seen.set(moveKey(m), m);
   }

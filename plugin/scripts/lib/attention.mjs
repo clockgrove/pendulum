@@ -71,8 +71,7 @@ export function attentionOf(facts, decision, { repo = null } = {}) {
   if (!QUIET.has(decision.action)) return null;
 
   const card = facts.progress ?? null;
-  // A card still running whose stage wrote the newest record may be a stage that handed off on it (worker.mjs
-  // handedOn) and has not written its end yet; one that ended on an exit the newest record is not, wrote none.
+  // The stage may have recorded its exit before its final card edit landed.
   const unrecorded = card && after(card.at, last?.at) && (card.ended === null ? last?.stage !== card.stage : !(last?.stage === card.stage && last?.kind === card.ended));
   if (!lease && unrecorded && (card.ended === null || STAGE_EXITS.has(card.ended))) {
     const end = card.ended === null ? "stopped reporting before its end" : `ended \`${card.ended}\``;

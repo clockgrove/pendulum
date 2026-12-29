@@ -243,7 +243,7 @@ The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
 
-Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
+Each stage records its dollars on the progress card, so `daily_usd` counts local and Actions spend together.
 Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 

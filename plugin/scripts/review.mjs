@@ -1723,7 +1723,7 @@ export async function reviewCued({ repo, issue, token, inputs }, { pr, issueNow,
   return true;
 }
 
-export async function reviewBegin({ repo, issue, token, inputs, deadlineAt }, st, { pr, issueNow, startNotes, startEvents }, on) {
+export async function reviewBegin({ repo, issue, token, inputs, deadlineAt, progress }, st, { pr, issueNow, startNotes, startEvents }, on) {
   // The Objective's facts, reconciled: this stage starts only when the review (or a Question's answer pass on its PR)
   // is the next action, and under its lease (act.mjs beginStage). A person's go beside a ready mark starts the work
   // stage instead, a work stage that still holds the lease is waited out, and two stages never run on one branch.
@@ -1739,7 +1739,7 @@ export async function reviewBegin({ repo, issue, token, inputs, deadlineAt }, st
     return null;
   }
   st.leased = begun.who;
-  st.stopLease = on.keepLease(repo, issue, st.leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  st.stopLease = on.keepLease(repo, issue, st.leased, "review", token, { onLost: (other) => progress.lost(other) });
   // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
   // call, its label taken off as on any outage, which the dispatcher relaunches (session.mjs runnerToolsEnd).
   const noTools = on.runnerToolsEnd();
@@ -2203,6 +2203,7 @@ async function main() {
   st.lfsAsked = null;
   st.ciAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
+  set.watch(progress);
   const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, progress, records, access, tmp, branch, defaultBranch, app, keeper, writersKnown, pendulumTree, protectedList, usageDir });
   if (st.pr.html_url) progress.link(`PR #${st.pr.number}`, st.pr.html_url);
   // The work lineage's session (a restored worker session, a fix pass, the answer pass): what a later stage resumes.
@@ -2272,6 +2273,8 @@ async function main() {
   };
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     keeper.stop();
+    // Only the lease holder edits the shared progress card, through its final spend write.
+    st.quiet ||= !st.leased;
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(st.relay);
     st.requests?.stop();

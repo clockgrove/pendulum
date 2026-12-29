@@ -40,7 +40,7 @@ import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
-import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, ownRecord, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
+import { stageSections, KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, ownRecord, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
 import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
@@ -673,7 +673,7 @@ export async function collectUsage(adapter, record, n, seal = null) {
 export function stageProgressComment(comments, n, stage, claim) {
   if (!/^[0-9a-f]{12}$/.test(String(claim)) || !["work", "review"].includes(stage)) return null;
   const key = new RegExp(`^<!-- pendulum:${Number(n)}:progress:${stage}:(?:\\d{1,20}-)?${claim} -->\n`);
-  return (comments || []).find((c) => ownRecord(c) && key.test(c.body || "")) ?? null;
+  return stageSections(comments, n).find((c) => ownRecord(c) && key.test(c.body || "")) ?? null;
 }
 
 /**

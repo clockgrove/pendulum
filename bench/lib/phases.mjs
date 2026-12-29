@@ -1,6 +1,6 @@
 // phases.mjs: minutes per phase of an Objective, and each run's dispatch latency, read from Pendulum's progress comments.
 //
-// Each run (work, review) writes one `<!-- pendulum:N:progress:... -->` comment, from its first post (the stage's start)
+// Each run (work, review) writes a `<!-- pendulum:N:progress:... -->` section, from its first post (the stage's start)
 // to its last write (its exit), and on it the records that time what it did: the ledger line (logic.mjs
 // ledgerOfComment: each harness pass with its start and end) and the steps line (plugin objective-time.mjs stepsOf: each
 // validation command, each wait on the required checks, and a local stage's first-time clone). Categories, each moment
@@ -8,7 +8,7 @@
 // run's start to its first pass, command or wait), model (harness passes: work, fix, conflict, reviewer, answer
 // passes), ciWait (waiting for required checks), overlap (a pass running while a wait on checks it runs beside is still
 // going: in neither model nor ciWait), other (the rest of the run). A run's display lines are never read.
-import { firstPostedAt, ledgerOfComment, sandboxRecord, spendParts } from "../../plugin/scripts/lib/logic.mjs";
+import { stageSections, firstPostedAt, ledgerOfComment, sandboxRecord, spendParts } from "../../plugin/scripts/lib/logic.mjs";
 import { stepsOf } from "../../plugin/scripts/lib/objective-time.mjs";
 import { waitingLabels } from "../../plugin/scripts/lib/issue-meta.mjs";
 import { PR_STATUS, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
@@ -20,7 +20,6 @@ import { PR_STATUS, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs"
  */
 export const showsOnly = (e, pr = false) => !!e?.label && ((e.label.name in PR_STATUS && (pr || !STATE_LABELS.includes(e.label.name))) || waitingLabels([e.label]).length > 0);
 
-const MARK = (issue) => `<!-- pendulum:${issue}:progress`;
 const iso = (v) => (typeof v === "string" ? Date.parse(v) : NaN);
 const span = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b > a ? [a, b] : null);
 /** `spans` merged where they touch, oldest first. */
@@ -72,7 +71,7 @@ export function runPhases(c) {
  * so `modelMinutes` misses their passes; `basis` names them.
  */
 export function phaseMinutes(comments, issue) {
-  const runs = (comments || []).filter((c) => (c.body || "").startsWith(MARK(issue)));
+  const runs = stageSections(comments, issue);
   const timed = runs.map(runPhases).filter(Boolean);
   if (!timed.length) return { runs: runs.length, firstSetupMinutes: null, setupMinutes: null, modelMinutes: null, ciWaitMinutes: null, overlapMinutes: null, otherMinutes: null, basis: runs.length ? `${runs.length} progress comment(s), none with a ledger or steps line` : "no progress comment" };
   const sum = (k) => Math.round(timed.reduce((s, r) => s + r[k], 0) * 10) / 10;
@@ -140,11 +139,10 @@ const skipped = (body) => {
 
 /**
  * The runs that did work, oldest first: {stage, run (the launching Actions run's id, or null), at, comment}. `at` is the
- * comment's first post: a card posted again below a newer comment (#1018) records it (`posted`).
+ * section's first post (`posted`).
  */
 function progressRuns(comments, issue) {
-  return (comments || [])
-    .filter((c) => (c.body || "").startsWith(MARK(issue)))
+  return stageSections(comments, issue)
     // A run whose spend line records it skipped or stopped with no harness pass was a duplicate trigger (ready_for_review
     // beside the label, a draft PR) or a person's stop, and did no work.
     .filter((c) => !skipped(c.body))

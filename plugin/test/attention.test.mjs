@@ -74,7 +74,7 @@ test("exit-missing: a stage card newer than the newest exit record, with no reco
   assert.equal(attentionAnchor(N, a), `${N}:exit-missing:${Date.parse(at(2)) / 1000}`);
   // Its record there: nothing to tell.
   assert.equal(attention([exitsC([delivered, { kind: "waiting", stage: "review", at: at(9), pr: 77, event: "checks", on: "a" }]), card("review", at(2), "waiting")], { now: 40 }), null);
-  // A card still running whose own stage wrote the newest record may have handed off on it (worker.mjs handedOn): not told.
+  // A card still running whose own stage wrote the newest record may still be writing its final spend: not told.
   assert.equal(attention([exitsC([{ kind: "blocked", stage: "review", at: at(5), pr: 77, reason: "x" }]), card("review", at(6))], { now: 40 }), null);
   // A card that stopped reporting after another stage's record: told.
   assert.equal(attention([exitsC([delivered]), card("review", at(6))], { now: 40 })?.kind, "exit-missing");
