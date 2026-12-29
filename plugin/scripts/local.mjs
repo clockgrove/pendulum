@@ -5733,18 +5733,19 @@ export class Local {
    * Keep a turn only while work is ready under this loop's own limits. Refresh the notice on quiet rounds too,
    * without changing its last start while a long dispatch runs.
    */
-  sayReady(stages = [], slots = null) {
+  sayReady(stages = [], slots = null, tickMs) {
     const able = this.stopping ? [] : this.ableStarts(stages);
     const box = able.length ? slots.look() : null;
     const ready = Math.min(able.length, box?.capLeft ?? able.length);
-    this.writeUrgent({ issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null });
+    this.writeUrgent({ issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
   }
 
   /** The waiting starts and the P0s among them, for the other loops (machine.mjs noteUrgent). */
-  writeUrgent(said) {
-    this.urgentSaid = said;
+  writeUrgent(said, tickMs = RESUME_POLL_MS) {
+    // Taking some places during dispatch updates the count without extending the turn.
+    this.urgentSaid = { ...said, until: said.until ?? Date.now() + tickMs };
     try {
-      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, last: this.lastStart, ...said });
+      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, last: this.lastStart, ...this.urgentSaid });
     } catch (e) {
       this.slotTrouble(e);
     }
@@ -5759,7 +5760,7 @@ export class Local {
     const left = (n) => n === null ? null : Math.max(0, n - count);
     const ready = left(Math.min(said.ready, box.capLeft));
     const issues = said.issues.filter((n) => !urgent.some((x) => x.issue === n)).slice(0, ready);
-    this.writeUrgent({ ready, issues, own: left(said.own), ownSpare: left(said.ownSpare) });
+    this.writeUrgent({ ...said, ready, issues, own: left(said.own), ownSpare: left(said.ownSpare) });
   }
 
   /** A tick's starts held only for a place, from both the dispatcher and the loop's reviews and resumes. */
@@ -5809,7 +5810,7 @@ export class Local {
    * `start`'s `since`: when the stage started, for one that runs already (taken up after a switch): its slot says so,
    * so the machine's CPU reading counts it as held all along, not as started with this loop (machine.mjs takenSince).
    * A place is left for each P0 another loop here waits with (placesBeside), also by a loop that holds none: `urgent`,
-   * given to `take` and `left`, is the P0s among the starts asked for. At the pace, ready loops take turns. `box()`
+   * given to `take` and `left`, is the P0s among the starts asked for. Ready loops take turns within a priority. `box()`
    * then says whose place it leaves (`leaves`, and as its `why`). `look()` reads the room again.
    */
   takeSlots(box, running) {
@@ -6303,10 +6304,6 @@ export class Local {
         this.opts.token = now;
         refused = null;
       }
-      const pauseFor = async (ms) => {
-        if (!ended) await tickPause(ms, (w) => (this.wake = w));
-        this.wake = null;
-      };
       // The workflow as the default branch has it now: its settings, and its Pendulum pin, taken at this stage boundary.
       await this.refreshSettings().catch((e) => log(`settings: ${e.message.slice(0, 160)}`));
       this.applyLocalLimits();
@@ -6341,6 +6338,14 @@ export class Local {
       if (capNow !== shownCap) log(`this loop: at most ${capNow} Objective stage(s) at once on this machine (${box.cap >= box.budget ? `the machine's budget${box.cap > box.budget ? `; PENDULUM_LOCAL_MAX_CONCURRENT ${box.cap} is above it` : ""}` : "PENDULUM_LOCAL_MAX_CONCURRENT"})`);
       shownCap = capNow;
       const slots = this.takeSlots(box, running);
+      const pauseFor = async (ready, opens, took) => {
+        const ms = ended ? 0 : Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now()));
+        // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
+        // Even after a quiet round, taking a place needs a whole dispatch.
+        this.sayReady(ready, slots, ms + took);
+        if (!ended) await tickPause(ms, (w) => (this.wake = w));
+        this.wake = null;
+      };
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
       slots.take(left.length, { force: true });
       // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
@@ -6355,8 +6360,7 @@ export class Local {
         // The usage-limit holds its starts still wait on, re-checked when due as after a whole tick.
         void this.probeHolds();
         log(turn.quiet ? `tick: nothing changed${slots.box().leaves ? `; ${slots.box().why}` : ""}; ${inFlight()}; the tick took ${Math.round((Date.now() - began) / 1000)} s` : `tick: put off until about ${whenText(turn.until)}, so that the login's GitHub requests last until they are reset at ${whenText(turn.quota.resetAt)} (${turn.quota.remaining} left); ${inFlight()}`);
-        this.sayReady(turn.quota?.remaining === 0 ? [] : was.ready, slots);
-        await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
+        await pauseFor(turn.quota?.remaining === 0 ? [] : was.ready, opens, was.took);
         continue;
       }
       was = null;
@@ -6563,11 +6567,11 @@ export class Local {
         return;
       }
       const ready = this.readyLeft({ waitLine, due: able(), deadlines: result.deadlines });
-      this.sayReady(ready, slots);
       // A tick that changed what the next one would start (tickAgain) runs the next at once, so a blocker's close and
       // its Waiting Objective's start, or a review label put back and its review, are one tick apart, not a pause (#1526).
       const again = this.stopping ? [] : tickAgain(result, (this.closesSeen ??= new Set()));
       if (again.length) {
+        this.sayReady(ready, slots, Date.now() - began);
         log(`next tick at once: ${again.map((n) => `#${n}`).join(", ")} changed this tick`);
         continue;
       }
@@ -6579,7 +6583,7 @@ export class Local {
       was = ended ? null : this.wholeTick({ reads, began, running, ready, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled: unsettled || reads.failed });
       // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
       // found them, so a loop another one beat to it reads a later one from the winner's slot.
-      await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
+      await pauseFor(ready, opens, was?.took ?? Date.now() - began);
     }
     clearInterval(memory);
   }

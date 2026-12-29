@@ -338,13 +338,13 @@ Every loop on a machine shares one stage budget: one slot per working stage, non
   Default: one per thread.
 - **Order:** `P0`, then paused stages, rebases and reviews, then new work.
   A `P0` held only by the machine's room gets its next place, unless a review back from its checks takes it.
-- **Pace** uses the past day's stages (`~/.cache/pendulum/stage-use.jsonl`). Threads, memory and the loop's limit decide how many start together. Beyond that, or with fewer samples than the budget, one starts per CPU reading (at least a minute). Among ready loops of equal priority, the longest since a start goes first.
+- **Pace** uses the past day's stages (`~/.cache/pendulum/stage-use.jsonl`), reaching further back only to fill the budget. Threads, memory and the loop's limit decide how many start together. Beyond that, or with fewer samples than the budget, one starts per CPU reading (at least a minute). Among ready loops of equal priority, the longest since a start goes first.
 - **Limits,** optional in machine.json:
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 of 24; niced work counts idle);
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). Another loop's wait at its own limit (`MemoryMax=`) does not count.
-  Saturation holds starts and resumes.
+  Saturation holds starts and resumes unless the machine has no working stage.
 - An idle loop can exceed the budget or load limit if memory and the pace allow.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
 - **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full`) for 30 s, `serve` pauses its newest stage, never its only one.
