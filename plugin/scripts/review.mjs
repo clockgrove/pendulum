@@ -1684,6 +1684,92 @@ const applyExit = async (...args) => {
   return r;
 };
 
+export async function reviewUnready({ pr, agentError }, on) {
+  if (agentError) {
+    const block = doctorBlock([agentError]);
+    await on.block(block);
+    await on.finish("blocked", block.reason);
+    return null;
+  }
+  if (pr.draft) {
+    log(`PR #${pr.number} is a draft (question or blocked); the reviewer waits for a human to mark it ready`);
+    await on.drop();
+    await on.finish("skipped", "draft PR");
+    return null;
+  }
+  return true;
+}
+
+export async function reviewCued({ repo, issue, token, inputs }, { pr, issueNow, startNotes, startEvents, prEvents, byReady }, on) {
+  // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review: the label comes off and nothing
+  // else changes. From here on the stage stops when a person stops it (session.mjs stopStage).
+  const stopped = stageCause(issueNow, inputs.objectiveLabel);
+  if (stopped) {
+    log(`#${issue}: ${stopText(stopped, inputs.objectiveLabel)}; no review`);
+    await on.drop();
+    await on.finish("skipped", `the Objective is stopped (${stopText(stopped, inputs.objectiveLabel)})`);
+    return null;
+  }
+  // An activation of a draft that a person who cannot push made starts no review, on any entry point.
+  const activationHold = startEvents && (await on.draftActivationHold(startEvents, issue, inputs.objectiveLabel, on.labelTrust(repo, token)));
+  if (activationHold) {
+    log(`PR #${pr.number} ${activationHold}; no review`);
+    await on.finish("skipped", activationHold);
+    return null;
+  }
+  // The review label applied by someone who cannot push (triage access is enough to label) starts no review: it comes
+  // off, and a writer's application, or a person's ready mark, asks for one (stop.mjs reviewCueTrusted).
+  if (!byReady) {
+    const cue = prEvents ? await on.reviewCueTrusted(prEvents, on.labelTrust(repo, token), async () => startNotes) : "unread";
+    if (cue !== true) {
+      const why = cue === "unread" ? "who applied the review label could not be read" : "the review label was applied by someone who cannot push";
+      log(`PR #${pr.number}: ${why}; no review`);
+      if (cue === false) await on.drop();
+      await on.finish("skipped", why);
+      return null;
+    }
+  }
+  return true;
+}
+
+export async function reviewBegin({ repo, issue, token, inputs, deadlineAt }, st, { pr, issueNow, startNotes, startEvents }, on) {
+  // The Objective's facts, reconciled: this stage starts only when the review (or a Question's answer pass on its PR)
+  // is the next action, and under its lease (act.mjs beginStage). A person's go beside a ready mark starts the work
+  // stage instead, a work stage that still holds the lease is waited out, and two stages never run on one branch.
+  const begun = await on.beginStage(repo, issue, "review", token, { read: { issue: issueNow, comments: startNotes, events: startEvents ?? undefined, pr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
+  if (!begun.ok) {
+    log(`PR #${pr.number}: ${begun.skip}; no review`);
+    // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the review again.
+    if (begun.waiting) await on.finish("waiting", begun.skip, null, null, begun.waiting);
+    else {
+      st.quiet = begun.quiet === true;
+      await on.finish("skipped", begun.skip);
+    }
+    return null;
+  }
+  st.leased = begun.who;
+  st.stopLease = on.keepLease(repo, issue, st.leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
+  // call, its label taken off as on any outage, which the dispatcher relaunches (session.mjs runnerToolsEnd).
+  const noTools = on.runnerToolsEnd();
+  if (noTools) {
+    log(`blocked: ${noTools.reason}`);
+    await on.block(noTools).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
+    await on.finish("blocked", noTools.reason);
+    return null;
+  }
+  // A PR moved off the default branch (baseBranchBlock): Blocked before any merge, attribute read or validation, since
+  // this stage takes the PR's base for the default branch whose settings, workflow and .gitattributes it trusts.
+  const offBase = baseBranchBlock(pr);
+  if (offBase) {
+    log(`blocked: ${offBase.reason}`);
+    await on.block({ reason: offBase.reason, cause: offBase.cause });
+    await on.finish("blocked", offBase.reason);
+    return null;
+  }
+  return { begun };
+}
+
 async function main() {
   const startedAt = Date.now();
   // Pendulum's own temp directory, 700 and out of the agent's reach; the harness and its commands keep the stage's TMPDIR.
@@ -1787,6 +1873,7 @@ async function main() {
   const eventsFile = join(usageDir, "events.jsonl");
   const branch = st.pr.head.ref;
   const defaultBranch = st.pr.base?.ref || "main";
+  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt });
 
   st.cred = { env: {} };
   // The reviewer's own credential when it runs on another harness than the work's (#1050): masked as `cred` is.
@@ -1949,6 +2036,7 @@ async function main() {
     await dropLabel();
     return applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", notify: inputs.notify, stage: "review", ...f }, token);
   };
+  const ends = { finish, block, drop: dropLabel };
 
   // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
   st.stopInstall = null;
@@ -1970,21 +2058,7 @@ async function main() {
   }
 
   async function run() {
-  if (agentError) {
-    await dropLabel();
-    const block = doctorBlock([agentError]);
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
-    await finish("blocked", block.reason);
-    return;
-  }
-  if (st.pr.draft) {
-    log(`PR #${st.pr.number} is a draft (question or blocked); the reviewer waits for a human to mark it ready`);
-    await dropLabel();
-    await finish("skipped", "draft PR");
-    return;
-  }
-  // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review: the label comes off and nothing
-  // else changes. From here on the stage stops when a person stops it (session.mjs stopStage).
+  if (!(await reviewUnready({ pr: st.pr, agentError }, ends))) return;
   // What says whether it starts is read together. A timeline that cannot be read is null: each check below says what
   // that means for it, and beginStage reads the issue's again. The PR's says who asked for this review, asked for only
   // when no person's ready mark did.
@@ -1992,71 +2066,13 @@ async function main() {
   const [issueNow, startNotes, startEvents, prEvents] = await Promise.all([getIssue(repo, issue, token).then((d) => withBlockers(repo, d, token)), listComments(repo, issue, token), timelineOf(repo, issue, token).catch(() => null), byReady ? null : timelineOf(repo, st.pr.number, token).catch(() => null)]);
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueNow?.body);
-  const stopped = stageCause(issueNow, inputs.objectiveLabel);
-  if (stopped) {
-    log(`#${issue}: ${stopText(stopped, inputs.objectiveLabel)}; no review`);
-    await dropLabel();
-    await finish("skipped", `the Objective is stopped (${stopText(stopped, inputs.objectiveLabel)})`);
-    return;
-  }
-  // An activation of a draft that a person who cannot push made starts no review, on any entry point.
-  const activationHold = startEvents && (await draftActivationHold(startEvents, issue, inputs.objectiveLabel, labelTrust(repo, token)));
-  if (activationHold) {
-    log(`PR #${st.pr.number} ${activationHold}; no review`);
-    await finish("skipped", activationHold);
-    return;
-  }
-  // The review label applied by someone who cannot push (triage access is enough to label) starts no review: it comes
-  // off, and a writer's application, or a person's ready mark, asks for one (stop.mjs reviewCueTrusted).
-  if (!byReady) {
-    const cue = prEvents ? await reviewCueTrusted(prEvents, labelTrust(repo, token), async () => startNotes) : "unread";
-    if (cue !== true) {
-      const why = cue === "unread" ? "who applied the review label could not be read" : "the review label was applied by someone who cannot push";
-      log(`PR #${st.pr.number}: ${why}; no review`);
-      if (cue === false) await dropLabel();
-      await finish("skipped", why);
-      return;
-    }
-  }
-  // The Objective's facts, reconciled: this stage starts only when the review (or a Question's answer pass on its PR)
-  // is the next action, and under its lease (act.mjs beginStage). A person's go beside a ready mark starts the work
-  // stage instead, a work stage that still holds the lease is waited out, and two stages never run on one branch.
+  if (!(await reviewCued(job, { pr: st.pr, issueNow, startNotes, startEvents, prEvents, byReady }, { ...ends, labelTrust, draftActivationHold, reviewCueTrusted }))) return;
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
   // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "review", issue));
-  const begun = await beginStage(repo, issue, "review", token, { read: { issue: issueNow, comments: startNotes, events: startEvents ?? undefined, pr: st.pr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
-  if (!begun.ok) {
-    log(`PR #${st.pr.number}: ${begun.skip}; no review`);
-    // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the review again.
-    if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
-    else {
-      st.quiet = begun.quiet === true;
-      await finish("skipped", begun.skip);
-    }
-    return;
-  }
-  st.leased = begun.who;
-  st.stopLease = keepLease(repo, issue, st.leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
-  // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
-  // call, its label taken off as on any outage, which the dispatcher relaunches (session.mjs runnerToolsEnd).
-  const noTools = runnerToolsEnd();
-  if (noTools) {
-    log(`blocked: ${noTools.reason}`);
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, ...noTools }, token).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
-    await finish("blocked", noTools.reason);
-    return;
-  }
-  // A PR moved off the default branch (baseBranchBlock): Blocked before any merge, attribute read or validation, since
-  // this stage takes the PR's base for the default branch whose settings, workflow and .gitattributes it trusts.
-  const offBase = baseBranchBlock(st.pr);
-  if (offBase) {
-    log(`blocked: ${offBase.reason}`);
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: offBase.reason, cause: offBase.cause, notify: inputs.notify, stage: "review" }, token);
-    await finish("blocked", offBase.reason);
-    return;
-  }
+  const started = await reviewBegin(job, st, { pr: st.pr, issueNow, startNotes, startEvents }, { ...ends, beginStage, keepLease, runnerToolsEnd });
+  if (!started) return;
+  const { begun } = started;
   // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
   const humanReady = readyMark({ action: eventAction(), sender: eventSender(), decision: begun.decision });
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
