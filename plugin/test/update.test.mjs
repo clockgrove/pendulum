@@ -15,7 +15,7 @@ import { configureGit, mergesSince, reviewScope, sinceReview } from "../scripts/
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef } from "../scripts/lib/logic.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
-import { adviceSaid, droppedRedoBlock, exitSince, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
+import { adviceSaid, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
 import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
@@ -657,6 +657,12 @@ async function stagedAnswer(opts = {}) {
   assert.equal((await box.stageUpdate(up)).code, 0);
   return { ...t, up, pushes, moves };
 }
+
+test("#1856: a refused branch update gives the pass no new head and leaves the checkout alone", async () => {
+  const outbox = { error: "refusal", push: async () => false, putOnFromMirror: assert.fail };
+  const result = await pushUpdate(outbox, { sha: "candidate", how: "rebase" });
+  assert.deepEqual(result, { refused: outbox.error });
+});
 
 test("#1842: without workflow write permission a person's rebased workflow is pushed before the answer", async () => {
   const { r } = await movedMain();

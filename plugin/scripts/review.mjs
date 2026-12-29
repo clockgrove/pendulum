@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -60,7 +60,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/hunks.mjs";
-import { EXIT_FILE, draftFiles, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
+import { EXIT_FILE, draftFiles, manualConflict, manualMergeFix, pushFields, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
@@ -569,6 +569,16 @@ export function reviewValidation({ inputs, outbox, dispatch }) {
   const setting = pathChecks(inputs);
   const paths = setting.checks.length || setting.problem ? openPathChecks({ setting, touched: () => outbox.touched(), attributes: (list) => outbox.attributes(list, CHECK_ATTR), dispatch }) : null;
   return Object.assign((args, { beside = false, owed = null } = {}) => workValidation(args, { paths, recurFirst: false, beside, owed }), { pathChecks: !!paths });
+}
+
+/** The answer pass's update uses the work stage's order of stops. Only the conflict itself needs a manual merge. */
+export function reviewConflictExit({ unresolved, unresolvedCause, pass, fix }) {
+  // resolveMerge already named a cut-off it stopped on. A later pass can also have been cut off.
+  const decision = decideExit({ harness: pass, unresolved, unresolvedCause, conflictPass: unresolvedCause === "outage" ? null : pass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+  if (decision.exit === "question" || decision.cause === "outage") return decision;
+  if (decision.cause !== "work" || pass?.timedOut) return { ...decision, reason: `${decision.reason}: ${unresolved}` };
+  if (pass && crashed(pass)) decision.reason = `the conflict pass died (exit ${pass.exitCode ?? "none"}): ${unresolved}`;
+  return { ...decision, fix };
 }
 
 /**
@@ -2560,7 +2570,7 @@ async function main() {
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
   // one goes out only once validated with its change applied (#1105): every publish holds back one not yet validated.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
+  const publish = async (current) => publishPr(repo, { outbox, branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -2656,7 +2666,7 @@ async function main() {
     // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
     // head it left (a person's, taken by a push whose retry was then refused) was never validated.
     if ((!pre.green && !pre.held) || outbox.failed) {
-      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause, stalledUnjudged: pre.stalledUnjudged }, pushRejected: outbox.failed ? outbox.error : "", pushCause: outbox.failed ? outbox.errorCause : null, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause, stalledUnjudged: pre.stalledUnjudged }, ...pushFields(outbox), sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
       // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();
@@ -3662,19 +3672,18 @@ async function main() {
     if (answering && (await outbox.behind()) > 0) {
       const up = await outbox.update(botWho);
       const draft = up.draft;
-      const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
-      // A Block, or the Question the conflict pass asked (logic.mjs questionAsked).
-      const blockWith = async (reason, cause = "work") => {
-        log(reason);
+      const blockWith = async (unresolved, pass = null, unresolvedCause = null) => {
+        const decision = reviewConflictExit({ unresolved, unresolvedCause, pass, fix: manualMergeFix(defaultBranch, branch) });
+        log(decision.reason);
         await dropLabel();
-        const exit = questionAsked(reason, cause)?.exit ?? "blocked";
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit, reason, ...(exit === "blocked" ? { fix, cause } : {}), notify: inputs.notify, stage: "review" }, token);
-        await finish(exit, reason);
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, ...decision, notify: inputs.notify, stage: "review" }, token);
+        await finish(decision.exit, decision.reason);
       };
-      if (!up.sha && (draft.handover.length || draft.person.length)) {
+      const manual = manualConflict(draft, defaultBranch, branch);
+      if (manual) {
         // A person's to resolve, never the agent's: the hand-over notice on the issue names the paths (worker.mjs protectedConflict).
         if (draft.handover.length) await handoverRebase(repo, issue, { paths: draft.handover, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
-        await blockWith(draft.handover.length ? `merging ${defaultBranch} into ${branch} conflicts in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : `merging ${defaultBranch} into ${branch} conflicts where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}`);
+        await blockWith(manual);
         return;
       }
       await endBeside();
@@ -3713,13 +3722,13 @@ async function main() {
           decisions,
         });
         if (why) {
-          const ended = !last ? "" : last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
-          await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, (outbox.error === why && outbox.errorCause) || "work");
+          const reason = outbox.errorCause === "outage" ? `${why} (files: ${conflictFiles(draftFiles(draft))})` : why;
+          await blockWith(reason, last, outbox.errorCause);
           return;
         }
         await outbox.push();
         // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the answer pass reads it.
-        if (!outbox.failed && last) pr = await publish(pr);
+        if (last) pr = await publish(pr);
         if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
       }
       const moved = up.sha && !outbox.failed ? await outbox.stageUpdate(up) : null;
@@ -3827,7 +3836,7 @@ async function main() {
       const pushed = !outbox.failed;
       // The answer is on GitHub whole: what records it as applied (replies, read decisions, a queue fix `fixed`) reads this.
       const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
-      if (pushed) pr = await publish(pr);
+      pr = await publish(pr);
       if (pushed) answerTo = outbox.agentHead;
       const replies = asPushed(out["replies.json"], outbox.took);
       if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head: outbox.expected(), text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
@@ -3922,7 +3931,7 @@ async function main() {
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = (validating || owing) && (await handover.news());
     if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
-    if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
+    if (validation.usage.length || handoverNews) pr = await publish(pr);
     if (validation.moved && !outbox.failed) return void (await movedEnd(validation.moved));
     // A head a person pushed, taken by that push (#1348), is no head this validation ran on.
     if ((validating || owing) && validation.green && !outbox.failed && !(validation.usage.length && outbox.took)) validatedHead = outbox.expected() || pr.head.sha;
@@ -3999,11 +4008,7 @@ async function main() {
       question: answerRecord ? answerRecord.exit === "question" : false,
       reviewUnaddressed: stillOpen.length,
       sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
-      // Every push went through the outbox, which refuses plain blobs LFS should hold and media over the cap.
-      pushRejected: outbox.failed ? outbox.error : "",
-      pushCause: outbox.failed ? outbox.errorCause : null,
-      lfsRefused: outbox.lfsRefused,
-      lfsQuota: outbox.errorKind === "lfs-quota",
+      ...pushFields(outbox),
       handoverRefused: handover.refused() || heldRefusal(handover, { validated: (validating || owing) && validation.green }),
     };
     const pushedSince = redAlone && asking && !outbox.failed ? await pushedOver(outbox, "fix run") : null;

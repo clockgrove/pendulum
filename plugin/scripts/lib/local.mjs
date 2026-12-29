@@ -3346,44 +3346,52 @@ const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 /**
  * A command using the clone's git and GitHub must agree on one repository. An alias or local mirror needs --repo.
- * For a push to origin, every effective push URL must also identify that repository.
+ * Return null for an optional checkout of another repository. For a push, every effective push URL must agree.
  */
-export function repoAtOrigin({ dir, repo, command, fetch, pushes = null }) {
-  const origin = repoFromRemote(fetch);
-  const full = origin || repo;
-  if (!full) throw new Error(`the origin remote of the clone at ${dir} is no github.com repository; pass --repo OWNER/NAME`);
-  if (repo && !sameRepo(full, repo)) throw new Error(`the clone at ${dir} is of ${full}, not ${repo}. Run ${command} in a clone of ${repo}`);
+export function repoAtOrigin({ dir, repo, command = "this", fetch, pushes = null, required = true, requireOrigin = false }) {
+  const origin = fetch && repoFromRemote(fetch);
+  if (!fetch && (!repo || requireOrigin || pushes)) throw new Error(`the clone at ${dir} has no remote named origin; add the GitHub repository as origin (git remote add origin https://github.com/OWNER/NAME.git)${pushes || requireOrigin ? "" : ", or pass --repo OWNER/NAME"}`);
+  if (!origin && (!repo || requireOrigin)) throw new Error(`the origin remote of the clone at ${dir} is no github.com repository; pass --repo OWNER/NAME`);
+  if (repo && origin && !sameRepo(origin, repo)) {
+    if (!required && !pushes) return null;
+    throw new Error(`the clone at ${dir} is of ${origin}, not ${repo}. Run ${command} in a clone of ${repo}`);
+  }
+  const full = repo || origin;
   if (pushes) {
     const targets = pushes.map((url) => repoFromRemote(url, { push: true }));
     const other = targets.find((target) => target && !sameRepo(full, target));
     if (other || !targets.length || targets.includes(null)) throw new Error(`origin at ${dir} ${other ? `pushes to ${other}` : "has an unverified push destination"}. Run ${command} in a clone of ${full} that pushes only to ${full}`);
   }
-  return repo || full;
+  return full;
+}
+
+/** The repository alone, for commands that need no local files when given --repo. */
+export function cloneRepo(dir, repo = null) {
+  return repo || repoCheckout({ checkout: dir }).repoFull;
 }
 
 /**
- * With no clone operation, --repo stands on its own. A command that also uses origin names itself for the check.
- * Git expands URL rewrites and any separate push URLs for us.
+ * Resolve --repo and --checkout together. Local records belong to a readable GitHub origin. Without one,
+ * --repo identifies the clone unless the command needs origin itself. A remote-only command can run without a clone.
  */
-export function cloneRepo(dir, repo = null, { command, push = false } = {}) {
-  if (repo && !command && !push) return repo;
-  const top = command ? dir : cloneTop(dir, "--repo OWNER/NAME");
+export function repoCheckout({ checkout, repo }, { required = false, requireOrigin = false, push = false, command } = {}) {
+  let top;
+  try {
+    top = cloneTop(resolve(checkout || process.cwd()), required || push ? "--checkout CLONE" : "--repo OWNER/NAME");
+  } catch (e) {
+    if (required || push || !repo) throw e;
+    return { repoFull: repo, checkout: null };
+  }
+  // Git expands URL rewrites and any separate push URLs for us.
   const remote = (...flags) => gitRan(gitTry(["-C", top, "remote", "get-url", ...flags, "origin"]));
   const url = remote();
-  if (url.status !== 0) throw new Error(`the clone at ${top} has no remote named origin; add the GitHub repository as origin (git remote add origin https://github.com/OWNER/NAME.git)${command ? "" : ", or pass --repo OWNER/NAME"}`);
+  const fetch = url.status === 0 ? url.stdout.trim() : null;
   const destinations = push ? remote("--push", "--all") : null;
   const pushes = destinations && (destinations.status === 0 ? destinations.stdout.trimEnd().split("\n") : []);
-  return repoAtOrigin({ dir: top, repo, command, fetch: url.stdout.trim(), pushes });
+  const full = repoAtOrigin({ dir: top, repo, command, fetch, pushes, required, requireOrigin });
+  return { repoFull: full ?? repo, checkout: full ? top : null };
 }
 
-/** Clone `checkout` when its origin is `repoFull`, else null: a clone of another repository runs no serve of this one. */
-export function cloneOf(checkout, repoFull) {
-  try {
-    return checkout && sameRepo(cloneRepo(checkout), repoFull) ? checkout : null;
-  } catch {
-    return null;
-  }
-}
 /**
  * The permissions local mode's token needs, as the set-up and every message that asks for them name them. A public
  * repository's commit statuses need none. A private one's are asked for whatever its required checks are: a ruleset names

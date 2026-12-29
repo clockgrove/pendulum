@@ -1,12 +1,13 @@
 // The context report (#1061): saved sessions read call by call, priced at each call's own model's rates.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { claudeSessions, codexSession, contextArtifactReads, contextReport, emptySource, hasLocalRecords, readUsageDir, renderContext, toolKind } from "../scripts/lib/context-report.mjs";
+import { repoCheckout } from "../scripts/lib/local.mjs";
 import { reportCommand } from "../scripts/local.mjs";
 import { reportCheck } from "../scripts/lib/report.mjs";
 
@@ -188,6 +189,20 @@ test("context report: --context takes a period or --issue, none of the cost repo
   const doc = readFileSync(join(import.meta.dirname, "..", "skills", "pendulum-report", "context.md"), "utf8");
   const h = r.harnesses[0];
   for (const k of [...Object.keys(r), ...Object.keys(r.models[0]), ...Object.keys(h), ...Object.keys(h.misses), ...Object.keys(h.kinds[0]), ...Object.keys(h.toolOutputs), ...Object.keys(r.source), ...h.bill.map((b) => b.part), ...h.kinds.map((x) => x.kind), ...Object.keys(r.threads[0]), ...Object.keys(r.threads[0].kinds[0]), ...Object.keys(r.subAgents[0]), ...Object.keys(r.subAgents[0].copied), ...Object.keys(r.stages[0])]) assert.ok(doc.includes(`\`${k}\``), `the skill's context.md names ${k}`);
+});
+
+test("#1857: only a different GitHub origin rules out the clone's local records", () => {
+  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "context-clone-")));
+  const git = (...args) => execFileSync("git", ["-C", checkout, ...args], { stdio: "ignore" });
+  git("init", "-q");
+  const here = (repo) => repoCheckout({ checkout, repo }).checkout;
+  assert.equal(here("o/a"), checkout);
+  git("remote", "add", "origin", "file:///remote");
+  assert.equal(here("o/a"), checkout);
+  git("remote", "set-url", "origin", "https://github.com/o/a.git");
+  assert.equal(here("o/b"), null);
+  assert.equal(here("O/A"), checkout);
+  assert.equal(here(), checkout);
 });
 
 test("context report: a clone holding no stage records is refused, not reported as empty; one that holds any is read (#1082)", async () => {

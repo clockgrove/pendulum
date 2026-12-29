@@ -1445,9 +1445,9 @@ export const QUESTION_CAUSE = "question";
 
 /**
  * The exit for a refusal `reason` with cause `cause`: a Question with the conflict pass's questions when the cause is
- * QUESTION_CAUSE, else null. The one decision every route makes on it (decideExit for the work stage's, review.mjs for its update).
+ * QUESTION_CAUSE, else null. Both stages ask through decideExit.
  */
-export const questionAsked = (reason, cause) => (reason && cause === QUESTION_CAUSE ? { exit: "question", reason } : null);
+const questionAsked = (reason, cause) => (reason && cause === QUESTION_CAUSE ? { exit: "question", reason } : null);
 
 export const BLOCK_CAUSES = Object.freeze({
   "max-usd": Object.freeze({ external: true, what: "Pendulum's max_usd cap reached" }),
