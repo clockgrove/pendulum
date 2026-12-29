@@ -3,8 +3,8 @@
 // only when nothing it was built on has changed since the pause: the branch on GitHub (its head, or its absence), the
 // newest restart record, the Objective's run of stages and its text. The paused stage records all four in its
 // result.json (`usageLimit.continue`); the next work stage on this machine (worker.mjs) is the one decider between
-// continuing and starting fresh, and when it starts fresh it cleans the abandoned pass's untracked files itself. Review
-// stages, fix passes and rebase send-backs never record a pause to continue: they start fresh, as every stage did.
+// continuing and starting fresh, and when it starts fresh it cleans the abandoned pass's untracked files itself.
+// Reviews keep finished answers separately (kept-review.mjs). Fix passes and rebase send-backs start fresh.
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
@@ -82,7 +82,7 @@ export async function keptPassStart(git, further) {
 const commitId = (s) => typeof s === "string" && (s.length === 40 || s.length === 64) && [...s].every((c) => "0123456789abcdef".includes(c));
 
 /** A stage directory's start, from its name (local.mjs startStage: `usage-<stage>-<ISO time with - for : and .>`). */
-const STAGE_DIR = /^usage-[a-z]+-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)$/;
+const STAGE_DIR = /^usage-([a-z]+)-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)$/;
 
 /**
  * Whether a stage directory counts as a stage that may have changed the clone. Every one but a work stage's: any other
@@ -94,22 +94,26 @@ const STAGE_DIR = /^usage-[a-z]+-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)$/;
  */
 const counts = (ws, name) => !name.startsWith("usage-work-") || ["result.json", "stage-process.json", "stage.log"].some((f) => lstatSync(join(ws, name, f), { throwIfNoEntry: false }));
 
-/**
- * The newest stage of this Objective on this machine before the one in `own` (its usage directory) that counts,
- * from the stage directories in `ws`: {name, result} (result.json as written, or null for a stage that ended without
- * one), or null.
- */
-export function lastStage(ws, own) {
+/** This Objective's other stage directories on this machine, newest first, including stages killed without an exit. */
+export function earlierStages(ws, own, stage = null) {
   let names;
   try {
     names = readdirSync(ws);
   } catch {
-    return null;
+    return [];
   }
   const mine = own ? basename(own) : null;
-  const name = names
-    .filter((n) => n !== mine && STAGE_DIR.test(n) && counts(ws, n))
-    .sort((a, b) => (STAGE_DIR.exec(a)[1] < STAGE_DIR.exec(b)[1] ? 1 : -1))[0];
+  const stages = [];
+  for (const name of names) {
+    const match = STAGE_DIR.exec(name);
+    if (match && name !== mine && (!stage || match[1] === stage)) stages.push({ name, start: match[2] });
+  }
+  return stages.sort((a, b) => a.start < b.start ? 1 : -1).map((s) => s.name);
+}
+
+/** The newest earlier stage that counts, with its result.json or null for a stage that ended without one. */
+export function lastStage(ws, own) {
+  const name = earlierStages(ws, own).find((n) => counts(ws, n));
   if (!name) return null;
   let result = null;
   try {

@@ -1765,6 +1765,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */
     reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier, ruleFiles, parts }), env),
+    reviewerParts: () => parts.length ? partsText(parts) : null,
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence), as of the last render: the plan comment, Pendulum's

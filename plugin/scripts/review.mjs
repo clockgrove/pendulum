@@ -33,6 +33,7 @@ import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/
 import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
+import { openReviewAnswers } from "./lib/kept-review.mjs";
 import { openStageHosts, srtConfined } from "./lib/local.mjs";
 import { outageMet, stopWaiting, unreachable } from "./lib/network.mjs";
 import { asPushed, openOutbox } from "./lib/outbox.mjs";
@@ -355,6 +356,14 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     // The change to protected paths the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
     ...(handover ? ["", "## Hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
   ].join("\n");
+}
+
+/** Only the live reviewer needs the commit to read rules at. The guards compare the files themselves. */
+export function reviewerRequest({ ruleBase, handoverPatch, ...brief }, entries) {
+  const schema = reviewSchema({ entries, decisions: brief.decisions, lines: brief.project?.lines ?? [] });
+  const request = (base) => ({ prompt: reviewerPrompt({ ...brief, ruleBase: base, handover: handoverPatch }), schema });
+  const call = request(ruleBase);
+  return { call, compare: brief.ruleFiles?.length ? request() : call };
 }
 
 /**
@@ -2582,7 +2591,7 @@ async function main() {
     ciOpen: !!st.ciAsked,
   });
   // Resume policy: under fix-passes the worker's saved session carries this job's fix and answer
-  // passes; the reviewer always runs in its own fresh session.
+  // passes. A reviewer call starts fresh. Local stages can reuse its finished answer without a session.
   let restored = null;
   if (inputs.resumePolicy === "fix-passes") {
     restored = await restoreTranscript({ repo, issue, token: inputs.githubToken || token.token, checkout: st.checkout, workDir: join(usageDir, ".."), harness: inputs.harness, seal: usageSeal({ key: sealKey, publish: inputs.publishTranscripts, payload: eventPayload(), readRepo: () => getRepo(repo, { token: inputs.githubToken || token.token, noRateWait: true }) }) });
@@ -2966,10 +2975,21 @@ async function main() {
   }
   // The hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
-  if (!alreadyReviewed) {
+  const entries = acceptanceEntries(issueData.body);
+  const brief = { issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated };
+  const reviewRequest = alreadyReviewed ? null : reviewerRequest({ ...brief, ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, merges: read.merges, decisions, project, part, handoverPatch }, entries);
+  const foundationRequest = foundationDue ? { prompt: foundationPrompt(brief), schema: reviewSchema({ entries, foundation: true }) } : null;
+  const saved = local && (reviewRequest || foundationRequest) ? openReviewAnswers({ usageDir, reentry: st.reentry, progress, review: reviewRequest?.compare, foundation: foundationRequest, entries, inputs, issueData, decisions, pr: st.pr.number, read, earlier, ruleFiles, parts: io.reviewerParts() }) : null;
+  const keptReview = saved?.review?.answer;
+  const keptFoundation = saved?.foundation?.answer;
+  const runReview = !alreadyReviewed && !keptReview;
+  const runFoundation = foundationDue && !keptFoundation;
+  if (runReview) {
     // The reviewer's effort is passed on its call: no harness applies its reviewer agent file's effort to this run.
     log(`reviewer on ${inputs.reviewerHarness}: ${inputs.reviewerModel || `${inputs.reviewerHarness}'s default model`} at ${inputs.reviewerEffort || `${inputs.reviewerHarness}'s default effort`}`);
     await progress(`reviewer ${inputs.reviewerModel || inputs.reviewerHarness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness, beside: !!overlap?.besideText() });
+  }
+  if (!alreadyReviewed) {
     // Each acceptance entry's own test on the commit the PR started from (#1556), beside the reviewer where each run is
     // apart (not on a runner: base-proofs.mjs): once per review of a head, for the tests this
     // review's diff changes. What it has when the review is ready goes up with it.
@@ -2980,10 +3000,11 @@ async function main() {
       base: outbox.base,
       head: read.head,
       plan: planProofsIn(planIn(ledgerNow)),
-      entries: acceptanceEntries(issueData.body),
+      entries,
       claim: claimOf(exitsNow, st.pr.number),
       changed: diffPaths(reviewDiff),
-      scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: remainingMs(deadlineAt) },
+      // A kept review waits for these runs, so they take the base check's bound.
+      scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: keptReview ? Math.max(1000, Math.min(BASE_PROBE_MS, remainingMs(deadlineAt) / 2)) : remainingMs(deadlineAt) },
       judge: openBaseTestCheck({ inputs, stage: decisionStage }),
       raised: async () => {
         const ids = ownReviewIdsOf(carry.reviews, issue);
@@ -2995,12 +3016,11 @@ async function main() {
   // A foundation Objective's second pass (foundationReview). Where the backend keeps each harness run apart (local mode,
   // backend.mjs `apart`), it starts beside the first (#906): neither reads the other's answer, so the review takes about
   // as long as the slower of the two; on a runner it starts once the first pass has an answer. Its comments go up in the
-  // same review as the first pass's; without an answer from it nothing is posted, so a later run reviews the PR again
-  // whole. Each pass's call in flight holds its cap (`lanes`), and the other pass's next call gets what that leaves
-  // (besideCap), so together they never spend past what the pass has left; a call with no share while the other's call
+  // same review as the first pass's. Only calls in flight hold a share of the cap (`lanes`), and the other pass's
+  // next call gets what that leaves (besideCap). A call with no share while the other's call
   // holds its cap waits for that call to be booked (besideShare). Its failure stops the first pass's call
   // (`firstStop`) and ends the stage once that call returns; the stage ending first stops it and waits (endFoundation).
-  const lanes = { review: { on: !alreadyReviewed, cap: null, booked: null }, foundation: { on: false, cap: null, booked: null } };
+  const lanes = { review: { on: runReview, cap: null, booked: null }, foundation: { on: false, cap: null, booked: null } };
   const floor = startFloorUsd(inputs.reviewerHarness);
   const capFor = (lane) => {
     const other = lanes[lane === "review" ? "foundation" : "review"];
@@ -3055,8 +3075,7 @@ async function main() {
                       effort,
                       label,
                       timeoutMs,
-                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
-                      schema: reviewSchema({ entries: acceptanceEntries(issueData.body), foundation: true }),
+                      ...foundationRequest,
                       maxUsd: lanes.foundation.cap,
                       cwd: st.checkout,
                       env: reviewerEnv,
@@ -3066,6 +3085,7 @@ async function main() {
                       signal,
                     }),
                   );
+                  saved?.foundation.keep(rec);
                   mark(rec, rec);
                   records.push(rec);
                   return rec;
@@ -3081,62 +3101,58 @@ async function main() {
       }),
       { onFail: () => firstStop.abort() },
     );
-  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.lanes ? startFoundation() : null;
+  let foundationPass = runFoundation && runReview && backend().sandbox.lanes ? startFoundation() : null;
   const endFoundation = async () => foundationPass?.end();
   // The foundation pass beside it failed: the stage ends on that failure, with the first pass's call booked.
   const foundationFailed = () => {
     if (foundationPass?.failed()) throw foundationPass.failed().error;
   };
-  // A first-pass call that throws stops the foundation pass beside it and waits for it first.
-  const firstCall = (call) =>
-    call.catch(async (e) => {
+  const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
+  // Keep a postable answer before waiting on progress, the other pass or a possible retry.
+  const firstCall = async (call, maxUsd, timeoutMs, live = null) => {
+    try {
+      const rec = await reviewerCall(io, {
+        ...reviewRequest.call,
+        ...call,
+        harness: inputs.reviewerHarness,
+        maxUsd,
+        timeoutMs,
+        agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
+        reviewer: true,
+        cwd: st.checkout,
+        env: reviewerEnv,
+        eventsFile,
+        onLine: live?.onLine,
+        onPass: live?.onPass,
+        signal: firstSignal,
+      });
+      if (reviewUnread(rec, { resolution: !!read.merges?.length })) {
+        Object.assign(rec, { ok: false, unread: true });
+        log("the reviewer answered on a merge's resolution with no command run in the checkout: its answer is not taken as a review");
+      }
+      saved?.review.keep(rec);
+      await live?.finish();
+      mark(rec, rec);
+      records.push(rec);
+      release("review");
+      return rec;
+    } catch (e) {
       release("review");
       await endFoundation();
       throw e;
-    });
-  const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
-  const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.reviewerHarness, model: inputs.reviewerModel });
-  const firstCap = alreadyReviewed ? null : await claim("review");
-  if (!alreadyReviewed && firstCap === null) {
+    }
+  };
+  const reviewLive = runReview ? liveActivity(progress, { harness: inputs.reviewerHarness, model: inputs.reviewerModel }) : null;
+  const firstCap = runReview ? await claim("review") : null;
+  if (runReview && firstCap === null) {
     await endFoundation();
     return blockedAtCap("the reviewer");
   }
-  const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await firstCall(reviewerCall(io, {
-    harness: inputs.reviewerHarness,
-    model: inputs.reviewerModel,
-    effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
-    maxUsd: firstCap,
-    schema: reviewSchema({ entries: acceptanceEntries(issueData.body), decisions, lines: project?.lines ?? [] }),
-    agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
-    reviewer: true,
-    cwd: st.checkout,
-    env: reviewerEnv,
-    timeoutMs: reviewTimeout,
-    eventsFile,
-    label: "review",
-    onLine: reviewLive?.onLine,
-    onPass: reviewLive?.onPass,
-    // The pass beside it ending the stage (a conflict, checks that never start, a red that stays) ends the reviewer too.
-    signal: firstSignal,
-  }));
-  await reviewLive?.finish();
-  // #1595: a review of a conflict's resolution that ended no tool call read nothing of the merge: no review (reviewUnread).
-  const unread = (rec) => {
-    if (!reviewUnread(rec, { resolution: !!read.merges?.length })) return;
-    Object.assign(rec, { ok: false, unread: true });
-    log("the reviewer answered on a merge's resolution with no command run in the checkout: its answer is not taken as a review");
-  };
-  if (!alreadyReviewed) {
-    unread(reviewRec);
-    mark(reviewRec, reviewRec);
-    records.push(reviewRec);
-    release("review");
-    // A review pass this stage runs itself counts once its reviewer has run (#1527).
-    if (st.passOwed) {
-      st.reviewPasses += 1;
-      st.passOwed = false;
-    }
+  const reviewRec = alreadyReviewed ? { ok: true, noRun: true } : keptReview ?? await firstCall({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, label: "review" }, firstCap, reviewTimeout, reviewLive);
+  // A review pass this stage runs itself counts once its reviewer has run (#1527).
+  if (runReview && st.passOwed) {
+    st.reviewPasses += 1;
+    st.passOwed = false;
   }
   foundationFailed();
   // The pass beside the reviewer ended the stage: its end, with nothing posted (the next stage reviews the head it works on).
@@ -3156,13 +3172,12 @@ async function main() {
   // subscription's usage limit (usage.mjs usageLimited) would meet the fallback too, since every model of the subscription
   // draws on it; runHarness waits it out in place, or ends the stage on it (session.mjs usageLimitExit), or returns it as
   // a refusal when no reset is reported.
-  const entries = acceptanceEntries(issueData.body);
   // The answer its schema held it to (reviewSchema), each judgment of an entry the issue has.
   const reviewOf = (rec) => reviewOfValue(rec.structured, entries.map((e) => e.id));
   let retryRec = null;
   // Less than a call's minimum time left (handoff.mjs reviewCallTimeout): no rerun, so the first pass's answer goes up
   // when it produced one, else the stage Blocks with how it ended (the time cap, typically).
-  const missed = !alreadyReviewed && reviewMissed({ ok: reviewRec.ok, review: reviewOf(reviewRec), entries });
+  const missed = runReview && reviewMissed({ ok: reviewRec.ok, review: reviewOf(reviewRec), entries });
   const retryTimeout = reviewCallTimeout(remainingMs(deadlineAt));
   if (missed && retryTimeout === null) log(`reviewer ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))} with the stage's time cap reached: it is not run again`);
   else if (missed && reviewRec.refusal) log(usageLimited(reviewRec.refusal) ? `reviewer reached its subscription's usage limit (${refusalFields(reviewRec.refusal)}): no other model of the same subscription runs it` : `reviewer was refused by the provider (${reviewRec.error}): it is not run again`);
@@ -3181,26 +3196,7 @@ async function main() {
       release("review");
       log("reviewer's rerun waited for the foundation pass's call and the stage's time cap is now reached: it is not run again");
     } else {
-      retryRec = await firstCall(reviewerCall(io, {
-        harness: inputs.reviewerHarness,
-        model: again.model,
-        effort: again.effort,
-        prompt: reviewerPrompt({ ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, merges: read.merges, earlier: !!earlier, harness: inputs.reviewerHarness, decisions, project, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
-        maxUsd: retryCap,
-        schema: reviewSchema({ entries, decisions, lines: project?.lines ?? [] }),
-        agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
-        reviewer: true,
-        cwd: st.checkout,
-        env: reviewerEnv,
-        timeoutMs: retryNow,
-        eventsFile,
-        label: again.label,
-        signal: firstSignal,
-      }));
-      unread(retryRec);
-      mark(retryRec, retryRec);
-      records.push(retryRec);
-      release("review");
+      retryRec = await firstCall(again, retryCap, retryNow);
       foundationFailed();
       if (overlap?.ends()) return overlapEnded();
     }
@@ -3221,9 +3217,9 @@ async function main() {
     return;
   }
   if (retryRec && answer === reviewRec) log(`the reviewer's rerun ended in ${reviewCallEnd(retryRec, reviewOf(retryRec))}; posting the first pass's answer`);
-  // The foundation pass's answer: the one started beside the first pass, once it ends, or one started now.
-  let found = null;
-  if (foundationDue) {
+  // A kept foundation answer goes into the same review as a fresh one.
+  let found = keptFoundation ? { review: reviewOfValue(keptFoundation.structured) } : null;
+  if (runFoundation) {
     foundationPass ??= startFoundation();
     found = await foundationPass.run;
     if (overlap?.ends()) return overlapEnded();
@@ -3240,6 +3236,7 @@ async function main() {
     }
     log(`foundation pass: ${found.review.comments.length} comment(s)`);
   }
+  if (!alreadyReviewed) await st.baseProofs?.ready(keptReview);
   // The reviewer is done. The checks it ran beside, when they have ended, decide before anything is posted (a stage that
   // ends here posts no review, so the next one reviews the head it works on); still going, they are not waited for here:
   // the review goes up now, and the answer pass, when it has comments or decisions to answer, runs beside them (#700).
@@ -4112,7 +4109,7 @@ async function main() {
     // it) and the choice labels are the ones the stage started on (choiceUnchanged): the same reviewer,
     // prompt and limits as a stage started for it, on the commits after the head this stage covers. Any other such pass
     // ends the stage, and the review label starts the next (coverExit).
-    if (reviewHere({ decision, cover, conflict, overBudget: st.overBudget, reviewed: !alreadyReviewed, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
+    if (reviewHere({ decision, cover, conflict, overBudget: st.overBudget, reviewed: runReview && !keptFoundation, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: st.pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
       // The exit this pass committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing, so
       // the stage stops on it now, as confirmRunning does; a later one fences the next pass as any stop does.
       const stoppedMeanwhile = reopenExit();
