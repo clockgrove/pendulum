@@ -10,7 +10,7 @@
 import { CLOSED_FILE } from "./stage-requests.mjs";
 import { JOB_LOG_CAP, actionsReadError, actionsRefused, checkRuns, jobLogRead, rest, verifyAuthors } from "./github.mjs";
 import { heldSecrets, log, maskCredentials, redactSecrets } from "./inputs.mjs";
-import { trustedAuthor } from "./logic.mjs";
+import { isSelf, pushAuthor } from "./logic.mjs";
 
 /** The most of a job's log Pendulum keeps, in MiB (github.mjs JOB_LOG_CAP), as the helper says it. */
 const JOB_LOG_CAP_MIB = JOB_LOG_CAP / 1048576;
@@ -106,7 +106,7 @@ export const checksText = (sha, runs) =>
 
 /**
  * An issue or pull request of the repository as the agent reads it, from GitHub's issue (GET issues/<n>): whether it is
- * open, who wrote it, whether that author is a maintainer (`maintainer`: logic.mjs trustedAuthor, one who can push, on
+ * open, who wrote it, whether that author is a maintainer (`maintainer`: its own login or one who can push, on
  * the permission read ciRead made first, never GitHub's author association: only a maintainer's issue is one a plan or
  * a review may leave work to), its labels, and its title and text, masked as a log is. `pull_request` true for a pull
  * request.
@@ -120,7 +120,7 @@ export const issueText = (issue, secrets = []) =>
       state_reason: issue.state_reason ?? null,
       closed_at: issue.closed_at ?? null,
       author: issue.user?.login ?? null,
-      maintainer: trustedAuthor(issue),
+      maintainer: isSelf(issue) || pushAuthor(issue),
       labels: (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean),
       title: logText(issue.title, secrets),
       body: logText(issue.body, secrets),

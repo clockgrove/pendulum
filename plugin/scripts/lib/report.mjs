@@ -31,8 +31,8 @@ import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { codeSpan, durationText, many } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding } from "./logic.mjs";
-import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding, throughApp } from "./logic.mjs";
+import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
 import { labelsVouched } from "./objective-trust.mjs";
@@ -397,7 +397,7 @@ export const unverifiedBy = (authors) => (c) => MEMBER_ASSOCIATIONS.has(c?.autho
 /**
  * Whose stage comments, when not Pendulum's own, are runs of unknown cost (`unattributed`), never their figures: someone
  * who can push (writerBy), a MEMBER or COLLABORATOR author whose permission was not read (unverifiedBy: never trusted,
- * so never a figure of theirs), or a comment through a GitHub App other than Actions (finish-card.mjs throughApp).
+ * so never a figure of theirs), or a comment through a GitHub App other than Actions (logic.mjs throughApp).
  * Anyone else's counts nothing.
  */
 export function pushedBy(authors) {
@@ -2342,7 +2342,7 @@ function findingList({ repo, issues, pulls, comments, scope, source, findingPrs 
   const objectives = mergedFindings({ issues, pulls, comments, scope, mine, source });
   // GitHub names no App on a line comment, so an answer of Pendulum's is known by the logins its own comments are by.
   const logins = new Set(comments.filter(mine).map((c) => c.user?.login).filter(Boolean));
-  const answersOn = new Map([...findingPrs].map(([pr, got]) => [pr, answersOf({ comments: got.comments, lineComments: got.lines, trusted: (c) => logins.has(c.user?.login) })]));
+  const answersOn = new Map([...findingPrs].map(([pr, got]) => [pr, answersOf({ comments: got.comments.filter(mine), lineComments: got.lines.filter((c) => logins.has(c.user?.login)), trusted: () => true })]));
   const items = objectives.flatMap(({ issue, items: found }) =>
     found.map(({ id, outcome, from, pr }) => {
       const got = findingPrs.get(pr);

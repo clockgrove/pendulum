@@ -11,13 +11,13 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { drive } from "./steps.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { askAhead, sameMoment } from "./moment.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
-import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
+import { APP_ID_FIX, NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume, resumedPair } from "./commands-resume.mjs";
 import { PENDULUM_VERSION } from "./inputs.mjs";
 import { BLOCKER_EVENT, BUILT_AHEAD_LABEL, aheadIn, aheadMarker, builtOnName } from "./ahead.mjs";
@@ -162,20 +162,21 @@ export const writes = (action) => WRITES.has(action);
 const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
 
 /**
- * Whether a record comment is one Pendulum trusts: its own login's, or, since a local loop writes as its developer, a
+ * Whether a record comment is one Pendulum trusts: its own, or, since a local loop writes as its developer, a
  * person's whose push access is known (the writer list, a maintainer pinned by id). Never an author association alone.
  */
 export const recordAuthor = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter(c?.user?.login) === true || pinnedMaintainer(c?.user)));
 
 /**
  * The trusted comments among `comments` that start with `mark`, oldest first; `unread` when one is there whose author
- * cannot be checked for now (the writer list or Pendulum's own login is unknown): no answer, never "no record".
+ * cannot be checked for now (unknown writer list, login or App id): no answer, never "no record".
  */
 function recordsOf(comments, mark, { writersKnown = true } = {}) {
   const marked = (comments || []).filter((c) => (c?.body || "").startsWith(mark));
   const ours = marked.filter(recordAuthor);
-  const unread = ours.length < marked.length && (!writersKnown || !selfLogin());
-  return { ours, unread };
+  if (marked.some(unverifiedApp)) return { ours, unread: { unread: true, why: `Pendulum's App id could not be read. ${APP_ID_FIX}` } };
+  const unknownWriter = (!writersKnown || !selfLogin()) && marked.some((c) => c.user?.type !== "Bot" && !recordAuthor(c));
+  return { ours, unread: unknownWriter ? { unread: true } : null };
 }
 
 /** The comments made after the Objective's last restart (logic.mjs restartedAt), or all of them when it has none. */
@@ -279,7 +280,7 @@ export function leaseBody(issue, { holder, route, action, since, renewed, paused
  */
 export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(comments, leaseMarker(issue), { writersKnown });
-  if (unread) return { unread: true };
+  if (unread) return unread;
   const leases = ours
     .map((c) => {
       const v = jsonLine(c.body, "lease");
@@ -320,7 +321,7 @@ function leaseComments(comments, issue, now) {
 export function leaseTake(comments, issue, who, stamp, { gone = () => false, adopt = () => false, writersKnown = true } = {}) {
   let left = comments || [];
   let held = leaseOf(left, issue, stamp, { writersKnown });
-  if (held?.unread) return { unread: true };
+  if (held?.unread) return held;
   const drop = [];
   while (held?.live && held.holder !== who.holder && gone(held)) {
     drop.push(held);
@@ -350,7 +351,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   const writersKnown = await primeWriters(repo, opts);
   const stamp = now();
   const take = leaseTake(await listComments(repo, issue, opts), issue, who, stamp, { gone, adopt, writersKnown });
-  if (take.unread) return { ok: false, unread: true };
+  if (take.unread) return { ok: false, ...take };
   for (const id of take.drop) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...opts, method: "DELETE" });
   const { held, own, body } = take;
   if (own) {
@@ -373,7 +374,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
     return { ok: false, other: lease };
   }
   // Unread: the comment written carries this holder's name, so it stays and expires unless this pass renews it.
-  if (verdict === "unread") return { ok: false, unread: true, commentId: mine.id };
+  if (verdict === "unread") return { ok: false, unread: true, why: lease?.why, commentId: mine.id };
   for (const c of leaseComments(after, issue, now())) if (!c.live && c.id !== lease.commentId) await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch(() => {});
   return { ok: true, lease };
 }
@@ -709,7 +710,7 @@ export const ownResume = (exits, { commands = null, version = null } = {}) => co
  */
 export function exitsOf(comments, issue, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(sinceRestartOf(comments), EXITS(issue), { writersKnown });
-  if (unread) return { unread: true };
+  if (unread) return unread;
   const c = ours[0];
   const records = c ? exitRecordsIn(c.body) : [];
   if (records.length && c.updated_at) records[records.length - 1] = { ...records.at(-1), at: c.updated_at };
@@ -836,7 +837,8 @@ export const mergedPartsOf = (exits, ledger = null) => [...new Set([...(ledger?.
  * for now.
  */
 export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
-  if (recordsOf(sinceRestartOf(comments), marker(issue, "plan"), { writersKnown }).unread) return { unread: true };
+  const { unread } = recordsOf(sinceRestartOf(comments), marker(issue, "plan"), { writersKnown });
+  if (unread) return unread;
   const c = planHomeIn(comments, issue);
   return c ? ledgerIn(c.body) : null;
 }
@@ -848,7 +850,7 @@ export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
  */
 export function aheadOf(comments, issue, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(sinceRestartOf(comments), aheadMarker(issue), { writersKnown });
-  if (unread) return { unread: true };
+  if (unread) return unread;
   const c = ours.findLast((x) => aheadIn(x.body));
   return c ? { ...aheadIn(c.body), commentId: c.id } : null;
 }
@@ -954,7 +956,7 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
   return {
     now,
     issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked.names, blockersUnread: blocked.unseen },
-    lease: lease?.unread || exits.unread ? { unread: true } : lease,
+    lease: exits.unread && !lease?.why ? exits : lease,
     exits: exits.records ?? [],
     ledger: ledgerOf(comments, issue.number, { writersKnown }),
     ahead: aheadOf(comments, issue.number, { writersKnown }),
@@ -1255,7 +1257,7 @@ function held(facts) {
   const { lease } = facts;
   // A pass acts only under the lease: with another holder's live one, every writing action waits for its release, and
   // the state shown is that holder's stage (Running, In review) while one runs.
-  if (lease?.unread && writes(d.action)) return { state: d.state, action: "wait", event: "read", why: "who holds the Objective could not be read; nothing rests on that" };
+  if (lease?.unread && writes(d.action)) return { state: d.state, action: "wait", event: "read", why: lease.why ?? "who holds the Objective could not be read; nothing rests on that" };
   const others = lease?.live && !ownLease(lease, facts.holder);
   if (others) {
     // A closed issue is Done and a stop is Queued whoever holds it; else the holder's stage is what the state shows.
@@ -1290,7 +1292,7 @@ function decide(f) {
     if (later(f.reopened, pr.mergedAt ?? last?.at ?? f.reopened)) return { state: "Queued", action: "next part", followed: pr.number, ...books(pr.number), reopened: true, why: `a person reopened it after PR #${pr.number} merged: new work starts from the default branch` };
     // Finished already, and open again by no one who can push: nothing is closed twice and nothing starts.
     if (last?.kind === "finished") return { state: "Done", action: "nothing", why: "finished; its issue was reopened by no one who can push" };
-    if (f.ledger?.unread) return { state: "In review", action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
+    if (f.ledger?.unread) return { state: "In review", action: "wait", event: "read", why: f.ledger.why ?? "who wrote its plan ledger could not be read; nothing rests on that" };
     if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", followed: pr.number, reason: `PR #${pr.number} merged, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} merged with no plan ledger` };
     const claim = claimOf(exits, pr.number);
     const left = leftAfter(f.ledger, claim);
@@ -1329,7 +1331,7 @@ function decide(f) {
   const ready = pr?.state === "open" && !pr.draft;
   const holding = ready ? (issue.blocked ?? []) : holdingBlockers(f);
   const started = ((d.state === "Running" || d.state === "In review") && !theirs) || untidy;
-  if (issue.blocked?.length && started && f.ahead?.unread) return { state: d.state, action: "wait", event: "read", why: "who wrote what it was built on could not be read; nothing rests on that" };
+  if (issue.blocked?.length && started && f.ahead?.unread) return { state: d.state, action: "wait", event: "read", why: f.ahead.why ?? "who wrote what it was built on could not be read; nothing rests on that" };
   // Waiting built ahead, its PR a draft: every open blocker is what it waits for already, one added since included.
   if (d.action === "wait" && d.event === BLOCKER_EVENT && !ready) return d;
   if (holding.length && started) return { state: "Queued", action: "hold", why: `blocked by ${issue.blocked.join(", ")}` };
@@ -1502,7 +1504,7 @@ function inReview(f, last) {
   // GitHub counts a blocker whose state was not read: unknown, never none, so nothing merges on it (#1467).
   if (f.issue.blockersUnread) return unreadWait(state, f.issue.blockersUnread);
   // The merge's Closes or Refs is the ledger's: with none, nothing says what the merge leaves, so it is not merged.
-  if (f.ledger?.unread) return { state, action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
+  if (f.ledger?.unread) return { state, action: "wait", event: "read", why: f.ledger.why ?? "who wrote its plan ledger could not be read; nothing rests on that" };
   if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", reason: `PR #${pr.number} is reviewed, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} has no plan ledger to merge against` };
   return { state, action: "merge", closes: closesWith(f.ledger, f.exits, pr.number), why: `PR #${pr.number} is reviewed${last.stage === "review" ? "" : " or waits for its review's record"}` };
 }

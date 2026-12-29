@@ -743,6 +743,12 @@ const verdict = ({ timeline, comments, permissions = {} }, appId = "42", read = 
   }
 };
 
+test("the named App can post the hand-over the operator labelled", () => {
+  const patch = "diff --git a/ci.yml b/ci.yml\n";
+  const comments = [posted(2, `${APP.slug}[bot]`, patch, APP)];
+  assert.equal(verdict({ timeline: [labeled("dev")], comments }).patch, patch);
+});
+
 test("hand-over: `pendulum handover` shows the trusted hand-over and touches no working tree, index or HEAD; `--push` pushes a commit built off the tree, only of the diff shown, and opens its PR", async () => {
   const r = repos();
   const ok = await (await openBox(r)).handover(r.patch);

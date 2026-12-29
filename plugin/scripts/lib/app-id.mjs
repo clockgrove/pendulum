@@ -2,7 +2,7 @@
 // - the repository variable PENDULUM_APP_ID (inputs.mjs APP_ID_VARIABLE), read with a token and, when GitHub refuses that
 //   token (403, or a 404 a token without Variables: read may get), once more with the gh login's;
 // - a readable local copy of it beside local mode's token, ~/.config/pendulum/repos/<owner>/<name>.json, which setup and
-//   local mode's serve and doctor save. The id is no secret (GitHub shows it on every comment the App writes), so the
+//   local loops and doctor save. The id is no secret (GitHub shows it on every comment the App writes), so the
 //   copy is no secrets file; it decides whose comments count as Pendulum's, so it is taken only when its owner alone can
 //   write it: a real file of this user's, behind no symbolic link, no group or world write bit on it or its folders.
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
@@ -219,22 +219,22 @@ export function* appIdReads(repo, { token, fallback = null, take = () => {}, pla
 
 /**
  * Pendulum's App id for a process that writes as a person (local mode), so it knows the App's own comments (logic.mjs
- * setPendulumApp): PENDULUM_LOCAL_APP_ID, else the id serve read for its stages (PENDULUM_APP_ID_READ), else the local
- * copy (readLocalAppId), else, with `token`, the repository variable (readAppIdVariable; `read`, its options). Null when
- * none gives one, a failed read included: the App's comments then stay unverified. Never throws.
+ * setPendulumApp): PENDULUM_LOCAL_APP_ID, else the loop's read (PENDULUM_APP_ID_READ), else the local copy, then
+ * the repository variable with `token`. Null when none gives one. Never throws.
  */
 export async function primePendulumApp(repo, { token = null, env = process.env, home = homedir(), read = {} } = {}) {
-  let id = appIdOf(env.PENDULUM_LOCAL_APP_ID) ?? appIdOf(env.PENDULUM_APP_ID_READ) ?? readLocalAppId(repo.full, home).id ?? null;
-  if (id === null && token) id = (await readAppIdVariable(repo, { token, read }).catch(() => null))?.id ?? null;
-  setPendulumApp(id);
+  const unset = env.PENDULUM_APP_ID_READ === "";
+  let id = appIdOf(env.PENDULUM_LOCAL_APP_ID) ?? appIdOf(env.PENDULUM_APP_ID_READ) ?? (unset ? null : readLocalAppId(repo.full, home).id);
+  if (id === null && token && !unset) id = (await readAppIdVariable(repo, { token, read }).catch(() => null))?.id ?? null;
+  setPendulumApp(id ?? (unset ? "" : null));
   return id;
 }
 
 /**
- * Local mode's serve and doctor: Pendulum's App id from the repository variable, and its local copy saved or brought up
+ * Local loops and doctor: Pendulum's App id from the repository variable, and its local copy saved or brought up
  * to date for `pendulum report`. `listed`: the variables as already read ({vars} or {refused: status}, github.mjs
  * repositoryVariables), so a list that holds it costs no call; a refused list reads the one variable with the gh login's
- * token (`fallback`), unless that is `token` itself, which was refused. Returns {id, from, notId, file, copy, saved,
+ * token (`fallback(copy)`), unless that is `token` itself, which was refused. Returns {id, from, notId, file, copy, saved,
  * problem}: `from` as readAppIdVariable's (`variable`, `variable-gh`, `unset`, `forbidden`), `copy` the local copy's id
  * when the variable gave none, and `problem` the copy's place refused (appIdPlaceProblem) or its save's failure. Throws
  * what the gh login's read throws; `read` is that read's options (readAppIdVariable).
@@ -246,7 +246,7 @@ export async function learnAppId(repo, { listed, token = null, fallback = ghLogi
     const id = appIdOf(listed.vars[APP_ID_VARIABLE]);
     v = id !== null ? { id, from: "variable" } : { id: null, from: "unset", notId: Object.hasOwn(listed.vars, APP_ID_VARIABLE) };
   } else {
-    const t = fallback?.() ?? null;
+    const t = fallback?.(copy) ?? null;
     v = t && t !== token ? await readAppIdVariable(repo, { token: t, read }).then((r) => (r.from === "variable" ? { ...r, from: "variable-gh" } : r)) : { id: null, from: "forbidden" };
   }
   if (v.id === null) return { ...v, file: copy.file, copy: copy.id, saved: false, problem: copy.problem ?? null };

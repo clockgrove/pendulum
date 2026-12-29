@@ -147,7 +147,7 @@ test("Pendulum's App's own exit records, lease and Blocked notice count once its
   const read = (cs) => factsOf({ issue: { number: 7, labels: ["pendulum:objective"], state: "open" }, comments: cs, now: NOW, maxParts: 6, read: { comments: cs } });
   try {
     setPendulumApp(null);
-    assert.deepEqual([read(comments(NOW - 60_000, "resume")).exits.length, read(comments(NOW - 60_000, "resume")).lease], [0, null], "unprimed: the App's records are a stranger's");
+    assert.equal(read(comments(NOW - 60_000, "resume")).lease?.unread, true);
     assert.equal(await resumeIO({ owner: "acme", name: "app", full: "acme/app" }, 7, { token: "t" }, { appId: 42 })({ read: "app" }), 42, "the --app id is primed as given");
     const live = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: read(comments(NOW - 60_000, "resume")) } : true), { app: 42 });
     assert.deepEqual([live.made.filter((x) => x.read).map((x) => x.read).slice(0, 3), writesOf(live.made), live.result.refused.code, live.result.app], [["user", "app", "facts"], [], "lease", 42]);

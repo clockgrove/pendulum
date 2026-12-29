@@ -44,7 +44,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
    A token GitHub refuses (expired, revoked) stops new work, and `serve` says where it comes from.
    The next tick takes a new token from the file; a new `PENDULUM_LOCAL_TOKEN` needs a restart.
 
-   `serve`, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
+   Local loops, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
 
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
@@ -425,6 +425,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
+  Set `PENDULUM_APP_ID` to the same id or local doctor fails.
   Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
   On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
   On pull requests your login does this because GitHub refuses these writes with an issues-only token.

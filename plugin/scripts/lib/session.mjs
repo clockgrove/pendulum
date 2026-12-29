@@ -55,6 +55,7 @@ import {
   getPrSettled,
   listComments,
   markedComment,
+  ownComment,
   listReviewComments,
   listReviews,
   listTimeline,
@@ -88,7 +89,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
+import { noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -3547,7 +3548,7 @@ export function coveredHead({ reviews = [], comments = [], issue, since = null }
     if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, answer: false, doubted: null });
   }
   for (const c of comments || []) {
-    const m = isSelf(c) ? COVERED_RE.exec(c.body || "") : null;
+    const m = ownRecord(c) ? COVERED_RE.exec(c.body || "") : null;
     if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: !!m[3], ...(m[3] ? { held: heldAfter(Number(m[3]), c.updated_at || c.created_at, since) } : {}), doubted: m[3] ? doubtOf(m[4]) : null });
   }
   const time = (x) => (Number.isFinite(Date.parse(x.at)) ? Date.parse(x.at) : 0);
@@ -5255,7 +5256,7 @@ export const requeueWaitBody = (issue, prNumber, removal, hung, by) => {
 export function requeueRecords(comments, issue) {
   const out = [];
   for (const c of comments || []) {
-    if (!isSelf(c) || !(c.body || "").startsWith(marker(issue, "requeue").replace(/ -->$/, ":"))) continue;
+    if (!ownRecord(c) || !(c.body || "").startsWith(marker(issue, "requeue").replace(/ -->$/, ":"))) continue;
     const line = (c.body || "").split("\n").find((l) => l.startsWith(REQUEUE_RECORD(issue)) && l.endsWith(" -->"));
     try {
       const v = JSON.parse(line.slice(REQUEUE_RECORD(issue).length, -4));
@@ -6200,7 +6201,7 @@ const QUEUE_CONFLICT_LINE = /^<!-- pendulum:queue-conflict (\{[^\n]*\}) -->$/m;
  */
 export function queueConflictRecord(comments, issue) {
   const mark = marker(issue, "queue-conflict");
-  const c = (comments || []).find((x) => isSelf(x) && (x.body || "").startsWith(mark));
+  const c = (comments || []).find((x) => ownRecord(x) && (x.body || "").startsWith(mark));
   try {
     const v = JSON.parse(QUEUE_CONFLICT_LINE.exec(c?.body || "")?.[1] || "null");
     return v && Number.isInteger(v.pr) && typeof v.head === "string" && typeof v.removal === "string" && typeof v.queue === "string" ? v : null;
@@ -6842,7 +6843,7 @@ export const personWaitKey = (issue, waits) => mergeWaitKey(issue, `threads-${wa
  * line}`. A read or write that fails says the wait in the log; the wait holds either way.
  */
 function* personWaitSteps(issue, { runId, key }, logLine, line) {
-  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(key);
+  const ours = (c) => ownComment(c) && String(c.body ?? "").startsWith(key);
   try {
     if ((yield { read: "comments" }).some(ours)) return;
     log(logLine);

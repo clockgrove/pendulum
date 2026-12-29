@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed, queueGate } from "./logic.mjs";
+import { reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, ownRecord, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed, queueGate } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -2077,9 +2077,9 @@ export async function listComments(repo, number, opts) {
 }
 
 /**
- * Whether `c` is Pendulum's own to edit: by its login, or before it knows that (a failed read) by someone who can push.
+ * Whether `c` is Pendulum's own to edit, with a writer as fallback while its login is unknown.
  */
-export const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+export const ownComment = (c) => (selfLogin() ? ownRecord(c) : trustedAuthor(c));
 
 /** Only our own comment, with the marker on its first line. Anyone can paste the marker into theirs. */
 export async function markedComment(repo, number, mark, opts) {

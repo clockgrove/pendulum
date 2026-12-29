@@ -70,7 +70,7 @@ import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredent
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -1952,17 +1952,13 @@ export class Local {
     if (!before(this.repoFull, this.token)) await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
   }
 
-  /**
-   * The settings (takeSettings, after the repository's variables), the token check, `serve`'s App id copy (keepAppId)
-   * and the routing label.
-   */
+  /** The repository's settings and App id, the token check and the routing label. */
   async init({ serve = false } = {}) {
     // What this process said before it started again (restartOn): the reads below may wait without end.
     if (serve) this.sayReady();
     await this.startVariables({ serve });
     this.takeSettings();
     await this.checkTokenOnce();
-    if (serve) await this.keepAppId();
     if (this.notice) {
       const minted = await this.notice().catch((e) => {
         throw new Error(`local mode cannot start: the Pendulum App (PENDULUM_LOCAL_APP_ID ${process.env.PENDULUM_LOCAL_APP_ID}) gave no token for ${this.repoFull}: ${e.message.slice(0, 200)}; check the id, the key, and that the App is installed on this repository`);
@@ -2487,8 +2483,8 @@ export class Local {
     const env = { ...localBaseEnv(process.env, this.localEnv().passed, { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
-    // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    // Pendulum's App id as the loop read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
+    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppRead() !== null ? { PENDULUM_APP_ID_READ: String(pendulumAppRead()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -3409,7 +3405,7 @@ export class Local {
       try {
         const comments = listed ? await this.commentsOf(listed, opts, listedAt) : await listComments(this.repo, issue, opts);
         const lease = leaseOf(comments, issue, githubNow(), { writersKnown: await primeWriters(this.repo, opts) });
-        if (lease?.unread) throw new Error("the Objective's lease could not be checked (its author's access is unread)");
+        if (lease?.unread) throw new Error(lease.why ?? "the Objective's lease could not be checked (its author's access is unread)");
         return lease;
       } catch (e) {
         if (i >= tries) throw e;
@@ -3513,7 +3509,7 @@ export class Local {
     } catch (e) {
       throw Object.assign(e, { startFailed: "lease", othersLease: others });
     }
-    if (took.unread) throw Object.assign(new Error("the Objective's lease could not be read back"), { startFailed: "lease-read" });
+    if (took.unread) throw Object.assign(new Error(took.why ?? "the Objective's lease could not be read back"), { startFailed: "lease-read" });
     if (!took.ok) {
       log(`#${issue}: ${took.other.holder} took it first (for ${took.other.action}); leaving it alone`);
       (this.ceded ??= new Set()).add(issue);
@@ -5360,6 +5356,11 @@ export class Local {
       this.variablesError = e;
       return "failed";
     }
+    return this.takeVariables(r, now);
+  }
+
+  /** Apply a variables list or refusal at startup and on every refresh. */
+  async takeVariables(r, now) {
     this.variablesFailed = false;
     if (r.refused) {
       if (this.variablesRefused !== r.refused) log(variablesRefusedLine(r.refused));
@@ -5367,12 +5368,13 @@ export class Local {
       this.variablesRefusedToken = this.token;
       this.variablesRefusedAt = now;
       this.variables = {};
-      return "refused";
+    } else {
+      if (this.variablesRefused) log("the local token reads the repository's variables now: they apply over the workflow's settings");
+      this.variablesRefused = null;
+      this.variables = r.vars;
     }
-    if (this.variablesRefused) log("the local token reads the repository's variables now: they apply over the workflow's settings");
-    this.variablesRefused = null;
-    this.variables = r.vars;
-    return "read";
+    await this.keepAppId();
+    return r.refused ? "refused" : "read";
   }
 
   /**
@@ -5402,26 +5404,27 @@ export class Local {
   }
 
   /**
-   * serve's start (#564): Pendulum's App id from the repository variable as the start's list read it, or, when the list
-   * was refused, read alone with the gh login's token (unless it is the local token), so a copy of a replaced App is
-   * brought up to date; saved as its local copy for `pendulum report` (lib/app-id.mjs learnAppId). A variable that is not
-   * set is said with the line that sets it. Nothing here stops serve, nor holds its start: the gh login's read takes no
-   * rate-limit wait and ends after APP_ID_READ_MS (`appIdReadMs`), and then `pendulum report` reads the id itself.
+   * Keep the App id from each list for this loop, its stages and `pendulum report`. With a refused list, try the gh
+   * login at the loop's start (a kept copy may name a replaced App) and while there is no copy, bounded by APP_ID_READ_MS.
    */
   async keepAppId({ fallback = ghLoginToken } = {}) {
     if (!this.repo || (!this.variables && !this.variablesRefused)) return null;
     const listed = this.variablesRefused ? { refused: this.variablesRefused } : { vars: this.variables };
     try {
       const ms = this.appIdReadMs ?? APP_ID_READ_MS;
-      const r = await learnAppId(this.repo, { listed, token: this.token, fallback, read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
-      // This loop knows the App's own records by it (logic.mjs isPendulumApp), the variable's id first, else the copy's.
-      setPendulumApp(appIdOf(process.env.PENDULUM_LOCAL_APP_ID) ?? r.id ?? r.copy ?? null);
+      const local = appIdOf(process.env.PENDULUM_LOCAL_APP_ID);
+      const r = await learnAppId(this.repo, { listed, token: this.token, fallback: (copy) => local || (copy.id && this.appIdSource) ? null : fallback(), read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
+      const id = local ?? r.id ?? r.copy ?? (listed.vars && !r.notId ? "" : null);
+      if (pendulumAppRead() !== id) setPendulumApp(id);
+      if (!r.saved && this.appIdSource === r.from && !r.problem) return r;
+      this.appIdSource = r.from;
       if (r.saved) log(`saved Pendulum's App id ${r.id} (the repository variable ${r.from === "variable-gh" ? "as the gh login reads it" : "PENDULUM_APP_ID"}) for \`pendulum report\` to ${r.file}`);
       if (r.problem) log(`the local copy of Pendulum's App id for \`pendulum report\`: ${r.problem}`);
       if (r.from === "unset") log(`the repository variable PENDULUM_APP_ID ${appIdWhyText(r)}, so \`pendulum report\` cannot tell Pendulum's App's comments from another App's${r.copy ? ` (it takes the local copy, ${r.copy}, meanwhile)` : ""}; set it once: ${appIdSetLine(this.repoFull)}`);
       if (r.from === "forbidden") log(`the repository variable PENDULUM_APP_ID could not be read (the local token may not read variables, and no gh login could either), so ${r.copy ? `\`pendulum report\` takes the local copy, ${r.copy}, unverified` : "no local copy of Pendulum's App id was saved for `pendulum report`"}; log in with gh, or give the token Variables: read`);
       return r;
     } catch (e) {
+      await primePendulumApp(this.repo);
       log(`Pendulum's App id was not read (${String(e?.message || e).slice(0, 160)}); \`pendulum report\` reads it itself`);
       return null;
     }
@@ -6937,7 +6940,7 @@ async function handoverDirForSession(issue, flags) {
   const clone = sessionClone(flags);
   const { inputs } = await sessionInputs(clone);
   await primeSelf(clone.opts);
-  await primePendulumApp(clone.repo, { token: clone.opts.token });
+  await readAppIdFor(clone.repoFull, process.env, clone.opts.token);
   const published = (await handoverPosted(clone.repo, issue, clone.opts))?.patch ?? null;
   const applied = !!published && (await handoverApplied(clone.repo, issue, clone.opts));
   const hd = await sessionHandoverFor(clone.dir, issue, { published, applied, protectedList: protectedPaths(inputs.protectedAdditions) });
@@ -7111,6 +7114,7 @@ async function deliverOn(issue, flags, card) {
   runHere();
   if (process.env.PENDULUM_LOCAL_APP_ID) log("notices post with your own token here, so their @mention notifies no one; the App posts them only for serve and run");
   const { defaultBranch, inputs } = await sessionInputs(clone);
+  await readAppIdFor(repo.full, process.env, opts.token);
   const issueNow = await getIssue(repo, issue, opts);
   // The worker's checks, made again here: the body the session read may have been edited since by someone who cannot
   // push; the activation clock is read before the checked text, as the worker does.
@@ -7148,9 +7152,6 @@ async function deliverOn(issue, flags, card) {
   const planText = typeof files["plan.md"] === "string" ? files["plan.md"] : await currentPlan(repo, issue, opts).catch(() => null);
   const asking = await findPr(repo, branch, opts).catch(() => null);
   await primeSelf(opts);
-  // Pendulum's App id, so the App's plan comment and records count as Pendulum's here; one that cannot be verified
-  // stops the delivery as a Block, never a second plan comment beside it (ledger.mjs planRefusal).
-  await primePendulumApp(repo, { token: opts.token, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } });
   const refusedPlan = planRefusal(await listComments(repo, issue, opts), issue);
   if (refusedPlan) {
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "blocked", reason: refusedPlan.reason, cause: "setup", fix: refusedPlan.fix, notify: inputs.notify, stage: "work" }, opts);
@@ -7391,8 +7392,7 @@ export function handoverPrBody({ issue, url = "", defaultBranch = "", base = "",
 
 /**
  * The hand-over `pendulum handover` may apply, or a refusal (an Error whose message says why; nothing is changed then).
- * The comment's author is trusted directly, and must also have applied `pendulum:handover` at some time (another
- * login's labelling, a triager's relabel included, neither adds nor takes away trust). Trusted are only:
+ * The label must have been applied. A person must have applied it themselves. Trusted are only:
  *  - the Pendulum App this person names (`appId`: --app or PENDULUM_LOCAL_APP_ID; it is the repository's
  *    PENDULUM_APP_ID), known by GitHub's own `performed_via_github_app` on the comment (that id, and the author being
  *    that App's `<slug>[bot]`). An App's comment is never trusted without the id, and the comment's own App id is never
@@ -7423,11 +7423,9 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
 
 const handoverRefusal = (why) => Object.assign(new Error(why), { refusal: true });
 const labelersOf = (events) => new Set(events.filter((e) => e.event === "labeled" && e.label?.name === HANDOVER_LABEL).map((e) => e.actor?.login).filter(Boolean));
-/** The issue's hand-over comments (its marker first) by anyone who applied the label, newest first. */
-const handoverCandidates = (issue, events, comments) => {
-  const labelers = labelersOf(events);
-  return comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`) && labelers.has(c.user?.login)).reverse();
-};
+/** The App or a labeler's hand-over comments, newest first. */
+const handoverCandidates = (issue, labelers, comments, appId) =>
+  comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`) && (labelers.has(c.user?.login) || isPendulumApp(c, appId))).reverse();
 
 /**
  * trustedHandover's verdict on what GitHub gave it: the issue's timeline (`events`) and comments, and the permissions
@@ -7437,9 +7435,10 @@ const handoverCandidates = (issue, events, comments) => {
  */
 export function handoverVerdict({ issue, repoFull, events, comments, permissions, appId = "" }) {
   const id = String(appId ?? "").trim();
-  if (!labelersOf(events).size) throw handoverRefusal(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
-  const candidates = handoverCandidates(issue, events, comments);
-  if (!candidates.length) throw handoverRefusal(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}`);
+  const labelers = labelersOf(events);
+  if (!labelers.size) throw handoverRefusal(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
+  const candidates = handoverCandidates(issue, labelers, comments, appIdOf(id));
+  if (!candidates.length) throw handoverRefusal(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}${id ? "" : "; if your Pendulum App posted it, name the App's id with --app ID (or PENDULUM_LOCAL_APP_ID)"}`);
   const verdict = (c) => {
     const login = c.user?.login ?? "";
     const app = c.performed_via_github_app;
@@ -7447,7 +7446,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
     if (app) {
       if (!id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not verified: name your Pendulum App's id with --app ID (or PENDULUM_LOCAL_APP_ID); it is the repository's PENDULUM_APP_ID, shown on the App's settings page` };
       if (String(app.id) !== id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not your Pendulum App (id ${id})` };
-      if (login !== `${app.slug}[bot]`) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
+      if (!isPendulumApp(c, appIdOf(id))) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
       return { who: `the Pendulum App ${login} (id ${id})` };
     }
     if (c.user?.type === "Bot") return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
@@ -8071,20 +8070,8 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
   return report.source.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
-/** Pendulum's App id for a read of `repoFull`'s comments: PENDULUM_LOCAL_APP_ID, else local mode's saved one, else null. */
-function localAppIdOf(repoFull, env) {
-  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
-  return envAppId ?? readLocalAppId(repoFull).id ?? null;
-}
-
-/**
- * Pendulum's App id for `wait` and `status`: localAppIdOf, else the repository's variable read with `token`
- * (app-id.mjs primePendulumApp), so a machine that never ran serve still knows the App's records on an Actions-route
- * Objective. Null when neither has it: the App's records then read as no one's.
- */
+/** Bounded read of Pendulum's App id for a local command. */
 async function readAppIdFor(repoFull, env, token) {
-  const local = localAppIdOf(repoFull, env);
-  if (local !== null || !token) return local;
   return primePendulumApp(repoOf(repoFull), { token, env, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } }).catch(() => null);
 }
 

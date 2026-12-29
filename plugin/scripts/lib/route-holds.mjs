@@ -42,7 +42,7 @@ import { addLabels, collaboratorPermission, listComments, openRecordIssue, prime
 import { HOLD_MAX_MS, accountHolds, clamped, forgotten as forgottenAt, heldRecord, holdKey, liveWindows, readingOf } from "./holds.mjs";
 import { guessHoursMs, input, log } from "./inputs.mjs";
 import { logTime, repositoryZone, whenText } from "./clock.mjs";
-import { isSelf, pushAuthor, selfLogin } from "./logic.mjs";
+import { isSelf, ownRecord, pushAuthor, selfLogin } from "./logic.mjs";
 
 /** Pendulum's holds issue: the label is a hint to find it, the exact title and Pendulum's own login are what count. */
 export const HOLDS_LABEL = "pendulum:account-holds";
@@ -412,7 +412,7 @@ export async function routeStarts(repo, { names, harness, store, now = Date.now(
   const counts = new Map(names.map((n) => [n, 0]));
   for (const c of (await rest(`repos/${repo.full}/issues/comments?${query}`, opts)) || []) {
     const body = String(c.body || "");
-    if (!isSelf(c) || !PROGRESS.test(body)) continue;
+    if (!ownRecord(c) || !PROGRESS.test(body)) continue;
     const m = HARNESS_LINE.exec(body);
     let v;
     try {
