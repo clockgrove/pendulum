@@ -492,7 +492,7 @@ test("#1784: a stage's take is its host's and every process's below it, and ends
   const proc = (pid, parent, own, ended = 0, kb = 0) => {
     mkdirSync(join(root, String(pid)), { recursive: true });
     writeFileSync(join(root, String(pid), "stat"), `${pid} (a) b (c) S ${parent} 0 0 0 0 0 0 0 0 0 ${own} 0 ${ended} 0 20 0\n`);
-    writeFileSync(join(root, String(pid), "status"), `Name:\ta\nVmRSS:\t${kb} kB\n`);
+    writeFileSync(join(root, String(pid), "status"), `Name:\ta\nVmRSS:\t${kb + 4096} kB\nRssAnon:\t${kb} kB\nRssFile:\t4096 kB\n`);
   };
   const machine = (busy, idle) => writeFileSync(join(root, "stat"), `cpu  ${busy} 0 0 ${idle} 0 0 0 0 0 0\n`);
   machine(0, 0);
