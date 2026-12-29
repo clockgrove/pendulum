@@ -99,7 +99,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
-import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, noteUrgent, onlyNames, paceOpens, placesBeside, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, urgentElsewhere, working } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, holdingNow, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, noteUrgent, onlyNames, paceOpens, placesBeside, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, urgentElsewhere, working } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5707,7 +5707,7 @@ export class Local {
     const pressure = readPressure({ root: proc, groups });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     const mine = cgroups ? { running, left: groupMemory({ root: proc, cgroups }), files: new Set([...(this.stagesHere?.values() ?? [])].map((x) => x.slot.file)) } : null;
-    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), cpus: pressure.cpus, holders, memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), cpus: pressure.cpus, holders: holdingNow(holders, { root: proc }), memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
     return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
@@ -5880,7 +5880,7 @@ export class Local {
     for (const rec of stages) {
       const take = takes.get(Number(rec.pid));
       // The lesser of its last two minutes: a CPU reading covers another minute than this one, and what a stage no longer takes would hide other work's.
-      if (take) this.stagesHere?.get(rec.issue)?.slot.assign({ use: { ...take, threads: Math.min(take.threads, this.took.takes.get(Number(rec.pid))?.threads ?? take.threads), at: now } });
+      if (take) this.stagesHere?.get(rec.issue)?.slot.assign({ use: { ...take, host: Number(rec.pid), threads: Math.min(take.threads, this.took.takes.get(Number(rec.pid))?.threads ?? take.threads), at: now } });
       if (take || was.has(rec)) measured.set(rec, take ? tally(was.get(rec), take) : was.get(rec));
     }
     for (const [rec, all] of was) if (!measured.has(rec)) addUse(home, all);

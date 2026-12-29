@@ -492,7 +492,7 @@ test("#1784: a stage's take is its host's and every process's below it, and ends
   const proc = (pid, parent, own, ended = 0, kb = 0) => {
     mkdirSync(join(root, String(pid)), { recursive: true });
     writeFileSync(join(root, String(pid), "stat"), `${pid} (a) b (c) S ${parent} 0 0 0 0 0 0 0 0 0 ${own} 0 ${ended} 0 20 0\n`);
-    writeFileSync(join(root, String(pid), "status"), `Name:\ta\nVmRSS:\t${kb} kB\n`);
+    writeFileSync(join(root, String(pid), "status"), `Name:\ta\nVmRSS:\t${kb + 4096} kB\nRssAnon:\t${kb} kB\nRssFile:\t4096 kB\n`);
   };
   const machine = (busy, idle) => writeFileSync(join(root, "stat"), `cpu  ${busy} 0 0 ${idle} 0 0 0 0 0 0\n`);
   machine(0, 0);
@@ -758,4 +758,27 @@ test("#1833: with no memory for one more stage, a loop starts none and waits for
   fakeProc(root, { availGb: 14 });
   const roomy = a.loop.machineBox(1);
   assert.deepEqual([roomy.cpu.full, roomy.saturated], [null, false]);
+});
+
+test("#1839: what a stage let go of since its last measure is no room for another; one whose host ended holds nothing", () => {
+  const { a } = twoLoops(4, { "o/a": 0, "o/b": 0 }, { availGb: 8 });
+  const { home: homeDir, proc: root } = a.loop.machine;
+  for (let i = 0; i < 4; i++) addUse(homeDir, tally(null, { threads: 1, bytes: 3 * GB }));
+  stat(100, 2300, root);
+  const at = Date.now();
+  saveCpu(homeDir, [{ at: at - CPU_WINDOW_MS - 1000, busy: 0, idle: 0, nice: 0, boot: bootId() }], { starts: 1 }, { from: 0, at: 0 });
+  // Measured at 6 GB. 4 GB are left to stages now, which take 3 each.
+  const slot = takeSlot({ dir: slotsDir(homeDir), budget: 4, holder: { repo: "o/b", issue: 1 } });
+  slot.assign({ since: new Date(at - 2 * CPU_WINDOW_MS).toISOString(), use: { threads: 0, bytes: 6 * GB, host: 77, at } });
+  const spare = (gb) => {
+    const dir = join(root, "77");
+    rmSync(dir, { recursive: true, force: true });
+    if (gb !== null) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "stat"), "77 (a) S 1 0 0 0 0 0 0 0 0 0 5 0 0 0 20 0\n");
+      writeFileSync(join(dir, "status"), `RssAnon:\t${gb * 1024 ** 2} kB\n`);
+    }
+    return a.loop.machineBox(0).cpu.spare;
+  };
+  assert.deepEqual([spare(6), spare(1), spare(null)], [2, 0, 0]);
 });

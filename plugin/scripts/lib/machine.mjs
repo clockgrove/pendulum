@@ -728,7 +728,8 @@ const USE_STAGES = 1000;
  * What the stages of `hosts` (their hosts' pids) took so far, each with every process below it, read from `root`
  * (Linux's /proc): `{at, all, ticks, hosts}`: the machine's clock ticks at `now` (readCpu, busy and idle), those of its
  * ended children included with each process (stat's cutime), and `hosts` by pid `{ticks, bytes}`, `bytes` its memory
- * now (VmRSS, which counts shared pages for each). Null where /proc cannot be read.
+ * now (RssAnon: only what each process holds alone. Pages that programs share, and mapped files, which groupMemory counts
+ * as left, would count once per process and make room that is not there, #1839). Null where /proc cannot be read.
  */
 export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
   const cpu = readCpu({ root, now });
@@ -754,7 +755,7 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
   }
   const memory = (pid) => {
     try {
-      const line = readFileSync(join(root, String(pid), "status"), "utf8").split("\n").find((l) => l.split(":")[0] === "VmRSS");
+      const line = readFileSync(join(root, String(pid), "status"), "utf8").split("\n").find((l) => l.split(":")[0] === "RssAnon");
       return line ? parseInt(line.split(":")[1], 10) * 1024 : 0;
     } catch {
       return 0;
@@ -773,6 +774,16 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
     out.set(host, sum);
   }
   return { at: now, all: cpu.busy + cpu.idle, hosts: out };
+}
+
+/**
+ * `holders` (slotHolders) with the memory each measured stage holds at this moment, by the host its slot names
+ * (`use.host`): cpuRoom adds it to the memory left at this moment, and what a stage let go of since its last measure
+ * would count in both (#1839). One whose host ended holds nothing. As written where /proc cannot be read.
+ */
+export function holdingNow(holders, { root = "/proc" } = {}) {
+  const look = treeUse(holders.map((h) => h.use?.host).filter(Boolean), { root });
+  return !look ? holders : holders.map((h) => (h.use?.host ? { ...h, use: { ...h.use, bytes: look.hosts.get(h.use.host)?.bytes ?? 0 } } : h));
 }
 
 /**
