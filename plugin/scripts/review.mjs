@@ -25,16 +25,16 @@ import { placeTaken } from "./lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "./stage-host.mjs";
 import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
-import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, repoOf, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
+import { blockedByRelations, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
-import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, srtConfined } from "./lib/local.mjs";
-import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
+import { openStageHosts, srtConfined } from "./lib/local.mjs";
+import { outageMet, stopWaiting, unreachable } from "./lib/network.mjs";
 import { asPushed, openOutbox } from "./lib/outbox.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
@@ -68,7 +68,6 @@ import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief, planIn, planProofsIn } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
-import { primePendulumApp } from "./lib/app-id.mjs";
 import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
@@ -84,7 +83,6 @@ import {
   gitIdentity,
   buildPrompt,
   configureGit,
-  deadline,
   exitRecord,
   liveActivity,
   maskMarked,
@@ -149,8 +147,8 @@ import {
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
-import { stageFailed } from "./lib/stage.mjs";
-import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
+import { stageFailed, stageSetup } from "./lib/stage.mjs";
+import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
@@ -1697,27 +1695,10 @@ async function main() {
   const gateExit = (r, exit, o) => applyExit(r, { ...exit, maxParts: inputs.maxParts }, o);
   if (!inputs.repo) throw new Error("--repo OWNER/NAME is required");
   if (!inputs.pr) throw new Error("--pr N is required");
-  const repo = repoOf(inputs.repo);
+  const set = await stageSetup(inputs, args, startedAt);
+  const { repo, sealKey, deadlineAt, local, reads, protectedList } = set;
   // What the stage's end reads, whichever path ends it (its finish, a stop, a cancelled job): every variable the stage sets as it goes.
-  const st = { checkout: resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd()) };
-  const deadlineAt = deadline(startedAt, inputs.timeoutMinutes);
-  // The key that opens an earlier stage's sealed session (lib/seal.mjs): the one a sandbox stage's launcher handed over,
-  // else derived from the App's private key.
-  const sealKey = stageSealKey({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
-  // This machine's network (lib/network.mjs), as for the worker: a wait in place, PENDULUM_LOCAL_WAIT_MINUTES on the local route
-  // (then paused, for serve to resume) and up to the work's deadline elsewhere; GitHub's spent rate limit too, to its reset.
-  const local = backend().name === "local";
-  // Every GitHub read of this stage is conditional (github.mjs keepStageReads, #1021): an unchanged page answers 304,
-  // which the rate limit does not count. Locally the pages earlier stages on this machine read are its start.
-  const reads = keepStageReads(new ReadCache({ keptMs: Infinity }), { file: local ? stageReadsFile(repo) : null });
-  // Locally this stage writes as a person: Pendulum's App id lets it know the App's own records (app-id.mjs primePendulumApp).
-  if (local) await primePendulumApp(repo);
-  // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
-  stageLimits(inputs, { local });
-  waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt), limited: () => deadlineAt });
-  // srt gone from the PATH mid-stage (a reinstall) is waited out within the same bound (harness.mjs srtBack).
-  SRT_GONE.wait = srtBack;
-  const protectedList = protectedPaths(inputs.protectedAdditions);
+  const st = { checkout: set.checkout };
   const records = [];
   st.passes = 0;
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
