@@ -1035,7 +1035,7 @@ export function commentPosted(path, comment) {
 }
 
 // Each issue comment's GraphQL node id, by its REST id, from every answer of GitHub's that carried one (#1019): an
-// edit of it can go through GraphQL while the core REST quota is spent (commentEditRoute).
+// edit of it can go through GraphQL, on a quota of its own (commentEditRoute).
 const commentNodes = new Map();
 const noteCommentNodes = (data) => {
   for (const c of Array.isArray(data) ? data : [data]) if (c && Number.isInteger(c.id) && typeof c.node_id === "string" && typeof c.issue_url === "string") commentNodes.set(c.id, c.node_id);
@@ -1047,17 +1047,18 @@ export function editedComment(method, path) {
   return repos === "repos" && issues === "issues" && comments === "comments" && !more.length && Number.isSafeInteger(Number(id)) ? Number(id) : null;
 }
 /**
- * How an edit of issue comment `id` goes (#1019): "graphql" (updateIssueComment, on the GraphQL quota) while its core
- * REST quota is spent (`spent`: rest's spentUntil, or an answer that said so) and its node id is known (`node`); else
- * "rest". A progress card's edits and a lease's renewals so keep landing until the core quota resets.
+ * How an edit of issue comment `id` goes: "graphql" (updateIssueComment, on the GraphQL quota) while its core REST quota
+ * is spent (`spent`: rest's spentUntil, or an answer that said so, #1019) or has less left than the GraphQL one (`core`
+ * and `graphql`, the requests left of each as GitHub last told this process; #1893), and its node id is known (`node`);
+ * else "rest". A progress card's edits and a lease's renewals so leave the core quota to what only REST answers.
  */
-export const commentEditRoute = ({ id, spent, node }) => (id !== null && spent && typeof node === "string" ? "graphql" : "rest");
+export const commentEditRoute = ({ id, spent, node, core = null, graphql = null }) => (id !== null && typeof node === "string" && (spent || (core !== null && graphql !== null && graphql > core)) ? "graphql" : "rest");
 /** Edit issue comment `id` to `body` through GraphQL, as REST would answer it: {id, node_id, body, updated_at}; null when it did not land. */
 async function editByGraphql(id, body, { token, deadlineAt, signal }) {
   const node = commentNodes.get(id);
   // No databaseId asked for: a comment's id is past GraphQL's 32-bit Int, and the REST id is known.
   const d = await graphql("mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { issueComment { body updatedAt } } }", { id: node, body }, { token, noRateWait: true, deadlineAt, signal }).catch((e) => {
-    log(`GitHub PATCH issues/comments/${id} through GraphQL, the core REST quota spent: ${String(e?.message || e).slice(0, 120)}`);
+    log(`GitHub PATCH issues/comments/${id} through GraphQL: ${String(e?.message || e).slice(0, 120)}`);
     return null;
   });
   const c = d?.updateIssueComment?.issueComment;
@@ -1102,7 +1103,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
   // A stopped process writes nothing more through GraphQL either, and its waits end with the stop.
   const viaGraphql = (spent) => {
-    if (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited) }) !== "graphql" || typeof body?.body !== "string") return Promise.resolve(null);
+    const left = (resource) => CALLS.left.get(`${resource}@${tokenTag(tokenOf(token))}`) ?? null;
+    if (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited), core: left("core"), graphql: left("graphql") }) !== "graphql" || typeof body?.body !== "string") return Promise.resolve(null);
     stopSignal?.throwIfAborted();
     return editByGraphql(edited, body.body, { token, deadlineAt, signal: ended });
   };
@@ -1112,7 +1114,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const quota = quotaKey(url, tokenOf(token));
   const gate = createsContent(method, path) ? contentGate(`${method} ${String(path).split("?")[0]}`, url, token, quota, holdWait && !noRateWait) : null;
   const reads = readsFor({ method, cache, maxBytes });
-  // An edit of a comment while this quota is spent: through GraphQL, not after the reset (#1019).
+  // An edit of a comment while this quota is spent or the lower one: through GraphQL (#1019, #1893).
   if (edited !== null) {
     const done = await viaGraphql(spentUntil(quota) !== null);
     if (done) {
