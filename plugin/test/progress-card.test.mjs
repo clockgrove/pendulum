@@ -488,7 +488,7 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) st\.progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(st\.progress\), [^\n]*\]\);\n(?![^]*await st\.progress\()/, "no write names the stage before it knows");
   assert.ok(before.includes("\n  async function run() {\n"));
   assert.match(before, /\n {2}if \(acct\.note\) st\.progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
-  assert.match(before, /\n {2}const planned = await planGate\(\{[^\n]*, check: editCheck, progress: st\.progress\.note \}\);\n/);
+  assert.match(before, /\n {2}const planned = await on\.planGate\(\{[^\n]*, check: editCheck, progress: st\.progress\.note \}\);\n/);
 });
 
 test("every write goes through one queue: the exit write lands last, after the forced writes queued before it, however slow the write ahead of them", async () => {

@@ -175,8 +175,9 @@ test("edit check: every stage hands the edit check only text the trust check rea
   // planGate's and planStateNow's text is the trust check's (trustedIssue), read after it passed: judgedEdit checks no writer itself.
   for (const file of ["worker.mjs", "review.mjs"]) {
     const src = readFileSync(join(SCRIPTS, file), "utf8");
-    const gateAt = src.indexOf("await authorGate(");
-    const planAt = src.indexOf("await planGate(");
+    const call = file === "worker.mjs" ? "await on." : "await ";
+    const gateAt = src.indexOf(call + "authorGate(");
+    const planAt = src.indexOf(call + "planGate(");
     assert.ok(gateAt > 0 && planAt > gateAt, `${file}: planGate only after the trust check`);
     assert.match(src.slice(planAt, planAt + 300), /planGate\(\{ repo, issue, sha: trusted\.sha, text: \{ title: issueData\.title, body: issueData\.body, labels: trusted\.labels \}/, `${file}: the trust check's text`);
     assert.match(src.slice(gateAt, planAt), /issueData = trusted\.issueData|const \{ issueData \} = trusted;/, `${file}: issueData is the trust check's`);

@@ -228,6 +228,172 @@ export async function workReady({ repo, issue, token, inputs }, { begun, agentEr
   return { events, mayGo };
 }
 
+export async function workGates({ repo, issue, token, inputs, args, local }, st, { issueData, events, mayGo, textTrust, prNow }, on) {
+  const labeledAt = await startTime(events, inputs.objectiveLabel, goTrust(events, issue, mayGo), issueData);
+  // Only text a writer wrote reaches a harness (objective-trust.mjs): the stage acts on the title and body read with their
+  // author, last editor and latest title renamer, and Blocks before any harness when one cannot push and is not a pinned
+  // maintainer.
+  const trusted = await on.authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: on.gateExit, check: () => textTrust });
+  if (!trusted.ok) {
+    log(trusted.reason);
+    await on.finish("blocked", trusted.reason);
+    return null;
+  }
+  issueData = trusted.issueData;
+
+  // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
+  // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
+  // run, or a harness other than the one this stage was prepared for Blocks before any harness.
+  const chosen = await on.choiceGate({ repo, issue, labels: trusted.labels, args, pr: prNow, notify: inputs.notify, opts: token, apply: on.gateExit, stage: "work" });
+  if (!chosen.ok) {
+    log(chosen.reason);
+    await on.finish("blocked", chosen.reason);
+    return null;
+  }
+  Object.assign(inputs, chosen.inputs);
+  st.chosenLabels = chosen.labels;
+  const readerChoice = compareReader({ args, choice: chosen.choice });
+  // A foundation Objective (`pendulum:foundation`): its rebased PR keeps its review only when that covers the foundation pass.
+  const foundation = !!chosen.foundation;
+  // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
+  openStageHosts(chosen.hosts);
+  if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
+  // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
+  // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
+  const acct = await on.accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: prNow, notify: inputs.notify, opts: token, apply: on.gateExit, stage: "work" });
+  if (acct.wait) {
+    log(acct.wait);
+    await on.finish("skipped", acct.wait);
+    return null;
+  }
+  if (!acct.ok) {
+    log(acct.reason);
+    await on.finish("blocked", acct.reason);
+    return null;
+  }
+  st.progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"));
+  st.limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "work", harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
+  if (st.limits) LIMIT.hold = st.limits.hold;
+  // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
+  LIMIT.moves = stageMoves({ local, limits: st.limits, pinned: acct.pinned });
+  // An account label with no accounts declared for this route does nothing: the progress says so, once.
+  // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
+  if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
+  if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
+  return { issueData, labeledAt, trusted, readerChoice, foundation };
+}
+
+export async function workCapacity({ inputs, repo, issue, token, keeper, app, pendulumTree }, st, { prNow }, on) {
+  // 2. Doctor's job checks, for the harness this Objective runs on: a misconfigured repository Blocks with one line, not a run.
+  const checks = await on.jobChecks({ inputs, repo, token: keeper.token, app, checkout: pendulumTree, notice: !!st.access.notice });
+  const failed = checks.filter((c) => c.status === "FAIL");
+  for (const c of checks) log(`${c.status} ${c.name}${c.detail ? `: ${c.detail}` : ""}${c.fix && c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
+  if (failed.length) {
+    // The rows decide the Block (doctorBlock): each failing check named once, and the step its row names as the fix.
+    const block = doctorBlock(failed);
+    await on.block(block);
+    await on.finish("blocked", block.reason);
+    return null;
+  }
+  // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
+  // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, this stage starts nothing and the
+  // Objective Blocks naming the cap and the total.
+  const capped = await on.stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: on.gateExit, stage: "work", self: `work:${st.progress.runId}` });
+  st.afterBlock = capped.afterBlock;
+  st.prBefore = !!prNow;
+  if (!capped.ok) {
+    log(capped.reason);
+    await on.finish("blocked", capped.reason);
+    return null;
+  }
+  return true;
+}
+
+export async function workPlanGate({ repo, issue, token, inputs, records, tmp }, st, { issueData, prNow, labeledAt, trusted }, on) {
+  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
+  // harness on its login; either way each call's spend is in the stage's usage, and the drift advisory spends only its
+  // own reserve of max_usd: one decision stage for all of them. Their env is the harness's own once the stage
+  // builds it (step 5); before that, for the edit check and the answer check at the stage's start, the env every child
+  // starts from with a credential read of their own (readyDecisionEnv), only when one asks the harness.
+  const decision = { env: null };
+  const decisionStage = { harness: inputs.harness, model: inputs.model, env: () => decision.env ?? {}, record: (r) => records.push(r) };
+  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
+  // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
+  // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
+  carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });
+  const passCap = () => passMaxUsd(inputs.maxUsd);
+  // That early read, once: never the passes' own, since federate() returns a key with no expiry and the passes read theirs
+  // as they start (step 5), never one minted before setup and install. Masked like `cred` in everything the stage saves.
+  const readyDecisionEnv = async () => {
+    if (decision.env) return;
+    const early = await on.credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
+    st.decisionCred = early.env;
+    st.credentialBilling ??= early.billing;
+    st.progress.billing(st.credentialBilling);
+    for (const v of Object.values(st.decisionCred)) mask(v);
+    decision.env = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: st.access.agent ? st.access.agent.tmp : tmp.agent }), ...st.decisionCred };
+  };
+  // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
+  const editCheck = async () => {
+    if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
+    try {
+      await readyDecisionEnv();
+    } catch (e) {
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
+      return openEditCheck({ inputs });
+    }
+    return openEditCheck({ inputs, stage: decisionStage });
+  };
+  // The text its plan was made from (objective-trust.mjs planGate), before anything acts on the text: changed since, with
+  // no label applied after the last work stage started from it, the stage Blocks; with one, the plan is made again from
+  // this text. An edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
+  // The edit check's line goes out with the stage's first write (progress.note): the stage does not know yet whether it is
+  // a send-back's rebase.
+  const planned = await on.planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: on.gateExit, stage: "work", check: editCheck, progress: st.progress.note });
+  if (!planned.ok) {
+    log(planned.reason);
+    await on.finish("blocked", planned.reason);
+    return null;
+  }
+  if (planned.state === "replan") log("the Objective's text changed since its plan and the label was applied again after it: the plan is made again from the new text");
+  // The text a paused pass is held to (continue.mjs): the plan's own when this text is that plan's (the same, or an edit the
+  // edit check kept), so a kept edit does not discard the pause; else the text read now.
+  const planText = planned.state === "same" && planned.record?.sha256 ? planned.record.sha256 : trusted.sha;
+
+  // One repository per Objective (lib/one-repo.mjs): a body that names another repository (declaredQuestion) is a
+  // Question before any branch work or harness spend. An open PR the Objective already has goes back to a draft with
+  // it, as on every Question: the dispatcher sends no draft back for a rebase (logic.mjs staleDecision), so a
+  // conflicting PR does not restart this worker, and ask again, on every tick.
+  const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
+  if (named) {
+    log(`plan-time Question: ${named}`);
+    const asking = await on.findPr(repo, `pendulum/${issue}`, token).catch(() => null);
+    await on.block({ pr: asking, exit: "question", reason: named, stage: "work", askOnIssue: true });
+    await on.finish("question", named);
+    return null;
+  }
+  // The answer check (lib/answer-check.mjs), first thing once the stage's decider exists: a stint that resumes a Question
+  // goes on only when the writer comments since it give a decision, so one that does not costs no branch, no Running
+  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question, nor does the rebase of a
+  // Question's PR marked ready (its review answers it); a relaunch or a continued
+  // pause finds its comment's verdict kept on the issue and asks nothing.
+  const answerCheck = openAnswerCheck({ inputs, stage: decisionStage });
+  const readyDecisions = async () => {
+    if (decision.env || answerCheck.asked().name !== "harness") return true;
+    try {
+      await readyDecisionEnv();
+      return true;
+    } catch (e) {
+      log(`answer check: the stage's credential is not ready (${String(e?.message || e).slice(0, 160)}); the comment resumes the Question unjudged`);
+      return false;
+    }
+  };
+  const decisionsNow = () => on.objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
+  if (await on.answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, block: on.block, finish: (exit, reason, { whole = false } = {}) => on.finish(exit, reason, null, null, null, null, whole) })) return null;
+  return { decision, decisionStage, passCap, planned, planText, decisionsNow };
+}
+
 async function main() {
   const jobStartMs = Date.now();
   // Pendulum's own temp directory, 700 and out of the agent's reach; the harness and its commands keep the stage's TMPDIR.
@@ -317,8 +483,8 @@ async function main() {
   }
   const gateExit = (_repo, fields) => applyWork(fields);
   const writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
-  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt });
   const app = keeper.app;
+  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, keeper, app, pendulumTree, records, tmp });
   st.progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
   st.progress.commits(st.checkout);
 
@@ -349,7 +515,7 @@ async function main() {
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
   };
-  const ends = { finish, block: applyWork };
+  const ends = { finish, block: applyWork, gateExit };
   const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     keeper.stop();
@@ -554,162 +720,14 @@ async function main() {
   st.watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
 
-  const labeledAt = await startTime(events, inputs.objectiveLabel, goTrust(events, issue, mayGo), issueData);
-  // Only text a writer wrote reaches a harness (objective-trust.mjs): the stage acts on the title and body read with their
-  // author, last editor and latest title renamer, and Blocks before any harness when one cannot push and is not a pinned
-  // maintainer.
-  const trusted = await authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: gateExit, check: () => textTrust });
-  if (!trusted.ok) {
-    log(trusted.reason);
-    await finish("blocked", trusted.reason);
-    return;
-  }
-  issueData = trusted.issueData;
-
-  // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
-  // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
-  // run, or a harness other than the one this stage was prepared for Blocks before any harness.
-  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr: prNow, notify: inputs.notify, opts: token, apply: gateExit, stage: "work" });
-  if (!chosen.ok) {
-    log(chosen.reason);
-    await finish("blocked", chosen.reason);
-    return;
-  }
-  Object.assign(inputs, chosen.inputs);
-  st.chosenLabels = chosen.labels;
-  const readerChoice = compareReader({ args, choice: chosen.choice });
-  // A foundation Objective (`pendulum:foundation`): its rebased PR keeps its review only when that covers the foundation pass.
-  const foundation = !!chosen.foundation;
-  // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
-  openStageHosts(chosen.hosts);
-  if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
-  // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
-  // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
-  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: prNow, notify: inputs.notify, opts: token, apply: gateExit, stage: "work" });
-  if (acct.wait) {
-    log(acct.wait);
-    await finish("skipped", acct.wait);
-    return;
-  }
-  if (!acct.ok) {
-    log(acct.reason);
-    await finish("blocked", acct.reason);
-    return;
-  }
-  st.progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"));
-  st.limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "work", harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
-  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
-  if (st.limits) LIMIT.hold = st.limits.hold;
-  // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
-  LIMIT.moves = stageMoves({ local, limits: st.limits, pinned: acct.pinned });
-  // An account label with no accounts declared for this route does nothing: the progress says so, once.
-  // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
-  if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
-  if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
-
-  // 2. Doctor's job checks, for the harness this Objective runs on: a misconfigured repository Blocks with one line, not a run.
-  const checks = await jobChecks({ inputs, repo, token: keeper.token, app, checkout: pendulumTree, notice: !!st.access.notice });
-  const failed = checks.filter((c) => c.status === "FAIL");
-  for (const c of checks) log(`${c.status} ${c.name}${c.detail ? `: ${c.detail}` : ""}${c.fix && c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
-  if (failed.length) {
-    // The rows decide the Block (doctorBlock): each failing check named once, and the step its row names as the fix.
-    const block = doctorBlock(failed);
-    await applyWork(block);
-    await finish("blocked", block.reason);
-    return;
-  }
-  // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
-  // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, this stage starts nothing and the
-  // Objective Blocks naming the cap and the total.
-  const capped = await stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: gateExit, stage: "work", self: `work:${st.progress.runId}` });
-  st.afterBlock = capped.afterBlock;
-  st.prBefore = !!prNow;
-  if (!capped.ok) {
-    log(capped.reason);
-    await finish("blocked", capped.reason);
-    return;
-  }
-
-  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
-  // harness on its login; either way each call's spend is in the stage's usage, and the drift advisory spends only its
-  // own reserve of max_usd: one decision stage for all of them. Their env is the harness's own once the stage
-  // builds it (step 5); before that, for the edit check and the answer check at the stage's start, the env every child
-  // starts from with a credential read of their own (readyDecisionEnv), only when one asks the harness.
-  let decisionEnv = null;
-  const decisionStage = { harness: inputs.harness, model: inputs.model, env: () => decisionEnv ?? {}, record: (r) => records.push(r) };
-  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
-  // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
-  // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
-  carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });
-  const passCap = () => passMaxUsd(inputs.maxUsd);
-  // That early read, once: never the passes' own, since federate() returns a key with no expiry and the passes read theirs
-  // as they start (step 5), never one minted before setup and install. Masked like `cred` in everything the stage saves.
-  const readyDecisionEnv = async () => {
-    if (decisionEnv) return;
-    const early = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
-    st.decisionCred = early.env;
-    st.credentialBilling ??= early.billing;
-    st.progress.billing(st.credentialBilling);
-    for (const v of Object.values(st.decisionCred)) mask(v);
-    decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: st.access.agent ? st.access.agent.tmp : tmp.agent }), ...st.decisionCred };
-  };
-  // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
-  const editCheck = async () => {
-    if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
-    try {
-      await readyDecisionEnv();
-    } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
-      return openEditCheck({ inputs });
-    }
-    return openEditCheck({ inputs, stage: decisionStage });
-  };
-  // The text its plan was made from (objective-trust.mjs planGate), before anything acts on the text: changed since, with
-  // no label applied after the last work stage started from it, the stage Blocks; with one, the plan is made again from
-  // this text. An edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
-  // The edit check's line goes out with the stage's first write (progress.note): the stage does not know yet whether it is
-  // a send-back's rebase.
-  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: gateExit, stage: "work", check: editCheck, progress: st.progress.note });
-  if (!planned.ok) {
-    log(planned.reason);
-    await finish("blocked", planned.reason);
-    return;
-  }
-  if (planned.state === "replan") log("the Objective's text changed since its plan and the label was applied again after it: the plan is made again from the new text");
-  // The text a paused pass is held to (continue.mjs): the plan's own when this text is that plan's (the same, or an edit the
-  // edit check kept), so a kept edit does not discard the pause; else the text read now.
-  const planText = planned.state === "same" && planned.record?.sha256 ? planned.record.sha256 : trusted.sha;
-
-  // One repository per Objective (lib/one-repo.mjs): a body that names another repository (declaredQuestion) is a
-  // Question before any branch work or harness spend. An open PR the Objective already has goes back to a draft with
-  // it, as on every Question: the dispatcher sends no draft back for a rebase (logic.mjs staleDecision), so a
-  // conflicting PR does not restart this worker, and ask again, on every tick.
-  const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
-  if (named) {
-    log(`plan-time Question: ${named}`);
-    const asking = await findPr(repo, `pendulum/${issue}`, token).catch(() => null);
-    await applyWork({ pr: asking, exit: "question", reason: named, stage: "work", askOnIssue: true });
-    await finish("question", named);
-    return;
-  }
-  // The answer check (lib/answer-check.mjs), first thing once the stage's decider exists: a stint that resumes a Question
-  // goes on only when the writer comments since it give a decision, so one that does not costs no branch, no Running
-  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question, nor does the rebase of a
-  // Question's PR marked ready (its review answers it); a relaunch or a continued
-  // pause finds its comment's verdict kept on the issue and asks nothing.
-  const answerCheck = openAnswerCheck({ inputs, stage: decisionStage });
-  const readyDecisions = async () => {
-    if (decisionEnv || answerCheck.asked().name !== "harness") return true;
-    try {
-      await readyDecisionEnv();
-      return true;
-    } catch (e) {
-      log(`answer check: the stage's credential is not ready (${String(e?.message || e).slice(0, 160)}); the comment resumes the Question unjudged`);
-      return false;
-    }
-  };
-  const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
-  if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, block: applyWork, finish: (exit, reason, { whole = false } = {}) => finish(exit, reason, null, null, null, null, whole) })) return;
+  const gates = await workGates(job, st, { issueData, events, mayGo, textTrust, prNow }, { ...ends, authorGate, choiceGate, accountGate });
+  if (!gates) return;
+  issueData = gates.issueData;
+  const { labeledAt, trusted, readerChoice, foundation } = gates;
+  if (!(await workCapacity(job, st, { prNow }, { ...ends, jobChecks, stageStart }))) return;
+  const plan = await workPlanGate(job, st, { issueData, prNow, labeledAt, trusted }, { ...ends, credentialEnv, planGate, findPr, objectiveDecisions, answerGuard });
+  if (!plan) return;
+  const { decision: planDecision, decisionStage, passCap, planned, planText, decisionsNow } = plan;
 
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git
@@ -1097,7 +1115,7 @@ async function main() {
   }
   const harnessEnv = { ...childBase, ...st.cred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl, ...packShellSecrets(shellSecrets) };
   // The decision calls' env from here on: the harness's own (decisionStage, above).
-  decisionEnv = harnessEnv;
+  planDecision.env = harnessEnv;
   // The drift advisory (lib/drift.mjs): a line on the progress comment, never an action.
   const drift = openDrift({ inputs, progress: st.progress, stage: decisionStage });
   // The fence check (lib/fence-check.mjs): a fix pass's toolchain change outside its scope goes only on its yes.
