@@ -383,6 +383,9 @@ export { startOrder };
 
 const START_FAILED = "start-failed";
 
+/** Whether GitHub's refusal is about the issue asked for (gone, or not to be changed so): another pick may still start. */
+const aboutPick = (e) => [404, 410, 422].includes(e?.status);
+
 const startError = (error, what) => ({ error, reason: `${what} (${String(error?.message || error).slice(0, 120)})` });
 
 /** Keep the first `room` picks and say what holds the rest. Changes `picked` in place. */
@@ -432,7 +435,7 @@ export async function startPicks(picked, { token, ranks, sentBack, localTake, ma
       holdComments(picked, blocked, started);
       break;
     }
-    if (!localTake || before === failed.size || results.some((r) => r.error || r.unread) || stopping?.()) {
+    if (!localTake || before === failed.size || results.some((r) => r.unread || (r.error && !aboutPick(r.error))) || stopping?.()) {
       noRoom = stages.slice(places.got);
       roomHold(picked, started.size, places.why);
       break;
