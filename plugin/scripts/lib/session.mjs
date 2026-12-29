@@ -7023,7 +7023,7 @@ async function mergeMoment(repo, ctx, opts) {
     if (lease && mergeStepWrites(s) && !(await lease())) throw LEASE_HELD;
     return step(s);
   };
-  const step = (s) => {
+  const step = async (s) => {
     if ("wait" in s) return waitOut(() => RETRY.sleep(s.wait));
     switch (s.read ?? s.write) {
       case "pr":
@@ -7048,7 +7048,7 @@ async function mergeMoment(repo, ctx, opts) {
       case "recorded":
         return recordedMergeable(repo, prNumber, issue, opts);
       case "in-queue":
-        return inMergeQueue(repo, prNumber, opts);
+        return inMergeQueue(repo, prNumber, opts, await ctx.memo?.siblings?.(issue));
       case "queue-checks":
         return requiredCheckSpecs(repo, opts);
       case "queue-timeout":
@@ -7161,7 +7161,7 @@ async function mergeMoment(repo, ctx, opts) {
       () => step({ read: "threads", thirdParty: answeredReviewers(thirdParty) }),
       () => step({ read: "pr-timeline" }),
       ...(!queue && strict === undefined ? [() => step({ read: "strict" })] : []),
-      () => step({ read: "open-prs" }),
+      () => step({ read: "open-prs", enqueue: queue }),
     ]);
   }
   try {
@@ -7578,7 +7578,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, objectiveLabel, tends, kind: "merge", labels: issueNow.labels, log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, turns, enqueue: queue, objectiveLabel, tends, kind: "merge", labels: issueNow.labels, log });
   report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;

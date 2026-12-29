@@ -8,8 +8,8 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lastRecord, marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, finishedAt, gateSteps, orderIO, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
+import { HOLD_LABEL, lastRecord, marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
+import { endDriveSteps, finishedAt, gateSteps, orderIO, orderMemo, orderNote, orderSettleSteps, orderSteps, orderWaitOn, overlapMarker, overlapOf, placeAt, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
 import { act, leasesItself } from "../scripts/lib/act.mjs";
 import { Local } from "../scripts/local.mjs";
 import { rebaseSeen } from "../scripts/lib/session.mjs";
@@ -501,6 +501,111 @@ test("#1661: a finished PR keeps its finished time across GitHub's own update of
 /** Objectives' issues, each with its priority label as given (null: none). */
 const ranked = (byNumber) => Object.fromEntries(Object.entries(byNumber).map(([n, p]) => [n, issueFor(Number(n), { labels: p ? [p] : [] })]));
 const LIVE = "2026-12-12T14:58:00Z";
+
+/** PR #12 reached the enqueue gate with #41 open, by default before its route wrote a merge note. */
+const enqueue = ({ priority = "P1", other = issueFor(40, { labels: ["P0"] }), pr = prFor(40), queued = true, open = [{ issue: 40, pr, queued }], conflict = true, comments = [], ready = null } = {}) =>
+  mergeOf({ tends: tendedHere }, {
+    issue: issueFor(2, { labels: [priority] }),
+    "open-prs": [open],
+    sibling: other,
+    ready: (s) => s.pr === 12 ? NOW : ready,
+    "sibling-comments": [comments],
+    trial: { conflict, files: conflict ? ["src/store.mjs"] : [] },
+  });
+
+test("#1830: a queued P0 holds a conflicting enqueue even without a review time or note, and the wait names its PR", async () => {
+  await asSelf(async () => {
+    const r = await enqueue();
+    const note = r.asked.find((s) => s.write === "overlap");
+    const wait = orderWaitOn([{ user: ME, body: overlapMarker(2, note.kind) }], 2);
+    assert.deepEqual([r.value, r.names.includes("merge"), wait], ["order-wait", false, { issue: 40, pr: 41 }]);
+  });
+});
+
+test("#1830: an enqueue that merges cleanly with the queued P0 goes through", async () => {
+  await asSelf(async () => {
+    const r = await enqueue({ conflict: false });
+    assert.deepEqual([r.asked.find((s) => s.read === "trial")?.other, r.value], [sha("4"), "queued"]);
+  });
+});
+
+test("#1830: a Block or a merge frees the enqueue even with the previous queue entry", async () => {
+  await asSelf(async () => {
+    assert.equal((await enqueue()).value, "order-wait");
+    const blocked = issueFor(40, { labels: ["P0", "pendulum:blocked"] });
+    assert.equal((await enqueue({ other: blocked })).value, "queued");
+    assert.equal((await enqueue({ pr: prFor(40, { state: "closed", merged: true }) })).value, "queued");
+  });
+});
+
+/** The P1's enqueue after the reviewed P0's merge pass this tick, with GitHub's queue reading at its head. */
+async function afterP0(result, isInMergeQueue) {
+  const openPrOf = { all: () => [{ issue: 40, pr: prFor(40) }] };
+  const listed = Object.values(ranked({ 2: "P1", 40: "P0" }));
+  const done = { 40: [{ action: "merge" }, result] };
+  const states = new Map([[41, { number: 41, state: "OPEN", headRefOid: sha("4"), isInMergeQueue, mergeStateStatus: "BLOCKED" }]]);
+  const memo = orderMemo({ openPrOf, listed, states, done });
+  return (await enqueue({ open: await memo.openPrs(true), ready: NOW, comments: [noteOf(40)] })).value;
+}
+
+test("#1830: after a drop a ready P0 still holds while it waits for the queue ahead, unless a person holds it", async () => {
+  await asSelf(async () => {
+    const dropped = { ready: NOW, queued: false, comments: [noteOf(40)] };
+    assert.equal((await enqueue(dropped)).value, "order-wait");
+    assert.equal(await afterP0({ how: "queue-wait" }, false), "order-wait");
+    assert.equal((await enqueue({ ...dropped, pr: prFor(40, { labels: [{ name: HOLD_LABEL }] }) })).value, "queued");
+  });
+});
+
+test("#1830: a failed read in the P0's pass leaves its queue entry in force", async () => {
+  await asSelf(async () => {
+    assert.equal(await afterP0({ how: "pending" }, true), "order-wait");
+  });
+});
+
+test("#1830: a reviewed P0 outside the queue still holds while its required checks run again", async () => {
+  await asSelf(async () => {
+    const checks = { sha: sha("4"), pending: ["ci"], missing: [] };
+    assert.equal(await afterP0({ how: "pending", report: { checks } }, false), "order-wait");
+  });
+});
+
+test("#1830: two P0s still go by first review request, even when the later one is queued", async () => {
+  await asSelf(async () => {
+    const later = { ready: NOW + 1, comments: [noteOf(40)] };
+    assert.equal((await enqueue({ ...later, comments: [] })).value, "order-wait");
+    assert.equal((await enqueue({ ...later, priority: "P0" })).value, "queued");
+    assert.equal((await enqueue({ ...later, priority: "P0", ready: NOW - 1 })).value, "order-wait");
+  });
+});
+
+test("#1830: with only lower priorities, a ready PR reads no places or queue beyond its own entry", async () => {
+  await asSelf(async () => {
+    const r = await enqueue({ other: issueFor(40, { labels: ["P2"] }) });
+    const count = (name) => r.names.filter((n) => n === name).length;
+    assert.deepEqual([r.value, count("open-prs"), count("in-queue"), count("ready"), count("queue"), count("sibling-queued")], ["queued", 1, 1, 0, 0, 0]);
+    let listings = 0;
+    const memo = orderMemo({ openPrOf: { all: () => (++listings, []) }, listed: Object.values(ranked({ 2: "P1", 40: "P2" })) });
+    assert.deepEqual([await memo.siblings(2), listings], [null, 0]);
+  });
+});
+
+test("#1830: the tick asks once for missing P0s, skips unowned PRs and uses its own later dequeue", async () => {
+  const open = [40, 50, 60, 70].map((issue) => ({ issue, pr: prFor(issue) }));
+  const listed = Object.values(ranked({ 2: "P1", 40: "P0", 50: "P0", 60: "P0" }));
+  const states = new Map([[41, { number: 41, state: "OPEN", headRefOid: sha("4"), isInMergeQueue: true }]]);
+  const done = { 40: [{ action: "merge" }, { how: "not-recorded" }] };
+  const memo = orderMemo({ openPrOf: { all: () => open }, listed, states, done });
+  assert.deepEqual(memo.passes(listed).map((i) => i.number), [40, 50, 60, 2]);
+  assert.equal(await memo.siblings(40), null);
+  assert.deepEqual((await memo.siblings(2)).numbers, [51, 61]);
+  assert.equal(await memo.siblings(2), null);
+  assert.equal((await memo.openPrs(true))[0].queued, true);
+  done[40] = [{ action: "merge" }, { how: "held" }];
+  done[50] = [{ action: "merge" }, { how: "queued", report: { prHead: sha("9") } }];
+  const [held, added] = await memo.openPrs(true);
+  assert.deepEqual([held.queued, added.queued, added.pr.head.sha], [false, true, sha("9")]);
+});
 
 test("#1713: a PR waits for none of a lower priority that is at work, in review or being fixed, though that one was ready first; the lower one waits for it, and still goes first when it can merge now", async () => {
   await asSelf(async () => {
