@@ -1963,6 +1963,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         lostUnsure.add(i.number);
         continue;
       }
+      // A bot's ready mark answers no Question: there is no start to wait for.
+      if (r.decision.answers && !request?.since) continue;
       unbegunAt[i.number] = reviewStartAt(r, request);
       lostReviews.push(i);
     }

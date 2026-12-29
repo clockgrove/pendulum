@@ -1639,8 +1639,11 @@ export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], m
   return found ? { ...found, unread } : { found: false, pendulumParses, unread };
 }
 
-/** The same job templates and preference for literal names as a stage reading a check run. */
-const checkJobs = (jobs, name) => reportingJobs(jobs.map((j) => [j.check, j]), name);
+/**
+ * The same job templates and preference for literal names as a stage reading a check run. A job named only by an
+ * expression could make any check, an App's too, so it counts as the maker of none.
+ */
+const checkJobs = (jobs, name) => reportingJobs(jobs.filter((j) => /[\p{L}\p{N}]/u.test(j.check.replace(/\$\{\{[\s\S]*?\}\}/g, ""))).map((j) => [j.check, j]), name);
 
 /** The events on which a check a workflow makes reaches a pull request (its own head) or the merge queue's commit. */
 const PR_EVENTS = ["pull_request", "pull_request_target"];

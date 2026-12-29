@@ -50,6 +50,14 @@ test("#1850: the matrix check selects its runner and an ordinary job cannot repo
   assert.equal(ciRunner({ found: true, jobs }, { checks: ["Test / lint", "Build (node 22)"] }).runner, jobs[1].runner);
 });
 
+test("#1850: a job named only by an expression is no maker of an App's check", () => {
+  const jobs = jobsOf({ jobs: {
+    test: { name: "Test", "runs-on": "ubuntu-22.04" },
+    release: { name: "${{ matrix.target }}", strategy: { matrix: { target: ["a", "b"] } }, "runs-on": "ubuntu-24.04" },
+  } });
+  assert.equal(ciRunner({ found: true, jobs }, { checks: ["Vercel"] }).runner, jobs[0].runner);
+});
+
 test("required checks: a candidate from a passed pull request is never applied on its own, and nothing inferred reaches the workflow file", () => {
   const none = { ciChecks: [] };
   assert.deepEqual(protectionChecksOf({ explicit: {}, inputs: none, required: [] }), { checks: [], from: "" }, "no checks named and none required: none applied");
