@@ -12,7 +12,7 @@
 // test that never compiled. So the decision model reads each run's output, and without its verdict at the floor the entry
 // is not settled. A `new` test that ran and passed there is a finding of Pendulum's in the review (handoff.mjs reviewPost
 // `proofs`), answered and settled as any finding; how every test ended is one line of the review's body.
-// The stage never waits for it: what is still running when the review is ready to post is stopped, and not settled.
+// A fresh review takes what settled beside it. A kept review waits for this run.
 import { createHash, randomBytes } from "node:crypto";
 import { scratchRun } from "./checkout.mjs";
 import { openDecider } from "./decider.mjs";
@@ -129,14 +129,14 @@ export function raisedTests(reviews, comments) {
  * `git` is Pendulum's mirror (outbox.mjs box.git), `base` the default branch's commit there, `head` the head reviewed;
  * `raised()` resolves raisedTests, and one that throws leaves every entry unsettled. `take()`: stop what still runs and
  * give the results as they stand, `{before, results: [{entry, behaviour, command, path, outcome, test}]}`, with no wait
- * (`test`: raisedFor). `end()`: stop, and wait until nothing of it runs. It never throws: a failure is logged. Where runs
+ * (`test`: raisedFor). `ready(keptReview)` waits only on reuse. `end()`: stop, then wait. A failure is logged. Where runs
  * are not `apart`, nothing runs, and `take()` says so (`{apart: false}`).
  */
 export function openBaseProofs({ checkout, git, base, head, plan, entries, claim, changed, scratch, judge, raised = async () => new Set(), apart, run }) {
   const paths = new Set(changed);
   const tested = testedEntries(provedBy(plan, entries, claim), changed).map(({ entry, proof: { test } }) => ({ entry, command: commandText(test.command), files: test.files, behaviour: test.behaviour, path: test.files.find((f) => paths.has(f)), content: null, outcome: "unsettled" }));
   if (!tested.length) return null;
-  if (!apart) return { take: () => ({ apart: false }), end: async () => {} };
+  if (!apart) return { ready: () => null, take: () => ({ apart: false }), end: async () => {} };
   const stop = new AbortController();
   const { signal } = stop;
   let before = null;
@@ -160,6 +160,7 @@ export function openBaseProofs({ checkout, git, base, head, plan, entries, claim
   };
   const running = start().catch((e) => log(`acceptance tests on the starting commit: ${String(e?.message || e).slice(0, 160)}`));
   return {
+    ready: (keptReview) => keptReview ? running : null,
     take: () => {
       stop.abort();
       return { before, results: tested.map((t) => ({ entry: t.entry.id, behaviour: t.behaviour, command: t.command, path: t.path, outcome: t.outcome, test: raisedFor(t.entry, t) })) };

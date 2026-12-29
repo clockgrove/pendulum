@@ -5,7 +5,7 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey, idList, isHostName, marker, markerRecord, ownRecord, pendulumAppId, recordLine, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { entryKey, idList, isHostName, marker, markerRecord, recordLine, restartedAt, pendulumAppId, selfLogin, throughApp, trustedAuthor } from "./logic.mjs";
 import { PROOF_BY, TESTED_BY, TEST_BEHAVIOUR, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The most characters of a path an item's `files` names: past it, no path of a repository's. */
@@ -527,7 +527,7 @@ const planComments = (comments, issue) => {
  */
 export function planHomeIn(comments, issue) {
   const seen = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
-  return planComments(comments, issue).filter((c) => ownRecord(c) || trustedAuthor(c)).sort((a, b) => seen(b) - seen(a))[0] ?? null;
+  return planComments(comments, issue).filter(trustedAuthor).sort((a, b) => seen(b) - seen(a))[0] ?? null;
 }
 
 /** The fix when a person's process cannot tell whether an App's plan comment is Pendulum's (planRefusal). */
@@ -539,11 +539,11 @@ export const APP_ID_FIX = "Fix by setting the repository variable PENDULUM_APP_I
  * unknown, logic.mjs isPendulumApp): a second plan comment would hide that one's ledger. `{reason, fix}`.
  */
 export function planRefusal(comments, issue) {
-  const self = selfLogin();
-  if (!self || self.endsWith("[bot]") || planHomeIn(comments, issue)) return null;
-  const app = planComments(comments, issue).find((c) => c.performed_via_github_app && c.performed_via_github_app.slug !== "github-actions");
+  if (planHomeIn(comments, issue)) return null;
+  // Unset is no proof that no App planned here: an Objective begun on Actions has its App's plan.
+  const app = pendulumAppId() === null && !selfLogin()?.endsWith("[bot]") ? planComments(comments, issue).find(throughApp) : null;
   if (!app) return null;
-  return { reason: `the plan comment is the GitHub App ${app.performed_via_github_app.slug}'s, which ${pendulumAppId() ? `is not Pendulum's App (id ${pendulumAppId()})` : "this machine cannot verify as Pendulum's App: Pendulum's App id is unknown"}, so no second plan comment is posted beside it`, fix: APP_ID_FIX };
+  return { reason: `the plan comment is the GitHub App ${app.performed_via_github_app.slug}'s, which this machine cannot verify as Pendulum's App: Pendulum's App id is unknown, so no second plan comment is posted beside it`, fix: APP_ID_FIX };
 }
 
 /** Where the ledger starts in a plan comment's body (its hidden line), or -1: the plan text is what comes before it. */

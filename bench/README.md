@@ -168,6 +168,7 @@ Each scenario lists the paths it covers (`covers` in `bench/lib/scenarios.mjs`; 
 - **`checks-wait` and `merge-turns` hold a required check of their own,** `bench-hold`, named in their `PENDULUM_CI_CHECKS` and set by the scenario through the commit-status API on each head of its PRs (the ruleset does not require it). It stays pending until the race holds: in `checks-wait` until a review stage ends waiting on it; in `merge-turns` until one reviewed PR is a P0. Then it goes green; `checks-wait` reruns CI, whose completion ticks the dispatcher as on an adopter's repository; `merge-turns` ticks it, and holds the P0's update until the other waits.
 - **`--run`** of a scenario that writes `pendulum.yml` (`setup-resume`) needs gh's `workflow` scope.
 - **`harness-start`** starts each harness once on a runner (`bench/harness-start/`) with a prompt that only reports what it was given. One without a credential is not exercised.
+- **`local-app-records`** needs a local token and the bench App key. It checks issue and PR authors through merge, including a login-only start and removal of `PENDULUM_APP_ID`.
 - **`github-fails`** runs the commit's `dispatch()` here, as the operator's login, and fails one chosen call before or after GitHub took it.
 - **`answer-summary`** does so with the commit's answer readers and writers, each stage ended at its first write.
 - **`safety-only` and `answer-rounds` are never selected;** run them with `--run`. No Objective can force a reviewer finding; unit tests cover their decisions.

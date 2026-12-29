@@ -15,7 +15,7 @@
 //
 // Pure: no read, no write. The same code serves a parent under another parent.
 import { createHash } from "node:crypto";
-import { blockerHere, findingMark, isSelf, lastRecord, marker, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { blockerHere, findingMark, lastRecord, marker, recordLine } from "./logic.mjs";
 import { planPath } from "./ledger.mjs";
 import { COMMENT_MAX } from "./finish-card.mjs";
 
@@ -526,8 +526,7 @@ export function heldDeletions({ deleted = [], project = null, renamed = {}, by =
   return out;
 }
 
-/** Whether comment `c` is one Pendulum wrote, as the dispatcher reads its own records: by its login where it has one, else by an author who can push. */
-export const ownNote = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+export { ownComment as ownNote } from "./github.mjs";
 
 /** The marker kind of the one comment that says an Objective was made to wait for a sibling (deletionWaitNote). */
 export const deletionMark = (issue) => marker(issue, "deletion");

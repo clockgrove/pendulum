@@ -24,7 +24,7 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds, showsOnly } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { doneLines, prNotes, BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { stageSections, withStageSections, doneLines, prNotes, BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { ACTIVE_LABEL } from "../../plugin/scripts/lib/active.mjs";
 import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
@@ -140,20 +140,19 @@ export function decisionsOf(actions) {
  *     inside a run (an answer to a Question typed while the stage was running).
  *   - the merge, which the merge queue records as whoever armed auto-merge, is Pendulum's.
  *   - the workflow hand-over's label, read as plugin handoff.mjs handoverApplied reads it: applying pendulum:handover is
- *     Pendulum's when its hand-over comment (`<!-- pendulum:N:handover -->`, the login's) is on the issue or inside a
+ *     Pendulum's when its hand-over comment (`<!-- pendulum:N:handover -->`, its own) is on the issue or inside a
  *     run's window. Removing it is Pendulum's only when it is Pendulum's drop: inside a run's window, and either that
  *     comment carries no patch (Pendulum replaced it with "carries none") or Pendulum applied the label again later.
  *     Any other removal is the person's mark that they applied it, which Pendulum takes as applied.
- *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window: the login's progress
- *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a card posted again below a newer
- *     comment, also at its end, keeps that time in its `posted` record) to its last edit, with two minutes' slack.
+ *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window, from the progress
+ *     section’s first posting (firstPostedAt) to its last edit, with two minutes' slack.
  * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) leaves its `done` record before
  * it removes a closed Objective's state labels: each label the record names, removed by the record's author
  * after the record while the issue is closed, is Pendulum's (#2668). No upper bound: a removal that failed waits for a
  * later tick, and the record's edit time need not move on a retry that writes the same body.
  * A local loop where no Action runs labels the Objective it picks pendulum:local itself (plugin lib/local.mjs adoptLocal)
  * and marks that exact label event: a `labeled pendulum:local` event is Pendulum's when a comment by the event's own actor
- * opens with `<!-- pendulum:N:local-route:ID -->` naming the event's id. Any other pendulum:local label is a person's.
+ * or Pendulum's App opens with `<!-- pendulum:N:local-route:ID -->` naming the event's id. Any other pendulum:local label is a person's.
  * The returned check takes the event's id as its fourth argument.
  */
 // A restart's label is the person's (a human action); its removal is Pendulum's, once it has restarted the Objective.
@@ -162,46 +161,47 @@ const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL, ACTIVE_LAB
 const DONE_LABELS = new Set(STATE_LABELS);
 /**
  * When Pendulum resumed the Objective by itself (ms, oldest first): its `resumed` exit records (plugin
- * commands-resume.mjs) in the record comment `login` wrote. The newest record's time is the comment's last write, as the
+ * commands-resume.mjs) in Pendulum's record comment. The newest record's time is the comment's last write, as the
  * plugin reads it (exitsOf).
  */
-export function ownResumes(collected, login) {
+export function ownResumes(collected, mine) {
   const n = collected.issue?.number;
   return (collected.issueComments || [])
-    .filter((c) => c.user?.login === login && (c.body || "").startsWith(`<!-- pendulum:${n}:exits -->`))
+    .filter((c) => mine(c) && (c.body || "").startsWith(`<!-- pendulum:${n}:exits -->`))
     .flatMap((c) => exitRecordsIn(c.body).map((r, i, all) => ({ kind: r.kind, at: ms(i === all.length - 1 ? (c.updated_at ?? r.at) : r.at) })))
     .filter((r) => r.kind === "resumed" && Number.isFinite(r.at))
     .map((r) => r.at)
     .sort((x, y) => x - y);
 }
 
-export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}) {
+export function localPendulumActions(collected, { label = OBJECTIVE_LABEL, app = null } = {}) {
   const { records: done, closedAt } = doneRecords(collected);
-  const routes = localRouteMarks(collected);
+  const login = localLogin(collected);
+  const mine = recordOwner(collected, app, login);
+  const routes = localRouteMarks(collected, login, mine);
   const tidied = (at, actor, kind, id = null) => {
     if (kind === "labeled pendulum:local" && id !== null && id !== undefined && routes.has(`${id} ${actor?.login ?? actor?.name}`)) return true;
     const name = /^unlabeled (\S+)$/.exec(kind)?.[1];
     return !!name && closedAt(at) && done.some((r) => r.login === (actor?.login ?? actor?.name) && r.labels.has(name) && ms(at) >= r.at);
   };
-  const login = localLogin(collected);
   if (!login) return tidied;
-  const progress = (collected.issueComments || []).filter((c) => /^<!-- pendulum:\d+:progress/.test(c.body || "") && c.user?.login === login);
+  const progress = stageSections(collected.issueComments, collected.issue?.number).filter(mine);
   const slack = 2 * 60_000;
   const windows = progress.map((c) => [ms(firstPostedAt(c)) - slack, ms(c.updated_at || c.created_at) + slack]);
   const labels = (collected.issueTimeline || []).filter((e) => e.event === "labeled").sort((a, b) => ms(a.created_at) - ms(b.created_at));
   const inRun = (at) => windows.some(([a, b]) => ms(at) >= a && ms(at) <= b);
-  // The workflow hand-over: the login's hand-over comment, and whether it still carries a patch (handoverOf).
+  // The workflow hand-over: Pendulum's hand-over comment, and whether it still carries a patch (handoverOf).
   const mark = `${handoverMarker(collected.issue?.number)}\n`;
-  const handoverBodies = (collected.issueComments || []).filter((c) => c.user?.login === login).map((c) => String(c.body || "").replace(/\r\n?/g, "\n")).filter((b) => b.startsWith(mark));
+  const handoverBodies = (collected.issueComments || []).filter(mine).map((c) => String(c.body || "").replace(/\r\n?/g, "\n")).filter((b) => b.startsWith(mark));
   const handoverLabel = (at) => handoverBodies.length > 0 || inRun(at);
   const dropped = handoverBodies.some((b) => handoverOf(b.slice(mark.length)) === null);
   const relabeled = (at) => labels.some((e) => e.label?.name === HANDOVER_LABEL && (e.actor?.login ?? e.actor?.name) === login && ms(e.created_at) > ms(at) && handoverLabel(e.created_at));
   // Pendulum lifts its own Blocked only on a new activation after the latest block, or after its own resume of that
-  // Block (plugin commands-resume.mjs): a `resumed` exit record the login wrote since the block, which is
+  // Block (plugin commands-resume.mjs): a `resumed` exit record it wrote since the block, which is
   // Pendulum's act and no person's.
   const timeline = collected.issueTimeline || [];
   const starts = activationEvents(timeline, label, { assumeObjective: true, issue: collected.issue });
-  const selfResumes = ownResumes(collected, login);
+  const selfResumes = ownResumes(collected, mine);
   const recovered = (at) => {
     const block = labels.filter((e) => e.label?.name === BLOCKED_LABEL && ms(e.created_at) <= ms(at)).at(-1);
     if (block && selfResumes.some((t) => t > ms(block.created_at) && t <= ms(at))) return true;
@@ -241,23 +241,31 @@ function doneRecords(collected) {
   return { records: [...records, ...onCard], closedAt };
 }
 
-/** Pendulum's local-route marks (localPendulumActions): each `<labeled event id> <login that posted it>` pair. */
-function localRouteMarks(collected) {
+/** Pendulum's local-route marks (localPendulumActions): each `<labeled event id> <operator login>` pair. */
+function localRouteMarks(collected, login, mine) {
   const head = new RegExp(`^<!-- pendulum:${collected.issue?.number}:local-route:(\\d+) -->`);
   const out = new Set();
   for (const c of collected.issueComments || []) {
     const id = head.exec(c.body || "")?.[1];
-    if (id && c.user?.login) out.add(`${id} ${c.user.login}`);
+    if (id && c.user?.login) out.add(`${id} ${login && mine(c) ? login : c.user.login}`);
   }
   return out;
 }
 
-/** The login a local-mode Objective's Pendulum posts as: its first progress comment's author. Null off local mode. */
+/** The local operator applies Running even when the App posts every progress card. */
 export function localLogin(collected) {
   const labels = (collected.issue?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
   if (!labels.includes("pendulum:local")) return null;
   const n = collected.issue?.number;
-  return (collected.issueComments || []).find((c) => (c.body || "").startsWith(`<!-- pendulum:${n}:progress`))?.user?.login ?? null;
+  const running = (collected.issueTimeline || []).find((e) => e.event === "labeled" && e.label?.name === RUNNING_LABEL && isHuman(e.actor));
+  return running?.actor.login ?? stageSections(collected.issueComments, n).find((c) => isHuman(c.user))?.user?.login
+    ?? branchPulls(collected).find((pr) => isHuman(pr.user))?.user.login ?? null;
+}
+
+/** The operator's records and those of the App identified by --app or its Running label. */
+function recordOwner(collected, app, local = localLogin(collected)) {
+  const self = pendulumLogin(collected.issueTimeline, app);
+  return (c) => bySelf(c, self) || (!!local && c.user?.login === local);
 }
 
 /**
@@ -311,10 +319,10 @@ export function drillDispatches(collected) {
  * dispatch the adopter drill made for the Objectives it filed (drillDispatches: the run id it recorded on the issue, by
  * the issue's author, who must also be the run's triggering actor) is the drill's, not input; a re-run of it is.
  */
-export function humanRuns(collected, since, end, { bots = new Set() } = {}) {
+export function humanRuns(collected, since, end, { bots = new Set(), app = null } = {}) {
   const n = collected.issue.number;
   const local = localLogin(collected);
-  const triaged = local ? triageReruns(collected, local) : new Set();
+  const triaged = local ? triageReruns(collected, recordOwner(collected, app, local)) : new Set();
   const drill = drillDispatches(collected);
   const out = [];
   for (const r of collected.workflowRuns || []) {
@@ -332,12 +340,12 @@ export function humanRuns(collected, since, end, { bots = new Set() } = {}) {
   return out;
 }
 
-/** The heads local-mode triage re-ran failed jobs on: the `reruns` of the triage records in `login`'s progress comments. */
-function triageReruns(collected, login) {
+/** The heads local-mode triage re-ran failed jobs on: the `reruns` of the triage records in Pendulum's progress comments. */
+function triageReruns(collected, mine) {
   const n = collected.issue.number;
   const out = new Set();
-  for (const c of collected.issueComments || []) {
-    if (c.user?.login !== login || !(c.body || "").startsWith(`<!-- pendulum:${n}:progress:`)) continue;
+  for (const c of stageSections(collected.issueComments, n)) {
+    if (!mine(c)) continue;
     const m = /^<!-- pendulum:triage (\{[^\n]*\}) -->$/m.exec(c.body || "");
     if (!m) continue;
     try {
@@ -350,12 +358,12 @@ function triageReruns(collected, login) {
 }
 
 /** The human actions after `since` on the issue and its PRs, oldest first: each {at, where, kind, by, detail}. */
-export function humanActions(collected, since, { bots = new Set(), label = OBJECTIVE_LABEL, start = clockStart(collected.issueTimeline, label, since, { issue: collected.issue }) } = {}) {
+export function humanActions(collected, since, { bots = new Set(), app = null, label = OBJECTIVE_LABEL, start = clockStart(collected.issueTimeline, label, since, { issue: collected.issue }) } = {}) {
   const out = [];
   const sinceMs = ms(since);
   const timeline = collected.issueTimeline || [];
   const startIndex = ms(start?.created_at) === sinceMs ? timeline.indexOf(start) : -1;
-  const pendulumLocal = localPendulumActions(collected, { label });
+  const pendulumLocal = localPendulumActions(collected, { label, app });
   const push = (at, where, kind, actor, detail = "", id = null, timelineIndex = -1) => {
     const atMs = ms(at);
     const after = atMs > sinceMs || (atMs === sinceMs && startIndex >= 0 && timelineIndex > startIndex);
@@ -403,7 +411,7 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
     for (const c of d.reviewComments || []) push(c.created_at, where, "review comment", c.user, (c.body || "").slice(0, 80));
   }
   const end = branch.find((pr) => pr.merged_at)?.merged_at ?? collected.issue.closed_at ?? null;
-  out.push(...humanRuns(collected, since, end, { bots }));
+  out.push(...humanRuns(collected, since, end, { bots, app }));
   // Oldest first; duplicates from the timeline and the comments endpoint collapse on (at, where, kind).
   const seen = new Set();
   return out
@@ -426,9 +434,9 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
  *   workflow hand-over  each merged PR whose body carries Pendulum's hand-over line (handoverSteps), at its merge
  * A request stays open until Pendulum next labels the Objective pendulum:running (it picked the work up again).
  */
-export function pendulumRequests(collected, since, { bots = new Set() } = {}) {
+export function pendulumRequests(collected, since, { bots = new Set(), app = null } = {}) {
   const n = collected.issue.number;
-  const pendulumLocal = localPendulumActions(collected);
+  const pendulumLocal = localPendulumActions(collected, { app });
   const byPendulum = (at, actor, kind) => !isHuman(actor, bots) || pendulumLocal(at, actor, kind);
   const after = (at) => Number.isFinite(ms(at)) && ms(at) >= ms(since);
   const out = [];
@@ -476,7 +484,7 @@ export function handoverSteps(collected, pulls = branchPulls(collected)) {
  */
 function handoverActor(collected, { app = null } = {}) {
   const self = pendulumLogin(collected.issueTimeline, app);
-  const local = localPendulumActions(collected);
+  const local = localPendulumActions(collected, { app });
   return (at, actor, kind) => (!!self && String(actor?.login ?? "").toLowerCase() === self) || local(at, actor, kind);
 }
 
@@ -549,7 +557,7 @@ export function splitInterventions(actions, requests) {
  */
 export function pendulumActivity(collected, { app = null } = {}) {
   const self = pendulumLogin(collected.issueTimeline, app);
-  const local = localPendulumActions(collected);
+  const local = localPendulumActions(collected, { app });
   const mine = (at, actor, kind, id = null) => (!!self && String(actor?.login ?? "").toLowerCase() === self) || local(at, actor, kind, id);
   const spans = [];
   const point = (at, actor, kind, id = null) => {
@@ -558,7 +566,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
   const n = collected.issue.number;
   // The Waiting label is a projection of an open blocker, no work of Pendulum's: its going off is not a start (idleStall holds the span it was on).
   for (const e of collected.issueTimeline || []) if (e.label?.name !== PROJECTION.Waiting.label && !showsOnly(e)) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
-  for (const c of collected.issueComments || []) {
+  for (const c of withStageSections(collected.issueComments, n)) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
       const start = ms(firstPostedAt(c));
@@ -679,10 +687,8 @@ function vendorComments(collected, { app = null } = {}) {
 /** Pendulum's own progress comments for the Objective's work and review stages, oldest first: its App's login, or in local mode the login its progress comments are posted as. */
 function pendulumStages(collected, { app = null } = {}) {
   const n = collected.issue.number;
-  const self = pendulumLogin(collected.issueTimeline, app);
-  const local = localLogin(collected);
-  const mine = (c) => (self && String(c.user?.login ?? "").toLowerCase() === self) || (local && c.user?.login === local);
-  return (collected.issueComments || []).filter((c) => new RegExp(`^<!-- pendulum:${n}:progress:(work|review)[:\\s-]`).test(c.body || "") && mine(c)).sort((a, b) => ms(a.created_at) - ms(b.created_at));
+  const mine = recordOwner(collected, app);
+  return stageSections(collected.issueComments, n).filter((c) => new RegExp(`^<!-- pendulum:${n}:progress:(work|review)[:\\s-]`).test(c.body || "") && mine(c)).sort((a, b) => ms(a.created_at) - ms(b.created_at));
 }
 
 /**
@@ -763,9 +769,7 @@ export function spendRecords(collected, { app = null, all = false } = {}) {
  * anyone else's comment counts nothing.
  */
 export function decisionRecords(collected, { app = null } = {}) {
-  const self = pendulumLogin(collected.issueTimeline, app);
-  const local = localLogin(collected);
-  const mine = (c) => (self && String(c.user?.login ?? "").toLowerCase() === self) || (local && c.user?.login === local);
+  const mine = recordOwner(collected, app);
   return decisionSpendRecords(collected.issue.number, (collected.issueComments || []).filter(mine));
 }
 
@@ -778,9 +782,7 @@ export function decisionRecords(collected, { app = null } = {}) {
  */
 export function rebasesOf(collected, { app = null } = {}) {
   const n = collected.issue.number;
-  const self = pendulumLogin(collected.issueTimeline, app);
-  const local = localLogin(collected);
-  const mine = (c) => (self && String(c.user?.login ?? "").toLowerCase() === self) || (local && c.user?.login === local);
+  const mine = recordOwner(collected, app);
   // The stages' own vendor comments ride along: a sandbox rebase's dollars include its sandbox's (rebaseTally).
   const tally = rebaseTally([...pendulumStages(collected, { app }), ...vendorComments(collected, { app })], n, () => true);
   let sentBack = 0;
@@ -863,14 +865,14 @@ export function scoreObjective(collected, opts = {}) {
   const open = pulls.find((pr) => !pr.merged_at && pr.state === "open") ?? null;
   const blocked = blockedAt(collected, since);
   const question = questionAt(collected, since);
-  let actions = humanActions(collected, since, { bots, label, start });
+  let actions = humanActions(collected, since, { bots, label, start, app });
   const waiting = waitingMinutes(collected.issueTimeline, since, merged?.merged_at ?? null);
   const exit = merged ? "merged" : blocked ? "blocked" : question ? "question" : open ? (open.draft ? "draft" : "in review") : pulls.length ? "closed unmerged" : "no PR";
   // Parked: open, made a draft or its identity label removed after activation. Its exit still says where it
   // stopped; it is never a walk-away (not merged) and the streak counts it only once it ended (lib/streak.mjs endedAt).
   const parked = issue.state === "open" && !!start && !!labels && (draft || !labels.includes(label));
 
-  const pendulumLocal = localPendulumActions(collected);
+  const pendulumLocal = localPendulumActions(collected, { app });
   // Every body edit after the clock by a person, oldest first: never Pendulum's own login (its App's finish block on the
   // merged PR's body, plugin finish-card.mjs), nor, in local mode, what localPendulumActions says is Pendulum's.
   const bodyEdit = [...(collected.bodyEdits || [])].sort((a, b) => ms(a.at) - ms(b.at)).find((e) => ms(e.at) > ms(since) && isHuman(e.by, bots) && !(self && e.by?.login === self) && !pendulumLocal(e.at, e.by, "body edit")) ?? null;
@@ -902,7 +904,7 @@ export function scoreObjective(collected, opts = {}) {
   // The input sources this row could not read (null: unreadable; undefined: never collected, an old snapshot or a
   // fixture): human input may hide there, so the streak never credits the row (lib/streak.mjs).
   const unseen = [...(collected.bodyEdits == null ? ["body edits"] : []), ...(collected.workflowRuns == null ? ["workflow runs"] : [])];
-  const requests = pendulumRequests(collected, since, { bots });
+  const requests = pendulumRequests(collected, since, { bots, app });
   const split = splitInterventions(actions, requests);
   const asked = split.filter((a) => a.asked);
   const unprompted = split.filter((a) => !a.asked);

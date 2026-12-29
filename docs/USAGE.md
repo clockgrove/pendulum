@@ -124,21 +124,21 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet`. `pendulum
 
 ## What you see on the issue
 
-A running stage edits its progress comment in place.
+The progress card folds earlier stages below the current one. Blocked and Question notices link to it.
 
-<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
+<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum’s plan, ledger and stage progress.">
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never $0. A finish card also names your worker key's relayed spend.
-- **What to do:** for a Blocked, Question, paused or waiting stage.
-- **Step table:** each step (Built the change, Waited for CI, Reviewed the change) with time and cost. Consecutive steps of one kind share a row (×N); `—` means no AI ran. The last row is in progress.
-- **At the end:** Other time, Total, and a collapsed timeline chart.
+- **Next steps** when blocked, paused or waiting for you.
+- **Step table:** time and cost per step (×N for repeats, `—` without AI). **Now** shows idle GitHub waits, their cause, start and known reset. One row totals them.
+- **Totals** and a folded timeline at the end.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Every 30 minutes, a running harness silent that long is killed as hung and retried once, only when:
+Pendulum checks after at least 30 minutes of silence, sometimes nearly an hour.
 
-- **a command is open** and no process the harness started used CPU or I/O. A silent build runs until the wall clock. Work outside its processes (Docker, a remote build) counts as no progress.
-- **no command is open** on Claude Code or Copilot, which stream model output. Codex ends stalled streams itself; its silence decides nothing.
+- **Install, setup, validation and open harness commands** stop as hung only if their processes show no CPU or I/O progress. Waiting solely on database queries, another process's lock, Docker or remote builds counts as idle. Unreadable runs continue. Hung commands fail.
+- **Without open commands**, silence signals a hang on Claude Code and Copilot. Codex detects stalls itself. Pendulum retries hung harnesses once.
 
 State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
@@ -201,7 +201,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
 - **Test proof (local route, not `--here`):** beside the reviewer, changed acceptance tests run on the starting commit. A new behaviour's passing is a finding. A runner's test code could read the reviewer's credential.
-- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
+- **On Actions, review waits for work’s final spend write** and can overlap CI. The answer pass starts when the review posts. It handles failures known then. Later failures get a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
@@ -276,15 +276,17 @@ Accepted answers ([answer check](#blocked-and-question)) are recorded, never ask
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. An Objective's change there is handed over; the rest lands.
+Pendulum hands over new changes to `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The rest lands.
+
+For default-branch merges with one merge base, Pendulum accepts either side's exact version (including mode) or Git's clean per-file merge without rename detection.
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. A binary file, a symlink or a patch over 30,000 characters Blocks the stage.
 - **Validated first:** your validation commands (or a handed-over `pendulum.yml`'s) rerun with it applied in a sandboxed clone (skipped: no validation commands, `run --here` unless its tree holds it, commands unchanged, or fetched Git LFS media the checkout lacks); a red or unresolved `uses:` goes to a fix pass (`--here`: you); the comment names what passed, where, and unchecked `uses:`.
 - **Owed while labelled, until the default branch holds it:** `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
-- **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
+- **Preview** the diff in a clone with `pendulum handover <issue>`. It trusts only writers or the App named by `--app <id>` or `PENDULUM_LOCAL_APP_ID` (the repository's `PENDULUM_APP_ID`).
 - **Read the diff first.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated. A changed `PENDULUM_VALIDATION`, `PENDULUM_INSTALL` or required-check workflow decides whether this PR passes: check it weakens none.
-- **Then** `pendulum handover <issue> --push` commits it without a checkout and removes the label: onto the Objective's open PR's branch, checked and merged with it; once that PR merged, through its own PR from `pendulum-handover/<issue>`.
+- **Then** `pendulum handover <issue> --push` commits without a checkout and removes the label. It updates the Objective's open PR or, after merge, opens one from `pendulum-handover/<issue>`.
 - **On that branch,** `pendulum.yml`'s install and validation (local mode: setup too) apply to that Objective's stages.
 - **A hand-over alone** Blocks the Objective until you apply it and close the issue.
 - **On the scorecard,** file the Objective whole; pass the owner step's time as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).

@@ -42,7 +42,7 @@ import { addLabels, collaboratorPermission, listComments, openRecordIssue, prime
 import { HOLD_MAX_MS, accountHolds, clamped, forgotten as forgottenAt, heldRecord, holdKey, liveWindows, readingOf } from "./holds.mjs";
 import { guessHoursMs, input, log } from "./inputs.mjs";
 import { logTime, repositoryZone, whenText } from "./clock.mjs";
-import { isSelf, pushAuthor, selfLogin } from "./logic.mjs";
+import { lastRecord, progressStage, stageSections, isSelf, ownRecord, pushAuthor, selfLogin } from "./logic.mjs";
 
 /** Pendulum's holds issue: the label is a hint to find it, the exact title and Pendulum's own login are what count. */
 export const HOLDS_LABEL = "pendulum:account-holds";
@@ -392,15 +392,12 @@ export async function writeHold(repo, { kind, harness, account, reset = null, wi
  */
 export const routeTurn = (issue, n) => createHash("sha256").update(String(Number(issue) || 0)).digest().readUInt32BE(0) % n;
 
-const PROGRESS = /^<!-- pendulum:\d+:progress:(?:work|review):[^\n]* -->/;
-const HARNESS_LINE = /^<!-- pendulum:harness (\{[^\n]*\}) -->$/m;
-
 /**
  * How many stages started on each of `names` (a `harness`'s accounts) since that account's newest quota record
  * (`store`'s readingAt; with none, every one the read shows), read from what the stages already write: each stage's
  * progress comment on its Objective, Pendulum's own, made at the stage's start, whose harness line (logic.mjs
  * harnessMarker) names its account. One read, never more: the newest page of the repository's issue comments updated
- * since the oldest of those records (`GET /issues/comments`, sorted by creation, newest first). A stage's comment names
+ * since the oldest of those records (`GET /issues/comments`, sorted by last edit, newest first). A stage's comment names
  * its account from its first write after the stage resolved its harness, so one still setting up is not seen yet; and
  * past one page (100 comments) the counts are lower bounds. Returns a Map of name to count; a failed read throws.
  */
@@ -408,18 +405,11 @@ export async function routeStarts(repo, { names, harness, store, now = Date.now(
   const since = names.map((n) => store.readingAt?.(n, now) ?? null);
   const known = since.filter((t) => t !== null);
   const from = known.length === names.length ? Math.min(...known) : null;
-  const query = `sort=created&direction=desc&per_page=100${from !== null ? `&since=${encodeURIComponent(new Date(from).toISOString())}` : ""}`;
+  const query = `sort=updated&direction=desc&per_page=100${from !== null ? `&since=${encodeURIComponent(new Date(from).toISOString())}` : ""}`;
   const counts = new Map(names.map((n) => [n, 0]));
-  for (const c of (await rest(`repos/${repo.full}/issues/comments?${query}`, opts)) || []) {
-    const body = String(c.body || "");
-    if (!isSelf(c) || !PROGRESS.test(body)) continue;
-    const m = HARNESS_LINE.exec(body);
-    let v;
-    try {
-      v = m ? JSON.parse(m[1]) : null;
-    } catch {
-      v = null;
-    }
+  for (const c of stageSections(await rest(`repos/${repo.full}/issues/comments?${query}`, opts))) {
+    if (!ownRecord(c) || !["work", "review"].includes(progressStage(c.body))) continue;
+    const v = lastRecord(c.body, "harness");
     const i = names.indexOf(v?.account);
     const made = Date.parse(c.created_at || "");
     if (i < 0 || v.harness !== harness || !Number.isFinite(made) || (since[i] !== null && made <= since[i])) continue;

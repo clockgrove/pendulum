@@ -456,7 +456,10 @@ test("an opening admits three successes and just one refusal before everyone wai
       await gate.enter({});
       sent.push(now());
       if (sent.length <= 3) gate.landed();
-      else gate.failed({ rateLimited: true, status: 429 }, now());
+      else {
+        gate.failed({ rateLimited: true, status: 429 }, now());
+        gate.leave();
+      }
     });
     const done = Promise.allSettled(calls);
     while ((await release()) !== null);
@@ -465,7 +468,31 @@ test("an opening admits three successes and just one refusal before everyone wai
     assert.deepEqual(sent, [wake, wake + 1000, wake + 2000, wake + 3000]);
     const hold = store.read(now());
     assert.equal(hold.n, 1);
-    assert.equal((await done).filter((r) => r.reason?.resetAt === hold.until).length, 5);
+    assert.equal((await done).filter((r) => r.reason?.resetAt === hold.until && r.reason.heldUntil === hold.until).length, 5);
+  });
+});
+
+test("the first waiter sends first through a hold and its own refusal", async () => {
+  await clocks(async ({ held, release, now }) => {
+    contentHold(ORIGIN, "order").refused(now(), WRITE_GAP_MS, now());
+    const sent = [];
+    const post = async (id) => {
+      const gate = contentGate("POST", ORIGIN, "order", true);
+      await gate.enter({});
+      sent.push(id);
+      if (id === 1) {
+        gate.failed({ status: 429, rateLimited: true, waitMs: WRITE_GAP_MS }, now());
+        await gate.enter({});
+        sent.push(id);
+      }
+      gate.landed();
+    };
+    const done = Promise.all([post(1), post(2)]);
+    await settle();
+    held.reverse(); // The second wakes first at both openings.
+    while ((await release()) !== null);
+    await done;
+    assert.deepEqual(sent, [1, 1, 2]);
   });
 });
 
@@ -607,8 +634,9 @@ test("a waiter passed over while it was stopped takes a new place in the line", 
   const holder = contentHold(ORIGIN, "passed", dir);
   const waiter = contentHold(ORIGIN, "passed", dir);
   assert.ok(holder.take());
+  const before = readdirSync(dir);
   assert.equal(waiter.take(), false);
-  rmSync(join(dir, readdirSync(dir).find((f) => f.includes(".wait."))));
+  rmSync(join(dir, readdirSync(dir).find((f) => !before.includes(f))));
   assert.equal(waiter.take(), false);
   holder.leave();
   assert.ok(waiter.take());

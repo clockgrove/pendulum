@@ -380,7 +380,7 @@ test("local Copilot (#111): the stage's node, from a version manager in the home
   const home = join(root, "h");
   const prefix = join(home, ".nvm", "versions", "node", "v24");
   for (const d of [join(prefix, "bin"), join(prefix, "etc"), join(home, ".shims"), join(home, "bin"), join(home, "work", ".pendulum")]) mkdirSync(d, { recursive: true });
-  for (const f of [join(prefix, "bin", "node"), join(prefix, "bin", "npm"), join(home, "bin", "node"), join(home, "mise")]) writeFileSync(f, "#!/bin/sh\n", { mode: 0o755 });
+  for (const f of [join(prefix, "bin", "node"), join(prefix, "bin", "npm"), join(home, "bin", "node"), join(home, "mise")]) writeFileSync(f, "", { mode: 0o755 });
   symlinkSync(join(home, "mise"), join(home, ".shims", "node"));
   const node = join(prefix, "bin", "node");
   const off = [join(home, "work"), join(home, "work", ".pendulum")];

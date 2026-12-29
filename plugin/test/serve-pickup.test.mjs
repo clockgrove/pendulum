@@ -8,25 +8,26 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { slotsDir, urgentElsewhere } from "../scripts/lib/machine.mjs";
-import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { Local, REFUSED_PROBE, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
-import { committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageReadsApp } from "../scripts/stage-host.mjs";
+import { committedWorkflowEnv, committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
+import { OUTAGE } from "../scripts/lib/network.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 
 const LOCAL_MJS = fileURLToPath(new URL("../scripts/local.mjs", import.meta.url));
 const ident = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", env: { ...process.env, ...ident } }).trim();
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...ident } }).trim();
 
 /** A repository's origin and a developer's clone of it whose default branch carries `workflow(env, pin)`. */
 function adopter(env, pin = "v0.9.30") {
   const root = mkdtempSync(join(tmpdir(), "ad-"));
   const origin = join(root, "origin.git");
   const dev = join(root, "dev");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
   execFileSync("git", ["clone", "-q", origin, dev], { stdio: "ignore" });
   git(dev, "checkout", "-q", "-b", "main");
   const push = (e, p) => {
@@ -385,6 +386,21 @@ test("checkTokenOnce: the start checks its token unless this loop's earlier imag
   await loop.checkTokenOnce({ check, before: () => false });
   assert.deepEqual(checked, [["acme/app", "github_pat_x", { max: 7 }]]);
   await assert.rejects(loop.checkTokenOnce({ check: async () => Promise.reject(new Error("too wide")), before: () => false }), /too wide/);
+});
+
+test("checkTokenOnce: serve checks again after an answer that could not tell, and stops on a refusal", async (t) => {
+  const { sleep } = OUTAGE;
+  t.after(() => (OUTAGE.sleep = sleep));
+  const slept = [];
+  OUTAGE.sleep = async (ms) => void slept.push(ms);
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", bounded: () => 7 });
+  const unclear = Object.assign(new Error("limited"), { again: true });
+  const refused = new Error("too wide");
+  const from = (...answers) => ({ serve: true, before: () => false, check: async () => { const e = answers.shift(); if (e) throw e; } });
+  await loop.checkTokenOnce(from(unclear, unclear, null));
+  assert.deepEqual(slept, [REFUSED_PROBE.ms, REFUSED_PROBE.ms]);
+  await assert.rejects(loop.checkTokenOnce(from(refused)), refused);
+  await assert.rejects(loop.checkTokenOnce({ ...from(unclear), serve: false }), unclear);
 });
 
 test("#1825 restartOn: what a loop said of its waiting P0 is gone before it starts again", async () => {
@@ -750,6 +766,24 @@ test("leftHere: another release's stage (its record's form) is neither taken up 
   assert.equal(existsSync(join(usageDir, STAGE_RECORD)), false);
 });
 
+test("a stage launched from the fetched pin reads records from the same running release", () => {
+  const ws = mkdtempSync(join(tmpdir(), "pin-"));
+  const dir = join(ws, "usage-work-1");
+  mkdirSync(dir);
+  writeFileSync(join(dir, STAGE_RECORD), JSON.stringify({ ...processRecord(), release: "clockgrove/pendulum@v1.1.0" }));
+  assert.ok(stageReadsApp(ws, { version: "1.1.0", commit: "a".repeat(40) }));
+});
+
+test("a previous release keeps login authorship until its host records the stage end", () => {
+  const ws = mkdtempSync(join(tmpdir(), "takeup-"));
+  const dir = join(ws, "usage-work-1");
+  mkdirSync(dir);
+  writeFileSync(join(dir, STAGE_RECORD), JSON.stringify({ ...processRecord(), release: "v1.0.0" }));
+  assert.equal(stageReadsApp(ws, { version: "1.1.0" }), false);
+  writeFileSync(join(dir, STAGE_EXIT), JSON.stringify({ code: 0 }));
+  assert.equal(stageReadsApp(ws, { version: "1.1.0" }), true);
+});
+
 test("liveStage: a stage whose host wrote its exit record has ended, though the host's pid is not yet reaped; its record stays for its loop to collect (#1156)", () => {
   const dev = mkdtempSync(join(tmpdir(), "ended-"));
   const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
@@ -1035,6 +1069,19 @@ test("pendulum status and the tick line give the age of serve's last settings re
   loop.settingsFailed = null;
   loop.writeServeRecord();
   assert.equal(localServeStatus(dev).settingsAt, null, "a read that got through clears it");
+});
+
+test("the Node range follows the settings ref even when the working tree and origin tracking ref lag", async () => {
+  const { dev, push } = adopter({ PENDULUM_MODEL: "m1" });
+  const file = join(dev, "package.json");
+  writeFileSync(file, JSON.stringify({ engines: { node: "^26" } }));
+  git(dev, "add", "package.json");
+  push({ PENDULUM_MODEL: "m2" }, "v0.9.30");
+  git(dev, "checkout", "-q", "--detach", "HEAD~1");
+  writeFileSync(file, JSON.stringify({ engines: { node: "^24" } }));
+  assert.equal(committedWorkflowEnv(dev).nodeRange, "^26");
+  git(dev, "update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal((await committedWorkflowNow(dev, "main")).nodeRange, "^26");
 });
 
 test("refreshSettings: the default branch is fetched every few minutes, and never with the developer's credential helper", async () => {

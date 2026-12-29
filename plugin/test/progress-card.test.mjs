@@ -9,11 +9,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, latestCommit, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
-import { commentEditRoute, commentPosted, editedComment, repoOf } from "../scripts/lib/github.mjs";
+import { commentEditRoute, editedComment, repoOf } from "../scripts/lib/github.mjs";
 import { processRecord } from "../scripts/lib/proc.mjs";
 import { STAGE_RECORD, localStageStatus } from "../scripts/local.mjs";
 import { commandWords } from "../scripts/lib/shell.mjs";
-import { RESUME_REASONS, WHOLE_ANSWER, decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { RESUME_REASONS, WHOLE_ANSWER, decisionsReadOf, findingsOf, recordLine, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -156,8 +156,9 @@ const hidden = (body) => body.split("\n").filter((l) => l.startsWith("<!--")).co
 test("the Full log is the header and lines every reader read before the card, byte for byte; the marker lines follow it unchanged", async () => {
   const now = (await review435()).at(-1);
   assert.ok(now.startsWith(`${KEY}\n**✅ Review delivered**`), "the headline first, under the key");
-  assert.ok(now.endsWith(`**Full log**\n\n${OLD_LOG}\n\n</details>\n${OLD_TAIL}`), "the Full log in Run details, then the markers");
-  assert.deepEqual(hidden(now), hidden(`${KEY}\n${OLD_435}`));
+  const tail = `${recordLine("posted", { at: "2026-11-18T04:41:10.000Z", exit: "delivered" })}\n${OLD_TAIL}`;
+  assert.ok(now.endsWith(`**Full log**\n\n${OLD_LOG}\n\n</details>\n${tail}`), "the Full log in Run details, then the markers");
+  assert.deepEqual(hidden(now), hidden(`${KEY}\n${OLD_LOG}\n${tail}`));
   // Outside the Full log the card writes no `- <clock>` line and never "min at the last line".
   const card = now.slice(0, now.indexOf("**Full log**"));
   assert.doesNotMatch(card, /^- [^\n]*\d{1,2}:\d\d/m);
@@ -483,12 +484,18 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   // worker.mjs says so where it learns it is a send-back's rebase, and notes the account line it writes before it can
   // know. Its card is posted before that (#1072, the checkout step), naming no kind for a stage that has a PR.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
-  const [before, after] = src.split("\n      rebaseStage = { conflict: rebaseConflict };\n");
-  assert.match(after, /^ {6}\/\/[^\n]*\n {6}progress\.rebaseStage\(\);\n/);
-  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(progress\), [^\n]*\]\);\n(?![^]*await progress\()/, "no write names the stage before it knows");
-  assert.ok(before.includes("\n  async function run() {\n"));
-  assert.match(before, /\n {2}if \(acct\.note\) progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
-  assert.match(before, /\n {2}const planned = await planGate\(\{[^\n]*, check: editCheck, progress: progress\.note \}\);\n/);
+  const [before, after] = src.split("\n      st.rebaseStage = { conflict: rebase.conflict };\n");
+  assert.match(after, /^ {6}\/\/[^\n]*\n {6}st\.progress\.rebaseStage\(\);\n/);
+  const start = before.indexOf("export async function workBranch(");
+  assert.ok(start > 0 && before.indexOf("export async function workSendBack(") > start);
+  assert.match(before.slice(start), /\n {2}if \(prNow\) st\.progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[on\.checkoutStep\(st\.progress\), [^\n]*\]\);\n(?![^]*await st\.progress\()/, "no write names the stage before it knows");
+  const run = src.indexOf("\n  async function run() {\n");
+  const branch = src.indexOf("await workBranch(", run);
+  const sendBack = src.indexOf("await workSendBack(", branch);
+  assert.ok(run > 0 && branch > run && sendBack > branch);
+  assert.doesNotMatch(src.slice(branch, sendBack), /await st\.progress\(/);
+  assert.match(before, /\n {2}if \(acct\.note\) st\.progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
+  assert.match(before, /\n {2}const planned = await on\.planGate\(\{[^\n]*, check: editCheck, progress: st\.progress\.note \}\);\n/);
 });
 
 test("every write goes through one queue: the exit write lands last, after the forced writes queued before it, however slow the write ahead of them", async () => {
@@ -623,7 +630,7 @@ test("#911 progress lines do not wait for their write; lines asked while one wai
   assert.match(calls[1][2], /implementing[\s\S]*validating[\s\S]*pushing/);
 });
 
-test("#1018: the running card is posted again below each newer comment of Pendulum's, says what runs in plain words, and names the latest commit", async () => {
+test("#1018: the running card says what runs in plain words, and names the latest commit", async () => {
   // A background command with no description of its own (assetgrove#915): its words, never its command line or a path.
   const tracker = harnessActivity();
   const command = "cd /home/kirk/work/assetgrove/.pendulum/915/repo; pnpm -s test test/release/concurrent.test.ts > $PENDULUM_STATE_DIR/concurrent.log 2>&1; grep -E pass $PENDULUM_STATE_DIR/concurrent.log";
@@ -644,31 +651,6 @@ test("#1018: the running card is posted again below each newer comment of Pendul
   git("commit", "-q", "--allow-empty", "-m", "i5: adapters report image settings");
   assert.deepEqual(latestCommit(dir, before), { sha: git("rev-parse", "--short", "HEAD"), at: Number(git("log", "-1", "--format=%ct")) * 1000, subject: "i5: adapters report image settings" });
   assert.equal(latestCommit(dir, Date.now() + 60_000), null, "a commit from before the stage is none of its own");
-
-  // The card's moves: posted anew below a comment of Pendulum's, then the one above deleted (a stop between them never
-  // leaves the issue with no card), never below its own post, and not once ended.
-  const posts = [];
-  const ops = [];
-  const made = (b) => (posts.push(b), { id: 100 + posts.length, created_at: `2026-12-11T03:1${posts.length}:00Z` });
-  const writer = { write: async (b) => (ops.push("write"), made(b)), post: async (b) => (ops.push("post"), made(b)), patch: async (id) => id, remove: async (id) => ops.push(`remove ${id}`), writeNow: () => ({ ok: true }) };
-  const p = progressReporter(repoOf("acme/app"), 1018, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
-  await p("harness claude (claude-opus-5-5) attempt 1", { step: "work", model: "claude-opus-5-5", attempt: 1 });
-  await p.settled();
-  commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:plan -->\nthe plan" });
-  await p.settled();
-  assert.deepEqual(ops, ["write", "post", "remove 101"]);
-  assert.equal(firstPostedAt({ body: posts.at(-1), created_at: "2026-12-11T03:12:00Z" }), "2026-12-11T03:11:00Z", "every reader's stage start is the first post");
-  commentPosted("repos/acme/app/issues/1018/comments", { body: `${marker(1018, "progress", "work:1")}\nits own` });
-  commentPosted("repos/acme/app/issues/7/comments", { body: "another issue's" });
-  // Comments that hold records only: the exits, the merge-order note, the answer rounds.
-  for (const mark of [marker(1018, "exits"), marker(1018, "overlap", "merging-1018-1-2-3"), marker(1018, "answer-rounds")]) commentPosted("repos/acme/app/issues/1018/comments", { body: `${mark}\nkept` });
-  await p("the next line", { step: "work" });
-  await p.settled();
-  assert.deepEqual(ops, ["write", "post", "remove 101"]);
-  await p("exit: delivered", { step: "exit", exit: "delivered" });
-  commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:note -->\nafter the end" });
-  await p.settled();
-  assert.deepEqual(ops, ["write", "post", "remove 101"]);
 });
 
 test("#1019: with the core REST quota spent, comment edits go through GraphQL, a held card says so at once, and a local stage reads from its own files", async (t) => {

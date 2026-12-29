@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
+import { serverBase } from "../scripts/lib/lfs.mjs";
 import { handoverOrder } from "../scripts/lib/owed.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
@@ -714,7 +715,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !st\.pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
   assert.match(worker, /if \(\(decision\.handoverOnly && handoverLeft\) \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
   assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
@@ -723,7 +724,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
   assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: \(validating \|\| owing\) && validation\.green \}\),/);
-  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
+  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch \}\)/g) || []).length, 1, "the reviewer's shared prompt gets the published patch");
 });
 
 const APP = { id: 42, slug: "acme-pendulum" };
@@ -742,6 +743,12 @@ const verdict = ({ timeline, comments, permissions = {} }, appId = "42", read = 
     known.set(v.need, permissions[v.need] === "broken" ? new Error("Server Error") : (permissions[v.need] ?? null));
   }
 };
+
+test("the named App can post the hand-over the operator labelled", () => {
+  const patch = "diff --git a/ci.yml b/ci.yml\n";
+  const comments = [posted(2, `${APP.slug}[bot]`, patch, APP)];
+  assert.equal(verdict({ timeline: [labeled("dev")], comments }).patch, patch);
+});
 
 test("hand-over: `pendulum handover` shows the trusted hand-over and touches no working tree, index or HEAD; `--push` pushes a commit built off the tree, only of the diff shown, and opens its PR", async () => {
   const r = repos();
@@ -941,44 +948,96 @@ test("#1455: a stage's first red, before its hand-over directory is laid, reads 
   assert.deepEqual([proofWays([unrun("protected-path")], facts), proofWays([unrun("unreachable")], facts)], [{ check: false, handover: true }, { check: true, handover: false }]);
 });
 
-test("#1451: a workflow a person's commit on the branch and the default branch both changed, merged cleanly, is no change of the stage's; the same merge with an edit of its own is", async () => {
+function stageRepo() {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
   const work = join(root, "work");
-  const wf = ".github/workflows/ci.yml";
-  const lines = (first, last) => `${first}\n${"#\n".repeat(8)}${last}\n`;
-  const commit = (text, msg) => {
-    mkdirSync(join(work, ".github", "workflows"), { recursive: true });
-    writeFileSync(join(work, wf), text);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, work], { env });
+  const commit = (file, text, msg) => {
+    put(work, file, text);
     git(work, "add", ".");
     git(work, "commit", "-q", "-m", msg);
     return git(work, "rev-parse", "HEAD");
   };
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
-  execFileSync("git", ["clone", "-q", origin, work], { env });
-  const base = commit(lines("name: ci", "on: push"), "base");
+  return { work, commit };
+}
+
+test("stageChanges counts an older CODEOWNERS when main and HEAD have two merge bases", async () => {
+  const { work, commit } = stageRepo();
+  const owners = ".github/CODEOWNERS";
+  const base = commit(owners, "* @old\n", "base");
+  const start = commit(owners, "* @new\n", "harden owners");
+  git(work, "checkout", "-q", "-b", "side", base);
+  const side = commit("app", "side\n", "side");
+  git(work, "merge", "-q", "--no-edit", start);
+  git(work, "push", "-q", "origin", "HEAD:main");
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "merge", "-q", "--no-commit", side);
+  commit(owners, "* @old\n", "keep the side branch's owners");
+  assert.deepEqual(await stageChanges(work, start, env), [owners, "app"]);
+  assert.equal(await serverBase(work, env), null);
+});
+
+test("stageChanges counts undoing a hand-over without merging main", async () => {
+  const { work, commit } = stageRepo();
+  const wf = ".github/workflows/ci.yml";
+  commit(wf, "on: push\n", "base");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  const start = commit(wf, "on: pull_request\n", "hand-over");
+  commit(wf, "on: push\n", "undo the hand-over");
+  assert.deepEqual(await stageChanges(work, start, env), [wf]);
+});
+
+test("stageChanges counts a branch edit carried into workflows by main's rename", async () => {
+  const { work, commit } = stageRepo();
+  const old = "ci/ci.yml";
+  const wf = ".github/workflows/ci.yml";
+  const base = commit(old, "on: push\n", "base");
+  const start = commit(old, "on: pull_request\n", "earlier stage");
+  git(work, "checkout", "-q", "-b", "main-side", base);
+  git(work, "rm", "-q", old);
+  const main = commit(wf, "on: push\n", "move into workflows");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "merge", "-q", "--no-edit", main);
+  assert.deepEqual(await stageChanges(work, start, env), [wf]);
+});
+
+test("#1451: stageChanges counts a hand-resolved workflow but leaves out a cleanly merged one beside a conflict", async () => {
+  const { work, commit } = stageRepo();
+  const wf = ".github/workflows/ci.yml";
+  const lines = (first, last) => `${first}\n${"#\n".repeat(8)}${last}\n`;
+  put(work, "app", "base\0");
+  const base = commit(wf, lines("name: ci", "on: push"), "base");
   git(work, "push", "-q", "origin", "HEAD:main");
   // The person's hand-over on the branch (the stage's start), then the default branch's own change to the same file.
-  const start = commit(lines("name: ci", "on: [push, pull_request]"), "the hand-over");
+  put(work, "app", "branch\0");
+  const start = commit(wf, lines("name: ci", "on: [push, pull_request]"), "the hand-over");
   git(work, "checkout", "-q", "-b", "main-side", base);
-  commit(lines("name: checks", "on: push"), "main");
+  put(work, "app", { text: "main\0", x: true });
+  commit(wf, lines("name: checks", "on: push"), "main");
   git(work, "push", "-q", "origin", "HEAD:main");
   git(work, "checkout", "-q", "--detach", start);
-  git(work, "merge", "-q", "--no-edit", "main-side");
+  assert.throws(() => git(work, "merge", "-q", "--no-edit", "main-side"), { status: 1 });
+  // Accept git's conflicted binary as it stands: the branch's bytes with main's mode.
+  git(work, "add", "app");
+  git(work, "commit", "-q", "-m", "resolve app");
   assert.equal(readFileSync(join(work, wf), "utf8"), lines("name: checks", "on: [push, pull_request]"));
-  assert.deepEqual(await stageChanges(work, start, env), []);
-  commit(lines("name: checks", "on: workflow_dispatch"), "the stage's own edit");
-  assert.deepEqual(await stageChanges(work, start, env), [wf]);
-  // A person deletes the file and the default branch changes it: git's merge conflicts and leaves the default branch's
-  // file with no marker, so a stage's merge that keeps it is the stage's choice, and is reported.
-  git(work, "checkout", "-q", "--detach", start);
+  assert.deepEqual(await stageChanges(work, start, env), ["app"]);
+  commit(wf, lines("name: checks", "on: workflow_dispatch"), "the stage's own edit");
+  assert.deepEqual(await stageChanges(work, start, env), [wf, "app"]);
+  // A delete against main's edit conflicts on the workflow itself.
+  git(work, "checkout", "-q", "--detach", base);
   git(work, "rm", "-q", wf);
   git(work, "commit", "-q", "-m", "the person deletes it");
   const deleted = git(work, "rev-parse", "HEAD");
-  assert.throws(() => git(work, "merge", "-q", "--no-edit", "main-side"));
-  git(work, "add", wf);
-  git(work, "commit", "-q", "-m", "the stage keeps the default branch's file");
+  assert.throws(() => git(work, "merge", "-q", "--no-edit", "main-side"), { status: 1 });
+  commit(wf, lines("name: checks", "on: workflow_dispatch"), "resolve the workflow by hand");
   assert.deepEqual(await stageChanges(work, deleted, env), [wf]);
+  git(work, "checkout", "main-side", "--", wf);
+  git(work, "commit", "-q", "-m", "take main's workflow");
+  assert.deepEqual(await stageChanges(work, deleted, env), []);
 });
 
 test("hand-over: `pendulum handover` trusts only the named Pendulum App or someone who can write; a triager, another bot and an unreadable permission are refused", async () => {

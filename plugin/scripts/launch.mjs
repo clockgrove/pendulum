@@ -40,7 +40,7 @@ import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
-import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
+import { stageSections, KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, ownRecord, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
 import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
@@ -189,7 +189,7 @@ const READ_BACK_PAUSE_MS = 1000;
 /** The claim comment among `comments`: Pendulum's own oldest `<!-- pendulum:<n>:sandbox -->`; undefined when none. */
 export function claimCommentOf(comments, n) {
   const head = marker(n, "sandbox");
-  return (comments || []).filter((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`)).sort((a, b) => a.id - b.id)[0];
+  return (comments || []).filter((c) => ownRecord(c) && (c.body || "").startsWith(`${head}\n`)).sort((a, b) => a.id - b.id)[0];
 }
 
 /**
@@ -306,7 +306,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
         return { project: null, card: null };
       },
     ),
-    // Read as GitHub has them, with no author's permission read: only Pendulum's own comments (isSelf, pendulumOwn) are
+    // Read as GitHub has them, with no author's permission read: only Pendulum's own comments (ownRecord, pendulumOwn) are
     // taken from them; the writer list is still loading beside them.
     rest(`repos/${repo.full}/issues/${n}/comments?per_page=100`, { ...opts, paginate: true }).then((c) => c || []),
     timelineOf(repo, n, opts).catch(() => null),
@@ -673,7 +673,7 @@ export async function collectUsage(adapter, record, n, seal = null) {
 export function stageProgressComment(comments, n, stage, claim) {
   if (!/^[0-9a-f]{12}$/.test(String(claim)) || !["work", "review"].includes(stage)) return null;
   const key = new RegExp(`^<!-- pendulum:${Number(n)}:progress:${stage}:(?:\\d{1,20}-)?${claim} -->\n`);
-  return (comments || []).find((c) => isSelf(c) && key.test(c.body || "")) ?? null;
+  return stageSections(comments, n).find((c) => ownRecord(c) && key.test(c.body || "")) ?? null;
 }
 
 /**
@@ -734,7 +734,7 @@ export function vendorComment(comments, { n, record, state, cost, rates, error =
   const key = (mine && /^<!-- pendulum:\d+:progress:([A-Za-z0-9:-]{1,100}) -->/.exec(mine.body)?.[1]) || `${record.stage}:${stageProgressKey(record.run, record.claim)}`;
   const head = marker(n, "vendor", key);
   const body = `${head}\n${vendorBody({ line: vendorLine({ id: record.id, state, cost, rates, error }), vendorUsd: cost.usd, vendorUnknown: !!cost.usageUnknown, card: vendorCard({ stage: record.stage, cost, rates }), ...(mine ? {} : model) })}`;
-  return { id: (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`))?.id ?? null, body };
+  return { id: (comments || []).find((c) => ownRecord(c) && (c.body || "").startsWith(`${head}\n`))?.id ?? null, body };
 }
 
 /**
@@ -1360,7 +1360,7 @@ export function deferredNote({ stage, vendor, code, tries, next }) {
 /** The deferral note, deleted once a stage starts; a failed delete is logged and left. */
 async function dropDeferredNote({ repo, n, opts }) {
   const head = marker(n, "deferred");
-  for (const c of (await listComments(repo, n, opts).catch(() => [])).filter((x) => isSelf(x) && (x.body || "").startsWith(head))) {
+  for (const c of (await listComments(repo, n, opts).catch(() => [])).filter((x) => ownRecord(x) && (x.body || "").startsWith(head))) {
     await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`#${n}: the deferral note was not deleted (${e.status ?? "error"})`));
   }
 }
@@ -1368,7 +1368,7 @@ async function dropDeferredNote({ repo, n, opts }) {
 /** The quota note on the Objective (Pendulum's own marker comment), deleted; a failed delete is logged and left. */
 async function dropQuotaNote({ repo, n, opts }, comments = null) {
   const head = marker(n, "quota");
-  for (const c of (comments ?? (await listComments(repo, n, opts).catch(() => []))).filter((x) => isSelf(x) && (x.body || "").startsWith(head))) {
+  for (const c of (comments ?? (await listComments(repo, n, opts).catch(() => []))).filter((x) => ownRecord(x) && (x.body || "").startsWith(head))) {
     await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`#${n}: the quota note was not deleted (${e.status ?? "error"})`));
   }
 }

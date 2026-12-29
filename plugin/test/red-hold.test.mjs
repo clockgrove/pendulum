@@ -5,7 +5,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setSelf, setWriters } from "../scripts/lib/logic.mjs";
+import { marker, setSelf, setWriters } from "../scripts/lib/logic.mjs";
 import { clearedNote, orderWaitReason, orderWaitText, overlapMarker } from "../scripts/lib/overlap.mjs";
 import { redLabelsVerdict } from "../scripts/doctor.mjs";
 import { citedBy } from "../scripts/lib/red-hold.mjs";
@@ -38,7 +38,7 @@ test("#1242: an open red issue the PR does not reference holds its enqueue: no m
     const held = await mergeOf({ redLabels: RED, report }, { reds: red40([33]), "red-closes": [[7]], progress: null, "order-comments": [[merging]] });
     assert.deepEqual([held.value, held.names.includes("merge"), report.red], ["red-wait", false, [40]]);
     const said = held.asked.find((s) => s.write === "progress");
-    assert.deepEqual([said.runId, said.line], ["red-40", report.reason]);
+    assert.deepEqual([said.mark, said.line], [marker(2, "progress", "merge:red-40"), report.reason]);
     // Named as a code span only: a linked #40 on the Objective's issue would be its citation of #40, lifting the hold at
     // the next pass. So too wherever Pendulum names a sibling Objective that may be a red issue (logic.mjs quietRef).
     const hold = { on: 40, pr: 41, why: "conflict" };

@@ -4,8 +4,8 @@
 // starts the Objective's work again on its branch, in the slot it held, at most RELAUNCH_MAX times since a person last
 // started it; past that it Blocks for a person. The count is a record Pendulum owns on the issue, so a dispatcher that
 // restarts keeps it. The local route pauses and resumes a stage itself (local.mjs) and never gets here.
-import { listTimeline, rest, upsertComment, workflowFile } from "./github.mjs";
-import { CLOCK_SKEW_MS, blockCauseOf, dailyCapReached, isSelf, marker, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { listTimeline, ownComment, rest, upsertComment, workflowFile } from "./github.mjs";
+import { CLOCK_SKEW_MS, blockCauseOf, dailyCapReached, marker, restartedAt } from "./logic.mjs";
 import { startTime } from "./objective-trust.mjs";
 import { failedStep, jobCheckName, neverStarted, reports } from "./triage.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -16,9 +16,6 @@ export const RELAUNCH_MAX = 2;
 const KEEP_TRIES = 10;
 
 const RECORD_LINE = /^<!-- pendulum:relaunch (\{[^\n]*\}) -->$/m;
-// Pendulum's own comment (the marker on its first line); before Pendulum knows its login, one by someone who can push, as
-// upsertComment decides which comment is its own to edit.
-const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
 
 /**
  * The relaunch record among an issue's comments: `{tries: [{at, lost, key, start}], commentId}`, or null. `lost` is
@@ -29,7 +26,7 @@ const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
  */
 export function relaunchRecordOf(comments, issue) {
   const head = `${marker(issue, "relaunch")}\n`;
-  const c = (comments || []).filter((x) => ours(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
+  const c = (comments || []).filter((x) => ownComment(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
   if (!c) return null;
   let tries = [];
   try {
@@ -63,7 +60,7 @@ export const stintKey = (since) => `stint:${since ?? "unknown"}`;
 export function outageBlockOf(comments, issue, runningAt) {
   const head = `<!-- pendulum:${issue}:blocked:`;
   const time = (c) => Date.parse(c.created_at) || 0;
-  const newest = (comments || []).filter((c) => ours(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
+  const newest = (comments || []).filter((c) => ownComment(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
   if (!newest || !newest.body.startsWith(`${head}outage:`) || blockCauseOf(newest.body) !== "outage") return null;
   if (!Number.isFinite(Date.parse(runningAt)) || !(time(newest) > Date.parse(runningAt))) return null;
   return { id: newest.id, key: blockKey(newest), at: newest.created_at };

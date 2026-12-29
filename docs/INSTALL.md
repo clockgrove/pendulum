@@ -145,7 +145,7 @@ Each job uploads `pendulum-usage-<issue>` (`-review` for review):
 - `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` names the Pendulum build (`1.0.0`, `1.0.0+main`, `1.0.0+8a783bda3cca`).
 - The harness's event stream and sessions, sealed on a public repository ([PRIVACY.md](PRIVACY.md#what-goes-to-github)).
 
-`bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
+`bench/score.mjs` turns these, the progress card and PR into the scorecard. A cancelled job uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
 
 ### GitHub API traffic in hosted logs
 
@@ -167,7 +167,7 @@ A repository variable may set any input here not marked "File" ([Settings in lay
 | `max_concurrent` | 3 | Worker jobs at once. |
 | `timeout_minutes` | 240 | One stage's wall clock. |
 
-- **Counting:** each stage writes its spend into its progress comment. The caps, day's total and finish card count that spend line. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
+- **Counting:** the caps, day’s total and finish card count each stage’s spend line on the progress card. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
 - **Drift reserve:** a job's passes get `max_usd` less 10% (at least $0.30, at most `max_usd`), which only the drift advisory spends.
 - **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes: a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced hosted call. No cap counts it; only your provider's budget bounds it.
 

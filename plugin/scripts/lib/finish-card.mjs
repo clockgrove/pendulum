@@ -20,11 +20,11 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownComment, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
+import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { sameRepo, doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { withStageSections, sameRepo, doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ownRecord, throughApp, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -52,7 +52,7 @@ const SECOND = 1000;
  * timeline, use the first Running label before any later recovery only if this window has no unaccounted-for Draft.
  * Pendulum's own refusal records identify activation events that did not start work.
  */
-export function clockStart(timeline = [], label = OBJECTIVE, clockAfter = null, { issue, comments = [], mine = isSelf } = {}) {
+export function clockStart(timeline = [], label = OBJECTIVE, clockAfter = null, { issue, comments = [], mine = ownRecord } = {}) {
   const floor = clockAfter ? ms(clockAfter) : Number.NEGATIVE_INFINITY;
   const history = timeline || [];
   const markers = [...(comments || []), ...history.filter((e) => e.event === "commented")];
@@ -84,16 +84,6 @@ const UNRECORDED_ACTIVATION_WHY = "Its wall clock is not known because its activ
  * App's `<slug>[bot]`; answer-check.mjs pendulumNotice). No other App or bot, `github-actions[bot]` included.
  */
 export const pendulumOwn = (appId = null) => (x) => pendulumNotice(x, appId);
-
-/**
- * Whether a comment came through a GitHub App other than GitHub Actions, as that App's `<slug>[bot]`: another route's
- * Pendulum App when this route has no App id to match it by (local mode without PENDULUM_LOCAL_APP_ID). Its stage
- * comment then counts as a run of unknown cost, never its figures, so a route switch adds "+ unknown", never a wrong total.
- */
-export const throughApp = (c) => {
-  const app = c?.performed_via_github_app;
-  return !!app && app.slug !== "github-actions" && typeof app.slug === "string" && c.user?.login === `${app.slug}[bot]`;
-};
 
 const HARNESS_LINE = /^<!-- pendulum:harness (\{[^\n]*\}) -->$/m;
 /** The stage's own model from its progress comment's harness line (logic.mjs harnessMarker), or null. */
@@ -162,6 +152,18 @@ function pauseOf(line, rec) {
   return rec?.exit !== "paused" ? null : has(rec.outage) ? "outage" : has(rec.memory) ? "memory" : null;
 }
 
+function usageByRun(records) {
+  // A record by its own stage and key; two for one (a run's attempts both uploaded) name none, never the last one read.
+  const byRun = new Map();
+  for (const r of records) {
+    const stage = artifactStage(r?.artifact);
+    if (!stage || typeof r.progressRun !== "string") continue;
+    const k = `${stage}:${r.progressRun}`;
+    byRun.set(k, byRun.has(k) ? null : r);
+  }
+  return byRun;
+}
+
 /**
  * An Objective's stages from its issue's comments and its stages' usage records (pure), each counted once: the card's
  * rows and the Objective's spend that max_objective_usd compares (objectiveSpend).
@@ -170,7 +172,7 @@ function pauseOf(line, rec) {
  *  records    the stages' usage records (objectiveRecords: the Actions artifacts), read for the dollars of a stage whose
  *             comment has no spend line and for the model of one whose harness line names none: a record counts only for
  *             the comment of its own stage (artifactStage of its `artifact`) whose key is its `progressRun`
- *  mine       whose comments are Pendulum's (pendulumOwn; logic.mjs isSelf by default): only their markers count
+ *  mine       whose comments are Pendulum's (pendulumOwn; logic.mjs ownRecord by default): only their markers count
  *  pushed     whose comments are by someone who can push or came through another App (finishData): a progress or vendor
  *             comment of theirs that is not Pendulum's is a stage of unknown cost
  *  inRun      whether a comment written at a time is in the Objective's run (finishData: its clock to its merge)
@@ -190,7 +192,8 @@ function pauseOf(line, rec) {
  * Pendulum cannot attribute (sandboxWhy), whose stage kinds are `foreignVendors`, one per comment (a vendor comment of a
  * stage that has a progress comment, Pendulum's or not, is that stage's).
  */
-export function objectiveStages({ issue: n, comments = [], records = [], mine = isSelf, pushed = (c) => githubWriter(c) || throughApp(c), inRun = () => true, partOf = () => 1 }) {
+export function objectiveStages({ issue: n, comments = [], records = [], mine = ownRecord, pushed = (c) => githubWriter(c) || throughApp(c), inRun = () => true, partOf = () => 1 }) {
+  comments = withStageSections(comments, n);
   const own = comments.filter((c) => mine(c)).sort((a, b) => ms(a.created_at) - ms(b.created_at));
   // Stage comments by someone who can push, or through another App, that Pendulum cannot attribute to itself (another
   // route's login or App): each is a run of unknown cost. A stranger's paste counts nothing.
@@ -199,14 +202,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
   // Each stage: its progress comment, from its first write (the stage's start) to its last (its exit line).
   const progress = new RegExp(`^<!-- pendulum:${n}:progress:(work|review):([A-Za-z0-9:-]{1,100}) -->`);
   const vendorHead = new RegExp(`^<!-- pendulum:${n}:vendor:((?:work|review):[A-Za-z0-9:-]{1,100}) -->`);
-  // A record by its own stage and key; two for one (a run's attempts both uploaded) name none, never the last one read.
-  const byRun = new Map();
-  for (const r of records) {
-    const stage = artifactStage(r?.artifact);
-    if (!stage || typeof r.progressRun !== "string") continue;
-    const k = `${stage}:${r.progressRun}`;
-    byRun.set(k, byRun.has(k) ? null : r);
-  }
+  const byRun = usageByRun(records);
   const endOf = (c) => (c.updated_at && ms(c.updated_at) >= ms(c.created_at) ? c.updated_at : c.created_at);
   const stages = [];
   const keys = new Set();
@@ -299,9 +295,9 @@ export function objectiveWindow(comments = [], timeline = []) {
 }
 
 /** The progress comment keys of Pendulum's stages that wrote no spend line, by stage: the usage artifacts to read for them. */
-export function unlinedStages(comments, n, mine = isSelf) {
+export function unlinedStages(comments, n, mine = ownRecord) {
   const progress = new RegExp(`^<!-- pendulum:${n}:progress:(work|review):([A-Za-z0-9:-]{1,100}) -->`);
-  return comments.filter((c) => mine(c) && !spendParts(c.body)).map((c) => progress.exec(c.body || "")).filter(Boolean).map((m) => ({ stage: m[1], key: m[2] }));
+  return withStageSections(comments, n).filter((c) => mine(c) && !spendParts(c.body)).map((c) => progress.exec(c.body || "")).filter(Boolean).map((m) => ({ stage: m[1], key: m[2] }));
 }
 
 /**
@@ -309,16 +305,16 @@ export function unlinedStages(comments, n, mine = isSelf) {
  * that have no ledger line naming one beside their spend line (ledgerModel), by stage: the usage artifacts the finish
  * card reads for their model alone. A stage with no harness line is none.
  */
-export function modellessStages(comments, n, mine = isSelf) {
+export function modellessStages(comments, n, mine = ownRecord) {
   const progress = new RegExp(`^<!-- pendulum:${n}:progress:(work|review):([A-Za-z0-9:-]{1,100}) -->`);
-  return comments.filter((c) => mine(c) && HARNESS_LINE.test(c.body || "") && stageModel(c.body) === null && ledgerModel(c.body) === null).map((c) => progress.exec(c.body || "")).filter(Boolean).map((m) => ({ stage: m[1], key: m[2] }));
+  return withStageSections(comments, n).filter((c) => mine(c) && HARNESS_LINE.test(c.body || "") && stageModel(c.body) === null && ledgerModel(c.body) === null).map((c) => progress.exec(c.body || "")).filter(Boolean).map((m) => ({ stage: m[1], key: m[2] }));
 }
 
 /**
  * The stages whose usage records the finish card reads (postFinishCard): those with no spend line (unlinedStages, for
  * their dollars), then those whose harness line names no model (modellessStages, for their model), each once.
  */
-export function cardStages(comments, n, mine = isSelf) {
+export function cardStages(comments, n, mine = ownRecord) {
   const unlined = unlinedStages(comments, n, mine);
   return [...unlined, ...modellessStages(comments, n, mine).filter((w) => !unlined.some((u) => u.stage === w.stage && u.key === w.key))];
 }
@@ -330,12 +326,12 @@ export function cardStages(comments, n, mine = isSelf) {
  * `decisionsUsd`: every line of a comment written since, and a line of an older comment dated after the day it starts),
  * together `usd`; the runs of unknown cost beside them (`unknown`), which add nothing to it. `stages` counts the stages.
  */
-export function objectiveSpend({ issue, comments = [], records = [], mine = isSelf, pushed, since = null }) {
+export function objectiveSpend({ issue, comments = [], records = [], mine = ownRecord, pushed, since = null }) {
   const inRun = (at) => !since || ms(at) >= ms(since);
   const { stages, sandbox } = objectiveStages({ issue, comments, records, mine, inRun, ...(pushed ? { pushed } : {}) });
   const stagesUsd = stages.reduce((s, x) => s + (x.usd ?? 0), 0) + (sandbox?.usd ?? 0);
   const day = since ? new Date(ms(since)).toISOString().slice(0, 10) : null;
-  const lines = comments.filter((c) => mine(c) && /^<!-- pendulum:\d+:/.test(c.body || "")).flatMap((c) => decisionSpendEntries(c.body).filter((e) => !since || inRun(c.created_at) || e.date > day));
+  const lines = withStageSections(comments, issue).filter((c) => mine(c) && /^<!-- pendulum:\d+:/.test(c.body || "")).flatMap((c) => decisionSpendEntries(c.body).filter((e) => !since || inRun(c.created_at) || e.date > day));
   const decisionsUsd = lines.reduce((s, e) => s + e.usd, 0);
   const round = (v) => Math.round(v * 1e6) / 1e6;
   return {
@@ -551,7 +547,7 @@ function apart(holds) {
  *               merge queue, else its head); `required` the default branch's required checks (gateChecks)
  *  records      the stages' usage records (session.mjs writeUsage: the Actions artifacts), each naming its progress
  *               comment's key (`progressRun`)
- *  mine         whose comments, reviews and PRs are Pendulum's (pendulumOwn; logic.mjs isSelf by default)
+ *  mine         whose comments, reviews and PRs are Pendulum's (pendulumOwn; logic.mjs ownRecord by default)
  *  end          an end other than a merge (#589): {kind (ENDS), at (when: the Blocked or Question notice, the close),
  *               reason, form (a Question's: issue or pr)}; read only when no PR merged. `pulls` then holds the newest PR on
  *               the Objective's branch, whatever its state, if it has one
@@ -562,7 +558,7 @@ function apart(holds) {
  *  blockers     the issues the timeline's `blocked_by_added` events name (blockersToRead), as GitHub answers for each
  *               now: {repo, number, state, closed_at}; one not read is left out, and its wait is then not shown
  */
-export function finishData({ repo, issue, timeline = [], comments = [], pulls = [], checks = [], required = [], records = [], blockers = [], label = OBJECTIVE, mine = isSelf, pushed = (c) => githubWriter(c) || throughApp(c), end = null }) {
+export function finishData({ repo, issue, timeline = [], comments = [], pulls = [], checks = [], required = [], records = [], blockers = [], label = OBJECTIVE, mine = ownRecord, pushed = (c) => githubWriter(c) || throughApp(c), end = null }) {
   const n = issue.number;
   // An end other than a merge (#589: Blocked, a Question, closed without merging) is the caller's, at its recorded time,
   // and wins: a split Objective's earlier part, merged before this run's Block, is no merge of this run.
@@ -1866,7 +1862,7 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   }
   // The usage artifacts of the stages with no spend line of their own (their dollars) or whose harness line names no
   // model (their model), and only theirs.
-  const since = comments.filter((c) => ms(c.created_at) >= ms(started));
+  const since = withStageSections(comments, n).filter((c) => ms(c.created_at) >= ms(started));
   const want = cardStages(since, n, mine);
   // The issues the timeline says blocked this one before its first stage (#614: the first progress comment of the run,
   // Pendulum's or one by someone who can push), each read once for its close, together: one GitHub will not show (403,
@@ -1949,7 +1945,7 @@ export function doneWrite(comments, n, { closed, labels, mine }) {
 
 /** The record of the labels a Done pass removes next (doneWrite), written on Objective `number`. */
 export async function recordDone(repo, number, { closed, labels }, opts) {
-  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: ownComment });
+  const w = doneWrite(await listComments(repo, number, opts), number, { closed, labels, mine: isSelf });
   if (w?.id) await rest(`repos/${repo.full}/issues/comments/${w.id}`, { ...opts, method: "PATCH", body: { body: w.body } });
   else if (w) await upsertComment(repo, number, w.mark, w.body, opts);
 }

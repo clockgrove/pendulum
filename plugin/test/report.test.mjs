@@ -766,7 +766,7 @@ test("report (#1557): --findings lists a merged Objective's findings, each with 
   const line = (id, user, body, more = {}) => ({ id, user, body, path: "src/a", line: null, original_line: 7, html_url: `https://x/c${id}`, created_at: "2026-11-17T06:30:00Z", ...more });
   const w = {
     // Pendulum's answers: finding 1's in a reply in its thread and, newer, in the summary; the body finding's in the summary.
-    ...reviewed(summaryOf(JSON.stringify([{ id: 1, body: "Fixed.\n- in a" }, { id: "r1101-1", body: "Declined: the entry allows it." }]), [1, "r1101-1"], { user: ME, at: "2026-11-17T07:00:00Z" }).map((c) => ({ ...comment(110, c.body, { user: ME, at: c.created_at }), html_url: c.html_url }))),
+    ...reviewed(summaryOf(JSON.stringify([{ id: 1, body: "Fixed.\n- in a" }, { id: "r1101-1", body: "Declined: the entry allows it." }]), [1, "r1101-1"], { user: BOT, at: "2026-11-17T07:00:00Z" }).map((c) => ({ ...comment(110, c.body, { user: BOT, at: c.created_at }), html_url: c.html_url }))),
     issues: [{ ...reviewed().issues[0], state: "closed" }],
     pulls: [{ number: 110, head: { ref: "pendulum/11", repo: { id: 1 } }, base: { repo: { id: 1 } }, state: "closed", merged_at: "2026-11-17T09:00:00Z", created_at: "2026-11-17T05:00:00Z", updated_at: "2026-11-17T09:00:00Z" }],
     reviewComments: { 110: [line(1, BOT, `${findingLine({ entry: "2" })}\nThe total is wrong.`), line(5, ME, "<!-- pendulum:11:reply:1 -->\nLooking.", { in_reply_to_id: 1 }), line(6, { login: "stranger", type: "User" }, "<!-- pendulum:11:reply:1 -->\nForged.", { in_reply_to_id: 1, created_at: "2026-11-17T07:30:00Z" })] },

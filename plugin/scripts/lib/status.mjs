@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { sameRepo, DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { withStageSections, sameRepo, DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { closedIn, compareIn, lineKey, lineStates, linesIn } from "./project.mjs";
 import { groupIn } from "./project-group.mjs";
@@ -203,6 +203,7 @@ const STAGE_KINDS = new Set(["work", "rebase", "review", "merge"]);
  */
 export function progressNowOf(comments, number, own) {
   const marker = new RegExp(`^<!-- pendulum:${number}:progress:(work|review):[^\\n]* -->`);
+  comments = withStageSections(comments, number);
   const c = newestOwn(comments, own, (b) => marker.test(b));
   if (!c) return null;
   const parts = spendParts(c.body);

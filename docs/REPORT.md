@@ -189,13 +189,13 @@ The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-tim
 4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (after a review), `queued` (after work).
 5. `starting` before the first stage, else `between`.
 
-Each progress comment's `<!-- pendulum:steps {...} -->` (rewritten each write) holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
+Each stage’s `<!-- pendulum:steps {...} -->` holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
 
 ## The per-pass ledger
 
 Each stage's usage record (`result.json`, in the Actions artifact `pendulum-usage-<n>[-review]` or local mode's `<clone>/.pendulum/<n>/usage-*/`) carries `ledger`: one entry per harness pass and decision record. Its fields are `label`, `decision`, `calls`, `model`, `effort`, `started`, `ended`, `usd`, `usdUnknown`, `usdUnknownWhy`, `billing`, `usdByBilling`, `workerKeyUsd`, `tokens`, `resumed` and `firstCache`. The record's dollars are its passes' sums, plus any relayed-key spend outside every pass (`workerKeyUsd`). The artifact is kept 90 days.
 
-Every stage also writes its ledger into its progress comment, after the spend line: `<!-- pendulum:ledger {...} -->`, numbers and labels only: `v` (release), `m` (model), `b` (billing), and `p`, one entry per pass with the usage ledger's figures.
+The progress card keeps each stage’s ledger after its spend line, `<!-- pendulum:ledger {...} -->`, numbers and labels only: `v` (release), `m` (model), `b` (billing), and `p`, one entry per pass with the usage ledger's figures.
 
 - **Models:** a model is written only when the harness line names it, so an id the harness resolved itself (a Bedrock ARN names an AWS account) never reaches the comment. A stage whose harness line names none (Copilot at its default) writes its usage record's.
 - **Size:** a line over 6,000 characters, or taking the comment past 60,000, is replaced by `{"cut": N}`; the usage record stays that stage's ledger.
@@ -213,7 +213,7 @@ Every stage also writes its ledger into its progress comment, after the spend li
 
 ## Review findings
 
-Each review stage records how every finding ended in its progress comment's `<!-- pendulum:findings {...} -->`: `pr`, `reviews` (its reviewer's reviews) and `items`, each `{id, outcome, review, from, listed}`. `from` names an outside reviewer, such as code scanning; `listed` is true for an `open` finding with no check of its own. Past 8,000 characters, `more` counts findings left out. The finding check (`plugin/scripts/lib/finding-check.mjs`) writes each outcome from the branch it took, never from a reply's words.
+Each review stage records finding outcomes in its `<!-- pendulum:findings {...} -->`: `pr`, `reviews` (its reviewer's reviews) and `items`, each `{id, outcome, review, from, listed}`. `from` names an outside reviewer, such as code scanning; `listed` is true for an `open` finding with no check of its own. Past 8,000 characters, `more` counts findings left out. The finding check (`plugin/scripts/lib/finding-check.mjs`) writes each outcome from the branch it took, never from a reply's words.
 
 | Outcome | When |
 | --- | --- |
@@ -227,7 +227,7 @@ Each review stage records how every finding ended in its progress comment's `<!-
 
 Pendulum never resolves a thread a person who can push started: there `fixed-*`, `answered` or `deferred` means judged, thread open.
 
-The report reads findings lines only from Pendulum's own review progress comments. A finding's outcome is the latest recorded before `--until`; it counts in the period when the stage that raised it started there.
+The report reads findings lines only from Pendulum's own review sections. A finding's outcome is the latest recorded before `--until`; it counts in the period when the stage that raised it started there.
 
 - `totals` and each Objective's `findings`: `findings`, `outcomes` (a count per code), `reviewStages` (review stages with a findings record), `cost` (those stages' dollars) and `unnamed` (findings counted but not named).
 - `byReviewer`: `{key, outside, findings, outcomes, reviewStages, cost}`. `key` is the reviewer model, or an outside reviewer's login (`outside` true; its `reviewStages` and `cost` null).

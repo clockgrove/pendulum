@@ -196,6 +196,8 @@ async function fileObjective(o, { onFiled = () => {} } = {}) {
     rmSync(dir, { recursive: true, force: true });
   }
   const number = Number(url.split("/").pop());
+  // gh can end well with nothing printed when GitHub refuses the new issue for its limit on new content.
+  if (!number) throw new Error(`GitHub gave no issue for "${o.title}" (it may be limiting new issues from this login)`);
   onFiled(number); // a scenario records it before anything else can fail, so its cleanup closes it
   await setType(number);
   const filed = { number, title: o.title, url, filedAt: new Date().toISOString() };

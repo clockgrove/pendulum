@@ -35,7 +35,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { OUTAGE, causeCode, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
+import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
@@ -70,7 +70,7 @@ import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredent
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, git as gitIn } from "./lib/proc.mjs";
 import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -86,13 +86,13 @@ import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
-import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
+import { bwrapShim, claudeEnvText, localNode, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, readerLacks, readerMinter } from "./lib/app-token.mjs";
 import { AppReader, setAppReader } from "./lib/app-reads.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { localDatabaseChecks, localNodeChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
+import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -101,7 +101,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { settleLabels } from "./lib/objective-labels.mjs";
 import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { CPU_WINDOW_MS, STALL, addUse, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, groupMemory, groupPressure, holdingNow, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, noteUrgent, onlyNames, paceOpens, placesBeside, readPressure, readStall, saveCpu, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot, takenSince, stageTakes, stageUse, tally, treeUse, urgentElsewhere, working } from "./lib/machine.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_IDLE, STAGE_RECORD, STAGE_WAIT, liveStage, stageReadsApp, usageDirs, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -450,7 +450,20 @@ const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
  * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
  */
-export const flightName = (h) => (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
+export function flightName(h) {
+  const name = (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
+  return h.wait ? `${name}, ${h.wait}` : name;
+}
+
+function stageWait(dir) {
+  try {
+    const wait = JSON.parse(readFileSync(join(dir, STAGE_WAIT), "utf8"));
+    const what = wait.quota === CONTENT ? "waiting to post" : githubWaitText(wait);
+    return `${what} since ${whenText(wait.since)}`;
+  } catch {
+    return null;
+  }
+}
 /**
  * What serve's own process does at a tick about a new pinned release (followPin, #1125): "switch" (start again on it now)
  * once it is fetched (`ready`) and every stage in flight here (`running`, by Objective) runs in its own process
@@ -1411,7 +1424,9 @@ export function stageFor(decision) {
  */
 export function resumeDecision(facts, own) {
   const { lease } = facts;
-  const dead = !!lease && !lease.unread && lease.live && deadHereHolder(lease.holder, { own });
+  const unread = [lease, facts.ledger].find((r) => r?.unread);
+  if (unread) throw Object.assign(new Error(unread.why ?? "The Objective's records could not be read."), { unread: true });
+  const dead = lease?.live && deadHereHolder(lease.holder, { own });
   return reconcile(dead ? { ...facts, lease: { ...lease, live: false } } : facts);
 }
 
@@ -1439,7 +1454,7 @@ export function reapLeftRuns(ws) {
   return n;
 }
 
-export { STAGE_RECORD };
+export { STAGE_RECORD, liveStage };
 
 /** Whether a stage running `script` with this env relays the gateway key: the work and review stages that opt it in. */
 export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => RELAYED_NAMES.includes(e.name));
@@ -1471,43 +1486,6 @@ export function reapSocketDirs(ws, opts = {}) {
     if (dropSocketDir(usageDir, opts)) n += 1;
   }
   return n;
-}
-
-/** The usage directories of Objective directory `ws` (one per stage started there: usage-<stage>-<time>), none when it cannot be read. */
-const usageDirs = (ws) => {
-  try {
-    return readdirSync(ws)
-      .filter((d) => d.startsWith("usage-"))
-      .map((d) => join(ws, d));
-  } catch {
-    return [];
-  }
-};
-
-/**
- * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
- * sure}, or null. A stage counts as running until its host's exit record (STAGE_EXIT) is there, while its record's process
- * is still that process (`sure`), or cannot be told apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
- * removed only when its process is known gone and names no loop to collect its end (leftHere).
- */
-export function liveStage(ws) {
-  for (const dir of usageDirs(ws)) {
-    const file = join(dir, STAGE_RECORD);
-    let rec;
-    try {
-      rec = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      continue;
-    }
-    // Its host's exit record says the stage has ended, as watchStage reads it: the host only finishes exiting, and its
-    // pid lives on until reaped.
-    const same = existsSync(join(dir, STAGE_EXIT)) ? false : sameProcess(rec);
-    if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
-    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop of this release's started it.
-    if (rec?.holder && rec.format === STAGE_FORMAT) continue;
-    rmSync(file, { force: true });
-  }
-  return null;
 }
 
 /**
@@ -1560,7 +1538,7 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   if (last === null && text) last = statSync(join(ws, dir, "events.jsonl")).mtimeMs;
   at = now;
   const snap = tracker.snapshot();
-  const doing = !snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working";
+  const doing = (live && stageWait(join(ws, dir))) || (!snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working");
   return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, release: live?.release ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
 }
 
@@ -1747,6 +1725,7 @@ export class Local {
     const committed = committedWorkflowEnv(this.dev);
     // serve reads the default branch's workflow again at each tick (refreshSettings), and follows its Pendulum pin (followPin).
     this.settingsBranch = committed.branch;
+    this.nodeRange = committed.nodeRange;
     this.pins = committed.pins || [];
     // A workflow that does not parse holds settings no one can read (protected paths, maintainers, caps): nothing starts.
     if (committed.parseError) throw new Error(`local mode reads its settings from the default branch's .github/workflows/pendulum.yml: ${committed.error}; fix the file on ${committed.branch} and start again`);
@@ -1858,7 +1837,8 @@ export class Local {
     // Handed to each stage's host alone (stage-host.mjs), which mints that stage's notice and reader tokens as this does.
     this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
     const cues = () => [input("objective_label", { env: this.wf }), ...settingList(input("red_fix_labels", { env: this.wf }))];
-    this.reader = app ? new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp), notice: noticeMinter(this.noticeApp), cues }) : null;
+    const compatible = (n) => stageReadsApp(this.ws(n), this.pendulum ??= runningPendulum());
+    this.reader = app ? new AppReader({ repo: this.repoFull, login: () => this.token, mint: readerMinter(this.noticeApp), notice: noticeMinter(this.noticeApp), appId: appIdOf(app.id), variable: () => this.appVariable, compatible, cues }) : null;
     this.notice = this.reader?.notice ?? null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
@@ -1948,32 +1928,42 @@ export class Local {
   }
 
   /** The start's token check, unless this loop's own earlier image passed it for this token (checkedBefore). */
-  async checkTokenOnce({ check = checkToken, before = checkedBefore } = {}) {
-    if (!before(this.repoFull, this.token)) await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+  async checkTokenOnce({ check = checkToken, before = checkedBefore, serve = false } = {}) {
+    if (before(this.repoFull, this.token)) return;
+    for (;;) {
+      try {
+        return await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+      } catch (e) {
+        // A loop started while GitHub limits this login (after a reboot, say) waits for the answer, as a running one does.
+        if (!serve || !e.again) throw e;
+        log(`${e.message}. No Objective starts until it can be checked.`);
+        await OUTAGE.sleep(REFUSED_PROBE.ms);
+      }
+    }
   }
 
-  /**
-   * The settings (takeSettings, after the repository's variables), the token check, `serve`'s App id copy (keepAppId)
-   * and the routing label.
-   */
+  /** The repository's settings and App id, the token check and the routing label. */
   async init({ serve = false } = {}) {
     // What this process said before it started again (restartOn): the reads below may wait without end.
     if (serve) this.sayReady();
+    else {
+      const wait = this.nodeWait();
+      if (wait) throw new Error(wait);
+    }
     await this.startVariables({ serve });
     this.takeSettings();
-    await this.checkTokenOnce();
-    if (serve) await this.keepAppId();
+    await this.checkTokenOnce({ serve });
     if (this.notice) {
-      const minted = await this.notice().catch((e) => {
-        throw new Error(`local mode cannot start: the Pendulum App (PENDULUM_LOCAL_APP_ID ${process.env.PENDULUM_LOCAL_APP_ID}) gave no token for ${this.repoFull}: ${e.message.slice(0, 200)}; check the id, the key, and that the App is installed on this repository`);
-      });
-      log(`notices post as ${minted.appSlug}[bot]`);
-      const c = noticeAppCheck(minted);
-      log(`${c.status} ${c.name}: ${c.detail}`);
+      const minted = await this.notice().catch((e) => log(`GitHub: no issues token for ${this.repoFull} (${e.message.slice(0, 200)}). The login writes.`));
+      if (minted) {
+        const c = noticeAppCheck(minted);
+        log(`${c.status} ${c.name}: ${c.detail}`);
+        log(this.reader.posts() ? `issue records post as ${minted.appSlug}[bot]` : `the login posts issue records, ${minted.appSlug}[bot] posts notices`);
+      }
       await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
-    for (const c of [...localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf }), ...(serve ? localNodeChecks({ checkout: this.dev }) : [])]) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
+    for (const c of localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf })) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
     this.codexSelfTest(this.harness, accountEnv(process.env, this.startAccount));
     await ensureLabel(this.repo, LOCAL_LABEL, "0e8a16", "Pendulum: run this Objective in a developer's local loop, not on Actions", this.opts).catch((e) => log(`label ${LOCAL_LABEL}: ${e.message.slice(0, 120)}`));
     return this;
@@ -2485,10 +2475,14 @@ export class Local {
     // PENDULUM_LOCAL_ENV's names that machine.json allows (localEnv); a worker secret's NAME or SOURCE never joins every
     // stage's env through it (lib/local.mjs localBaseEnv).
     const env = { ...localBaseEnv(process.env, this.localEnv().passed, { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
-    // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
-    const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
-    // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    // A local id identifies existing records. Only the variable confirms the writer of new ones.
+    const appId = this.noticeApp?.appId;
+    if (appId) {
+      env.PENDULUM_NOTICE_APP_ID = appId;
+      env.PENDULUM_APP_ID_CONFIRMED = String(this.appVariable ?? "");
+    }
+    if (pendulumAppRead() !== null) env.PENDULUM_APP_ID_READ = String(pendulumAppRead());
+    return { ...env, PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -2589,7 +2583,7 @@ export class Local {
     // (#1370). Never in or above what a sandbox may write (this repository's Objectives, the stages' temp directories), the
     // home or a credential store. A command word not made visible is named once per loop.
     const commands = stageCommands(base);
-    const tools = localTools({ harness, clone, commands: { ...commands, install: installCommand(clone, commands.install) }, path: base.PATH, off: [this.dev, join(this.dev, ".pendulum"), dirname(stageTmp)], usageDir });
+    const tools = localTools({ harness, clone, checkout: this.dev, range: this.nodeRange, commands: { ...commands, install: installCommand(clone, commands.install) }, path: base.PATH, off: [this.dev, join(this.dev, ".pendulum"), dirname(stageTmp)], usageDir });
     for (const u of tools.unresolved) {
       if (TOOLS_SAID.has(u.word)) continue;
       TOOLS_SAID.add(u.word);
@@ -3090,7 +3084,7 @@ export class Local {
       (this.stageChecks ??= new Set()).add(check);
       try {
         // Its log and events are written there all the time: only the stage's own marks are looked at.
-        watcher = watch(usageDir, (_, name) => void ((!name || [STAGE_EXIT, STAGE_RECORD, STAGE_IDLE].includes(name)) && check()));
+        watcher = watch(usageDir, (_, name) => void ((!name || [STAGE_EXIT, STAGE_RECORD, STAGE_IDLE, STAGE_WAIT].includes(name)) && check()));
         watcher.on("error", () => {});
       } catch {
         // no watch on this directory: serve's tick checks it
@@ -3127,7 +3121,7 @@ export class Local {
   stageEnded(usageDir, rec) {
     const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
     try {
-      for (const f of [STAGE_RECORD, STAGE_EXIT, STAGE_IDLE]) rmSync(join(usageDir, f), { force: true });
+      for (const f of [STAGE_RECORD, STAGE_EXIT, STAGE_IDLE, STAGE_WAIT]) rmSync(join(usageDir, f), { force: true });
     } catch {
       // left: liveStage finds its process gone
     }
@@ -3409,7 +3403,7 @@ export class Local {
       try {
         const comments = listed ? await this.commentsOf(listed, opts, listedAt) : await listComments(this.repo, issue, opts);
         const lease = leaseOf(comments, issue, githubNow(), { writersKnown: await primeWriters(this.repo, opts) });
-        if (lease?.unread) throw new Error("the Objective's lease could not be checked (its author's access is unread)");
+        if (lease?.unread) throw new Error(lease.why ?? "the Objective's lease could not be checked (its author's access is unread)");
         return lease;
       } catch (e) {
         if (i >= tries) throw e;
@@ -3513,7 +3507,7 @@ export class Local {
     } catch (e) {
       throw Object.assign(e, { startFailed: "lease", othersLease: others });
     }
-    if (took.unread) throw Object.assign(new Error("the Objective's lease could not be read back"), { startFailed: "lease-read" });
+    if (took.unread) throw Object.assign(new Error(took.why ?? "the Objective's lease could not be read back"), { startFailed: "lease-read" });
     if (!took.ok) {
       log(`#${issue}: ${took.other.holder} took it first (for ${took.other.action}); leaving it alone`);
       (this.ceded ??= new Set()).add(issue);
@@ -4594,6 +4588,7 @@ export class Local {
   inFlightAs(issue, stage, pr = null) {
     const h = this.stagesHere?.get(issue);
     if (!h || h.stage === stage) return;
+    delete h.wait;
     delete h.kind;
     delete h.sendBack;
     Object.assign(h, { stage, since: Date.now(), pr: pr ?? h.pr ?? null });
@@ -4802,14 +4797,21 @@ export class Local {
     return true;
   }
 
+  /** A missing Node holds starts before dispatch takes a lease. Check again on the next tick. */
+  nodeWait(env = process.env) {
+    const { problem } = localNode({ checkout: this.dev, range: this.nodeRange, env });
+    return problem ? `${problem.detail}. ${problem.fix}` : null;
+  }
+
   /**
    * Each tick: the machine holds' probes (machineProbe), each at most once every MACHINE_PROBE_EVERY_MS. A hold whose
    * probe passes ends, said once, and the Objectives it held are free to pick again. Returns what the holds still on
    * hold: `work`, the reason no new work starts (serve's dispatch), and `all`, the reason no resume or review starts
    * either (any hold but a clone's); each null with none.
    */
-  async machineWait() {
-    const out = { work: null, all: null };
+  async machineWait(env = process.env) {
+    const wait = this.nodeWait(env);
+    const out = { work: wait, all: wait };
     for (const [key, h] of [...(this.machineHolds ?? [])]) {
       const now = (this.clock ?? Date.now)();
       if (h.probedAt === undefined || now - h.probedAt >= (this.machineProbeEveryMs ?? MACHINE_PROBE_EVERY_MS)) {
@@ -5189,8 +5191,8 @@ export class Local {
     // The stage started: this loop's count of failed starts for it is over.
     this.startFailures?.delete(issue);
     log(`#${issue} work: ${stageEndText(work)}`);
-    // Work taken up at startup can finish before the switch. Leave its review to pendingReviews on the next tick.
-    if (work.exit !== "delivered" || this.waitingForFirstPin()) return work;
+    // While new stages must wait, leave the review to pendingReviews on the next tick.
+    if (work.exit !== "delivered" || this.waitingForFirstPin() || (this.serving && this.nodeWait())) return work;
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait, lease });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
@@ -5356,10 +5358,16 @@ export class Local {
       r = await repositoryVariables(this.repo, { token: this.token, cache: this.variablesCache });
     } catch (e) {
       if (!this.variablesFailed) log(`the repository's variables could not be read (${String(e?.message || e).slice(0, 160)}); serve keeps the ones it has`);
+      this.appVariable = null;
       this.variablesFailed = true;
       this.variablesError = e;
       return "failed";
     }
+    return this.takeVariables(r, now);
+  }
+
+  /** Apply a variables list or refusal at startup and on every refresh. */
+  async takeVariables(r, now) {
     this.variablesFailed = false;
     if (r.refused) {
       if (this.variablesRefused !== r.refused) log(variablesRefusedLine(r.refused));
@@ -5367,12 +5375,13 @@ export class Local {
       this.variablesRefusedToken = this.token;
       this.variablesRefusedAt = now;
       this.variables = {};
-      return "refused";
+    } else {
+      if (this.variablesRefused) log("the local token reads the repository's variables now: they apply over the workflow's settings");
+      this.variablesRefused = null;
+      this.variables = r.vars;
     }
-    if (this.variablesRefused) log("the local token reads the repository's variables now: they apply over the workflow's settings");
-    this.variablesRefused = null;
-    this.variables = r.vars;
-    return "read";
+    await this.keepAppId();
+    return r.refused ? "refused" : "read";
   }
 
   /**
@@ -5402,26 +5411,29 @@ export class Local {
   }
 
   /**
-   * serve's start (#564): Pendulum's App id from the repository variable as the start's list read it, or, when the list
-   * was refused, read alone with the gh login's token (unless it is the local token), so a copy of a replaced App is
-   * brought up to date; saved as its local copy for `pendulum report` (lib/app-id.mjs learnAppId). A variable that is not
-   * set is said with the line that sets it. Nothing here stops serve, nor holds its start: the gh login's read takes no
-   * rate-limit wait and ends after APP_ID_READ_MS (`appIdReadMs`), and then `pendulum report` reads the id itself.
+   * Keep the App id from each list for this loop, its stages and `pendulum report`. With a refused list, try the gh
+   * login at startup, while there is no copy and whenever this loop has an App, bounded by APP_ID_READ_MS.
    */
   async keepAppId({ fallback = ghLoginToken } = {}) {
     if (!this.repo || (!this.variables && !this.variablesRefused)) return null;
     const listed = this.variablesRefused ? { refused: this.variablesRefused } : { vars: this.variables };
     try {
       const ms = this.appIdReadMs ?? APP_ID_READ_MS;
-      const r = await learnAppId(this.repo, { listed, token: this.token, fallback, read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
-      // This loop knows the App's own records by it (logic.mjs isPendulumApp), the variable's id first, else the copy's.
-      setPendulumApp(appIdOf(process.env.PENDULUM_LOCAL_APP_ID) ?? r.id ?? r.copy ?? null);
+      const local = appIdOf(process.env.PENDULUM_LOCAL_APP_ID);
+      const r = await learnAppId(this.repo, { listed, token: this.token, fallback: (copy) => !local && copy.id && this.appIdSource ? null : fallback(), read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
+      this.appVariable = r.id;
+      const id = r.id ?? (r.from === "unset" ? "" : local ?? r.copy);
+      if (pendulumAppRead() !== id) setPendulumApp(id);
+      if (!r.saved && this.appIdSource === r.from && !r.problem) return r;
+      this.appIdSource = r.from;
       if (r.saved) log(`saved Pendulum's App id ${r.id} (the repository variable ${r.from === "variable-gh" ? "as the gh login reads it" : "PENDULUM_APP_ID"}) for \`pendulum report\` to ${r.file}`);
       if (r.problem) log(`the local copy of Pendulum's App id for \`pendulum report\`: ${r.problem}`);
       if (r.from === "unset") log(`the repository variable PENDULUM_APP_ID ${appIdWhyText(r)}, so \`pendulum report\` cannot tell Pendulum's App's comments from another App's${r.copy ? ` (it takes the local copy, ${r.copy}, meanwhile)` : ""}; set it once: ${appIdSetLine(this.repoFull)}`);
       if (r.from === "forbidden") log(`the repository variable PENDULUM_APP_ID could not be read (the local token may not read variables, and no gh login could either), so ${r.copy ? `\`pendulum report\` takes the local copy, ${r.copy}, unverified` : "no local copy of Pendulum's App id was saved for `pendulum report`"}; log in with gh, or give the token Variables: read`);
       return r;
     } catch (e) {
+      this.appVariable = null;
+      await primePendulumApp(this.repo);
       log(`Pendulum's App id was not read (${String(e?.message || e).slice(0, 160)}); \`pendulum report\` reads it itself`);
       return null;
     }
@@ -5480,8 +5492,7 @@ export class Local {
       }
       // A failed fetch reads nothing and changes nothing; the variables are read with each read that gets through.
       if (!read.unfetched) {
-        this.settingsReadAt = step.readAt;
-        this.settingsRead = read;
+        Object.assign(this, { settingsReadAt: step.readAt, settingsRead: read, nodeRange: read.nodeRange });
         await this.readVariables();
       }
     }
@@ -5693,6 +5704,7 @@ export class Local {
   /** Whether the stage in `usageDir` only waits for its checks (STAGE_IDLE), on its slot for every loop here to read. */
   noteIdle(usageDir, issue) {
     const mine = this.stagesHere?.get(issue);
+    if (mine) mine.wait = stageWait(usageDir);
     const idle = existsSync(join(usageDir, STAGE_IDLE));
     if (!mine || !!mine.idle === idle) return;
     mine.idle = idle;
@@ -6064,8 +6076,8 @@ export class Local {
    * fresh clone of the default branch in the sandbox a work stage gets, with what the work stage runs them with: its
    * settings (stageEnv, prepareClone), the worker's shell secrets (openWorkerSecrets, packShellSecrets, as the harness's
    * own runs of the commands hold them), setup through the outage wait with what it wrote to GITHUB_PATH and GITHUB_ENV
-   * after it (runnerFileEnv), install through installDeps (its repair and outage wait), and the stage's wall clock as the
-   * only bound. Each command runs through srt's library so the hosts its proxy refused are read (lib/probe-srt.mjs).
+   * after it (runnerFileEnv), install through installDeps (its repair and outage wait), and the stage's wall clock and
+   * hang check. Each command runs through srt's library so the hosts its proxy refused are read (lib/probe-srt.mjs).
    * Every run has a directory of its own under .pendulum (doctor's and serve's never touch each other's). Each gap gets
    * the setting that fixes it (lib/probe.mjs gapFixes); `hold` says whether one is a sandbox gap. A launcher that cannot
    * run is the probe's own error (`error`), never a gap. The result is kept as this clone's probe record, which serve's
@@ -6122,7 +6134,7 @@ export class Local {
         const lines = existsSync(file) ? jsonLines(readFileSync(file, "utf8")) : [];
         const own = violationGaps(lines);
         log(`probe: ${kind}: ${commandStatus(r)}${own.hosts.length ? `; refused ${own.hosts.join(", ")}` : ""}`);
-        commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
+        commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, hungMs: r.hungMs, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
         return r;
       };
       if (env.PENDULUM_SETUP) {
@@ -6431,8 +6443,8 @@ export class Local {
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       steps.mark("setup");
-      // During a switch the dispatcher still needs to know which paused stages this loop will resume.
-      const paused = machine.all ? [] : await reads.during(() => this.pausedHere(busy));
+      // Even while starts wait, the dispatcher needs to know which paused stages this loop will resume.
+      const paused = await reads.during(() => this.pausedHere(busy));
       reads.keepTexts((p) => this.keptPage(p));
       steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
@@ -6937,7 +6949,7 @@ async function handoverDirForSession(issue, flags) {
   const clone = sessionClone(flags);
   const { inputs } = await sessionInputs(clone);
   await primeSelf(clone.opts);
-  await primePendulumApp(clone.repo, { token: clone.opts.token });
+  await readAppIdFor(clone.repoFull, process.env, clone.opts.token);
   const published = (await handoverPosted(clone.repo, issue, clone.opts))?.patch ?? null;
   const applied = !!published && (await handoverApplied(clone.repo, issue, clone.opts));
   const hd = await sessionHandoverFor(clone.dir, issue, { published, applied, protectedList: protectedPaths(inputs.protectedAdditions) });
@@ -7111,6 +7123,7 @@ async function deliverOn(issue, flags, card) {
   runHere();
   if (process.env.PENDULUM_LOCAL_APP_ID) log("notices post with your own token here, so their @mention notifies no one; the App posts them only for serve and run");
   const { defaultBranch, inputs } = await sessionInputs(clone);
+  await readAppIdFor(repo.full, process.env, opts.token);
   const issueNow = await getIssue(repo, issue, opts);
   // The worker's checks, made again here: the body the session read may have been edited since by someone who cannot
   // push; the activation clock is read before the checked text, as the worker does.
@@ -7148,9 +7161,6 @@ async function deliverOn(issue, flags, card) {
   const planText = typeof files["plan.md"] === "string" ? files["plan.md"] : await currentPlan(repo, issue, opts).catch(() => null);
   const asking = await findPr(repo, branch, opts).catch(() => null);
   await primeSelf(opts);
-  // Pendulum's App id, so the App's plan comment and records count as Pendulum's here; one that cannot be verified
-  // stops the delivery as a Block, never a second plan comment beside it (ledger.mjs planRefusal).
-  await primePendulumApp(repo, { token: opts.token, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } });
   const refusedPlan = planRefusal(await listComments(repo, issue, opts), issue);
   if (refusedPlan) {
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "blocked", reason: refusedPlan.reason, cause: "setup", fix: refusedPlan.fix, notify: inputs.notify, stage: "work" }, opts);
@@ -7369,7 +7379,7 @@ export async function deliverReplies(repo, pr, issue, text, opts) {
     const why = unread ? `the PR's review comments could not be read (${unread})` : "not an open finding of a review this login can tell is Pendulum's own";
     log(`PR #${prNumber}: ${dropped.length} repl${dropped.length === 1 ? "y" : "ies"} not posted (${which}): ${why}`);
   }
-  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, opts)).length;
+  return (await postAnswers(repo, { prNumber, issue, head: pr.head.sha, text, findings: open }, { ...opts, person: true })).length;
 }
 
 /**
@@ -7391,8 +7401,7 @@ export function handoverPrBody({ issue, url = "", defaultBranch = "", base = "",
 
 /**
  * The hand-over `pendulum handover` may apply, or a refusal (an Error whose message says why; nothing is changed then).
- * The comment's author is trusted directly, and must also have applied `pendulum:handover` at some time (another
- * login's labelling, a triager's relabel included, neither adds nor takes away trust). Trusted are only:
+ * The label must have been applied. A person must have applied it themselves. Trusted are only:
  *  - the Pendulum App this person names (`appId`: --app or PENDULUM_LOCAL_APP_ID; it is the repository's
  *    PENDULUM_APP_ID), known by GitHub's own `performed_via_github_app` on the comment (that id, and the author being
  *    that App's `<slug>[bot]`). An App's comment is never trusted without the id, and the comment's own App id is never
@@ -7423,11 +7432,9 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
 
 const handoverRefusal = (why) => Object.assign(new Error(why), { refusal: true });
 const labelersOf = (events) => new Set(events.filter((e) => e.event === "labeled" && e.label?.name === HANDOVER_LABEL).map((e) => e.actor?.login).filter(Boolean));
-/** The issue's hand-over comments (its marker first) by anyone who applied the label, newest first. */
-const handoverCandidates = (issue, events, comments) => {
-  const labelers = labelersOf(events);
-  return comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`) && labelers.has(c.user?.login)).reverse();
-};
+/** The App or a labeler's hand-over comments, newest first. */
+const handoverCandidates = (issue, labelers, comments, appId) =>
+  comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`) && (labelers.has(c.user?.login) || isPendulumApp(c, appId))).reverse();
 
 /**
  * trustedHandover's verdict on what GitHub gave it: the issue's timeline (`events`) and comments, and the permissions
@@ -7437,9 +7444,10 @@ const handoverCandidates = (issue, events, comments) => {
  */
 export function handoverVerdict({ issue, repoFull, events, comments, permissions, appId = "" }) {
   const id = String(appId ?? "").trim();
-  if (!labelersOf(events).size) throw handoverRefusal(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
-  const candidates = handoverCandidates(issue, events, comments);
-  if (!candidates.length) throw handoverRefusal(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}`);
+  const labelers = labelersOf(events);
+  if (!labelers.size) throw handoverRefusal(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
+  const candidates = handoverCandidates(issue, labelers, comments, appIdOf(id));
+  if (!candidates.length) throw handoverRefusal(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}${id ? "" : "; if your Pendulum App posted it, name the App's id with --app ID (or PENDULUM_LOCAL_APP_ID)"}`);
   const verdict = (c) => {
     const login = c.user?.login ?? "";
     const app = c.performed_via_github_app;
@@ -7447,7 +7455,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
     if (app) {
       if (!id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not verified: name your Pendulum App's id with --app ID (or PENDULUM_LOCAL_APP_ID); it is the repository's PENDULUM_APP_ID, shown on the App's settings page` };
       if (String(app.id) !== id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not your Pendulum App (id ${id})` };
-      if (login !== `${app.slug}[bot]`) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
+      if (!isPendulumApp(c, appIdOf(id))) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
       return { who: `the Pendulum App ${login} (id ${id})` };
     }
     if (c.user?.type === "Bot") return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
@@ -7646,7 +7654,7 @@ async function fileIssueCommand(flags) {
     if (s.write === "sub-issue") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } });
     const runsHere = flags.untracked || isObjective(labels) ? false : await rest(`repos/${repo.full}/contents/${WORKFLOW_FILE}`, opts).then(() => true, (e) => (e?.status === 404 ? false : Promise.reject(e)));
     filed = filedLabels(labels, { runsHere, untracked: flags.untracked === true });
-    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, opts);
+    const i = await fileIssue(repo, { title: flags.title, body, labels: filed, type: flags.type ?? null }, { ...opts, person: true });
     filedWhole(i, types, "file-issue");
     return i;
   };
@@ -8071,20 +8079,8 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
   return report.source.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
-/** Pendulum's App id for a read of `repoFull`'s comments: PENDULUM_LOCAL_APP_ID, else local mode's saved one, else null. */
-function localAppIdOf(repoFull, env) {
-  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
-  return envAppId ?? readLocalAppId(repoFull).id ?? null;
-}
-
-/**
- * Pendulum's App id for `wait` and `status`: localAppIdOf, else the repository's variable read with `token`
- * (app-id.mjs primePendulumApp), so a machine that never ran serve still knows the App's records on an Actions-route
- * Objective. Null when neither has it: the App's records then read as no one's.
- */
+/** Bounded read of Pendulum's App id for a local command. */
 async function readAppIdFor(repoFull, env, token) {
-  const local = localAppIdOf(repoFull, env);
-  if (local !== null || !token) return local;
   return primePendulumApp(repoOf(repoFull), { token, env, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } }).catch(() => null);
 }
 

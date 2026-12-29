@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { TRANSCRIPT_EXIT, claudeProjectLink, claudeTranscript, cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, localSandbox, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved, transcriptLaunch } from "../scripts/lib/local.mjs";
-import { localTools } from "../scripts/lib/copilot-runner.mjs";
+import { localNode, localToolchain, localTools } from "../scripts/lib/copilot-runner.mjs";
 import { machineFile } from "../scripts/lib/machine.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
 import { SANDBOX_START, markedArgs, startFifo } from "../scripts/lib/proc.mjs";
@@ -247,6 +247,42 @@ test("a Codex stage's tools are resolved as Claude Code's and Copilot's are, on 
     assert.deepEqual([got.lead, got.readable], [[path], [join(h, ".nvm", "versions", "node", "v24")]], os);
   }
   assert.deepEqual(localTools({ harness: "codex", clone, path, off: [], usageDir: usage, os: "win32", home: h }).lead, []);
+});
+
+test("a script named node gives way to the binary it launched", () => {
+  const { h } = home();
+  const shim = exe(join(h, "bin", "node"), "#!/bin/sh\n");
+  const execPath = exe(join(h, "install", "bin", "node"));
+  assert.equal(localToolchain({ path: dirname(shim), home: h, execPath }).toolchain.node, execPath);
+});
+
+test("local commands use the newest installed match by the binary's version when PATH misses", () => {
+  const { h, clone, usage } = home();
+  const env = { HOME: h, PATH: join(h, "bin"), MISE_DATA_DIR: join(h, "mise") };
+  const node = (dir, version) => exe(join(dir, "node"), version);
+  node(env.PATH, "v24.0.0");
+  node(join(h, ".nvm/versions/node/v26.9.0/bin"), "v26.9.0");
+  const best = node(join(env.MISE_DATA_DIR, "installs/node/current/bin"), "v26.10.0");
+  node(join(env.MISE_DATA_DIR, "installs/node/26/bin"), "v27.0.0");
+  const selection = localNode({ checkout: clone, env, range: "^26", run: (bin) => readFileSync(bin, "utf8") });
+  const tools = localTools({ harness: "codex", clone, env, selection, usageDir: usage });
+  assert.equal(tools.lead[0], dirname(best));
+  assert.equal(tools.probe.node, best);
+});
+
+test("a switched Node borrows Corepack only for a command that can run it", () => {
+  const { h, clone, usage } = home();
+  const env = { HOME: h, PATH: join(h, "bin") };
+  const major = Number(process.versions.node.split(".")[0]) + 1;
+  const chosen = exe(join(h, ".nvm/versions/node/current/bin/node"), `#!/bin/sh\necho v${major}.0.0\n`);
+  const corepack = exe(join(env.PATH, "corepack"), "#!/bin/sh\nexit 1\n");
+  symlinkSync(process.execPath, join(env.PATH, "node"));
+  const stage = (install) => localTools({ harness: "codex", clone, env, range: String(major), commands: { install }, usageDir: usage });
+  assert.equal(stage("corepack pnpm install").probe.tools, undefined);
+  exe(corepack, `#!/bin/sh\n[ "$(command -v node)" = "${chosen}" ]\n`);
+  assert.equal(stage("npm ci").probe.tools, undefined);
+  const link = stage("corepack pnpm install").probe.tools?.[0];
+  assert.equal(link && readlinkSync(link), corepack);
 });
 
 test("#1886: a system node first on PATH leads the stage's commands, before the node its harness runs on", (t) => {

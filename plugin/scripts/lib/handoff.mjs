@@ -12,7 +12,7 @@ import { activePr } from "./active.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine, handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
-import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isPlaceholder, isSelf, marker, personAnswer, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isPlaceholder, ownRecord, marker, personAnswer, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, ledgerOf, mergedPartsOf } from "./reconcile.mjs";
@@ -881,7 +881,7 @@ const recordHead = (issue, body, record) => (now) => {
 
 /**
  * The Objective's plan comment among `comments` (ledger.mjs planHomeIn: the newest written of those since its last
- * restart that carry the marker on their first line and come from Pendulum's own login or a person who can push):
+ * restart that carry the marker on their first line and come from Pendulum or a person who can push):
  * {id, at (when it was posted), own, text (the plan, the marker line and the ledger dropped), record (the plan-text
  * record, or null), ledger (the plan ledger, ledger.mjs ledgerIn, or null), files (the files its plan's open items
  * name, from plan.json, ledger.mjs planFilesOf; [] with none)}.
@@ -896,7 +896,7 @@ export function planOf(comments, issue) {
   const marked = sinceRestart(comments).filter((x) => (x.body || "").startsWith(mark));
   const c = planHomeIn(comments, issue);
   if (!c) {
-    // Pendulum's App seen from a local process looks like any other App: its time only, the earliest such comment's.
+    // Keep only the earliest unverified bot's time.
     const posted = (x) => Date.parse(x.created_at) || 0;
     const app = marked.filter((x) => x.user?.type === "Bot").sort((a, b) => posted(a) - posted(b))[0];
     return app ? { id: app.id, at: app.created_at ?? null, own: false, foreign: true, text: null, record: null, ledger: null, files: [] } : null;
@@ -905,7 +905,7 @@ export function planOf(comments, issue) {
   // GitHub's web editor saves a comment with CRLF line ends: the marker line's `\r` is no part of the record.
   const first = (nl < 0 ? c.body : c.body.slice(0, nl)).replace(/\r$/, "");
   const after = nl < 0 ? "" : c.body.slice(nl + 1);
-  return { id: c.id, at: c.created_at ?? null, own: isSelf(c), text: planTextIn(after), record: planTextOf(first.slice(mark.length)), ledger: ledgerIn(after), files: planFilesOf(after) ?? [] };
+  return { id: c.id, at: c.created_at ?? null, own: ownRecord(c), text: planTextIn(after), record: planTextOf(first.slice(mark.length)), ledger: ledgerIn(after), files: planFilesOf(after) ?? [] };
 }
 
 /** The comments made after the Objective's last restart (logic.mjs restartedAt), or all of them when it has none. */
@@ -1242,11 +1242,11 @@ export async function builtOnPr(repo, pr, { issue, record }, opts) {
 }
 
 /**
- * Pendulum's hand-over comment on the issue (handoverMarker on its first line, Pendulum's own login only): {id,
+ * Pendulum's hand-over comment on the issue (handoverMarker on its first line): {id,
  * html_url, text (after the marker line), patch (handoverOf)}, or null.
  */
 export async function handoverPosted(repo, issue, opts) {
-  return postedOf((await listComments(repo, issue, opts)).find((x) => isSelf(x) && (x.body || "").startsWith(`${handoverMarker(issue)}\n`)), issue);
+  return postedOf((await listComments(repo, issue, opts)).find((x) => ownRecord(x) && (x.body || "").startsWith(`${handoverMarker(issue)}\n`)), issue);
 }
 
 /** A hand-over comment as handoverPosted gives it, from GitHub's comment object; null for none. */
@@ -1765,6 +1765,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */
     reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier, ruleFiles, parts }), env),
+    reviewerParts: () => parts.length ? partsText(parts) : null,
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence), as of the last render: the plan comment, Pendulum's

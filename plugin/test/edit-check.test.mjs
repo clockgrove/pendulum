@@ -173,13 +173,18 @@ test("edit check: a harness, model or host label changed is a changed requiremen
 
 test("edit check: every stage hands the edit check only text the trust check read", () => {
   // planGate's and planStateNow's text is the trust check's (trustedIssue), read after it passed: judgedEdit checks no writer itself.
+  // What the gates give back and hand to planGate is tested by value (work-gates and review-gates).
   for (const file of ["worker.mjs", "review.mjs"]) {
     const src = readFileSync(join(SCRIPTS, file), "utf8");
-    const gateAt = src.indexOf("await authorGate(");
-    const planAt = src.indexOf("await planGate(");
+    const stage = file === "worker.mjs" ? "work" : "review";
+    const gates = src.indexOf(`await ${stage}Gates(`);
+    assert.ok(gates > 0 && src.indexOf(`await ${stage}PlanGate(`) > gates, `${file}: the stage runs the gates in order`);
+    const gateAt = src.indexOf("await on.authorGate(");
+    const planAt = src.indexOf("await on.planGate(");
     assert.ok(gateAt > 0 && planAt > gateAt, `${file}: planGate only after the trust check`);
     assert.match(src.slice(planAt, planAt + 300), /planGate\(\{ repo, issue, sha: trusted\.sha, text: \{ title: issueData\.title, body: issueData\.body, labels: trusted\.labels \}/, `${file}: the trust check's text`);
-    assert.match(src.slice(gateAt, planAt), /issueData = trusted\.issueData|const \{ issueData \} = trusted;/, `${file}: issueData is the trust check's`);
+    const after = src.slice(gates, src.indexOf(`await ${stage}PlanGate(`));
+    assert.match(after, /issueData = gates\.issueData;|\bissueData\b[^\n]*\} = gates;/, `${file}: what the stage uses from then on is too`);
   }
   const local = readFileSync(join(SCRIPTS, "local.mjs"), "utf8");
   for (const m of local.matchAll(/planStateNow\((\w+\.repo|repo), issue, (\w+),/g)) assert.ok(["t", "trusted"].includes(m[2]), `local.mjs planStateNow on the trust check's answer, not ${m[2]}`);
@@ -193,8 +198,10 @@ test("edit check: the work stage's passes read their own credential as they star
   // The edit check reads a credential of its own before setup and install (a federated key has no expiry to wait on);
   // the passes' read is after the checkout's setup and install, just before the hand-off opens.
   const src = readFileSync(join(SCRIPTS, "worker.mjs"), "utf8");
-  const passes = src.indexOf("  cred = await credentialEnv(");
-  assert.ok(passes > src.indexOf("await installDeps(") && passes < src.indexOf("await openHandoff("), "the passes' credential is read as they start");
+  const passes = src.indexOf("  st.cred = await credentialEnv(");
+  const install = src.indexOf("await on.installDeps(");
+  const setup = src.indexOf("await workInstall(");
+  assert.ok(install > 0 && setup > install && passes > setup && passes < src.indexOf("await openHandoff("), "the passes' credential is read as they start");
   // The third is a project's reader on the reviewer's harness (#1738): that harness's own credential, read in its branch.
   assert.equal((src.match(/credentialEnv\(/g) || []).length, 3, "the passes' read, the edit check's own and the project reader's, nothing shared");
 });

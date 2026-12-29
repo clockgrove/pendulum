@@ -13,7 +13,7 @@ import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mj
 import { log } from "./inputs.mjs";
 import { PAUSE_SIGNAL } from "./proc.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, ownRecord, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -131,7 +131,7 @@ export function goTrust(events, n, trusted) {
 }
 
 /** Whether Pendulum's own note (`mine`) on issue `n`'s timeline `events` already refused `activation` (refusedMarker). */
-export function goNoted(events, n, activation, mine = isSelf) {
+export function goNoted(events, n, activation, mine = ownRecord) {
   const noted = refusedMarker(n, activation);
   return (events || []).some((e) => e && (!e.event || e.event === "commented") && e.body?.startsWith(noted) && mine({ ...e, user: e.user ?? e.actor }));
 }
@@ -566,7 +566,7 @@ export function stopIO(repo, opts) {
       case "queue": return mergeQueueEntry(repo, s.pr, opts);
       case "pull": return getPr(repo, s.pr, opts);
       case "project": return findProject(repo, opts);
-      case "comment": return upsertComment(repo, s.number, s.key, s.body, opts);
+      case "comment": return upsertComment(repo, s.number, s.key, s.body, { ...opts, person: true });
       case "dequeue": return dequeuePr(repo, s.id, opts);
       case "draft": return setDraft(repo, s.pr, true, opts);
       case "unlabel": return removeLabel(repo, s.number, s.label, opts);

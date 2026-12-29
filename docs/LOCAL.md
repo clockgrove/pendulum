@@ -141,9 +141,14 @@ Machine sleep or shutdown pauses the same way.
 A `serve` killed outright leaves its stages running; the next goes on from their exits, resuming stopped or exitless ones as paused.
 Stage hosts keep a pipe on `serve`'s output open until their stages end.
 
-The next `serve` here resumes paused Objectives, as does `pendulum run <issue>`.
-Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
+The next `serve` here or `pendulum run <issue>` resumes paused Objectives.
+Interrupted work starts fresh. Codex can recover [committed source](#each-objectives-clone) and validates again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
+
+Pendulum saves reviews that judge at least one acceptance entry, plus foundation answers, in the stage's usage directory.
+After an interruption the next review here posts any missing answer if the PR head, Objective text, decisions, scope, policy, harness, model and effort match.
+Otherwise the log explains the rerun.
+The progress comment and `result.json` then name the original stage, which bears the cost.
 
 ### Stopping one Objective
 
@@ -243,7 +248,7 @@ The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
 
-Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
+Each stage records its dollars on the progress card, so `daily_usd` counts local and Actions spend together.
 Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 
@@ -302,12 +307,10 @@ The paused Objective resumes after the reset, on the hold's release, or on a mov
 A provider refusing again past its stated reset holds it 2, 5, 10, then 15 more minutes per pause in a row.
 A hold lasts at most eight days.
 
-**Continuing the paused pass.** The next work stage continues the pass in its own session, on the clone as the pass left it.
-Only when the branch, restart record, stage history and issue text match the pause; else it starts fresh, saying why.
-Claude Code resumes its session on another account too.
-Codex resumes its thread only on the same login, else starts a fresh one on the kept clone, as Copilot always does.
-Review stages, fix passes and rebase send-backs start fresh.
-A resumed long session's first call can cost far more: its prompt cache has expired.
+**Continuing the paused pass.** The next work stage keeps the clone if the branch, restart record, stage history and issue text match. Otherwise it starts fresh and says why.
+Claude Code resumes across accounts. Codex resumes only on the same login. Copilot starts a fresh session.
+Fix passes and rebase send-backs start fresh.
+An expired prompt cache can make resuming expensive.
 
 **Re-checking a hold.** A provider can lift a limit early.
 `serve` probes a held account whose reset is over an hour away, at most once per 30 minutes per account, while work waits on it.
@@ -425,11 +428,13 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
-  Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
-  On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
-  On pull requests your login does this because GitHub refuses these writes with an issues-only token.
-  Reads that answer everyone alike share its installation quota.
-  Your login also handles comments whose location is unknown, App refusals, exhausted App quotas and everything else, including start and review labels.
+  Install it with **Issues read and write**.
+  The App posts notices so @mentions reach `PENDULUM_NOTIFY`, even you.
+  It posts Objective records when the repository variable `PENDULUM_APP_ID` matches.
+  It also edits and deletes issue comments, updates display labels and shares reads.
+  Your login handles PRs, stop, restart, resume, typed answers, missing tokens, permission refusals and exhausted installation quotas.
+  Your login posts records while an older stage runs on that Objective.
+  Each account waits out its content limit across all local loops, oldest post first.
   Move the key under `~/.config/pendulum`, outside harness homes, mode 600, one hard link.
   Only the loop and stage hosts hold it. Stages get issues-only and read-only tokens over IPC, agents neither.
   The key can mint every installation grant. Limit installations to your repositories and other permissions to reading Contents, Pull requests, Checks, Commit statuses and Actions.
@@ -661,9 +666,11 @@ Each stage reads the token once from a pipe, never its environment or a file, an
 
 ### What a stage reads under your home
 
-Every sandbox, file tools included, hides your home; a stage reads only:
-- **Its own:** the Objective's clone, caches, usage and temp directories.
-- **Resolved tools**, read-only: PATH's first `node` and its prefix; the pnpm or yarn `packageManager` or the lockfile names; each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
+Every sandbox hides your home, except:
+- **The Objective's clone**, caches, usage and temp directories.
+- **Resolved tools** (read-only) include Node, the project's pnpm or yarn, and validation, setup and install tools (including `package.json` scripts and mise, asdf, Volta, pyenv and rbenv pins).
+  - If PATH's Node falls outside `engines.node` in the default branch's root `package.json`, stages use the newest match installed by nvm, Volta, mise, asdf or fnm. Pendulum keeps its Node.
+    Without one, `doctor` and each tick say what to install. Objectives stay Queued.
   - A tool's own install (pyenv version, Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
   - Never a harness, `pendulum`, `srt`, `bwrap` or anything sandbox-writable.
   - `serve` names any unresolved word, rustup's proxies among them.
@@ -678,11 +685,10 @@ Without the outer sandbox, Codex's commands list your home and read files made m
 
 ### The sandbox probes
 
-Before every Copilot start, and Claude Code's on Linux, a probe runs one sandboxed command against a local stand-in model (no network or bill).
-The command must not see secrets or write your home.
-It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
-A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe (`claude sandbox: start`), fills the package-manager cache, lists tools and `home reads`, and, like `serve`, warns if PATH's Node falls outside `engines.node`.
+Before each Copilot or Linux Claude Code start, a local stand-in model runs one sandboxed command (no network or bill).
+It must run Node and the toolchain, read `.git/config` without writing it, and have no access to secrets, home writes or off-list hosts.
+Failure Blocks the stage (`sandbox`).
+`pendulum doctor` runs the Claude Code probe, fills the package-manager cache and lists tools and `home reads`.
 
 ## Known limits
 
