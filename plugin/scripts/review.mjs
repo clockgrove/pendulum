@@ -1770,6 +1770,179 @@ export async function reviewBegin({ repo, issue, token, inputs, deadlineAt }, st
   return { begun };
 }
 
+export async function reviewGates({ repo, issue, token, inputs, args, local }, st, { issueNow, textTrust }, on) {
+  // One review pass per PR. A PR that already has it (a Question draft a human marked ready, or a
+  // rebased PR relabelled by the worker) skips the reviewer, answers only what is still unanswered, and
+  // still gets validation, the exit and auto-merge: the merge path is this job's, not the reviewer's.
+  // Only text a writer wrote reaches the reviewer and the answer and fix passes (objective-trust.mjs): the title and body
+  // read with their author, last editor and latest title renamer, checked again at this stage before anything is set up for it, or a Block.
+  const trusted = await on.authorGate({ repo, issue, issueData: issueNow, pr: st.pr, notify: inputs.notify, opts: token, apply: on.gateExit, before: on.drop, check: () => textTrust });
+  if (!trusted.ok) {
+    log(trusted.reason);
+    await on.finish("blocked", trusted.reason);
+    return null;
+  }
+  const { issueData } = trusted;
+  // The harness and models this Objective runs on (objective-trust.mjs choiceGate): the reviewer, and the fix and answer
+  // passes, on what its labels choose over the repository's defaults, or a Block before anything is set up for it.
+  const chosen = await on.choiceGate({ repo, issue, labels: trusted.labels, args, pr: st.pr, notify: inputs.notify, opts: token, apply: on.gateExit, before: on.drop, stage: "review" });
+  if (!chosen.ok) {
+    log(chosen.reason);
+    await on.finish("blocked", chosen.reason);
+    return null;
+  }
+  Object.assign(inputs, chosen.inputs);
+  st.chosenLabels = chosen.labels;
+  // Whether the Objective's choice labels (harness, models, hosts) are still the ones this stage started on (#1527): a
+  // review pass this stage runs itself runs on what it set up; a change, or labels it cannot read, is a new stage's.
+  const choiceUnchanged = async () => {
+    const now = await on.getIssue(repo, issue, token).then((d) => choiceLabels(d.labels), () => null);
+    return !!now && now.join("\n") === choiceLabels(st.chosenLabels).join("\n");
+  };
+  // A foundation Objective (`pendulum:foundation`, trusted as the choice labels are): its review gets the foundation pass too.
+  const foundation = !!chosen.foundation;
+  // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
+  openStageHosts(chosen.hosts);
+  if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
+  // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
+  // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
+  const acct = await on.accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: st.pr, notify: inputs.notify, opts: token, apply: on.gateExit, before: on.drop, stage: "review" });
+  if (acct.wait) {
+    log(acct.wait);
+    await on.finish("waiting", acct.wait, null, null, { event: "account-labels" });
+    return null;
+  }
+  if (!acct.ok) {
+    log(acct.reason);
+    await on.finish("blocked", acct.reason);
+    return null;
+  }
+  return { trusted, issueData, chosen, choiceUnchanged, foundation, acct };
+}
+
+export async function reviewCapacity({ repo, issue, token, inputs, args, local, progress }, st, { chosen, acct }, on) {
+  // The reviewer on its own harness (#1050): its credential checked too, as its calls read it (local mode's reviewer
+  // setup laid over this stage's env: choice.mjs reviewerStageEnv). Pendulum's default reviewer harness runs only on a
+  // subscription login (harness.mjs subscriptionCredential), never moving spend onto an API key: with none, it gives way
+  // to the work harness, said in the log. One a label or the repository named takes any credential, and Blocks without.
+  const reviewerBaseEnv = reviewerStageEnv(process.env);
+  if (inputs.reviewerHarness !== inputs.harness) {
+    const fails = (await on.credentialChecks({ inputs: { ...inputs, harness: inputs.reviewerHarness }, env: reviewerBaseEnv })).filter((c) => c.status === "FAIL");
+    const notSubscription = async () => {
+      const c = await on.credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv });
+      return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
+    };
+    const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
+    if (giveWay) {
+      log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
+      const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
+      if (back.ok) Object.assign(inputs, back.inputs);
+    } else if (fails.length) {
+      const block = doctorBlock(fails);
+      log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
+      await on.drop();
+      await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+      await on.finish("blocked", block.reason);
+      return null;
+    }
+  }
+  // A reviewer on its own harness (#1077): its account (local mode's choice, handed over in its setup; on GitHub Actions
+  // the review job's account step's, accounts.mjs routeStageAccount) and CLI version, which its usage records.
+  if (inputs.reviewerHarness !== inputs.harness) {
+    // With none picked, the reviewer's env still names the work's account: none here.
+    const account = local ? stageAccountName(reviewerBaseEnv.PENDULUM_STAGE_ACCOUNT ?? null) : stageAccountName(process.env[REVIEWER_ACCOUNT_ENV] ?? null) && routeStageAccount(reviewerBaseEnv);
+    st.reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: on.harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
+  }
+  progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
+  const workLimits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  // The reviewer's own account's limits (#1077): never pinned, since no account label names another harness's account.
+  const reviewerLimits = local || !st.reviewerUse?.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: st.reviewerUse.harness, account: st.reviewerUse.account, env: reviewerBaseEnv, opts: token });
+  // Each refusal goes to the account of the harness it names (route-holds.mjs harnessLimits).
+  st.limits = harnessLimits({ harness: inputs.harness, work: workLimits, reviewerHarness: st.reviewerUse?.harness ?? null, reviewer: reviewerLimits });
+  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
+  if (st.limits) LIMIT.hold = st.limits.hold;
+  // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
+  // A reviewer on its own harness: its account's choice decides for its refusals (#1077); locally automatic choice picks
+  // it whenever it is on (local.mjs reviewerAccount), handed over in its setup.
+  const workMoves = stageMoves({ local, limits: workLimits, pinned: acct.pinned });
+  const reviewerMoves = st.reviewerUse ? stageMoves({ local, limits: reviewerLimits, pinned: false, env: reviewerBaseEnv }) : false;
+  LIMIT.moves = st.reviewerUse ? (r) => (!r?.harness || r.harness === inputs.harness ? workMoves : r.harness === st.reviewerUse.harness && reviewerMoves) : workMoves;
+  // An account label with no accounts declared for this route does nothing: the progress says so, once.
+  if (acct.note) await progress(acct.note, { step: "setup", account: acct.note });
+  // The chosen harness's credential (doctor.mjs credentialChecks), as the worker's job checks have it: a missing one Blocks
+  // with its fix before anything is set up, never a crash at the first harness pass.
+  const credFails = (await on.credentialChecks({ inputs })).filter((c) => c.status === "FAIL");
+  if (credFails.length) {
+    const block = doctorBlock(credFails);
+    log(`doctor: ${block.reason}`);
+    await on.drop();
+    await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+    await on.finish("blocked", block.reason);
+    return null;
+  }
+  // Whether the reviewer's calls run on another harness than the fix and answer passes (#1050).
+  const split = inputs.reviewerHarness !== inputs.harness;
+  if (split) log(`review: the reviewer runs on ${inputs.reviewerHarness} (${{ label: "its label", setting: "the repository's reviewer_harness", default: "Pendulum's default" }[inputs.reviewerFrom] ?? inputs.reviewerFrom}); the fix and answer passes on ${inputs.harness}`);
+  // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
+  // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, the review starts nothing and the
+  // Objective Blocks naming the cap and the total.
+  const capped = await on.stageStart({ inputs, repo, issue, pr: st.pr, opts: token, apply: on.gateExit, before: on.drop, stage: "review", self: `review:${progress.runId}` });
+  st.afterBlock = capped.afterBlock;
+  if (!capped.ok) {
+    log(capped.reason);
+    await on.finish("blocked", capped.reason);
+    return null;
+  }
+  return { reviewerBaseEnv, split };
+}
+
+export async function reviewPlanGate({ repo, issue, token, inputs, progress, records, access, tmp }, st, { trusted, issueData, split, reviewsNow }, on) {
+  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
+  // harness on its login, on the reviewer's model (the independent one); either way each call's spend is in the stage's
+  // usage, and the drift advisory spends only its own reserve of max_usd. Their env is the harness env (no
+  // worker secret) once the hand-off is open; before it, for the edit check alone, the env every child starts from with
+  // this harness's credential, read only when a question is due.
+  const decision = { env: null };
+  // On the work harness whatever harness the reviewer runs on (#1050): its own reviewer model then.
+  const decisionStage = { harness: inputs.harness, model: (split ? inputs.workReviewerModel : inputs.reviewerModel) || inputs.model, env: () => decision.env, record: (r) => records.push(r) };
+  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
+  // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
+  const editCheck = async () => {
+    if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
+    try {
+      // A read of its own, never the passes': federate() returns a key with no expiry, so the passes read theirs as they
+      // start (below), never one minted before setup and install.
+      if (!decision.env) {
+        const early = await on.credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
+        st.decisionCred = early.env;
+        st.credentialBilling ??= early.billing;
+        progress.billing(st.credentialBilling);
+        for (const v of Object.values(st.decisionCred)) mask(v);
+        decision.env = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...st.decisionCred };
+      }
+    } catch (e) {
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
+      return openEditCheck({ inputs });
+    }
+    return openEditCheck({ inputs, stage: decisionStage });
+  };
+  // The text its plan was made from (objective-trust.mjs planGate), before anything is set up for it: changed since, the
+  // review, the answer pass and the merge do not go on with code made for the earlier text, and the stage Blocks. An
+  // edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
+  const planned = await on.planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, pr: st.pr, notify: inputs.notify, opts: token, apply: on.gateExit, before: on.drop, stage: "review", check: editCheck, progress });
+  if (!planned.ok) {
+    log(planned.reason);
+    await on.finish("blocked", planned.reason);
+    return null;
+  }
+  // What Pendulum's reviews on the PR cover (handoff.mjs reviewsCover): the first pass, and the foundation pass. Whether
+  // the head still needs a pass is decided once the branch is in Pendulum's mirror (reviewScope, below).
+  // Read again for a review pass this stage runs itself (#1527, reviewHere).
+  const carry = { reviews: reviewsNow };
+  const covered = reviewsCover(carry.reviews, issue);
+  return { decision, decisionStage, editCheck, planned, carry, covered };
+}
+
 async function main() {
   const startedAt = Date.now();
   // Pendulum's own temp directory, 700 and out of the agent's reach; the harness and its commands keep the stage's TMPDIR.
@@ -1873,7 +2046,6 @@ async function main() {
   const eventsFile = join(usageDir, "events.jsonl");
   const branch = st.pr.head.ref;
   const defaultBranch = st.pr.base?.ref || "main";
-  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt });
 
   st.cred = { env: {} };
   // The reviewer's own credential when it runs on another harness than the work's (#1050): masked as `cred` is.
@@ -1895,6 +2067,7 @@ async function main() {
   st.lfsAsked = null;
   st.ciAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
+  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, progress, records, access, tmp });
   if (st.pr.html_url) progress.link(`PR #${st.pr.number}`, st.pr.html_url);
   // The work lineage's session (a restored worker session, a fix pass, the answer pass): what a later stage resumes.
   // finish saves it and every other session this stage ran (the reviewer's own), so the review's spend can be checked.
@@ -2036,7 +2209,7 @@ async function main() {
     await dropLabel();
     return applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", notify: inputs.notify, stage: "review", ...f }, token);
   };
-  const ends = { finish, block, drop: dropLabel };
+  const ends = { finish, block, drop: dropLabel, gateExit };
 
   // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
   st.stopInstall = null;
@@ -2114,167 +2287,16 @@ async function main() {
   const [, textTrust, reviewsNow] = await Promise.all([readObjective.prime(), trustedIssue(repo, issue, issueNow, token), listReviews(repo, st.pr.number, token)]);
   st.watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
-  // One review pass per PR. A PR that already has it (a Question draft a human marked ready, or a
-  // rebased PR relabelled by the worker) skips the reviewer, answers only what is still unanswered, and
-  // still gets validation, the exit and auto-merge: the merge path is this job's, not the reviewer's.
-  // Only text a writer wrote reaches the reviewer and the answer and fix passes (objective-trust.mjs): the title and body
-  // read with their author, last editor and latest title renamer, checked again at this stage before anything is set up for it, or a Block.
-  const trusted = await authorGate({ repo, issue, issueData: issueNow, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, check: () => textTrust });
-  if (!trusted.ok) {
-    log(trusted.reason);
-    await finish("blocked", trusted.reason);
-    return;
-  }
-  const { issueData } = trusted;
-  // The harness and models this Objective runs on (objective-trust.mjs choiceGate): the reviewer, and the fix and answer
-  // passes, on what its labels choose over the repository's defaults, or a Block before anything is set up for it.
-  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
-  if (!chosen.ok) {
-    log(chosen.reason);
-    await finish("blocked", chosen.reason);
-    return;
-  }
-  Object.assign(inputs, chosen.inputs);
-  st.chosenLabels = chosen.labels;
-  // Whether the Objective's choice labels (harness, models, hosts) are still the ones this stage started on (#1527): a
-  // review pass this stage runs itself runs on what it set up; a change, or labels it cannot read, is a new stage's.
-  const choiceUnchanged = async () => {
-    const now = await getIssue(repo, issue, token).then((d) => choiceLabels(d.labels), () => null);
-    return !!now && now.join("\n") === choiceLabels(st.chosenLabels).join("\n");
-  };
-  // A foundation Objective (`pendulum:foundation`, trusted as the choice labels are): its review gets the foundation pass too.
-  const foundation = !!chosen.foundation;
-  // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
-  openStageHosts(chosen.hosts);
-  if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
-  // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
-  // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
-  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review" });
-  if (acct.wait) {
-    log(acct.wait);
-    await finish("waiting", acct.wait, null, null, { event: "account-labels" });
-    return;
-  }
-  if (!acct.ok) {
-    log(acct.reason);
-    await finish("blocked", acct.reason);
-    return;
-  }
-  // The reviewer on its own harness (#1050): its credential checked too, as its calls read it (local mode's reviewer
-  // setup laid over this stage's env: choice.mjs reviewerStageEnv). Pendulum's default reviewer harness runs only on a
-  // subscription login (harness.mjs subscriptionCredential), never moving spend onto an API key: with none, it gives way
-  // to the work harness, said in the log. One a label or the repository named takes any credential, and Blocks without.
-  const reviewerBaseEnv = reviewerStageEnv(process.env);
-  if (inputs.reviewerHarness !== inputs.harness) {
-    const fails = (await credentialChecks({ inputs: { ...inputs, harness: inputs.reviewerHarness }, env: reviewerBaseEnv })).filter((c) => c.status === "FAIL");
-    const notSubscription = async () => {
-      const c = await credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv });
-      return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
-    };
-    const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
-    if (giveWay) {
-      log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
-      const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
-      if (back.ok) Object.assign(inputs, back.inputs);
-    } else if (fails.length) {
-      const block = doctorBlock(fails);
-      log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
-      await finish("blocked", block.reason);
-      return;
-    }
-  }
-  // A reviewer on its own harness (#1077): its account (local mode's choice, handed over in its setup; on GitHub Actions
-  // the review job's account step's, accounts.mjs routeStageAccount) and CLI version, which its usage records.
-  if (inputs.reviewerHarness !== inputs.harness) {
-    // With none picked, the reviewer's env still names the work's account: none here.
-    const account = local ? stageAccountName(reviewerBaseEnv.PENDULUM_STAGE_ACCOUNT ?? null) : stageAccountName(process.env[REVIEWER_ACCOUNT_ENV] ?? null) && routeStageAccount(reviewerBaseEnv);
-    st.reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
-  }
-  progress.ran(ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
-  const workLimits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
-  // The reviewer's own account's limits (#1077): never pinned, since no account label names another harness's account.
-  const reviewerLimits = local || !st.reviewerUse?.account ? null : routeLimits({ repo, issue, stage: "review", pr: st.pr.number, harness: st.reviewerUse.harness, account: st.reviewerUse.account, env: reviewerBaseEnv, opts: token });
-  // Each refusal goes to the account of the harness it names (route-holds.mjs harnessLimits).
-  st.limits = harnessLimits({ harness: inputs.harness, work: workLimits, reviewerHarness: st.reviewerUse?.harness ?? null, reviewer: reviewerLimits });
-  if (st.limits) LIMIT.elsewhere = st.limits.elsewhere;
-  if (st.limits) LIMIT.hold = st.limits.hold;
-  // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
-  // A reviewer on its own harness: its account's choice decides for its refusals (#1077); locally automatic choice picks
-  // it whenever it is on (local.mjs reviewerAccount), handed over in its setup.
-  const workMoves = stageMoves({ local, limits: workLimits, pinned: acct.pinned });
-  const reviewerMoves = st.reviewerUse ? stageMoves({ local, limits: reviewerLimits, pinned: false, env: reviewerBaseEnv }) : false;
-  LIMIT.moves = st.reviewerUse ? (r) => (!r?.harness || r.harness === inputs.harness ? workMoves : r.harness === st.reviewerUse.harness && reviewerMoves) : workMoves;
-  // An account label with no accounts declared for this route does nothing: the progress says so, once.
-  if (acct.note) await progress(acct.note, { step: "setup", account: acct.note });
-  // The chosen harness's credential (doctor.mjs credentialChecks), as the worker's job checks have it: a missing one Blocks
-  // with its fix before anything is set up, never a crash at the first harness pass.
-  const credFails = (await credentialChecks({ inputs })).filter((c) => c.status === "FAIL");
-  if (credFails.length) {
-    const block = doctorBlock(credFails);
-    log(`doctor: ${block.reason}`);
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", ...block, notify: inputs.notify }, token);
-    await finish("blocked", block.reason);
-    return;
-  }
-  // Whether the reviewer's calls run on another harness than the fix and answer passes (#1050).
-  const split = inputs.reviewerHarness !== inputs.harness;
-  if (split) log(`review: the reviewer runs on ${inputs.reviewerHarness} (${{ label: "its label", setting: "the repository's reviewer_harness", default: "Pendulum's default" }[inputs.reviewerFrom] ?? inputs.reviewerFrom}); the fix and answer passes on ${inputs.harness}`);
-  // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
-  // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, the review starts nothing and the
-  // Objective Blocks naming the cap and the total.
-  const capped = await stageStart({ inputs, repo, issue, pr: st.pr, opts: token, apply: gateExit, before: dropLabel, stage: "review", self: `review:${progress.runId}` });
-  st.afterBlock = capped.afterBlock;
-  if (!capped.ok) {
-    log(capped.reason);
-    await finish("blocked", capped.reason);
-    return;
-  }
-  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
-  // harness on its login, on the reviewer's model (the independent one); either way each call's spend is in the stage's
-  // usage, and the drift advisory spends only its own reserve of max_usd. Their env is the harness env (no
-  // worker secret) once the hand-off is open; before it, for the edit check alone, the env every child starts from with
-  // this harness's credential, read only when a question is due.
-  let decisionEnv = null;
-  // On the work harness whatever harness the reviewer runs on (#1050): its own reviewer model then.
-  const decisionStage = { harness: inputs.harness, model: (split ? inputs.workReviewerModel : inputs.reviewerModel) || inputs.model, env: () => decisionEnv, record: (r) => records.push(r) };
-  st.sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
-  // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
-  const editCheck = async () => {
-    if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
-    try {
-      // A read of its own, never the passes': federate() returns a key with no expiry, so the passes read theirs as they
-      // start (below), never one minted before setup and install.
-      if (!decisionEnv) {
-        const early = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs });
-        st.decisionCred = early.env;
-        st.credentialBilling ??= early.billing;
-        progress.billing(st.credentialBilling);
-        for (const v of Object.values(st.decisionCred)) mask(v);
-        decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...st.decisionCred };
-      }
-    } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
-      return openEditCheck({ inputs });
-    }
-    return openEditCheck({ inputs, stage: decisionStage });
-  };
-  // The text its plan was made from (objective-trust.mjs planGate), before anything is set up for it: changed since, the
-  // review, the answer pass and the merge do not go on with code made for the earlier text, and the stage Blocks. An
-  // edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
-  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, pr: st.pr, notify: inputs.notify, opts: token, apply: gateExit, before: dropLabel, stage: "review", check: editCheck, progress });
-  if (!planned.ok) {
-    log(planned.reason);
-    await finish("blocked", planned.reason);
-    return;
-  }
-  // What Pendulum's reviews on the PR cover (handoff.mjs reviewsCover): the first pass, and the foundation pass. Whether
-  // the head still needs a pass is decided once the branch is in Pendulum's mirror (reviewScope, below).
-  // Read again for a review pass this stage runs itself (#1527, reviewHere).
-  let reviews = reviewsNow;
-  let covered = reviewsCover(reviews, issue);
+  const gates = await reviewGates(job, st, { issueNow, textTrust }, { ...ends, authorGate, choiceGate, getIssue, accountGate });
+  if (!gates) return;
+  const { trusted, issueData, choiceUnchanged, foundation } = gates;
+  const capacity = await reviewCapacity(job, st, gates, { ...ends, credentialChecks, credentialEnv, harnessVersion, applyExit, stageStart });
+  if (!capacity) return;
+  const { reviewerBaseEnv, split } = capacity;
+  const plan = await reviewPlanGate(job, st, { trusted, issueData, split, reviewsNow }, { ...ends, credentialEnv, planGate });
+  if (!plan) return;
+  const { decision: planDecision, decisionStage, editCheck, planned, carry } = plan;
+  let { covered } = plan;
 
   // Pendulum's git runs only in its own mirror (lib/outbox.mjs): the branch reaches the agent's checkout as a bundle, and
   // every git command there runs in the agent's sandbox (on Actions, as the agent uid). What this stage answers for
@@ -2475,7 +2497,7 @@ async function main() {
   // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
   const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...st.reviewerCred.env, ...handed({ ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch }), ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
   // The decision calls from here run on the harness env (decisionStage).
-  decisionEnv = harnessEnv;
+  planDecision.env = harnessEnv;
   // The drift advisory (lib/drift.mjs) on the answer and fix passes: advice only.
   const drift = openDrift({ inputs, progress, stage: decisionStage });
   // The fence check (lib/fence-check.mjs): an answer or fix pass's toolchain change outside its scope goes only on its yes.
@@ -2698,7 +2720,7 @@ async function main() {
   const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || st.pr.head.sha;
-  const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
+  const scope = await reviewScope(outbox.git, { reviews: carry.reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
   const alreadyReviewed = scope.covered;
   const foundationDue = foundation && (!alreadyReviewed || !covered.foundation);
   if (alreadyReviewed) log(`PR #${st.pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}no second reviewer pass: its open findings are answered, then it is validated and merged`);
@@ -2792,7 +2814,7 @@ async function main() {
   const read = await reviewRead({
     scope,
     head: outbox.expected() || st.pr.head.sha,
-    rescope: (head) => reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head, maxBytes: REVIEW_DIFF_BYTES }),
+    rescope: (head) => reviewScope(outbox.git, { reviews: carry.reviews, comments: marks.comments, issue, base: outbox.base, head, maxBytes: REVIEW_DIFF_BYTES }),
     wholeDiff: async (head) => {
       const prd = await prDiff(repo, { ...st.pr, head: { ...st.pr.head, sha: head } }, token, { diffOf: (base, to) => mirrorDiff(outbox.git, base, to, { mergeBase: true, maxBytes: REVIEW_DIFF_BYTES }) });
       if (prd.source !== "history") log(`the PR's diff came from GitHub's files API (Pendulum's mirror: ${prd.historyError})${prd.unlisted ? `; ${prd.unlisted} file(s) are past the API's listing` : ""}`);
@@ -2806,7 +2828,7 @@ async function main() {
   const earlier =
     laterPass(scope)
       ? await Promise.all([listReviewComments(repo, st.pr.number, token), reviewThreads(repo, st.pr.number, issue, token), listComments(repo, st.pr.number, token)]).then(
-          ([c, threads, comments]) => earlierReview(reviews, c, issue, { threads, answers: answersOf({ comments, lineComments: c }) }),
+          ([c, threads, comments]) => earlierReview(carry.reviews, c, issue, { threads, answers: answersOf({ comments, lineComments: c }) }),
           (e) => {
             if (outageMet(e)) throw e;
             log(`the earlier review's findings could not be read (${String(e?.message || e).slice(0, 120)}); the reviewer goes on without them`);
@@ -2956,8 +2978,8 @@ async function main() {
       scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: remainingMs(deadlineAt) },
       judge: openBaseTestCheck({ inputs, stage: decisionStage }),
       raised: async () => {
-        const ids = ownReviewIdsOf(reviews, issue);
-        return ids.size ? raisedTests(reviews.filter((r) => ids.has(r.id)), await listReviewComments(repo, st.pr.number, token)) : new Set();
+        const ids = ownReviewIdsOf(carry.reviews, issue);
+        return ids.size ? raisedTests(carry.reviews.filter((r) => ids.has(r.id)), await listReviewComments(repo, st.pr.number, token)) : new Set();
       },
       apart: !!backend().sandbox.apart,
     });
@@ -3309,7 +3331,7 @@ async function main() {
   // activation, restart, Block or PR Question, as the answer rounds are (readAnswerRounds): a person's resume gives them
   // back. Read once, and only for a stage whose review read held commits; a failed read keeps the count (scope.held).
   let heldRead = null;
-  const heldNow = () => (heldRead ??= heldSince({ reviews, comments: marks.comments, issue, fallback: scope.held, read: () => readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }) }));
+  const heldNow = () => (heldRead ??= heldSince({ reviews: carry.reviews, comments: marks.comments, issue, fallback: scope.held, read: () => readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }) }));
   // A held path's covered record not written (writeCovered) ends a stage that would otherwise wait: it Blocks (coverExit).
   const unrecordedEnd = async (c) => {
     if (!c.unrecorded) return false;
@@ -4106,8 +4128,8 @@ async function main() {
       newDecisions = [];
       afterPush = [];
       st.pr = await getPr(repo, st.pr.number, token);
-      reviews = await listReviews(repo, st.pr.number, token);
-      covered = reviewsCover(reviews, issue);
+      carry.reviews = await listReviews(repo, st.pr.number, token);
+      covered = reviewsCover(carry.reviews, issue);
       await progress(`review pass ${st.reviewPasses} in this stage, on ${String(outbox.expected() || st.pr.head.sha).slice(0, 7)}`);
       continue pass;
     }
