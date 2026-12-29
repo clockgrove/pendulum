@@ -2322,14 +2322,17 @@ for a do
 done
 `;
 
+const codexDaemonDir = (uid = process.getuid?.() ?? 0) => `/tmp/codex-daemon-${uid}`;
+
 /**
  * Codex guards its daemon's folder (/tmp/codex-daemon-<uid>) in the sandbox it makes for each command, at every place
  * the mount table shows that file system. WSL mounts the root disk a second time, at /mnt/wslg/distro: where /tmp is on
  * that disk, the folder is there too, but the outer sandbox hides /mnt/wslg under an empty read-only directory, so Codex
- * could not make its guard's mount point and no command ran. [[hidden, path]]: each such `path` under one of `hidden`.
+ * could not make its guard's mount point and no command ran. [[hidden, path]]: each such `path` under one of `hidden`,
+ * the directories the outer sandbox hides whole (never /run, where it hides single entries).
  */
-export function codexDaemonViews({ mounts = readOr("/proc/self/mountinfo"), uid = process.getuid?.() ?? 0, hidden = SOCKET_ROOTS } = {}) {
-  const dir = `/tmp/codex-daemon-${uid}`;
+export function codexDaemonViews({ mounts = readOr("/proc/self/mountinfo"), uid = process.getuid?.() ?? 0, hidden = ["/mnt/wslg", "/tmp/.X11-unix"] } = {}) {
+  const dir = codexDaemonDir(uid);
   const under = (p, d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
   const table = String(mounts || "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 5).map((f) => ({ dev: f[2], root: f[3], at: f[4] }));
   // The mount that holds the folder: the deepest one above it, the later of two at one place.
@@ -2411,7 +2414,11 @@ export function codexStageSessions(dir, env = {}, home = homedir()) {
  * not start. A process can make a TUN interface only in a network namespace it owns, so the device opens no route out of
  * the outer sandbox: everything still leaves through srt's proxy.
  */
-export const writeOuterBwrap = (harness, dir, bwrap = whichPath("bwrap", process.env), binds = []) => writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null, binds, harness === "codex" ? codexDaemonViews() : []);
+export function writeOuterBwrap(harness, dir, bwrap = whichPath("bwrap", process.env), binds = []) {
+  // Codex cannot make its daemon's folder itself in there, where /tmp is read-only, and runs no command without it.
+  if (harness === "codex" && osPlatform() === "linux") mkdirSync(codexDaemonDir(), { recursive: true, mode: 0o700 });
+  return writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null, binds, harness === "codex" ? codexDaemonViews() : []);
+}
 
 /**
  * The `git` a local harness finds first on its PATH (lib/harness.mjs), on the host and in its sandbox: the real one,

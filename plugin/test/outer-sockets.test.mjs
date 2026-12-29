@@ -70,6 +70,7 @@ test("codexDaemonViews: Codex's daemon folder as a hidden second mount of its di
   assert.deepEqual(views(), [["/mnt/wslg", "/mnt/wslg/distro/tmp/codex-daemon-7"]]);
   assert.deepEqual(views("90 85 0:99 / /tmp rw - tmpfs tmpfs rw"), [], "/tmp on a file system of its own");
   assert.deepEqual(views("90 85 8:48 /home /srv/homes rw - ext4 /dev/sdd rw", "91 85 8:48 / /srv/disk rw - ext4 /dev/sdd rw"), views(), "a mount without the folder, and one nothing hides");
+  assert.deepEqual(views("92 85 8:48 / /run/host rw - ext4 /dev/sdd rw"), views(), "/run is not hidden whole");
   assert.deepEqual(codexDaemonViews({ mounts: null }), []);
 });
 
