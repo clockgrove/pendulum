@@ -140,8 +140,9 @@ const pathLooking = (v) => v.includes("/") || /\.[A-Za-z0-9]+$/.test(v);
  * The command node if `command` is one simple command whose last word is its own last argument, so words appended to it are that
  * command's arguments: it parses with no error into one statement, a plain command (no pipeline, `&&`/`||` list,
  * subshell, group or background job), with no redirection and nothing after it (a comment).
+ * A package manager appends arguments to the last command of a script list.
  */
-export function simpleCommand(command) {
+export function simpleCommand(command, { packageScript = false } = {}) {
   const text = String(command ?? "");
   let tree;
   try {
@@ -149,9 +150,10 @@ export function simpleCommand(command) {
   } catch {
     return false;
   }
-  if (tree?.errors?.length || tree?.shebang || tree?.commands?.length !== 1) return false;
-  const [st] = tree.commands;
-  const c = st.command;
+  if (tree?.errors?.length || tree?.shebang || (!packageScript && tree?.commands?.length !== 1)) return false;
+  const st = tree.commands.at(-1);
+  if (!st) return false;
+  const c = packageScript && st.command?.type === "AndOr" ? st.command.commands.at(-1) : st.command;
   if (st.background || c?.type !== "Command" || !c.name) return false;
   if ([...(c.prefix || []), ...(c.suffix || [])].some((w) => w.type === "Redirect")) return false;
   return text.slice(st.end).trim() === "" && c;
@@ -1227,11 +1229,15 @@ const codeOption = (v) => typeof v === "string" && v.length > 1 && v[0] === "-" 
  * cut off: a reader of the progress card learns what the worker is doing, not how its shell was told.
  */
 export function commandWords(command) {
+  return commandInfo(command).words;
+}
+
+export function commandInfo(command) {
   let tree;
   try {
     tree = parse(String(command ?? ""));
   } catch {
-    return "running a shell command";
+    return { words: "running a shell command" };
   }
   const commands = [];
   const visit = (n) => {
@@ -1258,20 +1264,21 @@ export function commandWords(command) {
       while (i < words.length && words[i]?.[0] === "-") i += WRAPPERS[wrapper].has(words[i]) ? 2 : 1;
       words = words.slice(i + (Object.hasOwn(POSITIONAL, wrapper) ? POSITIONAL[wrapper] : 0));
     }
-    if (words[0] === null) return `running a program${named}`;
+    if (posix.basename(words[0] ?? "") === "corepack" && PACKAGE_MANAGERS.has(words[1])) words.shift();
+    if (words[0] === null) return { words: `running a program${named}` };
     const program = posix.basename(words[0] ?? "");
     if (!program || SETUP.has(program)) continue;
     // A shell given its script (`bash -lc '…'`): the script is the command.
     const code = SHELLS.has(program) ? words.findIndex(codeOption) : -1;
-    if (code > 0 && typeof words[code + 1] === "string") return commandWords(words[code + 1]);
+    if (code > 0 && typeof words[code + 1] === "string") return commandInfo(words[code + 1]);
     const args = words.slice(1).filter((w) => w !== null && w[0] !== "-");
     // A package runner (npx tsx) or a runner's `exec` (pnpm exec biome) runs a tool: the tool is the program.
     const tool = TOOL_RUNNERS.has(program) ? args.shift() : BUILD_TOOLS.has(program) && RUNNER_TOOLS.has(args[0]) ? args[1] : null;
     const name = posix.basename(tool ?? program);
     const sub = BUILD_TOOLS.has(name) ? (RUN_WORDS.has(args[0]) ? args[1] : args[0]) : null;
     const tests = TEST_TOOLS.has(name) || (name === "node" && words.includes("--test")) || (!!sub && String(sub).split(":")[0] === "test" && BUILD_TOOLS.has(name));
-    if (tests) return `running tests${named}`;
-    return `running ${name}${sub && !sub.includes("/") ? ` ${sub}` : ""}${named}`;
+    if (tests) return { tests, words: `running tests${named}` };
+    return { words: `running ${name}${sub && !sub.includes("/") ? ` ${sub}` : ""}${named}` };
   }
-  return `running a shell command${named}`;
+  return { words: `running a shell command${named}` };
 }

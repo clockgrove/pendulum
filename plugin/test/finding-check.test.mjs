@@ -1072,6 +1072,8 @@ async function skippedCommand(script) {
 
 test("#1871: a fixed glob skips both findings before the first run", () => skippedCommand("node --test test/*.test.mjs"));
 
+test("#1871: a build before a fixed glob still skips both findings before the first run", () => skippedCommand('tsc && node --test "test/*.test.ts"'));
+
 test("#1871: a recursive workspace script skips both findings before the first run", () => skippedCommand("pnpm -r run test"));
 
 test("#1871: a named file with several tests settles the finding and runs once per commit", async () => {

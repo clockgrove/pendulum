@@ -2336,7 +2336,7 @@ export async function namedTestChecks(validation, read, override) {
   const out = [];
   for (const cmd of commands) {
     const scope = await fixedSelection(cmd, read);
-    if (scope) out.push(WARN("named test", `${cmd} cannot run one test for a review finding because ${scope.why}`, scope.fix));
+    if (scope?.tests) out.push(WARN("named test", `${cmd} cannot run one test for a review finding because ${scope.why}`, scope.fix));
   }
   return out;
 }
