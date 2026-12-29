@@ -4216,6 +4216,8 @@ async function main() {
           // Whether a merge queue takes it is read while the delivery is recorded; endStage draws the state (`drawn`).
           const [applied, queue] = await Promise.all([applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review", drawn: false }, token), hasMergeQueue(repo, token).catch(() => true)]);
           ended = applied;
+          // The merge pass writes its own record to the card: none of the stage's edits may still be on its way.
+          await progress.settled();
           const end = await endStage(repo, issue, { prData: st.pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue, tends: stageTends(), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue, autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
           log(`PR #${st.pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
           // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
