@@ -4,6 +4,12 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.13](https://github.com/clockgrove/pendulum/releases/tag/v1.6.13) · 2026-12-29
+
+- **A local loop's bookkeeping goes to GitHub as the App** ([#1895](https://github.com/clockgrove/pendulum/issues/1895)). Comment edits and status labels on issues no longer count against your login, and writes that change nothing are gone. GitHub's limit on what one login may write had stopped every start on machines with several loops.
+- **The true reason for a held start** ([#1895](https://github.com/clockgrove/pendulum/issues/1895)). When GitHub takes no new comments, the loop says so, and a start that fails gives its place to the next one.
+- **Comment edits spread over both GitHub limits** ([#1893](https://github.com/clockgrove/pendulum/issues/1893)). Progress cards and lease renewals use whichever of the REST and GraphQL limits has more left.
+
 ### [1.6.12](https://github.com/clockgrove/pendulum/releases/tag/v1.6.12) · 2026-12-29
 
 - **Loops on one machine take turns** ([#1874](https://github.com/clockgrove/pendulum/issues/1874), [#1872](https://github.com/clockgrove/pendulum/issues/1872)). A free place goes to the loop that has gone longest without a start, P0s first, so a slow loop is no longer starved. What a stage needs is now judged from the past day's stages, all measured the same way.
