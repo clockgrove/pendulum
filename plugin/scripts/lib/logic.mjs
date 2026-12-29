@@ -957,16 +957,15 @@ export const fixScopeReason = (all, unknown = [], judged = [], { checks = false,
 /**
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
  * without the Workflows permission (the Pendulum App) may not do. `own`: the workflow files the branch itself changed.
- * `person` (#1451): this stage changed none of them, so they are a person's commit on the branch (a hand-over applied
- * onto it), and the push carried Pendulum's own merge of `defaultBranch` over it: a person's to push, never the
- * worker's to redo. `unsure`: where GitHub's message is, when the token's permissions are unknown (a local token).
- * Fixed text: GitHub's own message goes to the job log only.
+ * They are a person's commit on the branch (a hand-over applied onto it, #1451): `.github/` is protected, so no stage's
+ * change to one gets this far. The push carried a merge of `defaultBranch` over it, a person's to push. `unsure`: where
+ * GitHub's message is, when the token's permissions are unknown (a local token). Fixed text: GitHub's own message goes
+ * to the job log only.
  */
-export const workflowScopeReason = ({ branch, own = [], person = false, defaultBranch = "main", unsure = "" }) => {
+export const workflowScopeReason = ({ branch, own = [], defaultBranch = "main", unsure = "" }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
   const likely = unsure ? `. That is the likely cause: Pendulum cannot read this token's permissions, and GitHub's own message is in ${unsure}` : "";
-  if (person) return `push rejected (workflow scope): GitHub refused ${branch}, which carries a person's change to ${list(own)}: Pendulum's token may not push a commit that creates or updates a workflow file, its merge of ${defaultBranch} into that branch included. Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` and pushing it yourself, or with Update branch on the pull request's page, then resume${likely}`;
-  return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume to rerun${likely}`;
+  return `push rejected (workflow scope): GitHub refused ${branch}, which carries a person's change to ${list(own)}: Pendulum's token may not push a commit that creates or updates a workflow file, its merge of ${defaultBranch} into that branch included. Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` and pushing it yourself, or with Update branch on the pull request's page, then resume${likely}`;
 };
 
 /**
@@ -984,10 +983,6 @@ export const workflowScopeRefused = ({ out = [], branch, own = [], permissions =
     const [flag, refs, rest = ""] = String(l).split("\t");
     return flag === "!" && !!refs?.endsWith(`:refs/heads/${branch}`) && rest.split(" (")[0].trim() === "[remote rejected]";
   });
-
-/** The Blocked reason for a push workflowScopeRefused reads so, or "": a person's when the stage changed none of `own` itself (`files`). */
-export const workflowScopeRefusal = ({ out, branch, own, files, defaultBranch, permissions, where }) =>
-  workflowScopeRefused({ out, branch, own, permissions }) ? workflowScopeReason({ branch, own, defaultBranch, person: !own.some((f) => files.includes(f)), unsure: permissions ? "" : where }) : "";
 
 /** The reasons git itself gives on a refused ref's porcelain line; anything else on it is the remote's text. */
 const GIT_REASONS = ["non-fast-forward", "fetch first", "stale info", "already exists"];

@@ -17,7 +17,7 @@ import { INSTALLS, chooseInstalls, commandEnd, managerNamed, sh, stageChanges, t
 import { borrow, freshGitStore, gitStoreDir } from "./git-store.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
-import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeRefusal, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
+import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, launchMarked, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
@@ -353,6 +353,13 @@ const attempt = () => {
 fs.watch(path.dirname(lock), (ev, name) => { if ((!name || name === "index.lock") && !fs.existsSync(lock)) attempt(); });
 attempt();
 `;
+
+/** Whether a push of `to` brings a branch now at `from` (empty for a new one) more of the default branch (`base`), as a merge or a rebase does. */
+async function takesMore(git, { base, from, to }) {
+  if (!from) return false;
+  const [before, after] = await Promise.all([from, to].map((c) => git(["merge-base", base, c])));
+  return before.stdout.trim() !== after.stdout.trim();
+}
 
 /**
  * The stage's outbox for pendulum/<issue>. `remote` is the repository's URL (GitHub's https URL; a path in tests),
@@ -2739,13 +2746,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       // outage bounds (network.mjs). An answer means the refusal stands.
       const down = pushOutage(r, `refs/heads/${branch}`, remoteOrigin ? await unreachableNow([remoteOrigin]) : null);
       if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
-      // GitHub's refusal of a branch that itself changes workflow files, by a token not known to have the
-      // workflows permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff and the token's
-      // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
-      // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451), under a merge of the
-      // default branch (checkout.mjs stageChanges), is no worker's to redo: the person makes that merge.
-      const scope = workflowScopeRefusal({ out, branch, own: await workflowOwn(head).catch(() => []), files, defaultBranch, permissions: token.permissions?.() ?? null, where: logName() });
-      if (scope) return refuse(scope);
+      // GitHub's refusal of a merge of the default branch over a person's workflow change (takesMore, workflowOwn), by a token not
+      // known to have the workflows permission (workflowScopeRefused, never GitHub's reason): named with its cause, in
+      // Pendulum's own words, for the person to push (#1451, #1911). Anything else is a plain refusal.
+      const [own, permissions] = [(await takesMore(git, { base, from: expected, to: head })) ? await workflowOwn(head).catch(() => []) : [], token.permissions?.() ?? null];
+      if (workflowScopeRefused({ out, branch, own, permissions })) return refuse(workflowScopeReason({ branch, own, defaultBranch, unsure: permissions ? "" : logName() }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).

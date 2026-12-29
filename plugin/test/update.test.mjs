@@ -13,7 +13,7 @@ import { acceptMerge } from "../scripts/lib/accept-merge.mjs";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit, mergesSince, reviewScope, sinceReview } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
-import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef, workflowScopeReason } from "../scripts/lib/logic.mjs";
+import { QUESTION_CAUSE, decideExit, pushRefusal, setupPaths, unpushedRef, workflowScopeReason } from "../scripts/lib/logic.mjs";
 import { logName } from "../scripts/lib/inputs.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
 import { adviceSaid, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
@@ -689,9 +689,19 @@ test("#1911: a local token's refused merge of a person's workflow change is the 
   const box = await open(r);
   r.run(r.work, "fetch", "-q", "origin", "main");
   r.run(r.work, "merge", "-q", "--no-edit", "FETCH_HEAD");
-  writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const hook = join(r.origin, "hooks", "pre-receive");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   assert.equal(await box.push(), false);
-  assert.equal(box.error, workflowScopeReason({ branch: "pendulum/1", own: [wf], person: true, unsure: logName({}) }));
+  assert.equal(box.error, workflowScopeReason({ branch: "pendulum/1", own: [wf], unsure: logName({}) }));
+  // With that merge on the branch, a refused commit of the stage's own has another cause.
+  writeFileSync(hook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  const later = await open(r);
+  r.put(r.work, "more.txt", "more\n");
+  r.run(r.work, "commit", "-q", "-m", "more");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.equal(await later.push(), false);
+  assert.equal(later.error, pushRefusal({ branch: "pendulum/1", out: ["!\tHEAD:refs/heads/pendulum/1\t[remote rejected] (declined)"], where: logName({}) }));
 });
 
 test("#1842: an answer with no commits leaves an unsynced merge as the answer head", async () => {
