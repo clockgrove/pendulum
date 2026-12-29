@@ -146,6 +146,88 @@ export function workExit({ issue, pr, inputs }, fields) {
   return exit;
 }
 
+export async function workStopped({ repo, issue, token, inputs }, st, { issueData }, on) {
+  // A person's stop (lib/stop.mjs stopCause) runs nothing and spends nothing: a draft (pendulum:draft, its Objective
+  // label on or not), an issue closed or with its Objective label off, a restart pending (the dispatcher restarts it
+  // from its current text first), an open issue that blocks it (#1467: its relations read above, where GitHub counts
+  // any). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
+  // its lease taken over (act.mjs takePick), a `stopped` exit record, the lease released and the Objective left
+  // stopped (session.mjs stoppedEnd), so reconcile reads a stop, never a lost stage. With no pick it holds nothing.
+  const stop = stageCause(issueData, inputs.objectiveLabel);
+  if (stop) {
+    const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : stop === "blocked" ? stopText(stop) : `not an open ${inputs.objectiveLabel} issue`;
+    log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : stop === "blocked" ? `#${issue} is ${skip}; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
+    st.leased = await on.takePick(repo, issue, "work", stop, token).catch((e) => {
+      log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
+      return null;
+    });
+    if (st.leased) await on.stoppedEnd({ cause: stop, label: inputs.objectiveLabel, repo, issue, finish: on.finish, opts: token });
+    else await on.finish("skipped", skip);
+    return null;
+  }
+  return true;
+}
+
+export async function workBegin({ repo, issue, token, inputs, deadlineAt }, st, { issueData, aheadNotes, startEvents, startPr, aheadHeld, built }, on) {
+  // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
+  // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
+  const begun = await on.beginStage(repo, issue, "work", token, { read: { issue: issueData, comments: aheadNotes, events: startEvents, openPr: startPr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
+  if (!begun.ok) {
+    log(`#${issue}: ${begun.skip}; nothing to do here`);
+    // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
+    if (begun.waiting) await on.finish("waiting", begun.skip, null, null, begun.waiting);
+    else {
+      st.quiet = begun.quiet === true;
+      await on.finish("skipped", begun.skip);
+    }
+    return null;
+  }
+  st.leased = begun.who;
+  st.pr = startPr;
+  // Built ahead, its blockers or its records not read: whether the one it is built on is still open, or what it is
+  // built on, is unknown, so the stage does nothing, on that blocker's code or off it, and leaves no fact; the next
+  // pick reads them again. Under its lease, which the end gives back.
+  if (aheadHeld) {
+    const what = built.unread ? "what it is built ahead on could not be read (a record's author could not be checked)" : "its Blocked-by dependencies could not be read";
+    log(`#${issue}: ${what}; nothing to do here`);
+    await on.finish("skipped", what);
+    return null;
+  }
+  st.stopLease = on.keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  return { begun };
+}
+
+export async function workReady({ repo, issue, token, inputs }, { begun, agentError }, on) {
+  // The dispatcher's admission can be stale by the time a queued job begins. The timeline this stage began on (read
+  // again after a wait for the lease) serves for admission and for the plan clock, before reading the text's author and starting any work.
+  const events = begun.facts.events ?? (await on.listTimeline(repo, issue, token));
+  const mayGo = on.labelTrust(repo, token);
+  const activationHold = await on.draftActivationHold(events, issue, inputs.objectiveLabel, mayGo);
+  if (activationHold) {
+    await on.finish("skipped", activationHold);
+    return null;
+  }
+
+  // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
+  // call, which the dispatcher relaunches on a new runner (session.mjs runnerToolsEnd).
+  const noTools = on.runnerToolsEnd();
+  if (noTools) {
+    log(`blocked: ${noTools.reason}`);
+    await on.block(noTools).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
+    await on.finish("blocked", noTools.reason);
+    return null;
+  }
+
+  // No agent uid on this runner (no sudo, no systemd): an admitted run Blocks here.
+  if (agentError) {
+    const block = doctorBlock([agentError]);
+    await on.block(block);
+    await on.finish("blocked", block.reason);
+    return null;
+  }
+  return { events, mayGo };
+}
+
 async function main() {
   const jobStartMs = Date.now();
   // Pendulum's own temp directory, 700 and out of the agent's reach; the harness and its commands keep the stage's TMPDIR.
@@ -235,6 +317,7 @@ async function main() {
   }
   const gateExit = (_repo, fields) => applyWork(fields);
   const writersKnown = await primeWriters(repo, token, { maintainers: inputs.maintainers });
+  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt });
   const app = keeper.app;
   st.progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
   st.progress.commits(st.checkout);
@@ -266,6 +349,7 @@ async function main() {
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
   };
+  const ends = { finish, block: applyWork };
   const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     keeper.stop();
@@ -399,12 +483,6 @@ async function main() {
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
   // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
-  // A person's stop (lib/stop.mjs stopCause) runs nothing and spends nothing: a draft (pendulum:draft, its Objective
-  // label on or not), an issue closed or with its Objective label off, a restart pending (the dispatcher restarts it
-  // from its current text first), an open issue that blocks it (#1467: its relations read above, where GitHub counts
-  // any). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
-  // its lease taken over (act.mjs takePick), a `stopped` exit record, the lease released and the Objective left
-  // stopped (session.mjs stoppedEnd), so reconcile reads a stop, never a lost stage. With no pick it holds nothing.
   // Built ahead (#1729, ahead.mjs): the record on the issue names the head of its blocker's pull request this
   // Objective's branch starts at. While that blocker is open the stage runs on it (`stacked`): it is no stop, and that
   // head stands in for the default branch (outbox.mjs `stack`). Once it has closed, the branch's own commits go onto
@@ -427,78 +505,19 @@ async function main() {
     await writeAhead(repo, issue, { ...builtOn, phase, how }, token, { commentId: builtOn.commentId });
     aheadNow = phase;
   };
-  const stop = stageCause(issueData, inputs.objectiveLabel);
-  if (stop) {
-    const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : stop === "blocked" ? stopText(stop) : `not an open ${inputs.objectiveLabel} issue`;
-    log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : stop === "blocked" ? `#${issue} is ${skip}; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
-    st.leased = await takePick(repo, issue, "work", stop, token).catch((e) => {
-      log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
-      return null;
-    });
-    if (st.leased) await stoppedEnd({ cause: stop, label: inputs.objectiveLabel, repo, issue, finish, opts: token });
-    else await finish("skipped", skip);
-    return;
-  }
-
-  // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
-  // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
-  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, comments: aheadNotes, events: startEvents, openPr: startPr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
-  if (!begun.ok) {
-    log(`#${issue}: ${begun.skip}; nothing to do here`);
-    // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
-    if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
-    else {
-      st.quiet = begun.quiet === true;
-      await finish("skipped", begun.skip);
-    }
-    return;
-  }
-  st.leased = begun.who;
-  st.pr = startPr;
-  // Built ahead, its blockers or its records not read: whether the one it is built on is still open, or what it is
-  // built on, is unknown, so the stage does nothing, on that blocker's code or off it, and leaves no fact; the next
-  // pick reads them again. Under its lease, which the end gives back.
-  if (aheadHeld) {
-    const what = built.unread ? "what it is built ahead on could not be read (a record's author could not be checked)" : "its Blocked-by dependencies could not be read";
-    log(`#${issue}: ${what}; nothing to do here`);
-    await finish("skipped", what);
-    return;
-  }
+  if (!(await workStopped(job, st, { issueData }, { ...ends, takePick, stoppedEnd }))) return;
+  const started = await workBegin(job, st, { issueData, aheadNotes, startEvents, startPr, aheadHeld, built }, { ...ends, beginStage, keepLease });
+  if (!started) return;
+  const { begun } = started;
   // The run of stages this one belongs to (reconcile.mjs epochOf: since the last restart or the exit that ended the run
   // before), and the newest restart: read from the issue's comments, the guards a pause's continuation checks.
   const runGuards = async () => {
     const comments = await listComments(repo, issue, token);
     return { restart: restartedAt(comments), running: epochIn(issueData, comments), stack };
   };
-  st.stopLease = keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
-
-  // The dispatcher's admission can be stale by the time a queued job begins. The timeline this stage began on (read
-  // again after a wait for the lease) serves for admission and for the plan clock, before reading the text's author and starting any work.
-  const events = begun.facts.events ?? (await listTimeline(repo, issue, token));
-  const mayGo = labelTrust(repo, token);
-  const activationHold = await draftActivationHold(events, issue, inputs.objectiveLabel, mayGo);
-  if (activationHold) {
-    await finish("skipped", activationHold);
-    return;
-  }
-
-  // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
-  // call, which the dispatcher relaunches on a new runner (session.mjs runnerToolsEnd).
-  const noTools = runnerToolsEnd();
-  if (noTools) {
-    log(`blocked: ${noTools.reason}`);
-    await applyWork(noTools).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
-    await finish("blocked", noTools.reason);
-    return;
-  }
-
-  // No agent uid on this runner (no sudo, no systemd): an admitted run Blocks here.
-  if (st.access.agentError) {
-    const block = doctorBlock([st.access.agentError]);
-    await applyWork(block);
-    await finish("blocked", block.reason);
-    return;
-  }
+  const ready = await workReady(job, { begun, agentError: st.access.agentError }, { ...ends, listTimeline, labelTrust, draftActivationHold, runnerToolsEnd });
+  if (!ready) return;
+  const { events, mayGo } = ready;
 
   // From here the stage stops when a person stops its Objective (its label removed, its issue closed): every harness
   // pass ends, its spend is recorded, its PR is left a draft, and the stage exits (session.mjs stopStage).
