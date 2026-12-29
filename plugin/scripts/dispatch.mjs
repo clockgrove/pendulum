@@ -2208,7 +2208,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           // The bounds the stage's own wait had: a required check that made no progress (hangsOn, with the merge queue
           // rule's check timeout as the stage reads it), read only while one is running.
           hangMs ??= checkHungMs(await queueCheckTimeout(repo, opts).catch(() => null));
-          const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, headAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
+          const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, checksAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
           // A PR made conflicting meanwhile (a sibling merged) keeps its head, and checks that never started stay missing:
           // the review stage takes it up, which gives the conflict to the send-back (GitHub's settled `mergeable`).
           const resume = checksWaitResume({ wait: checksWait, head, done: on?.done ?? false, conflict: pr?.mergeable === false, hung, missing: !!on?.missing?.length });
@@ -3128,9 +3128,9 @@ export const watchOutput = (list) => (list?.length ? JSON.stringify([...new Set(
 /**
  * What the queue watch does with one PR's entry as read (session.mjs queueEntryState, `{unread: true}` for a failed
  * read): "left" (null: out of the queue, merged or dropped, whatever its checks did: a tick), "stalled" (a tick),
- * "unread" (watched again) or "watch" (still in the queue, watched until it leaves).
+ * "observe" (a tick to record an undated build), "unread" (watched again) or "watch" (still in the queue).
  */
-export const watchStep = (st) => (st?.unread ? "unread" : !st ? "left" : st.stalled ? "stalled" : "watch");
+export const watchStep = (st) => (st?.unread ? "unread" : !st ? "left" : st.stalled ? "stalled" : st.observe ? "observe" : "watch");
 
 /**
  * The queue watch (workflow-template.yml queue-watch): the PRs the dispatcher left in the merge queue (`prs`), read every
@@ -3168,6 +3168,8 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
         log(`queue watch: PR #${pr}: out of the merge queue; the dispatcher's merge pass runs`);
         return { tick: true, pr, left: true };
       }
+      // Only the merge pass can record a build GitHub has not dated. Have it do so while the watch stays read-only.
+      if (step === "observe") return { tick: true, pr };
       if (step === "stalled") {
         log(`queue watch: PR #${pr}: its queue commit ${String(st.head).slice(0, 7)} ${st.hung ? `has ${hungChecks(st.hung)}, with no progress` : "started no check run"}; the dispatcher's merge pass runs`);
         return { tick: true, pr, stalled: true };

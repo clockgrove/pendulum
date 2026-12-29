@@ -3157,7 +3157,7 @@ export function conflictsAt(pr, sha) {
 /** Times one reviewed PR is put in the merge queue: the first enqueue and one more after the queue drops it. */
 export const QUEUE_TRIES = 2;
 /**
- * How long a merge queue commit may wait with no CI begun on it (gateStarted) before Pendulum reads it as stalled (#295):
+ * How long a merge queue commit may wait with no CI begun on it (queueGate) before Pendulum reads it as stalled (#295):
  * the default of the repository's queue_stall_minutes (STALL_DEFAULTS `queueMs`).
  */
 export const QUEUE_STALL_MS = 10 * 60_000;
@@ -3302,11 +3302,11 @@ export function queueTargets(names, checks) {
  * (stepKey -> ms); one that is no Actions job, or whose job is unread (no Actions read, as on the local route), once
  * `hungMs` has passed since its own start. A
  * check queued or waiting for a runner never is. A required check with no run at all, and nothing in progress or
- * waiting there, is hung once `hungMs` has passed since CI first started on the commit (`headAt` when nothing has).
+ * waiting there, is hung once `hungMs` has passed since the first check began (the request or first observation if none has).
  * Returns `[{name, step, elapsedMs, baselineMs}]`, with `job` and `number` (the Actions job's id and GitHub's step
  * number) for a stalled step of a job read. Decided on statuses, names and times only.
  */
-export function queueHangs({ names, checks, jobs = new Map(), baselines = new Map(), headAt, now = Date.now(), hungMs = QUEUE_HUNG_MS, stall = STALL_DEFAULTS }) {
+export function queueHangs({ names, checks, jobs = new Map(), baselines = new Map(), checksAt, now = Date.now(), hungMs = QUEUE_HUNG_MS, stall = STALL_DEFAULTS }) {
   const { latest, missing, targets } = queueTargets(names, checks);
   const out = [];
   for (const t of targets) {
@@ -3323,20 +3323,19 @@ export function queueHangs({ names, checks, jobs = new Map(), baselines = new Ma
   }
   const all = [...latest.values()];
   const busy = all.some((c) => c.status !== "completed");
-  const starts = all.map((c) => Date.parse(c.started_at)).filter(Number.isFinite);
-  const first = starts.length ? Math.min(...starts) : Date.parse(headAt);
+  const first = Date.parse(firstCheckAt(checks, { fallback: checksAt }));
   if (!busy && Number.isFinite(first) && now - first > hungMs) for (const n of missing) out.push({ name: String(n), step: null, elapsedMs: now - first, baselineMs: null });
   return out;
 }
 
 /**
  * When the merge queue's own check timeout (`timeoutMinutes`, the ruleset's `check_response_timeout_minutes`) ends for
- * the queue commit made at `headAt`: the time a check on it had to report by. An ISO string, or null with no time or no
+ * checks requested at `checksAt`: the time a check on it had to report by. An ISO string, or null with no time or no
  * timeout read: no deadline is assumed, so nothing is judged against one.
  */
-export function queueDeadline(headAt, timeoutMinutes) {
+export function queueDeadline(checksAt, timeoutMinutes) {
   const t = timeoutMinutes === null || timeoutMinutes === undefined ? NaN : Number(timeoutMinutes);
-  const at = Date.parse(headAt);
+  const at = Date.parse(checksAt);
   return Number.isFinite(at) && Number.isFinite(t) && t > 0 ? new Date(at + t * 60_000).toISOString() : null;
 }
 
@@ -3493,56 +3492,49 @@ export const ACTIONS_APP_ID = 15368;
 /** Its slug: a check run from any other app is that service's, not Actions'. */
 export const ACTIONS_APP = "github-actions";
 
+/** The first request for CI on this commit, including earlier attempts. Workflow runs supply the suite time without Checks access. */
+export function firstCheckAt(checks, { suites = [], fallback = null } = {}) {
+  const times = [...checks.map((c) => c.started_at), ...suites.map((s) => s.created_at)].map((t) => Date.parse(t)).filter(Number.isFinite);
+  return times.length ? new Date(Math.min(...times)).toISOString() : fallback;
+}
+
 /**
- * Whether CI began on a queue commit, from what GitHub holds on it. `gate` is the required checks (`{name, app}`, `app`
- * the ruleset's integration id or null; a bare name is `{name, app: null}`). It began when one of these exists:
- * - a check run or commit status named like a required check;
- * - a check run from a required check's integration, or from Actions when the ruleset names none;
- * - a check suite (`suites`, `{app: {id}, latest_check_runs_count}`) from a required check's integration, or from
- *   Actions when the ruleset names none. A required job behind `needs:` has no check run until its upstream jobs
- *   finish (clockgrove's `quality`: 15 min after the commit), but its workflow's suite exists within seconds. Any
- *   Actions suite counts, since Actions makes one only for a workflow run (one waiting on a concurrency group has no
- *   check run yet); another app's counts only with a check run in it, since every installed app gets an empty
- *   queued suite on each commit (#295's commit had Claude's and Vercel's).
- * Any Actions run on the queue commit counts, required or not: code scanning's `dynamic` run, a `push` workflow with no
- * branch filter that fires on `gh-readonly-queue/**`, another `merge_group` workflow, a startup failure. One that never
- * produces the required check is bounded by queueStall's hung rule (queueHangs) and the drop handling
- * (queueRetry), not here.
- * With an empty gate (the required checks unread, e.g. protection the App cannot read), any check run, any status or
- * any suite with a check run in it counts, as well as any Actions suite, so CI from a third-party app or statuses alone
- * is not read as a stall. Otherwise code scanning's own app is none of these unless a required check names it.
- * Decided on names and app ids only.
+ * Whether CI began for the required checks (`gate`, bare names or {name, app}) and when GitHub first asked for it.
+ * A job behind needs may have only its workflow's suite. Other apps get empty suites on every commit, even while
+ * the entry is still in line, so those say nothing. With no gate read, any integration can have the required check.
  */
-export function gateStarted(gate, { runs = [], statuses = [], suites = [] } = {}) {
-  const specs = (gate || []).map((g) => (typeof g === "string" ? { name: g, app: null } : { name: String(g?.name ?? ""), app: Number.isInteger(g?.app) && g.app > 0 ? g.app : null })).filter((g) => g.name);
+export function queueGate(gate, checks, suites) {
+  const specs = (gate || []).map((g) => (typeof g === "string" ? { name: g } : g)).filter((g) => g?.name);
   const names = new Set(specs.map((g) => g.name));
   const apps = new Set(specs.map((g) => g.app ?? ACTIONS_APP_ID));
-  if (!specs.length) return runs.length > 0 || statuses.length > 0 || suites.some((c) => c?.app?.id === ACTIONS_APP_ID || Number(c?.latest_check_runs_count) > 0);
-  if (runs.some((r) => names.has(String(r?.name)) || apps.has(r?.app?.id))) return true;
-  if (statuses.some((x) => names.has(String(x?.context)))) return true;
-  return suites.some((c) => apps.has(c?.app?.id) && (c.app.id === ACTIONS_APP_ID || Number(c.latest_check_runs_count) > 0));
+  const runs = checks.filter((c) => !names.size || names.has(c.name) || apps.has(c.app));
+  const asked = suites.filter((s) => (!names.size || apps.has(s.app?.id)) && (s.app?.id === ACTIONS_APP_ID || s.latest_check_runs_count > 0));
+  return { names: [...names], started: !!(runs.length || asked.length), checksAt: firstCheckAt(runs, { suites: asked }) };
 }
+
+/** Only this state says GitHub is building the entry. Its commit can already exist while it waits in line. */
+export const queueBuilding = (entry) => !!entry?.head && entry.state === "AWAITING_CHECKS";
 
 /** How long after its enqueue an entry with no queue commit yet is still watched: GitHub makes the commit within seconds. */
 export const QUEUE_FRESH_MS = 2 * 60_000;
 
 /**
- * Whether a PR's merge queue entry is stalled: its merge_group commit exists (`entry.head`, made at `entry.headAt`) and
- * the entry waits on checks, and either CI did not begin on that commit (`started`: gateStarted) within `stall.queueMs`,
- * or it began and a required check hung there (`hung`: queueHangs' entries, read once the commit is `stall.floorMs`
+ * Whether a PR's merge queue entry is stalled: its merge_group commit exists and
+ * the entry waits on checks, and either CI did not begin on that commit (`started`: queueGate) within `stall.queueMs`,
+ * or it began and a required check hung there (`hung`: queueHangs' entries, read once the request is `stall.floorMs`
  * old, before which no step can be stalled). Returns `{stalled: true}` (no CI began), `{stalled: true, hung}`, `{waitMs}`
  * (read again then: no check yet, a started one too young to judge, or an entry enqueued under QUEUE_FRESH_MS ago with no
  * commit yet) or `{}` (nothing to decide now: the entry is past checks, waits its turn behind others, or nothing hung).
  * The queue watch keeps any PR still in the queue whatever this says; only the merge pass acts on `stalled`.
  */
-export function queueStall(entry, { started, now = Date.now(), hung = null, stall = STALL_DEFAULTS }) {
+export function queueStall(entry, { started, checksAt, now = Date.now(), hung = null, stall = STALL_DEFAULTS }) {
   if (entry && !entry.head && (!entry.state || entry.state === "QUEUED")) {
     const queuedAt = Date.parse(entry.enqueuedAt);
     return Number.isFinite(queuedAt) && now - queuedAt < QUEUE_FRESH_MS ? { waitMs: stall.queueMs } : {};
   }
-  if (!entry?.head || entry.state !== "AWAITING_CHECKS") return {};
-  const at = Date.parse(entry.headAt ?? entry.enqueuedAt);
-  if (!Number.isFinite(at)) return {};
+  if (!queueBuilding(entry)) return {};
+  const at = Date.parse(checksAt);
+  if (!Number.isFinite(at)) return { waitMs: stall.queueMs };
   if (!started) {
     const left = at + stall.queueMs - now;
     return left <= 0 ? { stalled: true } : { waitMs: left };

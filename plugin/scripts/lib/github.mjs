@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
+import { ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, queueGate, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -1618,9 +1618,11 @@ export async function blockedByRelationsAll(issues, opts, { note = log } = {}) {
   }
 }
 
+const QUEUE_ENTRY = "mergeQueueEntry { state enqueuedAt position headCommit { oid } }";
+
 /** What waitsNow asks of a wait of each kind (tick-reads.mjs noteWait): the facts of it a tick reads by GraphQL. */
 const WAIT_FIELDS = {
-  pull: "pullRequest(number: $n) { mergeQueueEntry { state enqueuedAt position headCommit { oid } } reviewThreads(first: 100) { totalCount nodes { isResolved } } }",
+  pull: `pullRequest(number: $n) { ${QUEUE_ENTRY} reviewThreads(first: 100) { totalCount nodes { isResolved } } }`,
   issue: "issue(number: $n) { state stateReason(enableDuplicate: true) labels(first: 100) { nodes { name } } }",
 };
 
@@ -1868,15 +1870,18 @@ export async function listComments(repo, number, opts) {
  */
 export const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
 
+/** Only our own comment, with the marker on its first line. Anyone can paste the marker into theirs. */
+export async function markedComment(repo, number, mark, opts) {
+  return (await listComments(repo, number, opts)).find((c) => ownComment(c) && c.body?.startsWith(mark));
+}
+
 /**
  * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `head`: Pendulum's own text
  * after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a function making it
  * from the head the comment has now (null with no comment).
  */
 export async function upsertComment(repo, number, mark, body, opts, { head = "" } = {}) {
-  // Only Pendulum's own comment, the marker on its first line, is ours to edit: anyone can paste the marker into theirs.
-  const ours = (c) => ownComment(c) && (c.body || "").startsWith(mark);
-  const existing = (await listComments(repo, number, opts)).find(ours);
+  const existing = await markedComment(repo, number, mark, opts);
   const now = existing ? /^[^\n]*/.exec(existing.body)[0].slice(mark.length).replace(/\r$/, "") : null;
   if (typeof head === "function") head = head(now);
   const text = `${mark}${head}\n${body}`;
@@ -2353,7 +2358,7 @@ export const checkSuites = (repo, sha, opts) =>
       tokenLacks(repo, opts.token),
       () => listed(`repos/${repo.full}/commits/${sha}/check-suites`),
       function* () {
-        return (yield* listed(`repos/${repo.full}/actions/runs?head_sha=${sha}`)).map((w) => ({ id: w.check_suite_id, status: w.status, conclusion: w.conclusion ?? null, app: { id: ACTIONS_APP_ID, slug: ACTIONS_APP } }));
+        return (yield* listed(`repos/${repo.full}/actions/runs?head_sha=${sha}`)).map((w) => ({ id: w.check_suite_id, created_at: w.created_at, status: w.status, conclusion: w.conclusion ?? null, app: { id: ACTIONS_APP_ID, slug: ACTIONS_APP } }));
       },
     ),
     opts,
@@ -2853,15 +2858,15 @@ export async function mergeQueueRemovals(repo, number, opts) {
 }
 
 /**
- * The PR's merge queue entry, or null when it is not in the queue: `{state, enqueuedAt, head, headAt, position}`, `state`
+ * The PR's merge queue entry, or null when it is not in the queue: `{state, enqueuedAt, head, position}`, `state`
  * GitHub's (QUEUED, AWAITING_CHECKS, MERGEABLE, UNMERGEABLE, LOCKED), `head` the queue's merge_group commit once it is
- * made, `headAt` that commit's time and `position` its place in the queue (1 is next).
+ * made and `position` its place in the queue (1 is next).
  */
 export async function mergeQueueEntry(repo, number, opts) {
-  const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { mergeQueueEntry { state enqueuedAt position headCommit { oid committedDate } } } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
-  const e = d?.repository?.pullRequest?.mergeQueueEntry;
-  noteWait({ kind: "pull", repo: repo.full, number, facts: queueFacts(e) });
-  return e ? { state: e.state ?? null, enqueuedAt: e.enqueuedAt ?? null, head: e.headCommit?.oid ?? null, headAt: e.headCommit?.committedDate ?? null, position: e.position ?? null } : null;
+  const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { ${QUEUE_ENTRY} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, opts);
+  const facts = queueFacts(d?.repository?.pullRequest?.mergeQueueEntry);
+  noteWait({ kind: "pull", repo: repo.full, number, facts });
+  return facts.entry;
 }
 
 /**
@@ -2928,19 +2933,6 @@ export async function dequeuePr(repo, nodeId, opts) {
   await graphql(`mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { id } } }`, { id: nodeId }, opts);
 }
 
-/**
- * Whether CI began on `sha` (logic.mjs gateStarted): `gate` the required checks (requiredCheckSpecs, or bare names).
- * Reads its check runs, commit statuses and check suites (the App's checks and statuses read; no Actions read). A failed
- * read throws, so it never reads as "not started".
- */
-export async function checksStarted(repo, sha, gate, opts) {
-  const runs = await checkRuns(repo, sha, opts, { all: true });
-  if (gateStarted(gate, { runs })) return true;
-  const statuses = await commitStatuses(repo, sha, opts);
-  if (gateStarted(gate, { statuses })) return true;
-  return gateStarted(gate, { suites: await checkSuites(repo, sha, opts) });
-}
-
 /** A check run as logic.mjs queueHangs reads it (queueCommitChecks, awaitChecks' `progress`). */
 const commitCheck = (r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion ?? null, started_at: r.started_at ?? null, completed_at: r.completed_at ?? null, app: r.app?.id ?? null });
 
@@ -2957,6 +2949,12 @@ export const statusRun = (x) => ({ id: x.id, name: x.context, status: x.state ==
 export async function queueCommitChecks(repo, sha, opts) {
   const runs = (await checkRuns(repo, sha, opts, { all: true })).map(commitCheck);
   return [...runs, ...(await commitStatuses(repo, sha, opts)).map(statusRun).map(commitCheck)];
+}
+
+/** The gate's first request and the very same checks for judging progress. A failed read never means no CI. */
+export async function queueChecks(repo, sha, gate, opts) {
+  const [checks, suites] = await Promise.all([queueCommitChecks(repo, sha, opts), checkSuites(repo, sha, opts)]);
+  return { checks, ...queueGate(gate, checks, suites) };
 }
 
 /**

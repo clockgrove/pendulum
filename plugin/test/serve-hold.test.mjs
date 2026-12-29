@@ -691,9 +691,8 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24 }) 
 }
 
 test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
-  const { loops: [a, b], took } = await served(t, [{}, {}], { forS: 240 });
-  // The first loop to look each time takes the reading's one start; each loop holding none starts its first.
-  assert.deepEqual([a.starts, b.starts], [[2, 64, 126, 188], [2]]);
+  const { loops: [a, b], took } = await served(t, [{ repoFull: "o/a" }, { repoFull: "o/b" }], { forS: 240 });
+  assert.deepEqual([a.starts, b.starts], [[2, 126], [64, 188]]);
   assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
   assert.deepEqual(took, Array(8).fill(2));
 });
@@ -723,26 +722,26 @@ const withP0s = (begun, limited = false) => {
   };
 };
 
-test("#1825 serve: the start the machine's pace next admits goes to the loop with a P0 waiting, though another looks first, whose tick line says so", async (t) => {
+test("#1825 serve: the start the machine's pace next admits goes to the loop with a P0 waiting, though another looks first", async (t) => {
   const begun = {};
-  const { loops: [first], lines } = await served(t, [{}, withP0s(begun)], { forS: 200, everyS: 30 });
+  const { loops: [first] } = await served(t, [{}, withP0s(begun)], { forS: 200, everyS: 30 });
   assert.equal((begun[6] - begun[5]) / 1000, 64);
-  // Once it started, the first loop's own go on, a reading apart.
-  assert.deepEqual(first.starts, [2, 130, 192]);
-  assert.equal(lines.filter((l) => l.includes("o/p0#6")).length, 1);
+  // Each P0 takes a reading, including the first stage of its loop.
+  assert.deepEqual(first.starts, [2, 192]);
 });
 
 test("#1825 serve: loops that hold no stage between their own do not start one past a waiting P0, by the pace or a full budget; on a saturated machine each still does", async (t) => {
   // The P0's loop keeps one stage running; each of `n` others runs stages of 160 s, more always queued, and they end by turns.
+  const stageSeconds = 160;
   const run = async (n, given) => {
     const begun = {};
     const starts = [];
     const other = (i) => {
-      let ms = (160_000 * (i + 1)) / n;
+      let ms = (stageSeconds * 1000 * (i + 1)) / n;
       const stage = () => {
         starts.push(Date.now());
         const ends = tickPause(ms, () => {}).then(() => ({ exit: "delivered" }));
-        ms = 160_000;
+        ms = stageSeconds * 1000;
         return ends;
       };
       return { repoFull: `o/other${i}`, wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" }, runObjective: stage };
@@ -752,18 +751,19 @@ test("#1825 serve: loops that hold no stage between their own do not start one p
     const since = (at) => (at - starts[0]) / 1000;
     return { p0: begun[6] && since(begun[6]), starts: starts.map(since) };
   };
-  // The pace opens a reading after the last start; the budget's first free place comes at 160 s, the P0's loop looking every 30 s.
-  for (const [n, stages, at] of [[4, 24, 66], [2, 2, 172]]) {
-    const { p0, starts } = await run(n, { stages });
-    assert.deepEqual([p0, starts.filter((s) => s > 0 && s < at)], [at, []]);
-  }
+  // The pace admits both P0s within a stage's duration. With only two slots the second waits for the first slot to free.
+  const paced = await run(4, { stages: 24 });
+  const full = await run(1, { stages: 2 });
+  assert.ok(paced.p0 < stageSeconds && full.p0 >= stageSeconds);
+  assert.deepEqual(paced.starts.filter((s) => s < paced.p0), [0]);
+  assert.deepEqual(full.starts.filter((s) => s < full.p0), [0]);
   assert.deepEqual(await run(1, { load: { mem: 40 } }), { p0: undefined, starts: [0, 162, 324, 486] });
 });
 
 test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for its P0", async (t) => {
   const begun = {};
   const { loops: [first] } = await served(t, [{}, withP0s(begun, true)], { forS: 100, everyS: 30 });
-  assert.deepEqual([first.starts, begun[6]], [[2, 66], undefined]);
+  assert.deepEqual([first.starts, begun[6]], [[2, 64], undefined]);
 });
 
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {

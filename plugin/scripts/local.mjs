@@ -1949,7 +1949,7 @@ export class Local {
    */
   async init({ serve = false } = {}) {
     // What this process said before it started again (restartOn): the reads below may wait without end.
-    if (serve) this.sayUrgent();
+    if (serve) this.sayReady();
     await this.startVariables({ serve });
     this.takeSettings();
     await this.checkTokenOnce();
@@ -4365,7 +4365,7 @@ export class Local {
   /**
    * What serve's last whole tick leaves to the rounds after it (tickOwed): `reads`, what it read (tick-reads.mjs), kept to
    * be asked again (`last`, quiet.mjs); when it began (`at`) and what it took; the Objectives in flight after it
-   * (`own`); whether a start waits for a slot (`forRoom`), the P0s among them (`urgent`, urgentLeft) and those an account's usage limit holds (`limited`); the failed
+   * (`own`); whether a start waits for a slot (`forRoom`), which stages wait (`ready`, readyLeft) and those an account's usage limit holds (`limited`); the failed
    * starts in their backoff (`backoffs`); the first moment only time changes something (`until`), and whether something else than a
    * change on GitHub is waited for (`unsettled`: a read to make again, a fault of this machine, a review not due yet).
    */
@@ -4378,7 +4378,7 @@ export class Local {
   /** Whether this loop itself, with no read of GitHub, now has a stage's end or a start that `was` (wholeTick) had not. */
   async startsHere(was, { running, slots, now }) {
     if (running.size !== was.own.size || [...running.keys()].some((n) => !was.own.has(n))) return true;
-    if (was.forRoom && slots.left(was.urgent) > 0) return true;
+    if (was.forRoom && slots.left(urgentOf(was.ready ?? [])) > 0) return true;
     if (was.limited.some((x) => !this.limitHold(x.labels, x.issue, x.updatedAt))) return true;
     if (Object.keys(this.startHolds()).length < was.backoffs) return true;
     // An Objective paused here, as pausedDue decides it; its account labels, which may resume it too, its listing shows.
@@ -5637,7 +5637,7 @@ export class Local {
     try {
       // An execve runs no exit handler: what this process keeps on disk goes first.
       dropTrialStores();
-      this.sayUrgent();
+      this.sayReady();
       (this.execve ?? process.execve)(process.execPath, [process.execPath, ...process.execArgv, script, ...process.argv.slice(2)], env);
     } catch (e) {
       r.state = "manual";
@@ -5682,7 +5682,7 @@ export class Local {
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
    * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
    * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
-   * next admits a start (paceOpens), else null. `waiting`: the P0s other loops here have no place for (urgentElsewhere).
+   * next admits a start (paceOpens), else null. `waiting`: the starts other loops have no place for (urgentElsewhere).
    */
   machineBox(running) {
     const { home, dir, proc, cgroups } = this.machinePlaces();
@@ -5712,45 +5712,54 @@ export class Local {
     return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
   }
 
-  /**
-   * Tell the other loops here which of this loop's P0s (`stages`) only the machine's room holds, read from the tick's
-   * `slots`, so they leave them the next places (takeSlots): none while the loop stops, on an account at its usage
-   * limit, or past the loop's own cap. With none, what it said before is gone. Said again every tick.
-   */
-  sayUrgent(stages = [], slots = null) {
-    const able = this.stopping ? [] : stages.filter((x) => x.kind === "resume" || !this.limitHold(x.labels, x.issue, x.updatedAt ?? null));
-    const box = able.length ? slots.look() : null;
-    this.writeUrgent({ issues: able.slice(0, box?.capLeft).map((x) => x.issue), own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null });
+  /** Paused stages already have an account. Other starts wait out the account's usage limit. */
+  ableStarts(stages) {
+    return stages.filter((x) => x.kind === "resume" || !this.limitHold(x.labels, x.issue, x.updatedAt ?? null));
   }
 
-  /** What sayUrgent says, written for the other loops (machine.mjs noteUrgent). */
+  /**
+   * Keep a turn only while work is ready under this loop's own limits. Refresh the notice on quiet rounds too,
+   * without changing its last start while a long dispatch runs.
+   */
+  sayReady(stages = [], slots = null) {
+    const able = this.stopping ? [] : this.ableStarts(stages);
+    const box = able.length ? slots.look() : null;
+    const ready = Math.min(able.length, box?.capLeft ?? able.length);
+    this.writeUrgent({ issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null });
+  }
+
+  /** The waiting starts and the P0s among them, for the other loops (machine.mjs noteUrgent). */
   writeUrgent(said) {
     this.urgentSaid = said;
     try {
-      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, ...said });
+      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, last: this.lastStart, ...said });
     } catch (e) {
       this.slotTrouble(e);
     }
   }
 
-  /** The P0s `stages` have their slots: this loop waits with them no more, so no other leaves one a second place. */
-  dropUrgent(stages) {
-    const left = this.urgentSaid?.issues.filter((n) => !stages.some((x) => x.issue === n));
-    if (left && left.length < this.urgentSaid.issues.length) this.writeUrgent({ ...this.urgentSaid, issues: left });
+  /** Starts that got slots no longer wait. At the cap the loop leaves no turn behind. */
+  tookPlaces(count, urgent, box) {
+    if (!count) return;
+    this.lastStart = Date.now();
+    const said = this.urgentSaid;
+    if (!said?.ready) return;
+    const left = (n) => n === null ? null : Math.max(0, n - count);
+    const ready = left(Math.min(said.ready, box.capLeft));
+    const issues = said.issues.filter((n) => !urgent.some((x) => x.issue === n)).slice(0, ready);
+    this.writeUrgent({ ready, issues, own: left(said.own), ownSpare: left(said.ownSpare) });
   }
 
-  /**
-   * The P0s a whole tick left without a place: its dispatch's (`noRoom`) unless something else holds them (`waitLine`),
-   * and those of its own (`due`) unless GitHub's rate limit, which the dispatch met (`deadlines`), would stop them.
-   */
-  urgentLeft({ waitLine, due, deadlines = [] }) {
+  /** A tick's starts held only for a place, from both the dispatcher and the loop's reviews and resumes. */
+  readyLeft({ waitLine, due, deadlines = [] }) {
+    if (deadlines.some((d) => d.kind === "rate-limit")) return [];
     const picks = waitLine ? [] : this.noRoom.map((x) => ({ ...x, labels: this.listing?.issues.get(x.issue)?.labels ?? [], updatedAt: this.listing?.issues.get(x.issue)?.updated_at }));
-    return urgentOf([...picks, ...(deadlines.some((d) => d.kind === "rate-limit") ? [] : due)]);
+    return [...picks, ...due];
   }
 
-  /** What this process said and held before it started again on a new release (restartOn) is no one's: its slots, and the P0s it waited with. */
+  /** On a new release (restartOn), discard this process's old slots and turn. */
   clearOwnPlaces() {
-    this.sayUrgent();
+    this.sayReady();
     try {
       freeOwnSlots(this.machinePlaces().dir);
     } catch (e) {
@@ -5767,9 +5776,9 @@ export class Local {
   }
 
   /** One slot of the machine's budget, held while a stage runs; a slot directory that cannot be used gives a slot of none. */
-  slotFor(box, force, holder) {
+  slotFor(box, must, holder) {
     try {
-      return takeSlot({ dir: box.dir, budget: box.budget, force, fits: box.fits ?? null, holder: { repo: this.repoFull, ...holder } });
+      return takeSlot({ dir: box.dir, budget: box.budget, force: must || box.force, fits: must ? null : box.fits, holder: { repo: this.repoFull, ...holder } });
     } catch (e) {
       return this.slotTrouble(e);
     }
@@ -5778,7 +5787,7 @@ export class Local {
   /**
    * One tick's slots, for the stages it starts into `running`: `take(n)` takes up to n more now and
    * answers how many it got (fewer when another loop on this machine took the last ones first; the first one is taken
-   * whatever the count when this loop holds none, so no loop starves); `left()` is the room not yet taken; `box()` is
+   * beyond the budget only if the pace and memory admit it); `left()` is the room not yet taken; `box()` is
    * the machine's room (machineBox) as last read, `box` at first; `start(n, stage, task)` runs task on
    * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took; `opens()`,
    * for a start left without a slot, is machineBox's `opens` read beside the slots taken so far, which leaves the CPU
@@ -5788,7 +5797,7 @@ export class Local {
    * `start`'s `since`: when the stage started, for one that runs already (taken up after a switch): its slot says so,
    * so the machine's CPU reading counts it as held all along, not as started with this loop (machine.mjs takenSince).
    * A place is left for each P0 another loop here waits with (placesBeside), also by a loop that holds none: `urgent`,
-   * given to `take` and `left`, is the P0s among the starts asked for, which are never held for those. `box()`
+   * given to `take` and `left`, is the P0s among the starts asked for. At the pace, ready loops take turns. `box()`
    * then says whose place it leaves (`leaves`, and as its `why`). `look()` reads the room again.
    */
   takeSlots(box, running) {
@@ -5799,10 +5808,9 @@ export class Local {
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
     const left = (urgent = []) => {
-      const open = look().room + unclaimed;
-      const may = placesBeside(open, { places: (now.places ?? now.room) + unclaimed, urgent: urgent.length, waiting: now.waiting ?? [], saturated: now.saturated });
-      if (may < open) now = { ...now, force: false, limit: null, leaves: true, why: `the next place on this machine is left to ${now.waiting.map((x) => `${x.repo}#${x.issue}`).join(", ")}, waiting there as P0` };
-      return may;
+      const { open, leaves } = placesBeside(look(), urgent.length, this.lastStart, unclaimed);
+      if (leaves) now = { ...now, force: false, limit: null, leaves: true, why: `the next place on this machine is left to ${leaves.map((x) => x.issue === null ? x.repo : `${x.repo}#${x.issue} (P0)`).join(", ")}` };
+      return open;
     };
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
     const take = (n, { force: must = false, urgent = [] } = {}) => {
@@ -5811,9 +5819,9 @@ export class Local {
       const may = must ? n : Math.min(n, left(urgent));
       let got = must ? 0 : Math.min(may, unclaimed);
       unclaimed -= got;
-      this.dropUrgent(urgent.slice(0, got));
+      const read = now;
       while (got < may) {
-        const slot = this.slotFor(now, must || busy() === 0, { cmd: "serve" });
+        const slot = this.slotFor(now, must, { cmd: "serve" });
         if (!slot) {
           // Another loop took it since the look: what holds the rest is read again.
           left(urgent.slice(got));
@@ -5821,8 +5829,8 @@ export class Local {
         }
         got += 1;
         held.push(slot);
-        this.dropUrgent(urgent.slice(0, got));
       }
+      if (!must) this.tookPlaces(got, urgent.slice(0, got), read);
       return got;
     };
     const start = (n, stage, task, pr = null, more = {}, since = null) => {
@@ -6225,13 +6233,13 @@ export class Local {
     // line when it is lost and one when it answers; its stages wait in place for fifteen minutes and then pause. GitHub's
     // primary rate limit spent is waited out the same way, to its reset: no tick reads, resumes or starts anything until
     // then, said once. No P0 of this loop's can start meanwhile, so none keeps a place from the other loops.
-    waitOutages({ onWait: () => this.sayUrgent() });
+    waitOutages({ onWait: () => this.sayReady() });
     // Once an hour, this process's GitHub calls by purpose, the 304s apart, and the quota left (#715).
     if (!once) logCallsHourly();
     // The stop waits for the dispatch under way (it may be marking picks Running), then for every start and stage,
     // those started after the signal included.
     this.stopOnSignals(async () => {
-      this.sayUrgent();
+      this.sayReady();
       await this.dispatching;
       while (running.size) await Promise.allSettled(running.values());
     });
@@ -6335,7 +6343,7 @@ export class Local {
         // The usage-limit holds its starts still wait on, re-checked when due as after a whole tick.
         void this.probeHolds();
         log(turn.quiet ? `tick: nothing changed${slots.box().leaves ? `; ${slots.box().why}` : ""}; ${inFlight()}; the tick took ${Math.round((Date.now() - began) / 1000)} s` : `tick: put off until about ${whenText(turn.until)}, so that the login's GitHub requests last until they are reset at ${whenText(turn.quota.resetAt)} (${turn.quota.remaining} left); ${inFlight()}`);
-        this.sayUrgent(turn.quota?.remaining === 0 ? [] : was.urgent, slots);
+        this.sayReady(turn.quota?.remaining === 0 ? [] : was.ready, slots);
         await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
         continue;
       }
@@ -6376,7 +6384,7 @@ export class Local {
       ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
-      const able = () => [...due.values()].filter((x) => x.kind === "resume" || !this.limitHold(x.labels, x.issue, x.updatedAt ?? null));
+      const able = () => this.ableStarts([...due.values()]);
       const reviews = [];
       const begin = (x) => {
         due.delete(x.issue);
@@ -6448,7 +6456,7 @@ export class Local {
         const verdict = after401(taken, again, !!this.stopping);
         if (verdict === "refused") {
           refused = this.token;
-          this.sayUrgent();
+          this.sayReady();
           probeAt = Date.now() + REFUSED_PROBE.ms;
           log(`GitHub refused the local token (HTTP 401: expired or revoked): no new work starts on this box until it is renewed in ${tokenSource(this.repoFull)}; stages already running end as they can`);
           return { ready: [], refused: true };
@@ -6542,8 +6550,8 @@ export class Local {
         await Promise.all(running.values());
         return;
       }
-      const urgent = this.urgentLeft({ waitLine, due: able(), deadlines: result.deadlines });
-      this.sayUrgent(urgent, slots);
+      const ready = this.readyLeft({ waitLine, due: able(), deadlines: result.deadlines });
+      this.sayReady(ready, slots);
       // A tick that changed what the next one would start (tickAgain) runs the next at once, so a blocker's close and
       // its Waiting Objective's start, or a review label put back and its review, are one tick apart, not a pause (#1526).
       const again = this.stopping ? [] : tickAgain(result, (this.closesSeen ??= new Set()));
@@ -6556,7 +6564,7 @@ export class Local {
       const times = (result.deadlines ?? []).map((d) => Date.parse(d.at));
       const unsettled = failedTick || atOnce || !!waitLine || unstarted.some((r) => r.waits) || (result.deadlines ?? []).some((d) => READ_AGAIN.has(d.kind));
       // A stage that ended while the tick ran is nothing it decided on: the next round is a whole one.
-      was = ended ? null : this.wholeTick({ reads, began, running, urgent, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled: unsettled || reads.failed });
+      was = ended ? null : this.wholeTick({ reads, began, running, ready, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled: unsettled || reads.failed });
       // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
       // found them, so a loop another one beat to it reads a later one from the winner's slot.
       await pauseFor(Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now())));
