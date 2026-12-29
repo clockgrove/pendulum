@@ -1943,6 +1943,151 @@ export async function reviewPlanGate({ repo, issue, token, inputs, progress, rec
   return { decision, decisionStage, editCheck, planned, carry, covered };
 }
 
+export async function reviewBranch({ repo, issue, token, inputs, progress, branch, defaultBranch, access, tmp, app, keeper, writersKnown, pendulumTree, protectedList, deadlineAt, usageDir }, st, { begun }, on) {
+  // Pendulum's git runs only in its own mirror (lib/outbox.mjs): the branch reaches the agent's checkout as a bundle, and
+  // every git command there runs in the agent's sandbox (on Actions, as the agent uid). What this stage answers for
+  // starts at GitHub's head now. No GitHub token reaches a child: on Actions the agent reads with its own read-only
+  // token; locally nothing.
+  const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
+  const srt = srtConfined(inputs.harness, process.env);
+  // The PR conflicts after a sibling merged: no red. Unlabelled and In review, the dispatcher sends it back for a rebase.
+  const conflictEnd = async () => {
+    const reason = `PR #${st.pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
+    log(reason);
+    await on.drop();
+    await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
+    await on.finish("delivered", reason);
+  };
+  // Already so as the stage starts, on a head not validated yet, whose checks GitHub therefore never starts: nothing is
+  // set up for it (#1802). Not while a Question of it may stand, which is put back first (questionStands).
+  if (!begun.decision.answers && inputs.ciChecks.length && conflictsAt(st.pr, st.pr.head.sha) && !(await on.headMarks(repo, st.pr.number, issue, st.pr.head.sha, token)).validated) {
+    await conflictEnd();
+    return null;
+  }
+  // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
+  const [preparing, identity] = await Promise.all([on.checkoutStep(progress), on.gitIdentity(app, keeper.getter)]);
+  // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
+  const aheadNotes = await on.listComments(repo, issue, token);
+  const built = aheadRefs(aheadNotes, issue, { writersKnown });
+  const outbox = await on.openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
+  // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
+  outbox.beforePush = () => beforeExit?.();
+  // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
+  // box.carried, read from its history, whatever a record or the issue's relations say). One that is is made a draft
+  // again and waits for its blockers; with none open its own commits go onto the default branch first (reconcile.mjs:
+  // the send-back that follows), so a blocker's commits are never reviewed or merged here. Records whose author
+  // cannot be checked are no answer: no review on a guess, and the next start reads them again.
+  if (built.unread) {
+    preparing.end();
+    const reason = `what PR #${st.pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
+    log(`${reason}; no review`);
+    await on.finish("skipped", reason);
+    return null;
+  }
+  const stillOn = await outbox.carried();
+  if (stillOn) {
+    preparing.end();
+    await on.drop();
+    const ahead = aheadOf(aheadNotes, issue, { writersKnown });
+    const reason = `PR #${st.pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
+    log(reason);
+    await on.setDraft(repo, st.pr.number, true, token);
+    await on.finish("waiting", reason, null, null, { event: BLOCKER_EVENT, on: ahead?.on ? builtOnName(ahead) : null });
+    return null;
+  }
+  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
+  // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
+  outbox.onMoved = on.moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => st.pr?.number ?? null, notify: inputs.notify, log }, token);
+  // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
+  // and what its setup and install run is guarded beside the default branch's.
+  // #1481: a job whose workflow file is not the default branch's runs the default branch's setup, or, unreadable, none.
+  const branchSet = await on.branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [st.checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
+  if (branchSet.block) {
+    preparing.end();
+    await on.drop();
+    await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: branchSet.block.reason, cause: branchSet.block.cause, notify: inputs.notify, stage: "review" }, token);
+    await on.finish("blocked", branchSet.block.reason);
+    return null;
+  }
+  return { childBase, conflictEnd, preparing, identity, built, outbox };
+}
+
+export async function reviewInstall({ repo, issue, token, inputs, progress, branch, access, tmp, pendulumTree, protectedList, deadlineAt }, st, { childBase, preparing, identity, outbox, split }, on) {
+  // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
+  const botWho = commitAuthor(identity);
+  outbox.author = botWho;
+  await on.configureGit(st.checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
+  await outbox.feed();
+  // Whatever an earlier stage left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
+  const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
+  if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
+  // Git LFS before validation and any fix pass: filters set up in the checkout, the branch's objects handed over.
+  const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
+  preparing.end();
+  // Pendulum's own git work on the checkout is done: locally its git state is recorded, and checked before each harness start.
+  backend(childBase).sandbox.pinGitState(childBase);
+  // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's
+  // install and validation run as the agent outside the harness's sandbox.
+  if (access.agent) await on.pinRunnerGit(st.checkout, childBase);
+  if (lfs.used) log(!lfs.ok ? lfs.reason : lfs.warning ? `warning: ${lfs.warning}; the run goes on with pointer files` : "Git LFS: filters set up in the checkout, objects handed over");
+  if (!lfs.ok) {
+    await on.drop();
+    await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "review" }, token);
+    await on.finish("blocked", lfs.reason);
+    return null;
+  }
+  await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
+  // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
+  if (split) await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
+  if (inputs.setup) {
+    const setupStep = { step: "setup", span: true };
+    await progress("setup", setupStep);
+    // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
+    // One that fails while this machine's network is down runs once more after it is back (checkout.mjs runSetup).
+    const tree = access.agent ? await outbox.defaultTree() : st.checkout;
+    const s = await on.runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed before review:" });
+    setupStep.end = Date.now();
+    if (!s.ok) {
+      await on.drop();
+      await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
+      await on.finish("blocked", "setup failed");
+      return null;
+    }
+    const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
+    Object.assign(childBase, wrote);
+    on.allowAgentEnv(Object.keys(wrote));
+  }
+  // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
+  const installTree = access.agent ? pendulumTree : st.checkout;
+  const install = installCommand(installTree, inputs.install);
+  // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
+  // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
+  // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
+  // `follow`: what a hand-over that changes the workflow file's setup, install or commands runs with instead (#1369).
+  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, follow: handoverFollow(inputs, { installTree, local: backend().name === "local" }) };
+  // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
+  // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
+  // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
+  // now, beside the reviewer; on a runner, where an agent call's end stops every run in its lane (proc.mjs laneReap), and
+  // the install would share the reviewer's, it never runs beside one.
+  // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
+  // it is no verdict on the PR. installDeps repairs it (a fetch failing for up to two minutes passes); still broken, the
+  // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
+  const installed = (st.stopInstall = lazyInstall(
+    async (signal) => {
+      if (!install) return { ok: true };
+      const installStep = { step: "setup", span: true };
+      await progress("install", installStep);
+      const i = await on.installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
+      installStep.end = Date.now();
+      if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
+      return i;
+    },
+    { beside: !!backend().sandbox.apart },
+  ));
+  return { botWho, lfs, install, scratch, installed };
+}
+
 async function main() {
   const startedAt = Date.now();
   // Pendulum's own temp directory, 700 and out of the agent's reach; the harness and its commands keep the stage's TMPDIR.
@@ -2015,7 +2160,7 @@ async function main() {
   let agentError = null;
   st.pr = null;
   let issue = null;
-  let writersKnown = false;
+  let writersKnown;
   let access;
   try {
     access = await openAccess({ inputs, repo, args, given: pendulumTree });
@@ -2067,7 +2212,7 @@ async function main() {
   st.lfsAsked = null;
   st.ciAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
-  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, progress, records, access, tmp });
+  const job = Object.freeze({ inputs, repo, issue, token, deadlineAt, args, local, progress, records, access, tmp, branch, defaultBranch, app, keeper, writersKnown, pendulumTree, protectedList, usageDir });
   if (st.pr.html_url) progress.link(`PR #${st.pr.number}`, st.pr.html_url);
   // The work lineage's session (a restored worker session, a fix pass, the answer pass): what a later stage resumes.
   // finish saves it and every other session this stage ran (the reviewer's own), so the review's spend can be checked.
@@ -2298,140 +2443,12 @@ async function main() {
   const { decision: planDecision, decisionStage, editCheck, planned, carry } = plan;
   let { covered } = plan;
 
-  // Pendulum's git runs only in its own mirror (lib/outbox.mjs): the branch reaches the agent's checkout as a bundle, and
-  // every git command there runs in the agent's sandbox (on Actions, as the agent uid). What this stage answers for
-  // starts at GitHub's head now. No GitHub token reaches a child: on Actions the agent reads with its own read-only
-  // token; locally nothing.
-  const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
-  const srt = srtConfined(inputs.harness, process.env);
-  // The PR conflicts after a sibling merged: no red. Unlabelled and In review, the dispatcher sends it back for a rebase.
-  const conflictEnd = async () => {
-    const reason = `PR #${st.pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
-    log(reason);
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "delivered", reason, notify: inputs.notify, stage: "review" }, token);
-    await finish("delivered", reason);
-  };
-  // Already so as the stage starts, on a head not validated yet, whose checks GitHub therefore never starts: nothing is
-  // set up for it (#1802). Not while a Question of it may stand, which is put back first (questionStands).
-  if (!begun.decision.answers && inputs.ciChecks.length && conflictsAt(st.pr, st.pr.head.sha) && !(await headMarks(repo, st.pr.number, issue, st.pr.head.sha, token)).validated) return void (await conflictEnd());
-  // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
-  const [preparing, identity] = await Promise.all([checkoutStep(progress), gitIdentity(app, keeper.getter)]);
-  // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
-  const aheadNotes = await listComments(repo, issue, token);
-  const built = aheadRefs(aheadNotes, issue, { writersKnown });
-  const outbox = await openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
-  // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
-  outbox.beforePush = () => beforeExit?.();
-  // #1729, the one rule before any review: the branch is built on no commit the default branch lacks (outbox.mjs
-  // box.carried, read from its history, whatever a record or the issue's relations say). One that is is made a draft
-  // again and waits for its blockers; with none open its own commits go onto the default branch first (reconcile.mjs:
-  // the send-back that follows), so a blocker's commits are never reviewed or merged here. Records whose author
-  // cannot be checked are no answer: no review on a guess, and the next start reads them again.
-  if (built.unread) {
-    preparing.end();
-    const reason = `what PR #${st.pr.number}'s branch is built ahead on could not be read (a record's author could not be checked)`;
-    log(`${reason}; no review`);
-    await finish("skipped", reason);
-    return;
-  }
-  const stillOn = await outbox.carried();
-  if (stillOn) {
-    preparing.end();
-    await dropLabel();
-    const on = aheadOf(aheadNotes, issue, { writersKnown });
-    const reason = `PR #${st.pr.number}'s branch holds ${stillOn.slice(0, 7)}, a head it was built ahead on that ${defaultBranch} does not have: no review; it is a draft until its own commits are on ${defaultBranch}`;
-    log(reason);
-    await setDraft(repo, st.pr.number, true, token);
-    await finish("waiting", reason, null, null, { event: BLOCKER_EVENT, on: on?.on ? builtOnName(on) : null });
-    return;
-  }
-  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
-  // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
-  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => st.pr?.number ?? null, notify: inputs.notify, log }, token);
-  // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
-  // and what its setup and install run is guarded beside the default branch's.
-  // #1481: a job whose workflow file is not the default branch's runs the default branch's setup, or, unreadable, none.
-  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [st.checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
-  if (branchSet.block) {
-    preparing.end();
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: branchSet.block.reason, cause: branchSet.block.cause, notify: inputs.notify, stage: "review" }, token);
-    await finish("blocked", branchSet.block.reason);
-    return;
-  }
-  // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
-  const botWho = commitAuthor(identity);
-  outbox.author = botWho;
-  await configureGit(st.checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
-  await outbox.feed();
-  // Whatever an earlier stage left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
-  const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
-  if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
-  // Git LFS before validation and any fix pass: filters set up in the checkout, the branch's objects handed over.
-  const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
-  preparing.end();
-  // Pendulum's own git work on the checkout is done: locally its git state is recorded, and checked before each harness start.
-  backend(childBase).sandbox.pinGitState(childBase);
-  // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's
-  // install and validation run as the agent outside the harness's sandbox.
-  if (access.agent) await pinRunnerGit(st.checkout, childBase);
-  if (lfs.used) log(!lfs.ok ? lfs.reason : lfs.warning ? `warning: ${lfs.warning}; the run goes on with pointer files` : "Git LFS: filters set up in the checkout, objects handed over");
-  if (!lfs.ok) {
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "review" }, token);
-    await finish("blocked", lfs.reason);
-    return;
-  }
-  await installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
-  // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
-  if (split) await installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
-  if (inputs.setup) {
-    const setupStep = { step: "setup", span: true };
-    await progress("setup", setupStep);
-    // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
-    // One that fails while this machine's network is down runs once more after it is back (checkout.mjs runSetup).
-    const tree = access.agent ? await outbox.defaultTree() : st.checkout;
-    const s = await runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed before review:" });
-    setupStep.end = Date.now();
-    if (!s.ok) {
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
-      await finish("blocked", "setup failed");
-      return;
-    }
-    const wrote = runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
-    Object.assign(childBase, wrote);
-    allowAgentEnv(Object.keys(wrote));
-  }
-  // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
-  const installTree = access.agent ? pendulumTree : st.checkout;
-  const install = installCommand(installTree, inputs.install);
-  // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
-  // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
-  // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
-  // `follow`: what a hand-over that changes the workflow file's setup, install or commands runs with instead (#1369).
-  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, follow: handoverFollow(inputs, { installTree, local: backend().name === "local" }) };
-  // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
-  // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
-  // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
-  // now, beside the reviewer; on a runner, where an agent call's end stops every run in its lane (proc.mjs laneReap), and
-  // the install would share the reviewer's, it never runs beside one.
-  // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
-  // it is no verdict on the PR. installDeps repairs it (a fetch failing for up to two minutes passes); still broken, the
-  // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
-  const installed = (st.stopInstall = lazyInstall(
-    async (signal) => {
-      if (!install) return { ok: true };
-      const installStep = { step: "setup", span: true };
-      await progress("install", installStep);
-      const i = await installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
-      installStep.end = Date.now();
-      if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
-      return i;
-    },
-    { beside: !!backend().sandbox.apart },
-  ));
+  const tree = await reviewBranch(job, st, { begun }, { ...ends, applyExit, headMarks, checkoutStep, gitIdentity, listComments, openOutbox, setDraft, moveRecorder, branchSettings });
+  if (!tree) return;
+  const { childBase, conflictEnd, outbox } = tree;
+  const setup = await reviewInstall(job, st, { ...tree, split }, { ...ends, applyExit, configureGit, pinRunnerGit, installPlugin, runSetup, runnerFileEnv, allowAgentEnv, installDeps });
+  if (!setup) return;
+  const { botWho, lfs, install, scratch, installed } = setup;
 
   // The maintainers' word since the issue was filed: a Question's answer, a decision recorded in a comment. Read whole
   // or not at all: a partial read could hide the one comment that says "do not merge this".
