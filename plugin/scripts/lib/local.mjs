@@ -21,7 +21,7 @@ import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { gitStoreRoot } from "./git-store.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
-import { declaredLogins } from "./accounts.mjs";
+import { declaredLogins, within } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
 import { codexExecutorHosts, codexExecutorLaunch } from "./codex-executor.mjs";
 import { machineFile, machineRead } from "./machine.mjs";
@@ -1107,7 +1107,6 @@ export function stageLogin(harness, env = {}, home = homedir()) {
 }
 
 const sameDir = (a, b) => resolve(a) === resolve(b) || realish(a) === realish(b);
-const within = (p, d) => p === d || p.startsWith(`${d}/`);
 
 /** The links at the top of a folder, as [{link, real}] (lstat, then the real path they lead to). */
 const topLinks = (dir) => {
@@ -2333,14 +2332,13 @@ const codexDaemonDir = (uid = process.getuid?.() ?? 0) => `/tmp/codex-daemon-${u
  */
 export function codexDaemonViews({ mounts = readOr("/proc/self/mountinfo"), uid = process.getuid?.() ?? 0, hidden = ["/mnt/wslg", "/tmp/.X11-unix"] } = {}) {
   const dir = codexDaemonDir(uid);
-  const under = (p, d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
   const table = String(mounts || "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 5).map((f) => ({ dev: f[2], root: f[3], at: f[4] }));
   // The mount that holds the folder: the deepest one above it, the later of two at one place.
-  const own = table.filter((m) => under(dir, m.at)).reduce((a, m) => (a && a.at.length > m.at.length ? a : m), null);
+  const own = table.filter((m) => within(dir, m.at)).reduce((a, m) => (a && a.at.length > m.at.length ? a : m), null);
   if (!own) return [];
   const inDisk = join(own.root, relative(own.at, dir));
-  const views = table.filter((m) => m !== own && m.dev === own.dev && under(inDisk, m.root)).map((m) => join(m.at, relative(m.root, inDisk)));
-  return [...new Set(views)].flatMap((v) => hidden.filter((h) => under(v, h)).map((h) => [h, v]));
+  const views = table.filter((m) => m !== own && m.dev === own.dev && within(inDisk, m.root)).map((m) => join(m.at, relative(m.root, inDisk)));
+  return [...new Set(views)].flatMap((v) => hidden.filter((h) => within(v, h)).map((h) => [h, v]));
 }
 
 /**
