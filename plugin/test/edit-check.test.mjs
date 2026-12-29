@@ -193,7 +193,7 @@ test("edit check: the work stage's passes read their own credential as they star
   // The edit check reads a credential of its own before setup and install (a federated key has no expiry to wait on);
   // the passes' read is after the checkout's setup and install, just before the hand-off opens.
   const src = readFileSync(join(SCRIPTS, "worker.mjs"), "utf8");
-  const passes = src.indexOf("  st.cred = await credentialEnv(");
+  const passes = src.indexOf("  cred = await credentialEnv(");
   assert.ok(passes > src.indexOf("await installDeps(") && passes < src.indexOf("await openHandoff("), "the passes' credential is read as they start");
   // The third is a project's reader on the reviewer's harness (#1738): that harness's own credential, read in its branch.
   assert.equal((src.match(/credentialEnv\(/g) || []).length, 3, "the passes' read, the edit check's own and the project reader's, nothing shared");
