@@ -164,7 +164,7 @@ test("#391: a stage's quota reading is kept on the holds issue, replacing its ac
   assert.equal((await pick({ comments: [...comments, pasted(BOT, true)], now })).account, "claude-2");
   assert.equal((await pick({ comments: [...comments, pasted(BOT)], now })).account, "claude-3", "Pendulum's own, as written: counted");
   // The stages wire it: a stage's quota reading goes through routeLimits at its end.
-  for (const script of ["worker.mjs", "review.mjs"]) assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", script), "utf8"), /if \(limits && \(usage\.quota \|\| servedSilent\(usage\)\)\) await limits\.reading\(usage\.quota \?\? \{ harness: inputs\.harness, silent: true \}, \{ warmUntil: usage\.cacheWarmUntil \?\? null \}\)/, script);
+  for (const script of ["worker.mjs", "review.mjs"]) assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", script), "utf8"), /if \(st\.limits && \(usage\.quota \|\| servedSilent\(usage\)\)\) await st\.limits\.reading\(usage\.quota \?\? \{ harness: inputs\.harness, silent: true \}, \{ warmUntil: usage\.cacheWarmUntil \?\? null \}\)/, script);
 });
 
 test("with the setting off, or one account, the account step is exactly today's: the default, and no holds read (#268)", async () => {

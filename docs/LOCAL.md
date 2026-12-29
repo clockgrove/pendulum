@@ -425,7 +425,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
-  Set `PENDULUM_APP_ID` to the same id or local doctor fails.
+  `PENDULUM_APP_ID` must hold the same id.
   Install it with **Issues read and write**. It posts Blocked, Question and PR update notices so @mentions reach `PENDULUM_NOTIFY`, even you.
   On issues it edits and deletes comments and adds and removes state, status, `pendulum:active` and `pendulum:after:*` labels.
   On pull requests your login does this because GitHub refuses these writes with an issues-only token.
@@ -662,11 +662,11 @@ Each stage reads the token once from a pipe, never its environment or a file, an
 
 ### What a stage reads under your home
 
-Every sandbox hides your home. These paths remain readable.
+Every sandbox hides your home, except:
 - **The Objective's clone**, caches, usage and temp directories.
 - **Resolved tools** (read-only) include Node, the project's pnpm or yarn, and validation, setup and install tools (including `package.json` scripts and mise, asdf, Volta, pyenv and rbenv pins).
   - If PATH's Node falls outside `engines.node` in the default branch's root `package.json`, stages use the newest match installed by nvm, Volta, mise, asdf or fnm. Pendulum keeps its Node.
-    Without a match, `doctor` and each tick say what to install. Objectives stay Queued until a match appears.
+    Without a match, `doctor` and each tick say what to install. Objectives stay Queued meanwhile.
   - A tool's own install (pyenv version, Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
   - Never a harness, `pendulum`, `srt`, `bwrap` or anything sandbox-writable.
   - `serve` names any unresolved word, rustup's proxies among them.
