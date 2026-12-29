@@ -829,7 +829,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   });
   // The review stage runs it in its own validation path: the stage's checkout, validation commands, env and wall clock;
   // and offers `test` to the answer pass only when there are validation commands.
-  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n(\s+[^\n]*\n)?\s+return \{ head, handover: handoverText, args: \{[^\n]*check: findingCheck, runTest,/);
+  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n(\s+[^\n]*\n)?\s+return \{ head, handover: handoverText, args: \{[^\n]*check: findingCheck, runTest,/);
   assert.equal((reviewSrc.match(/namedTests: inputs\.validation\.length > 0/g) || []).length, 2);
   const comments = [{ id: 1, path: "a", line: 1, body: "b" }];
   assert.match(answerPrompt({ taskCard: "", prNumber: 12, comments, namedTests: true }), /when a test fails without the fix and passes with it, "test": \{"command"/);
@@ -942,7 +942,7 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
     const runTest = async () => ({ failed: true, head: "f8f8118f8f8118", run: "node scripts/test.mjs test/store.test.mjs", code: 1, output });
     const { result: out } = await checked(w, { findings: await list(w), repliesText: replies, check: sure("fixed").check, runTest, diffOf });
     // The review stage's exit: open findings and a conflict (review.mjs passes `sendBack: conflict`).
-    assert.match(reviewSrc, /if \(decision\.findingsOpen && !publishRefused && !overBudget && decideExit\(/);
+    assert.match(reviewSrc, /if \(decision\.findingsOpen && !publishRefused && !st\.overBudget && decideExit\(/);
     assert.match(reviewSrc, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy \}/);
     const d = await exitOn(null, { open: await list(w), found: out.found, sendBack: true });
     assert.deepEqual(d.result, { exit: "delivered", rerun: false, reason: `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (test failed: \`node scripts/test.mjs test/store.test.mjs\` exited 1 on f8f8118)); the review after the rebase answers them (round 1 of ${ANSWER_ROUNDS})` });
@@ -1132,7 +1132,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     atHeadClean(repo);
   });
   // The review stage counts a before as green only with its validated marker and when it is no held red.
-  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
+  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, st\.pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
 });
 
 // ------------------------------------------------------------------ #546: each finding's outcome as data
@@ -1206,9 +1206,9 @@ test("#546: the real finding check writes each finding's outcome into the review
     setSelf(null);
   }
   // The review stage keeps that record: the review it posted, then each open finding it lists before its own check.
-  const posted = reviewSrc.indexOf("await progress.findings({ pr: pr.number, reviews: [posted.review?.id] });");
+  const posted = reviewSrc.indexOf("await progress.findings({ pr: st.pr.number, reviews: [posted.review?.id] });");
   assert.ok(posted > reviewSrc.indexOf("const posted = await postReview("), "the posted review is recorded");
-  const listedAt = reviewSrc.indexOf("await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });");
+  const listedAt = reviewSrc.indexOf("await progress.findings({ pr: st.pr.number, items: listedFindings(listedOpen), listed: true });");
   assert.ok(listedAt > reviewSrc.indexOf("const listedOpen = await unaddressedReviewComments(") && listedAt < reviewSrc.indexOf("await judgeAnswers(again,"), "the listed findings are recorded before any check");
   assert.match(reviewSrc, /if \(again\.length\) await progress\.findings\(\{ items: listedFindings\(toAnswer\), listed: true \}\);/);
   assert.match(reviewSrc, /args: \{[^\n]*opts: token, progress \} \};[\s\S]*?const r = await checkAnswers\(\{ \.\.\.args, judged: pre\?\.judged \?\? null \}\)/);

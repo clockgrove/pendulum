@@ -483,12 +483,12 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   // worker.mjs says so where it learns it is a send-back's rebase, and notes the account line it writes before it can
   // know. Its card is posted before that (#1072, the checkout step), naming no kind for a stage that has a PR.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
-  const [before, after] = src.split("\n      rebaseStage = { conflict: rebaseConflict };\n");
-  assert.match(after, /^ {6}\/\/[^\n]*\n {6}progress\.rebaseStage\(\);\n/);
-  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(progress\), [^\n]*\]\);\n(?![^]*await progress\()/, "no write names the stage before it knows");
+  const [before, after] = src.split("\n      st.rebaseStage = { conflict: rebaseConflict };\n");
+  assert.match(after, /^ {6}\/\/[^\n]*\n {6}st\.progress\.rebaseStage\(\);\n/);
+  assert.match(before.slice(before.indexOf("\n  async function run() {\n")), /\n {2}if \(prNow\) st\.progress\.kindPending\(\);\n {2}const \[preparing, [^\n]*\] = await Promise\.all\(\[checkoutStep\(st\.progress\), [^\n]*\]\);\n(?![^]*await st\.progress\()/, "no write names the stage before it knows");
   assert.ok(before.includes("\n  async function run() {\n"));
-  assert.match(before, /\n {2}if \(acct\.note\) progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
-  assert.match(before, /\n {2}const planned = await planGate\(\{[^\n]*, check: editCheck, progress: progress\.note \}\);\n/);
+  assert.match(before, /\n {2}if \(acct\.note\) st\.progress\.note\(acct\.note, \{ step: "setup", account: acct\.note \}\);\n/);
+  assert.match(before, /\n {2}const planned = await planGate\(\{[^\n]*, check: editCheck, progress: st\.progress\.note \}\);\n/);
 });
 
 test("every write goes through one queue: the exit write lands last, after the forced writes queued before it, however slow the write ahead of them", async () => {
