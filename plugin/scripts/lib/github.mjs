@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
+import { reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -2117,7 +2117,7 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
   // Every thread, a page of 100 at a time (THREAD_PAGES at most).
   for (let page = 0; page < THREAD_PAGES; page += 1) {
     const data = await graphql(
-      `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line originalLine comments(first: 50) { nodes { databaseId body authorAssociation author { __typename login ... on User { databaseId } } pullRequestReview { body authorAssociation author { __typename login } } } } } } } } }`,
+      `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line originalLine comments(first: 50) { nodes { databaseId body authorAssociation author { __typename login ... on User { databaseId } } pullRequestReview { databaseId state body authorAssociation author { __typename login } } } } } } } } }`,
       { owner: repo.owner, name: repo.name, n: Number(number), after },
       opts,
     );
@@ -2129,8 +2129,11 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
   noteWait({ kind: "pull", repo: repo.full, number, facts: { threads: { total: nodes.length, open: nodes.filter((t) => !t.isResolved).length } } });
   // Every author's push access the trust checks in threadsOf read, verified first (verifyAuthors).
   await verifyAuthors(repo, nodes.flatMap((t) => (t.comments?.nodes || []).flatMap((c) => [asRest(c.author, c.authorAssociation), asRest(c.pullRequestReview?.author, c.pullRequestReview?.authorAssociation)])), opts);
-  return threadsOf(nodes, { issue, thirdParty, unlisted });
+  const timeline = nodes.some((t) => rootReview(t)?.state === "DISMISSED") ? await listTimeline(repo, number, opts) : [];
+  return threadsOf(nodes, { issue, thirdParty, unlisted, timeline });
 }
+
+const rootReview = (t) => t.comments?.nodes?.[0]?.pullRequestReview;
 
 /** An author as REST shows it (GraphQL names a Bot without "[bot]"), for trustedAuthor. */
 const asRest = (author, association, body) => ({ user: { type: author?.__typename, login: author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login, ...(Number.isInteger(author?.databaseId) ? { id: author.databaseId } : {}) }, author_association: association, body });
@@ -2140,13 +2143,15 @@ const asRest = (author, association, body) => ({ user: { type: author?.__typenam
  * (reviewThreads says how), with the trust its authors' reads left (logic.mjs trustedAuthor): `thirdParty`, the named
  * reviewers; `unlisted`, whether any other reviewer's thread is classified.
  */
-export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
+export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false, timeline = [] }) {
   const mark = marker(issue, "review");
   const named = new Set(thirdParty.map((l) => String(l).toLowerCase()));
-  return (nodes || []).map((t) => {
+  const stands = reviewStands(timeline);
+  return (nodes || []).flatMap((t) => {
     const comments = t.comments?.nodes || [];
     const root = comments[0];
-    const review = root?.pullRequestReview;
+    const review = rootReview(t);
+    if (!stands(review?.state, review?.databaseId)) return [];
     const ours = !!root && String(review?.body || "").includes(mark) && trustedAuthor(asRest(review?.author, review?.authorAssociation));
     // A reviewer outside Pendulum is told by the root comment's own author, as the answer pass's list tells it.
     const author = root?.author ? asRest(root.author).user.login : null;

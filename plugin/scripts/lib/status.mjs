@@ -25,7 +25,7 @@ import { sendBacksOf } from "./updates.mjs";
 import { checkRunSteps, githubNow, lacksPermission, unseenWhy, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf, noServeOf } from "./attention.mjs";
-import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
+import { GO_AFTER, exitsOf, factsOf, leaseOf, reconcile, stageCardOf, stateSettings, unreadBlockersWhy } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { heldOf, holdFix } from "./cap-hold.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
@@ -336,7 +336,8 @@ const ORDER_WHY = {
 };
 
 function reviewNow(f) {
-  if (f.builtAhead && unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
+  if (f.blockers?.unseen) return { kind: "waiting-on", issue: null, issues: [], unseen: f.blockers.unseen, why: unreadBlockersWhy(f.blockers.unseen), since: null, url: f.pr?.url ?? null };
+  if (unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
   if (f.builtAhead && f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "it is built ahead on that issue's pull request; its own draft PR waits for it to close", since: null, url: f.pr?.url ?? null };
   if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
   const w = f.wait;
@@ -756,10 +757,10 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       }
     }
     // Built ahead (#1729): its status label says its draft PR waits for a blocker, named by the same relations.
-    const builtAhead = o.state === "In review" && names(byNumber.get(n)).includes(BUILT_AHEAD_LABEL);
-    if (builtAhead) f.builtAhead = true;
-    if (queued || builtAhead) {
-      const i = byNumber.get(n) ?? {};
+    const i = byNumber.get(n) ?? {};
+    f.builtAhead = o.state === "In review" && names(i).includes(BUILT_AHEAD_LABEL);
+    const merging = o.state === "In review" && p && !p.draft && !reviewing && settings.autoMerge !== false;
+    if (queued || f.builtAhead || (merging && i.issue_dependencies_summary?.total_blocked_by > 0)) {
       // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
       if (noBlockersCounted(i)) f.blockers = [];
       else {
@@ -773,7 +774,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         });
         // A counted blocker the list left out (one the token may not see) holds the Objective, as in the dispatcher.
         const open = unread(rel) ? null : openBlockersOf({ issue_dependencies_summary: i.issue_dependencies_summary, blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full);
-        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
+        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unseen: open.unseen, unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
       if (queued && !f.blockers?.length && !unread(f.blockers)) {
         // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
@@ -817,7 +818,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
     pr = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${named}`);
     if (unread(pr)) return null;
   }
-  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
+  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, blocked: { names: [], unseen: 0 }, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
   const decision = reconcile(facts);
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
     const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
@@ -898,6 +899,7 @@ function nowWords(o) {
     case "paused":
       return `its ${n.stage} stage is paused since ${at(n.since)}: ${n.why} (${n.url})`;
     case "waiting-on":
+      if (n.unseen) return `Waiting on dependencies. ${n.why}`;
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "base-waiting": {
       const jobs = n.jobs.map((c) => codeSpan(c)).join(", ");

@@ -212,6 +212,12 @@ test("#1706: an Objective stopped in review goes back to its review when resumed
   assert.notEqual(await drive(reviewBackSteps({ was: stopped[0], events: null, label: "pendulum:objective" }), (s) => good[s.read]), null);
 });
 
+test("#1866: a built-ahead draft keeps waiting on named blockers when another is unseen", () => {
+  const issue = { ...facts().issue, blocked: ["#3", "#4"], blockersUnread: 1 };
+  const d = decided({ issue, ahead: { phase: "built", on: 3 }, exits: [exit("waiting", -5, { pr: 40, event: "blocker", on: "#3" })], pr: open({ draft: true }) });
+  assert.deepEqual([d.action, d.event], ["wait", "blocker"]);
+});
+
 test("#1866: a short relation list holds both merge decisions and a restack, without stopping work", () => {
   const listed = { ...issue(), issue_dependencies_summary: { total_blocked_by: 1 }, blockedBy: [] };
   const read = factsOf({ issue: listed, comments: [], now: NOW, maxParts: 6 }).issue;

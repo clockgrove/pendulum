@@ -244,14 +244,14 @@ export const postAnswered = (repo, a, { opts, extra = "" }) =>
 const unwritten = (what, issue) => (e) => log(`#${issue}: the ${what} was not written (${String(e?.status ?? e?.message ?? "error").slice(0, 80)}); the comment is judged again where it is next read`);
 
 /**
- * A comment can answer only an issue Question. The launcher checks now, the sandbox sweep after its launch grace.
+ * A PR Question waits for ready while its PR is open. Once closed, a comment on the issue can answer it.
  * An unread PR or comment list leaves the decision for a later tick.
  */
 export function* answerSteps({ issue, state, held = false, graceMs = 0, now = Date.now() }) {
   if (state !== "Question" || held) return null;
   const question = yield { read: "asked" };
   const asked = question?.at;
-  if (!asked || prQuestion(question)) return null;
+  if (!asked) return null;
   let pr;
   try {
     pr = yield { read: "pr" };
@@ -262,6 +262,7 @@ export function* answerSteps({ issue, state, held = false, graceMs = 0, now = Da
   try {
     let comments;
     if (pr) {
+      if (prQuestion(question)) return null;
       comments = yield { read: "comments" };
       if (!comments) return { retry: "comments" };
       if (questionFormOf(comments, { issue, since: asked }) !== "issue") return null;

@@ -3919,6 +3919,15 @@ export function restartedAt(comments) {
   return last;
 }
 
+// A push can dismiss an approval without its author withdrawing a word. Only that dismissal has a commit.
+export function reviewStands(timeline) {
+  const stale = new Set();
+  for (const { event, dismissed_review: review } of timeline) {
+    if (event === "review_dismissed" && review?.state?.toUpperCase() === "APPROVED" && review.dismissal_commit_id) stale.add(Number(review.review_id));
+  }
+  return (state, id) => state !== "DISMISSED" || stale.has(id);
+}
+
 export function maintainerDecisions(comments, timeline = []) {
   const all = comments || [];
   // A restart (stop.mjs restartObjective) starts from the issue's current text: what was said before it is no decision.
@@ -3931,16 +3940,12 @@ export function maintainerDecisions(comments, timeline = []) {
   const pendulumThread = (c) => c?.kind === "line" && pendulumReviews.has(c.pull_request_review_id);
   // Each review's state (APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED), its body empty or not: an inline comment
   // carries the state of the review it was posted in.
-  // A push can dismiss an approval without its author withdrawing a word. Only that dismissal has a commit.
-  const stale = new Set();
-  for (const { event, dismissed_review: review } of timeline) {
-    if (event === "review_dismissed" && review?.state?.toUpperCase() === "APPROVED" && review.dismissal_commit_id) stale.add(Number(review.review_id));
-  }
+  const stands = reviewStands(timeline);
   const reviewId = (c) => c.kind === "review" ? c.id : c.kind === "line" ? c.pull_request_review_id : null;
   const reviewStates = new Map(all.filter((c) => c?.kind === "review").map((r) => [r.id, r.state ?? null]));
   const stateOf = (c) => reviewStates.get(reviewId(c)) ?? null;
   return all
-    .filter((c) => stateOf(c) !== "DISMISSED" || stale.has(reviewId(c)))
+    .filter((c) => stands(stateOf(c), reviewId(c)))
     .filter((c) => c?.user?.type !== "Bot" && !(c.body || "").includes("<!-- pendulum:") && (c.body || "").trim() && !pendulumThread(c) && !(Date.parse(c.created_at) <= since))
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     .map((c) => ({ author: c.user?.login ?? "?", authorId: c.user?.id ?? null, at: c.created_at, body: c.body.trim(), key: `${c.kind || "comment"}:${c.id}`, kind: c.kind || "comment", state: stateOf(c), seen: latest(c.created_at, c.updated_at), ...(c.on ? { on: c.on } : {}), ...(typeof c.html_url === "string" && c.html_url ? { url: c.html_url } : {}) }));

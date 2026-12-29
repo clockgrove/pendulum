@@ -990,7 +990,9 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   for (const c of replies.filter(personAnswer)) personReplies.set(c.in_reply_to_id, [...(personReplies.get(c.in_reply_to_id) || []), { by: c.user?.login ?? null, body: String(c.body ?? ""), ...(c.created_at ? { at: c.created_at } : {}) }]);
   // A writer's thread the finding check judged settled (its verdict in the thread, #752) is answered for the stage, though
   // only a person resolves it: the merge pass waits for that (conversationSteps).
-  const candidates = [...roots, ...theirs].filter((c) => !(writerIds.has(c.id) && threads.get(c.id)?.judged));
+  // REST can identify our own or a named reviewer's root even when reviewThreads omitted its dismissed review.
+  const dismissed = new Set(reviews.filter((r) => r.state === "DISMISSED").map((r) => r.id));
+  const candidates = [...roots, ...theirs].filter((c) => (threads.has(c.id) || !dismissed.has(c.pull_request_review_id)) && !(writerIds.has(c.id) && threads.get(c.id)?.judged));
   // A resolved thread is an answered finding: resolved on the finding check's yes, or by a person.
   const resolved = new Set([...threads.values()].filter((t) => t.resolved).map((t) => t.rootId));
   // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and

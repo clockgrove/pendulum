@@ -2098,10 +2098,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A pendulum:local Objective in review whose review a local loop owes gets a Running one's day, on any route's tick.
         if (hasLocalLabel(issue) && !localHeld?.[issue.number] && statuses[issue.number] === "In review" && (await reviewLapsed(issue))) continue;
         // Send-backs follow routing too: a pendulum:local PR is its local loop's to rebase, the rest the Action's.
-        if (!backend().trigger.routes(issue)) continue;
         // A restart waiting for its stage to stop: nothing merges, updates or sends it back meanwhile.
-        if (restarting[issue.number]) continue;
-        if (statuses[issue.number] !== "In review" || !recon[issue.number]) continue;
+        if (!owed(issue)) continue;
         timelines[issue.number] ??= await timelineHere(issue);
         if (await draftHeld(issue.number, timelines[issue.number])) continue;
         // Prefetched before any merge: once a PR of this tick has merged, the default branch moved, and what was read
@@ -2332,6 +2330,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
         const n = issue.number;
+        if (d.action === "wait" && d.unseen) log(`  #${n}: PR #${open.number}: ${d.why}`);
         if (dryRun) {
           // The merge order as the act would read it (act.mjs ordered), with no note written: a held PR is neither
           // updated nor sent back.

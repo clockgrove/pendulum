@@ -1310,10 +1310,8 @@ function decide(f) {
   return d;
 }
 
-const unreadWait = (state, unseen) => ({
-  state, action: "wait", event: "read",
-  why: `Pendulum's token cannot read ${unseen} Blocked-by ${unseen === 1 ? "dependency" : "dependencies"}. Remove the dependency on GitHub or give the token access. Pendulum checks again next tick.`,
-});
+export const unreadBlockersWhy = (unseen) => `Pendulum's token cannot read ${unseen} Blocked-by ${unseen === 1 ? "dependency" : "dependencies"}. Remove the dependency on GitHub or give the token access. Pendulum checks again next tick.`;
+const unreadWait = (state, unseen) => ({ state, action: "wait", event: "read", unseen, why: unreadBlockersWhy(unseen) });
 
 /**
  * The wait of an Objective built ahead whose stage ended with its PR a draft on its blocker's code (#1729): while any
@@ -1322,8 +1320,8 @@ const unreadWait = (state, unseen) => ({
  */
 function aheadWait(f) {
   const { pr } = f;
-  if (f.issue.blockersUnread) return unreadWait("In review", f.issue.blockersUnread);
   if (f.issue.blocked?.length) return { state: "In review", action: "wait", event: BLOCKER_EVENT, until: null, why: `built ahead; its PR is a draft until ${f.issue.blocked.join(", ")} ${f.issue.blocked.length > 1 ? "have" : "has"} closed` };
+  if (f.issue.blockersUnread) return unreadWait("In review", f.issue.blockersUnread);
   if (pr?.state !== "open") return { state: "In review", action: "wait", event: "pr", why: "its PR is not open" };
   return { state: "In review", action: "send back", stage: "work", restack: true, why: `every blocker has closed: PR #${pr.number}'s own commits go onto the default branch` };
 }

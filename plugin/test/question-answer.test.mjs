@@ -75,6 +75,12 @@ test("a split: an answer a maintainer gave on part 1's PR is a decision for part
   assert.deepEqual(decisionsOf([onIssue, onPart1, stranger, notice(7, 0, "pr")]).map((d) => [d.on, d.body]), [["issue", "Use two PRs."], ["pr", "Follow the acceptance entry: strings of digits are accepted."]]);
 });
 
+test("#1867: an issue answer reaches the screen after the Question's draft PR closes", async () => {
+  const reads = { asked: { at: at(0), form: "pr" }, pr: null, decisions: [{ at: at(60), on: "issue" }], comments: [] };
+  const { value } = await stepsOf(answerSteps({ issue: 7, state: "Question" }), (s) => reads[s.read]);
+  assert.equal(value?.decisions[0].at, at(60));
+});
+
 test("#1867: a sandbox waits for ready on a PR Question and screens only fresh issue answers", async () => {
   repo();
   setSelf(BOT.login);
