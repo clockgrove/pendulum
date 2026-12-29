@@ -127,7 +127,7 @@ test("a review LFS failure drops and blocks before installing the plugin", async
   assert.deepEqual(calls, ["git", "feed", "refs/remotes/origin/pendulum/7", "end", "drop", block, ["blocked", failed.reason]]);
 });
 
-test("review applies the detailed setup failure and finishes with a separate summary", async () => {
+test("review blocks and finishes with the setup failure's own reason", async () => {
   const { job, st, tree, on, calls } = stage();
   job.inputs.setup = "prepare";
   const reason = "detail";
@@ -142,8 +142,7 @@ test("review applies the detailed setup failure and finishes with a separate sum
   assert.equal(block.cause, "setup");
   assert.equal(block.commands, commandsDigest(job.inputs));
   assert.equal(finish[0], "blocked");
-  assert.equal(typeof finish[1], "string");
-  assert.notEqual(finish[1], reason);
+  assert.equal(finish[1], reason);
 });
 
 test("a split review hands on the author, LFS, scratch tree and the one stoppable install", async () => {
