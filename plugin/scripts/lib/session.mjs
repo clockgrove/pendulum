@@ -4317,8 +4317,11 @@ export function doctorBlock(rows) {
 const mention = (notify) => (notify ? `@${notify} ` : "");
 
 /** A Blocked notice's text after its marker (applyExit, sayBlock): who it tells, blockedLine, the last output, the cause line. */
-export const blockedBody = ({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false }) =>
-  `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+export function blockedBody({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false, key = null }, now = new Date()) {
+  const body = `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+  // Status orders repeated Blocks by the notice's last edit.
+  return key ? `${body}\n<!-- ${now.toISOString()} -->` : body;
+}
 
 /**
  * Post the notice, and the finish card, of a Block whose record stands without one (reconcile.mjs blockUnsaid), from
@@ -4430,7 +4433,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     const say = async () => {
       await draw();
       // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged });
+      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged, key });
       // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
       const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
         const last = exitsOf(list, issue).records?.at(-1);

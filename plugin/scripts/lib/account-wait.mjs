@@ -20,6 +20,12 @@ import { accountPin, routeTwoLine } from "./accounts.mjs";
 /** The wait record's marker, the first line of Pendulum's own comment on the PR. */
 export const accountWaitMark = (issue) => marker(issue, "account-wait");
 
+/** A repeated wait must be newer than the review label that started it. */
+export function accountWaitBody(line, limit, now = new Date()) {
+  const then = limit ? `The review goes on on another account: Pendulum puts \`${REVIEW_LABEL}\` back on this PR at its next tick.` : `The review waits; once one account label or none is left, Pendulum puts \`${REVIEW_LABEL}\` back on this PR and the review goes on.`;
+  return `Pendulum: ${line}. ${then}\n<!-- ${now.toISOString()} -->`;
+}
+
 /**
  * Make a stage wait, as above: on two account labels (`two`), or, with `limit` (the line naming the account a usage limit
  * holds), to go on on another account. `stage` "review" with its PR (`pr`, the PR or its number), else a work stage,
@@ -32,8 +38,7 @@ export async function waitOnAccounts({ repo, issue, stage, pr = null, two = null
   const prNumber = typeof pr === "object" && pr ? pr.number : pr;
   if (stage === "review" && prNumber) {
     // The record first: a label taken off with no record would wait for nothing.
-    const then = limit ? `The review goes on on another account: Pendulum puts \`${REVIEW_LABEL}\` back on this PR at its next tick.` : `The review waits; once one account label or none is left, Pendulum puts \`${REVIEW_LABEL}\` back on this PR and the review goes on.`;
-    await upsertComment(repo, prNumber, accountWaitMark(issue), `Pendulum: ${line}. ${then}`, opts);
+    await upsertComment(repo, prNumber, accountWaitMark(issue), accountWaitBody(line, limit), opts);
     await removeLabel(repo, prNumber, REVIEW_LABEL, opts);
     // Two account labels: a wait on a person, so Pendulum no longer drives the PR in the merge order (overlap.mjs endDrive).
     if (!limit) await endDrive(repo, issue, opts);

@@ -18,7 +18,8 @@ import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, blockedBody, lateQuestion, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
-import { classicUnseen, prUnchanged } from "../scripts/lib/github.mjs";
+import { classicUnseen, commentChange, prUnchanged } from "../scripts/lib/github.mjs";
+import { PROBE_STOP_KEY } from "../scripts/lib/probe.mjs";
 
 setSelf("pendulum[bot]");
 const NOW = Date.parse("2026-12-03T12:00:00Z");
@@ -1164,6 +1165,13 @@ test("a delivery whose PR GitHub will not mark ready Blocks, and one it marks st
   assert.deepEqual([refused.exit, refused.cause], ["blocked", "pendulum"]);
   const marked = { exit: "delivered" };
   assert.deepEqual([(await readied(marked, draft, async (p) => ({ ...p, draft: false }))).draft, marked.exit], [false, "delivered"]);
+});
+
+test("a repeated keyed Block edits its notice so it sorts after intervening Blocks", () => {
+  const mark = marker(7, "blocked", PROBE_STOP_KEY);
+  const body = (min) => blockedBody({ issue: 7, stage: "work", reason: "gap", key: PROBE_STOP_KEY, repo: { full: "o/r" } }, new Date(at(min)));
+  const first = commentChange(null, mark, body(-2));
+  assert.notEqual(commentChange({ body: first }, mark, body(0)), null);
 });
 
 test("a Block whose notice never reached the issue is found by a later pass until one is there, and by none after", () => {

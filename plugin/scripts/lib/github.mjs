@@ -1513,15 +1513,33 @@ export const repoOf = (full) => {
 
 // One tick or stage's display writes share GitHub's latest list. The facts it decided on stay as read.
 const LABELS = Symbol("labels");
-export const labelScope = (repo) => ({ ...repo, [LABELS]: new Map() });
-export const labelsNow = (repo, number, shown) => repo?.[LABELS]?.get(number) ?? shown;
-export function noteLabels(repo, item) {
-  if (Array.isArray(item?.labels)) repo[LABELS]?.set(item.number, item.labels);
-  return item;
+export const labelScope = (repo) => ({ ...repo, [LABELS]: { writes: 0, items: new Map() } });
+export const labelsNow = (repo, number, shown) => repo?.[LABELS]?.items.get(number)?.labels ?? shown;
+
+/** Capture before sending. A write answered meanwhile supersedes this request for its issue or PR alone. */
+export function labelRequest(repo) {
+  const scope = repo[LABELS];
+  const sent = scope?.writes;
+  const keep = (number, labels, write) => {
+    if (!scope) return;
+    const last = scope.items.get(number);
+    if (last?.written > sent) labels = last.labels;
+    scope.items.set(number, { labels, written: write ? ++scope.writes : last?.written });
+  };
+  return {
+    read(item) {
+      if (Array.isArray(item?.labels)) keep(item.number, item.labels, false);
+      return item;
+    },
+    write(number, labels) {
+      keep(number, labels, true);
+      return labels;
+    },
+  };
 }
 
 export async function getIssue(repo, number, opts) {
-  return noteLabels(repo, await rest(`repos/${repo.full}/issues/${number}`, opts));
+  return labelRequest(repo).read(await rest(`repos/${repo.full}/issues/${number}`, opts));
 }
 
 /** recentlyClosedByLabel's `since` for a window opening at `from` (ms): the hour it falls in, so one URL an hour. */
@@ -1535,8 +1553,9 @@ export const closedSince = (from) => new Date(Math.floor(from / 3600_000) * 3600
 export async function recentlyClosedByLabel(repo, label, hours, opts) {
   const from = Date.now() - hours * 3600_000;
   const since = closedSince(from);
+  const { read } = labelRequest(repo);
   const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, paginate: true });
-  return (items || []).filter((i) => !i.pull_request && !(Date.parse(i.updated_at) < from)).map((i) => noteLabels(repo, i));
+  return (items || []).filter((i) => !i.pull_request && !(Date.parse(i.updated_at) < from)).map(read);
 }
 
 /**
@@ -1560,7 +1579,8 @@ export async function closedPrsUpdatedSince(repo, since, opts) {
 export const openIssuesOf = (items) => (items || []).filter((i) => !i.pull_request && i.state === "open");
 
 export async function listIssuesByLabel(repo, label, opts) {
-  return openIssuesOf(await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true })).map((i) => noteLabels(repo, i));
+  const { read } = labelRequest(repo);
+  return openIssuesOf(await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true })).map(read);
 }
 
 /**
@@ -1690,26 +1710,27 @@ export function watchedIssue(i) {
  * read of the issue decides, so a spent GraphQL quota hides no stop.
  */
 export async function readWatched(repo, number, opts) {
+  const { read } = labelRequest(repo);
   const d = await graphql(WATCH_QUERY, { owner: repo.owner, name: repo.name, number }, { token: opts.token, noRateWait: true, deadlineAt: Date.now() }).catch(() => null);
   const issue = watchedIssue(d?.repository?.issue);
   if (!issue) return getIssue(repo, number, opts);
   noteIssueRead(`repos/${repo.full}/issues/${number}`, issue);
-  return noteLabels(repo, { ...issue, repository_url: `${API()}/repos/${repo.full}` });
+  return read({ ...issue, repository_url: `${API()}/repos/${repo.full}` });
 }
 
 export async function addLabels(repo, number, labels, opts) {
-  const answer = await rest(`repos/${repo.full}/issues/${number}/labels`, { ...opts, method: "POST", body: { labels } });
-  return noteLabels(repo, { number, labels: answer }).labels;
+  return labelRequest(repo).write(number, await rest(`repos/${repo.full}/issues/${number}/labels`, { ...opts, method: "POST", body: { labels } }));
 }
 
 export async function removeLabel(repo, number, label, opts) {
+  const { write } = labelRequest(repo);
   try {
     const labels = await rest(`repos/${repo.full}/issues/${number}/labels/${encodeURIComponent(label)}`, { ...opts, method: "DELETE" });
-    return noteLabels(repo, { number, labels }).labels;
+    return write(number, labels);
   } catch (e) {
     if (e.status !== 404) throw e;
     const shown = labelsNow(repo, number);
-    if (shown) repo[LABELS].set(number, labelNames(shown).filter((l) => l !== label));
+    write(number, shown && labelNames(shown).filter((l) => l !== label));
   }
 }
 
@@ -1928,11 +1949,11 @@ export const ownHeadPrs = (list) => (Array.isArray(list) ? list.filter(headInRep
 
 /** The open PR from branch `head` of `repo` itself (ownHeadPrs), or null. */
 export async function findPr(repo, head, opts) {
-  return noteLabels(repo, ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts))[0] ?? null);
+  return labelRequest(repo).read(ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts))[0] ?? null);
 }
 
 export async function getPr(repo, number, opts) {
-  return noteLabels(repo, await rest(`repos/${repo.full}/pulls/${number}`, opts));
+  return labelRequest(repo).read(await rest(`repos/${repo.full}/pulls/${number}`, opts));
 }
 
 /** Queue membership at the PR head, never the queue's synthetic merge commit. */
@@ -1994,12 +2015,12 @@ export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 250
 }
 
 export async function createPr(repo, { head, base, title, body, draft }, opts) {
-  return noteLabels(repo, await rest(`repos/${repo.full}/pulls`, { ...opts, method: "POST", body: { head, base, title, body, draft: !!draft } }));
+  return labelRequest(repo).read(await rest(`repos/${repo.full}/pulls`, { ...opts, method: "POST", body: { head, base, title, body, draft: !!draft } }));
 }
 
 /** Change a PR's title or body. */
 export async function updatePr(repo, number, fields, opts) {
-  return noteLabels(repo, await rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields }));
+  return labelRequest(repo).read(await rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields }));
 }
 
 /** A reply in a review comment's thread. */

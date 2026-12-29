@@ -4,7 +4,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ACTIVE_LABEL, activeStage, bareOf, draftStatus, latestShows, leftSteps, offSteps, statusOwed, statusSteps, tickSteps } from "../scripts/lib/active.mjs";
-import { labelScope, noteLabels } from "../scripts/lib/github.mjs";
+import { labelRequest, labelScope, labelsNow } from "../scripts/lib/github.mjs";
 import { issueStatus, stateSteps } from "../scripts/lib/reconcile.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 
@@ -164,16 +164,38 @@ test("unknown states cost one read and a delete's answer supersedes it", () => {
   assert.equal(steps.next([{ name: "pendulum:running" }, { name: "pendulum:draft" }]).done, true);
 });
 
-test("a stage skips active cleanup where the last label answer shows it absent", () => {
-  const shown = new Map([[7, []], [70, [ACTIVE_LABEL]]]);
-  const off = offSteps(7, { prs: [70], shown });
-  assert.equal(off.next().value.number, 70);
-  assert.equal(off.next([]).value.read, "lease");
+test("drawing Blocked clears a Running label first seen in the add's answer", () => {
+  const steps = stateSteps(7, ["pendulum:queued"], "Blocked");
+  assert.deepEqual(steps.next().value.labels, ["pendulum:blocked"]);
+  const answer = [{ name: "pendulum:running" }, { name: "pendulum:blocked" }];
+  assert.equal(steps.next(answer).value.label, "pendulum:running");
+});
+
+test("a stage takes active off its PR even when the last listing omits it", async () => {
+  const repo = labelScope({});
+  const { wrote, perform } = github();
+  const stage = activeStage(7, "me", perform, undefined, {}, repo);
+  stage.add(70);
+  labelRequest(repo).read({ number: 70, labels: [] });
+  await stage.end();
+  assert.deepEqual(wrote.slice(-2), [["off", 70], ["off", 7]]);
+});
+
+test("a PR read sent before a label write answered cannot replace its list", () => {
+  const repo = labelScope({});
+  const add = labelRequest(repo);
+  const { read } = labelRequest(repo);
+  add.write(70, [ACTIVE_LABEL]);
+  const pr = { number: 70, labels: [] };
+  read(pr);
+  assert.deepEqual(labelsNow(repo, 70), [ACTIVE_LABEL]);
+  labelRequest(repo).read(pr);
+  assert.deepEqual(labelsNow(repo, 70), []);
 });
 
 test("the next status decision uses the last answer for its issue", () => {
   const repo = labelScope({});
-  noteLabels(repo, { number: 7, labels: [{ name: "pendulum:queued" }] });
+  labelRequest(repo).read({ number: 7, labels: [{ name: "pendulum:queued" }] });
   const shows = latestShows(repo, { issue: 7, labels: ["pendulum:building"], want: "pendulum:queued" });
   assert.equal(statusOwed(shows), false);
 });

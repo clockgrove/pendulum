@@ -13,7 +13,7 @@
 //
 // The issue's label goes on first and comes off last, so a PR never carries it without its issue, which is where a
 // later pass looks for one left on.
-import { githubNow, labelsNow, listComments, noteLabels, ownHeadPrs, primeWriters, rest } from "./github.mjs";
+import { githubNow, labelRequest, labelsNow, listComments, ownHeadPrs, primeWriters, rest } from "./github.mjs";
 import { labelNames } from "./issue-meta.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { log } from "./inputs.mjs";
@@ -35,14 +35,10 @@ const failed = (issue) => (e) => log(`#${issue}: ${ACTIVE_LABEL}: ${String(e?.me
  * came off, so the label goes back on. A stage takes its lease before it puts the label on, so one that begins after
  * that read puts its own on after this removal. Returns whether it went back on.
  */
-export function* offSteps(issue, { prs = null, holder = null, shown = new Map() } = {}) {
+export function* offSteps(issue, { prs = null, holder = null } = {}) {
   const on = prs ?? (yield { read: "prs", issue });
-  for (const n of [...on, issue]) {
-    // A dead stage can leave no issue labels to go by. One delete costs no more than a read.
-    const have = shown.get(n) ?? [ACTIVE_LABEL];
-    const { labels } = yield* displaySteps(n, have, [], (all) => all.filter((l) => l === ACTIVE_LABEL));
-    shown.set(n, labels);
-  }
+  const shown = new Map();
+  for (const number of [...on, issue]) shown.set(number, yield { write: "off", number, label: ACTIVE_LABEL });
   const lease = yield { read: "lease", issue };
   if (!stageRuns(lease) || holds(lease.holder, holder)) return false;
   for (const n of [issue, ...on]) yield* displaySteps(n, shown.get(n), [ACTIVE_LABEL]);
@@ -126,7 +122,10 @@ const io = (repo, opts, over = null) => async (s) => {
     }
     return answer;
   }
-  if (s.read === "prs") return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${s.issue}`)}&per_page=100`, once(opts))).map((pr) => noteLabels(repo, pr)).filter(showsActive).map((p) => p.number);
+  if (s.read === "prs") {
+    const { read } = labelRequest(repo);
+    return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${s.issue}`)}&per_page=100`, once(opts))).map(read).filter(showsActive).map((p) => p.number);
+  }
   const writersKnown = await primeWriters(repo, once(opts));
   const comments = await listComments(repo, s.issue, { ...once(opts), fresh: true });
   const lease = restingLease(leaseOf(comments, s.issue, githubNow(), { writersKnown }), over);
@@ -164,15 +163,12 @@ export const showStatus = (repo, shows, opts, over) => drive(tickSteps(latestSho
  * and takes it off all of them.
  */
 export function activeStage(issue, holder, perform, note = failed(issue), first = {}, repo = null) {
-  const on = new Map();
+  const on = new Set();
   let last = Promise.resolve();
   const add = (n, { status = null, shown, own, state } = {}) => {
     if (on.has(n)) return;
-    on.set(n, shown);
-    last = last.then(async () => {
-      const { labels } = await drive(statusSteps(n, labelsNow(repo, n, shown), status, { also: [ACTIVE_LABEL], own, state }), perform);
-      on.set(n, labels);
-    });
+    on.add(n);
+    last = last.then(() => drive(statusSteps(n, labelsNow(repo, n, shown), status, { also: [ACTIVE_LABEL], own, state }), perform));
     last.catch(() => {});
   };
   add(issue, first);
@@ -181,8 +177,7 @@ export function activeStage(issue, holder, perform, note = failed(issue), first 
     started: last,
     end: async () => {
       await last.catch(note);
-      for (const [n, shown] of on) on.set(n, labelsNow(repo, n, shown));
-      await drive(offSteps(issue, { prs: [...on.keys()].filter((n) => n !== issue), holder, shown: on }), perform).catch(note);
+      await drive(offSteps(issue, { prs: [...on].filter((n) => n !== issue), holder }), perform).catch(note);
     },
   };
 }

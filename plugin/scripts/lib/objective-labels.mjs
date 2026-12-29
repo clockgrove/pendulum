@@ -5,7 +5,7 @@
 // the same labels, and neither writes over a stage that runs.
 import { ACTIVE_LABEL, draftStatus, restingLease, showStatus, tidyActive } from "./active.mjs";
 import { recordDone } from "./finish-card.mjs";
-import { labelScope, noteLabels } from "./github.mjs";
+import { labelRequest, labelScope } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { waitingLabels } from "./issue-meta.mjs";
 import { PROJECTION, STATE_LABELS, prStatus, project, reconcile, shownState, stageRuns } from "./reconcile.mjs";
@@ -91,7 +91,7 @@ export function* labelSteps(issue, facts) {
 export async function settleLabels(repo, issue, read, opts, { over = null, merge = () => null } = {}) {
   const n = issue.number;
   repo = labelScope(repo);
-  noteLabels(repo, issue);
+  labelRequest(repo).read(issue);
   const facts = { ...read, lease: restingLease(read.lease, over) };
   try {
     await drive(labelSteps(issue, facts), async (s) => {

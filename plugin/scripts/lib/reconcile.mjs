@@ -1556,7 +1556,8 @@ export function* stateSteps(number, shown, state, also = [], own) {
   const have = shown ?? (yield { read: "labels", number });
   const others = (labels) => labels.filter((l) => STATE_LABELS.includes(l) && l !== label);
   const { labels } = yield* displaySteps(number, have, [], others);
-  return yield* displaySteps(number, labels, label ? [label, ...also] : also, own);
+  // The add may reveal a state missing from the listing.
+  return yield* displaySteps(number, labels, label ? [label, ...also] : also, (all) => others(all).concat(own?.(all) ?? []));
 }
 
 async function draw(repo, issue, state, opts, { labels = null, also, card = undefined, board = undefined, note = () => {} }) {

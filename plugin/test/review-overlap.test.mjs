@@ -338,3 +338,12 @@ test("a review needs an add and only removes a trigger already present", () => {
   assert.deepEqual([...relabelSteps([])].map((s) => s.write), ["label"]);
   assert.deepEqual([...relabelSteps([{ name: REVIEW_LABEL }])].map((s) => s.write), ["unlabel", "label"]);
 });
+
+test("a review clears a possible trigger when the label list is unknown", () => {
+  assert.deepEqual([...relabelSteps(undefined)].map((s) => s.write), ["unlabel", "label"]);
+});
+
+test("a review stops when removing its trigger fails with a non-404", async () => {
+  const denied = refusal(403);
+  await assert.rejects(runSteps(relabelSteps([REVIEW_LABEL]), { unlabel: denied }), (e) => e === denied);
+});
