@@ -362,7 +362,7 @@ Other settings and your shell's variables wait for a restart; `serve` logs each 
 **Following a new pin.** A `serve` started from the npm package or a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (newest three kept).
 - Every file is hashed before running; a mismatch stops the switch.
-- New stages start on it at once.
+- Only startup fetches hold starts and resumes.
 - Once no stage starts or ends and no probe runs, `serve` restarts on it (same pid), holding picks, resumes and reviews meanwhile; stages in flight run on, each collected once.
 - `pendulum status` names serve's release, or that it is not running; with `<issue>`, the stage's.
 - An older release, a branch, a short SHA or a moving tag (`v1.0`) is named once and not followed.
@@ -681,7 +681,7 @@ Before every Copilot start, and Claude Code's on Linux, a probe runs one sandbox
 The command must not see secrets or write your home.
 It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
 A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager, tools and home folders (`home reads`) stages read.
+`pendulum doctor` runs the Claude Code probe (`claude sandbox: start`), fills the package-manager cache, lists tools and `home reads`, and, like `serve`, warns if PATH's Node falls outside `engines.node`.
 
 ## Known limits
 

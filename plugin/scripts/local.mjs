@@ -91,7 +91,7 @@ import { AppReader, setAppReader } from "./lib/app-reads.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
+import { localDatabaseChecks, localNodeChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -444,6 +444,7 @@ const harnessLimited = (r, harness) => [r.usageLimit, r.limitRefused].some((x) =
 const probeServed = (rec) => !!rec && rec.ok === true && !rec.noRun && !rec.timedOut && !rec.stopped && rec.exitCode === 0 && (rec.harness !== "claude" || rec.subtype === "success") && servedPass(rec);
 /** A pinned release serve could not fetch or start is tried again after this long (followPin). */
 export const PIN_RETRY_MS = 10 * 60_000;
+const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
 /**
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
  * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
@@ -1971,7 +1972,7 @@ export class Local {
       await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
-    for (const c of localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf })) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
+    for (const c of [...localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf }), ...(serve ? localNodeChecks({ checkout: this.dev }) : [])]) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
     this.codexSelfTest(this.harness, accountEnv(process.env, this.startAccount));
     await ensureLabel(this.repo, LOCAL_LABEL, "0e8a16", "Pendulum: run this Objective in a developer's local loop, not on Actions", this.opts).catch((e) => log(`label ${LOCAL_LABEL}: ${e.message.slice(0, 120)}`));
     return this;
@@ -5186,7 +5187,8 @@ export class Local {
     // The stage started: this loop's count of failed starts for it is over.
     this.startFailures?.delete(issue);
     log(`#${issue} work: ${stageEndText(work)}`);
-    if (work.exit !== "delivered") return work;
+    // Work taken up at startup can finish before the switch. Leave its review to pendingReviews on the next tick.
+    if (work.exit !== "delivered" || this.waitingForFirstPin()) return work;
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait, lease });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
@@ -5540,6 +5542,11 @@ export class Local {
     this.from = hotFrom;
   }
 
+  /** Hold starts only at startup, until the switch or a failed attempt. A loop restarted by a switch is already running. */
+  waitingForFirstPin() {
+    return !this.pinSettled && !this.inherited && takingPin(this.repin);
+  }
+
   /**
    * The workflow's Pendulum pin against the Pendulum this serve runs (#276), at each tick. A new release tag or commit
    * SHA there is fetched from Pendulum's own repository (lib/release.mjs); once it is ready, every stage that starts
@@ -5560,6 +5567,8 @@ export class Local {
     this.pendulum ??= runningPendulum();
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
+    // Remember a failed attempt before replacing it. The clone's pin alone cannot settle startup.
+    if ((this.repin && !takingPin(this.repin)) || (!d.follow && this.settingsRead)) this.pinSettled = true;
     const ref = d.follow ? d.ref : null;
     if (this.repin && this.repin.ref !== ref) {
       log(`clockgrove/pendulum@${this.repin.ref} is no longer the workflow's pin: serve stays on ${name}`);
@@ -5599,20 +5608,21 @@ export class Local {
         });
     }
     const r = this.repin;
-    if (r.state !== "fetching" && r.state !== "ready") return false;
+    if (!takingPin(r)) return false;
     const own = [...(this.probeRun ? ["the sandbox probe"] : []), ...(this.probing?.size ? [`${this.probing.size} account probe(s)`] : [])];
     const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set(), busy: own.length > 0 });
     if (step === "switch") return this.stopping ? false : this.restartOn(r);
     const pinned = `clockgrove/pendulum@${ref} (pinned on ${where}, seen ${whenText(r.since)})`;
     if (step === "none") {
-      this.pinWait = `serve fetches ${pinned}; stages start on ${name} meanwhile`;
-      return false;
+      const hold = this.waitingForFirstPin();
+      this.pinWait = hold ? `serve runs ${name} and fetches ${pinned}. No stage starts or resumes until serve switches releases` : `serve fetches ${pinned}; stages start on ${name} meanwhile`;
+      return hold;
     }
     // Ready, and a stage here is being set up or wound up, or serve's own work runs: it holds serve's own process, and
     // the picks, resumes and reviews that would start meanwhile.
     const held = running.filter((n) => !this.inStage?.has(n)).map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
     const now = [...(held.length ? [holdersText(held)] : []), ...own].join("; ");
-    this.pinWait = `stages start on ${pinned}; serve's own process starts again on it once no stage here is being set up or wound up and its own work has ended (now ${now}), and no new stage starts meanwhile`;
+    this.pinWait = `serve runs ${name} and has fetched ${pinned}. No stage starts or resumes until serve can switch after setup, cleanup and probes finish (now ${now})`;
     this.switchWaits = true;
     return true;
   }
@@ -6342,8 +6352,12 @@ export class Local {
         const ms = ended ? 0 : Math.min(intervalMs, Math.max(0, (opens ?? Infinity) - Date.now()));
         // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
         // Even after a quiet round, taking a place needs a whole dispatch.
-        this.sayReady(ready, slots, ms + took);
-        if (!ended) await tickPause(ms, (w) => (this.wake = w));
+        this.sayReady(switching ? [] : ready, slots, ms + took);
+        if (!ended) await tickPause(ms, (wake) => {
+          this.wake = wake;
+          // While the initial fetch holds starts, wake on either outcome, even if it settled during this tick.
+          if (switching && !this.switchWaits) this.repin.fetch.then(wake);
+        });
         this.wake = null;
       };
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
@@ -6375,15 +6389,16 @@ export class Local {
       const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work || probeLine;
       // A switch the stages in flight hold while new ones still start: each tick's line names them (#739).
       const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
-      // Resumes and reviews too, unless the hold is a clone's (they run in the clone their work made).
-      const holdAll = switching || !!machine.all;
+      // Resumes and reviews too, unless the hold is a clone's. The tick already names both releases in waitLine.
+      const holdAll = switching ? "the release switch" : machine.all;
       // This tick's listing of the open Objectives (pausedHere's), or none: pendingReviews never takes an earlier tick's.
       this.listing = null;
       // The Objectives a stage of this loop runs on, those taken up above whose take-up failed included: never resumed,
       // reviewed or picked beside it.
       const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
       steps.mark("setup");
-      const paused = holdAll ? [] : await reads.during(() => this.pausedHere(busy));
+      // During a switch the dispatcher still needs to know which paused stages this loop will resume.
+      const paused = machine.all ? [] : await reads.during(() => this.pausedHere(busy));
       reads.keepTexts((p) => this.keptPage(p));
       steps.mark("leases");
       // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
@@ -6394,9 +6409,9 @@ export class Local {
       // What an issue starts by (logic.mjs startRanks), as the last dispatch found it, or by its own priority now when that is higher.
       const rank = (issue, n) => ({ ...this.ranks?.get(n), priority: Math.min(priorityOf(issue), this.ranks?.get(n)?.priority ?? Infinity) });
       // The stages this loop owes a slot, paused ones and reviews, in one order with the dispatch's picks (stageOrder).
-      const due = new Map([
+      const due = new Map(holdAll ? [] : [
         ...paused.map((n) => [n, { issue: n, kind: "resume", ...rank(this.listing?.issues.get(n) ?? {}, n) }]),
-        ...(holdAll ? [] : pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }])),
+        ...pending.filter((r) => !r.waits && !paused.includes(r.issue)).map((r) => [r.issue, { ...r, kind: "review", ...rank(r, r.issue) }]),
       ]);
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
@@ -6543,7 +6558,7 @@ export class Local {
       // Each review still due, by what it waits for.
       const unstarted = pending.filter((r) => !busy.has(r.issue) && !replaced.has(r.issue) && !picks.includes(r.issue));
       const slotWait = unstarted.length && (slots.left(urgentOf(this.noRoom)) && this.noRoom.length ? `the start of #${this.noRoom[0].issue}, which goes first` : `a slot: ${startsHeld(slots.box())}`);
-      const waits = heldLines(unstarted.map((r) => ({ number: r.pr, reason: r.waits || (holdAll ? waitLine : this.limitHold(r.labels, r.issue, r.updatedAt ?? null)) || slotWait })));
+      const waits = heldLines(unstarted.map((r) => ({ number: r.pr, reason: r.waits || holdAll || this.limitHold(r.labels, r.issue, r.updatedAt ?? null) || slotWait })));
       // Every Queued Objective with nothing left to wait for on GitHub that this tick did not start, by what holds it; and
       // what holds new starts on this machine, said once: here, unless one of those says it already.
       const held = heldLines(result.held);

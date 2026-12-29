@@ -4,6 +4,15 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.12](https://github.com/clockgrove/pendulum/releases/tag/v1.6.12) · 2026-12-29
+
+- **Loops on one machine take turns** ([#1874](https://github.com/clockgrove/pendulum/issues/1874), [#1872](https://github.com/clockgrove/pendulum/issues/1872)). A free place goes to the loop that has gone longest without a start, P0s first, so a slow loop is no longer starved. What a stage needs is now judged from the past day's stages, all measured the same way.
+- **A loop starts nothing on an old release** ([#1884](https://github.com/clockgrove/pendulum/issues/1884)). After a restart, it waits until it runs the release its workflow pins.
+- **A pull request waiting its turn in the merge queue is not taken for hung** ([#1873](https://github.com/clockgrove/pendulum/issues/1873)). Its checks are timed from when GitHub asked for them.
+- **A lower priority no longer pushes a P0 out of the merge queue** ([#1830](https://github.com/clockgrove/pendulum/issues/1830)). When the two conflict, it waits until the P0 has merged or left.
+- **A warning when a local loop runs the wrong Node** ([#1886](https://github.com/clockgrove/pendulum/issues/1886)). `pendulum serve` and `pendulum doctor` name the range your `package.json` asks for and the version they found. The Node that is first on your `PATH` now also always runs the stage's commands.
+- **Every way a stage can fail is tested** ([#1820](https://github.com/clockgrove/pendulum/issues/1820)). The work and review stages now end a refused start, a usage limit, an outage or a crash in one shared function. What they do is unchanged.
+
 ### [1.6.11](https://github.com/clockgrove/pendulum/releases/tag/v1.6.11) · 2026-12-29
 
 - **Codex stages run on WSL where `/tmp` is on the root disk** ([#1881](https://github.com/clockgrove/pendulum/issues/1881)). Codex could not run any command there, and every Objective Blocked.
