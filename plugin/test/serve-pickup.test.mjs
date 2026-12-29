@@ -8,12 +8,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { slotsDir, urgentElsewhere } from "../scripts/lib/machine.mjs";
-import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { Local, REFUSED_PROBE, tickAgain, deadHereHolder, holderId, inheritedHolder, checkedBefore, tokenMark, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageReadsApp } from "../scripts/stage-host.mjs";
 import { committedWorkflowEnv, committedWorkflowNow, claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
+import { OUTAGE } from "../scripts/lib/network.mjs";
 import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 
@@ -385,6 +386,21 @@ test("checkTokenOnce: the start checks its token unless this loop's earlier imag
   await loop.checkTokenOnce({ check, before: () => false });
   assert.deepEqual(checked, [["acme/app", "github_pat_x", { max: 7 }]]);
   await assert.rejects(loop.checkTokenOnce({ check: async () => Promise.reject(new Error("too wide")), before: () => false }), /too wide/);
+});
+
+test("checkTokenOnce: serve checks again after an answer that could not tell, and stops on a refusal", async (t) => {
+  const { sleep } = OUTAGE;
+  t.after(() => (OUTAGE.sleep = sleep));
+  const slept = [];
+  OUTAGE.sleep = async (ms) => void slept.push(ms);
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "acme/app", token: "github_pat_x", bounded: () => 7 });
+  const unclear = Object.assign(new Error("limited"), { again: true });
+  const refused = new Error("too wide");
+  const from = (...answers) => ({ serve: true, before: () => false, check: async () => { const e = answers.shift(); if (e) throw e; } });
+  await loop.checkTokenOnce(from(unclear, unclear, null));
+  assert.deepEqual(slept, [REFUSED_PROBE.ms, REFUSED_PROBE.ms]);
+  await assert.rejects(loop.checkTokenOnce(from(refused)), refused);
+  await assert.rejects(loop.checkTokenOnce({ ...from(unclear), serve: false }), unclear);
 });
 
 test("#1825 restartOn: what a loop said of its waiting P0 is gone before it starts again", async () => {

@@ -1928,8 +1928,18 @@ export class Local {
   }
 
   /** The start's token check, unless this loop's own earlier image passed it for this token (checkedBefore). */
-  async checkTokenOnce({ check = checkToken, before = checkedBefore } = {}) {
-    if (!before(this.repoFull, this.token)) await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+  async checkTokenOnce({ check = checkToken, before = checkedBefore, serve = false } = {}) {
+    if (before(this.repoFull, this.token)) return;
+    for (;;) {
+      try {
+        return await check(this.repoFull, this.token, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") });
+      } catch (e) {
+        // A loop started while GitHub limits this login (after a reboot, say) waits for the answer, as a running one does.
+        if (!serve || !e.again) throw e;
+        log(`${e.message}. No Objective starts until it can be checked.`);
+        await OUTAGE.sleep(REFUSED_PROBE.ms);
+      }
+    }
   }
 
   /** The repository's settings and App id, the token check and the routing label. */
@@ -1942,7 +1952,7 @@ export class Local {
     }
     await this.startVariables({ serve });
     this.takeSettings();
-    await this.checkTokenOnce();
+    await this.checkTokenOnce({ serve });
     if (this.notice) {
       const minted = await this.notice().catch((e) => log(`GitHub: no issues token for ${this.repoFull} (${e.message.slice(0, 200)}). The login writes.`));
       if (minted) {
