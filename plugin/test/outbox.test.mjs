@@ -177,6 +177,47 @@ test("#1348 outbox: Pendulum's own update meeting a moved branch is neither push
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), later);
 });
 
+async function stagedRebase() {
+  const r = repos();
+  await firstStage(r);
+  r.put(r.other, "main.txt", "new\n");
+  r.run(r.other, "commit", "-q", "-m", "main moves");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { sandboxed: true });
+  const update = box.stageUpdate(await box.update(box.author));
+  assert.equal((await box.putOnFromMirror("rebased", update.sha)).code, 0);
+  return { r, box, update };
+}
+
+test("#1348: only commits after the staged rebase are carried onto a person's push", async () => {
+  const { r, box, update } = await stagedRebase();
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "--detach", box.expected());
+  r.put(r.other, "app.txt", "person\n");
+  r.run(r.other, "commit", "-q", "-m", "person");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const theirs = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.work, "answer.txt", "answer\n");
+  r.run(r.work, "commit", "-q", "-m", "answer");
+  const moves = [];
+  box.onMoved = (m) => moves.push(m);
+  assert.equal(await box.push({ update }), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), theirs);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), box.expected());
+  assert.deepEqual(box.took.dropped, [{ sha: update.sha, why: "update", paths: [] }]);
+  assert.deepEqual([box.took.carried, box.took.lost, moves], [1, [], []]);
+});
+
+test("a checkout reset past the staged update to the leased head is still a refused rewrite", async () => {
+  const { r, box, update } = await stagedRebase();
+  const head = box.expected();
+  r.run(r.work, "reset", "-q", "--hard", head);
+  assert.equal(await box.push({ update }), false);
+  assert.equal(box.failed, true);
+  assert.equal(await box.push({ sha: update.sha }), false);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head);
+});
+
 test("outbox: a protected path or a plain blob LFS should hold is refused before anything is sent; only this stage's changes count", async () => {
   const r = repos();
   // main gains a workflow after the branch was cut; a rebase takes it, which is not the stage's change.

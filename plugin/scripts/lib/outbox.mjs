@@ -758,10 +758,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * The paths the branch's change touches, read in Pendulum's mirror: the agent's HEAD taken into it (take), against its
    * merge base with `rev` (the default branch as fetched, by default). {head, paths}; null when it cannot be read. The
    * checkout's own view of the default branch plays no part (one that could not take a merge of it, `synced` false).
+   * With `pushed`, read that head directly while another pass works in the checkout.
    * `tree`: the head's tree, "" when it cannot be read.
    */
-  box.touched = async (rev = base) => {
-    const head = await take().catch(() => "");
+  box.touched = async (rev = base, pushed = null) => {
+    const head = pushed || (await take().catch(() => ""));
     if (!head) return null;
     const r = await git(["diff", "--name-only", "--no-renames", "-z", `${rev}...${head}`]);
     if (r.code !== 0) return null;
@@ -838,16 +839,24 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   /**
-   * #1234: why a push from a checkout whose head `head` no longer holds the branch as Pendulum last pushed it (#1206) is
-   * refused, with the cause shown rather than guessed: the checkout's own reflog entries, as git writes them, made after
-   * the newest one whose head still held that push, oldest first (none listed when no entry holds it). Locally the
+   * #1234: null when the checkout holds the branch as Pendulum updated or last pushed it (#1206), else the refusal
+   * with the checkout's own reflog entries, as git writes them, made after the newest one whose head still held that
+   * commit, oldest first (none listed when no entry holds it). Locally the
    * agent's head `agentHead` is kept on the branch `<branch>-rewritten` of the Objective's clone, which the next stage's
    * putOn leaves alone as it puts the checkout back on the branch as pushed; an Actions runner keeps nothing.
    */
-  const rewrittenRefusal = async (head, agentHead) => {
+  const rewrittenRefusal = async (head, agentHead, update) => {
+    // A local update replaces the required ancestor, even if the agent resets to the old head the push leases on.
+    const required = update?.sha || expected;
+    if (!sandboxed || !required || head === required) return null;
+    const anc = async (a, b) => (await git(["merge-base", "--is-ancestor", a, b])).code === 0;
+    if (await anc(required, head)) return null;
+    // A branch built ahead that Pendulum put onto the default branch in a conflict pass (`landing`, the merge it
+    // built with the default branch as its one parent) is Pendulum's rewrite too, until it is pushed.
+    if (!update && landing && !(await anc(landing, expected)) && (await anc(landing, head))) return null;
     const pushed = expected.slice(0, 7);
     const script = 'cd "$1" || exit 1; git reflog show --format="%H %h %gd: %gs" HEAD | while read -r h line; do if git merge-base --is-ancestor "$2" "$h" 2>/dev/null; then echo +; break; fi; printf -- "-%s\\n" "$line"; done';
-    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout, expected]), { env: agentEnv }).catch(() => ({ code: null, stdout: "" }));
+    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout, required]), { env: agentEnv }).catch(() => ({ code: null, stdout: "" }));
     const lines = String(r.stdout || "").split("\n");
     // The agent wrote the commit subjects in them: a held secret's value never goes out in the Block.
     const entries = redactSecrets(lines.filter((l) => l.startsWith("-")).map((l) => l.slice(1)).reverse());
@@ -862,8 +871,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (tipKept && tipKept.code !== 0) log(`${branch}'s tip could not be kept on ${tipName}: ${gitError(tipKept.stderr) || `exit ${tipKept.code}`}`);
     const tipLine = tipKept?.code === 0 ? ` ${branch} itself held ${tip.slice(0, 7)}, kept on the branch \`${tipName}\`.` : "";
     const keep = kept?.code === 0 ? ` That head, ${agentHead.slice(0, 7)}, is kept on the branch \`${name}\` of the Objective's clone; the next stage puts the checkout back on ${branch} as pushed (${pushed}).` : ` The next stage starts from ${branch} as pushed (${pushed}); the checkout's commits since were not pushed${local ? "" : " and are not kept"}.`;
-    const why = !lines.includes("+") ? ` The checkout's reflog has no entry whose head holds ${pushed}, so it names no command.` : entries.length ? ` The checkout's reflog since its head last held ${pushed}, oldest first:\n\n${entries.map((e) => `- \`\` ${e} \`\``).join("\n")}` : "";
-    return `the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${pushed}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed.${keep}${tipLine}${why}`;
+    const at = required.slice(0, 7);
+    const why = !lines.includes("+") ? ` The checkout's reflog has no entry whose head holds ${at}, so it names no command.` : entries.length ? ` The checkout's reflog since its head last held ${at}, oldest first:\n\n${entries.map((e) => `- \`\` ${e} \`\``).join("\n")}` : "";
+    return `the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum ${required === expected ? "last pushed" : "updated"} it (${at}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed.${keep}${tipLine}${why}`;
   };
 
   /** Refuse every later push with `reason` (fixed text): the caller found the branch must not go out as it stands. `cause`: its Block's when not the work's (`errorCause`). */
@@ -1840,7 +1850,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   /**
-   * Put the checkout on Pendulum's own rebase `sha` (rebase mode, once pushed) with its media: pointer files first
+   * Put the checkout on a commit `sha` from the mirror with its media: pointer files first
    * (putOn), then the hand-over (lfsHandOver). {code, error, warning}.
    */
   box.putOnFromMirror = async (name, sha, opts = {}) => {
@@ -2367,18 +2377,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * dropped}, `head` being `now` itself when nothing is left to carry; null when the new head cannot be fetched or a
    * replay cannot run (a git before MERGE_BASE_GIT), and the refusal stands.
    */
-  const carry = async (head, read, first = new Map()) => {
+  const carry = async (head, read, first, update) => {
     const now = await fetchHead(read);
     if (!now) return null;
     // Only Pendulum's own: never the default branch's commits the head holds (a catch-up merge, an update, a resolved
     // conflict pass's merge brought them), which are no change of the stage's to carry.
-    const not = ["--not", ...[expected, base, now].filter(Boolean)];
+    // A rebase rewrote the PR's old commits. Only the answer on top of it belongs on the person's head.
+    const not = ["--not", ...[expected, base, now, update].filter(Boolean)];
     const list = await git(["rev-list", "--reverse", "--topo-order", "--no-merges", head, ...not]);
     const merges = await git(["rev-list", "--merges", head, ...not]);
     if (list.code !== 0 || merges.code !== 0) return null;
     const lines = (r) => r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
     const original = (c) => first.get(c) ?? c;
-    const dropped = [];
+    const dropped = update ? [{ sha: update, why: "update", paths: [] }] : [];
     for (const m of lines(merges)) dropped.push({ sha: original(m), why: (await mergesDefault(m)) ? "update" : "merge", paths: [] });
     const treeOf = (rev) => must(["rev-parse", `${rev}^{tree}`]);
     let at = now;
@@ -2434,19 +2445,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return got.code === 0 ? got.stdout.trim() : null;
   };
   // What this stage answers for (`start`) and the fix-pass fence start at `now`, a head a person pushed (#1348).
+  // What the branch changes by then is in scope too.
   const moveStart = async (now) => {
     start = now;
     box.start = now;
-    await fenceFrom(now, { prior: true });
-  };
-  // The fix-pass fence started again at `now`, a head no fix pass wrote (a person's push, Pendulum's own update): what
-  // the default branch brought into it is never a pass's change. With `prior` (a person's push), what the branch changes
-  // by then is in scope too; Pendulum's own update keeps the scope it had, so a file an earlier fix pass changed is not
-  // let through by it.
-  const fenceFrom = async (now, { prior = false } = {}) => {
     if (!fence) return;
     fence.since = now;
-    if (prior) fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
+    fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
+  };
+  // Pendulum's own update moves the fence before the next pass without widening scope or changing the push lease.
+  // A clean update comes from box.update, a resolved one from the merge resolveMerge left in the checkout.
+  box.stageUpdate = ({ sha, how }) => {
+    const update = sha ? { sha, how } : { sha: builtMerge, how: "resolved" };
+    if (fence) fence.since = update.sha;
+    return update;
   };
   /** The log line of a take (carry's `c`) of `branch`, moved from `from`: what was carried and each commit not carried. */
   const takenLine = (branch, from, c) => {
@@ -2489,9 +2501,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
 
   /**
    * Push the agent's HEAD to pendulum/<issue>. True when GitHub's head is now that commit (or already was); false with
-   * box.error set, and the outbox refuses every later push.
+   * box.error set, and the outbox refuses every later push. With `update` (stageUpdate) the agent's HEAD must
+   * include that update. `sha` sends a commit Pendulum made itself, without taking anything from the checkout.
    */
-  box.push = async ({ sha = null } = {}) => {
+  box.push = async ({ sha = null, update = null } = {}) => {
     // A stopped stage pushes nothing more (stop.mjs holdIfStopped), nor one whose Objective was stopped or restarted
     // since its watch last read it (`box.beforePush`, the stage's last read of its issue).
     await holdIfStopped();
@@ -2515,29 +2528,23 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
         head = sha;
         // #1353: Pendulum's update is no fix pass's work: the fence starts at it.
-        await fenceFrom(sha);
+        box.stageUpdate({ sha });
       } else head = await take();
     } catch (e) {
       return refuse(e.message);
     }
     // The agent's own head, before anything Pendulum merges into it.
     const agentHead = head;
-    const onto = sha ? null : await onUnsynced(head).catch(() => null);
+    box.agentHead = agentHead;
+    const onto = sha || update ? null : await onUnsynced(head).catch(() => null);
     if (onto) {
       head = onto;
       await must(["update-ref", "refs/heads/incoming", head]);
       await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
     }
     box.head = head;
-    // #1206: only Pendulum rewrites the branch's history (its own update, pushed as `sha`); an agent's head in a sandboxed
-    // checkout that does not contain the branch as Pendulum last pushed it (a rebase, amend, reset or squash of its own,
-    // finished or not) is refused, and the branch on GitHub stays as it is.
-    // A branch built ahead whose own commits Pendulum put onto the default branch in a conflict pass (`landing`, the
-    // merge it built with the default branch as its one parent) is Pendulum's rewrite too, until it is pushed: a
-    // branch that holds it is rewritten by no one again.
-    const anc = async (a, b) => (await git(["merge-base", "--is-ancestor", a, b])).code === 0;
-    const landed = !!landing && !(expected && (await anc(landing, expected))) && (await anc(landing, head));
-    if (!sha && !landed && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(await rewrittenRefusal(head, agentHead));
+    const rewrite = !sha && (await rewrittenRefusal(head, agentHead, update));
+    if (rewrite) return refuse(rewrite);
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.
       if (onto) await sync(head, agentHead);
@@ -2678,7 +2685,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       if (!branchMoved({ out, branch, expected, now, written: [...written] })) break;
       moved = true;
       if (!sandboxed) break;
-      const c = await (sha ? fetchHead(now).then(async (at) => at && (await moveStart(at), { now: at, head: at, carried: 0, dropped: [{ sha, why: "update", paths: [] }] })) : carry(head, now, first)).catch((e) => {
+      const c = await (sha ? fetchHead(now).then(async (at) => at && (await moveStart(at), { now: at, head: at, carried: 0, dropped: [{ sha, why: "update", paths: [] }] })) : carry(head, now, first, took ? null : update?.sha)).catch((e) => {
         log(`${branch} moved on GitHub to ${now.slice(0, 7)}, which could not be taken: ${String(e?.message || e).slice(0, 160)}`);
         return null;
       });
@@ -2725,7 +2732,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451), under a merge of the
       // default branch Pendulum made (its update `sha`, its catch-up), is no worker's to redo: the person makes that merge.
       // Any other refused push keeps the worker's advice.
-      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: (!!sha || !!caught.merged) && !own.some((f) => files.includes(f)) }));
+      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: (!!sha || !!caught.merged || (!!update && !took)) && !own.some((f) => files.includes(f)) }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).
@@ -2768,6 +2775,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if ((took?.to ?? before) && box.onMoved) {
       const move = await movedOnto(took?.to ?? before, head, caught.tip || base).catch(() => null);
       const how = async () => {
+        if (update && !took) return update.how;
         if (sha) return (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").length > 2 ? "merge" : "rebase";
         if (caught.merged) return "merge";
         return builtMerge && (await git(["merge-base", "--is-ancestor", builtMerge, head])).code === 0 ? "resolved" : "pass";

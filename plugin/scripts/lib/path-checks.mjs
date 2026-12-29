@@ -101,10 +101,11 @@ export function checksFor(checks, attrs) {
 }
 
 /**
- * The work stage's path checks (session.mjs workValidation `paths`), with `setting` (pathChecks), `touched()` (outbox.mjs
+ * The stage's path checks (session.mjs workValidation `paths`), with `setting` (pathChecks), `touched(pushed)` (outbox.mjs
  * box.touched: the branch's change against the default branch), `attributes(paths)` (box.attributes for CHECK_ATTR, as
  * the default branch gives them) and `dispatch({workflow, checks, kind})` (cross-os.mjs crossOsChecks for one workflow
- * and the check names it waits for). `rounds()`, on the head the stage's other validation left:
+ * and the check names it waits for). `rounds(pushed)`, on the head the stage's other validation left
+ * (`pushed` pins it while a harness works in the checkout):
  * - {stuck: {reason, cause}} when the setting cannot be read (setup), the change or the attributes cannot be read
  *   (Pendulum's), or a path names a check no setting declares or gives a value that names none (setup): the stage
  *   Blocks, no fix pass.
@@ -117,9 +118,9 @@ export function openPathChecks({ setting, touched, attributes, dispatch }) {
   // One dispatched wait per workflow and check names, kept across heads (crossOsChecks keeps its runs per head).
   const waits = new Map();
   const stuck = (reason, cause) => ({ stuck: { reason: `path checks: ${reason}`, cause } });
-  const rounds = async () => {
+  const rounds = async (pushed = null) => {
     if (setting.problem) return stuck(`${setting.problem}; fix it in the workflow's env block, then resume`, "setup");
-    const change = await touched();
+    const change = await touched(pushed);
     if (!change) return stuck("Pendulum could not read the branch's change against the default branch, so it cannot tell which checks the change needs; resume", "pendulum");
     const attrs = await attributes(change.paths);
     if (!attrs) return stuck(`the default branch's \`${CHECK_ATTR}\` attributes could not be read (git check-attr --source, git 2.40 or later); resume`, "pendulum");

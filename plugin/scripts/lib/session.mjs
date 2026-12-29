@@ -2283,8 +2283,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
     // push comes before the commands (#907), so CI runs on the head while they do: a pass takes the longer of the two,
     // not both. A red from the commands goes to the fix pass at once; the checks are read once they are green.
-    if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
-    const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
+    if (!checks.pushed && outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
+    const sha = checks.pushed || (outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim());
     if (commandsNow) {
       // GitHub starts no checks for a head that conflicts with the default branch, and its rebase validates another one:
       // the commands end as soon as GitHub says so (#1802).
@@ -3267,7 +3267,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
       // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
       handed = null;
       if (cross?.problem) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
-      chosen = paths && !v.handedOff ? await paths.rounds() : null;
+      chosen = paths && !v.handedOff ? await paths.rounds(beside ? v.sha : null) : null;
       if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
       const handover = handoverLater && (await args.handoverLeg.toValidate().catch(() => null)) ? [{ label: "hand-over-validation", handover: true }] : [];
       rounds = [...handover, ...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
@@ -3276,6 +3276,12 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
       const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
+      // The required checks can finish while the answer pass has an unpushed update in the checkout. A workflow
+      // beside it runs on the head already checked, without regenerating files or pushing the checkout again.
+      if (beside && v.sha && r.checks) {
+        own.checks = { ...r.checks, pushed: v.sha };
+        own.regeneration = null;
+      }
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;

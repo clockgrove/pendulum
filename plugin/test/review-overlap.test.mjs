@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { handedOffMarker, headMarksOf, probeDeferral, redLines, validatedMarker, validationLoop } from "../scripts/lib/session.mjs";
-import { answerPrompt, judgeBesideValidation, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
+import { answerPrompt, judgeBesideValidation, parkOnChecks, reviewOverlap, reviewValidation, validatedSteps } from "../scripts/review.mjs";
+import { open as openBox, repos } from "./fixtures/outbox.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
 
 const SHA = "a".repeat(40);
@@ -110,6 +111,29 @@ test("#700: the answer pass starts when the reviewer ends, beside the checks sti
   // Settled before the answer pass: it starts with nothing beside it.
   assert.equal(o.now("answer pass"), false);
   assert.equal(o.besideText(), "");
+});
+
+test("a path workflow beside the answer checks the original head without pushing the changed checkout", async () => {
+  const r = repos();
+  r.put(r.work, ".gitattributes", "app.txt pendulum-check=slow\n");
+  r.run(r.work, "commit", "-q", "-m", "attributes");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  const outbox = await openBox(r);
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await outbox.push(), true);
+  const sha = outbox.expected();
+  let pushes = 0;
+  outbox.beforePush = () => pushes++;
+  const inputs = { pathChecks: "slow: {workflow: extra.yml, checks: [slow]}" };
+  const requested = [];
+  const dispatch = ({ checks }) => ({ prNumber: 1, names: checks, request: async (head) => (requested.push(head), { refused: { cause: "setup", reason: "no dispatch" } }) });
+  const validate = reviewValidation({ inputs, outbox, dispatch });
+  const onPhase = async (_, step) => {
+    if (step?.proven) r.run(r.work, "revert", "--no-edit", "HEAD");
+  };
+  await validate({ checkout: r.work, outbox, commands: [], checks: { prNumber: 1, names: ["ci"] }, proven: { sha }, onPhase, env: process.env, deadlineAt: Infinity }, { beside: true });
+  assert.deepEqual([requested, pushes], [[sha], 0]);
 });
 
 test("headMarks: the worker's hand-off marker and the validated marker are read from Pendulum's own comments only", () => {

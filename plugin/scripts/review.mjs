@@ -567,7 +567,7 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
  */
 export function reviewValidation({ inputs, outbox, dispatch }) {
   const setting = pathChecks(inputs);
-  const paths = setting.checks.length || setting.problem ? openPathChecks({ setting, touched: () => outbox.touched(), attributes: (list) => outbox.attributes(list, CHECK_ATTR), dispatch }) : null;
+  const paths = setting.checks.length || setting.problem ? openPathChecks({ setting, touched: (pushed) => outbox.touched(outbox.base, pushed), attributes: (list) => outbox.attributes(list, CHECK_ATTR), dispatch }) : null;
   return Object.assign((args, { beside = false, owed = null } = {}) => workValidation(args, { paths, recurFirst: false, beside, owed }), { pathChecks: !!paths });
 }
 
@@ -1565,6 +1565,39 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
  * validation on them (#700): the review stage that reviews them validates them beside its reviewer.
  */
 export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(answerQuestion && answerTo && answerTo !== answerFrom);
+
+/**
+ * #1206: run the answer on Pendulum's update (`up`, null when current). A clean update comes from the mirror,
+ * a resolved merge is already checked out. The old head stays the push lease and the head whose checks run beside
+ * the pass. A crash, cap, refusal, Question or Block returned by the harness reaches the same push as any answer.
+ * If the conflict pass spent the budget or the answer throws, send only the completed update.
+ */
+export async function pushAnswer({ outbox, up, run, endBeside, overBudget = false }) {
+  const update = up && outbox.stageUpdate(up);
+  const answerFrom = update?.sha || outbox.expected();
+  let result;
+  let completed = false;
+  try {
+    if (up?.sha) {
+      const moved = await outbox.putOnFromMirror("rebased", up.sha);
+      if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
+      if (moved.warning) log(`warning: ${moved.warning}`);
+    }
+    if (!overBudget) {
+      result = await run();
+      completed = true;
+    }
+  } finally {
+    if (completed || update) {
+      await endBeside();
+      if (!(await outbox.push({ update, sha: completed ? null : update.sha }))) log(`push refused: ${outbox.error}`);
+    }
+  }
+  // The push may itself merge a newer default branch or take a person's head. Only a commit by the pass counts.
+  const head = outbox.expected();
+  const answerTo = !outbox.failed && outbox.agentHead !== answerFrom ? head : answerFrom;
+  return { ...result, answerFrom, answerTo, head };
+}
 
 /**
  * What a review stage's review covers as it ends (#350): the head it leaves (`head`; null when a push was refused), its
@@ -3654,17 +3687,14 @@ async function main() {
     // The answer pass put back toolchain files its fix needs and asked a Question (holdScope): no validation pass follows.
     let heldQuestion = false;
     let jobRead = {};
-    // #1206: an answer pass on a branch the default branch has moved past. Pendulum brings the branch up to date first
-    // (outbox.mjs update), so the pass runs no git history command: clean, that commit is pushed and the checkout put on
-    // it; conflicting, a conflict pass resolves only the conflicted files of Pendulum's draft merge, which is built, checked
-    // (update.mjs resolveMerge) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
-    // edit of a text file resolves, Blocks for a person. All after the wait beside the pass ends (the push replaces the
-    // head it waits on), and before the head the answer starts from is read (answerFrom), so the update is no commit of
-    // the answer's. A held red the PR's checks found on a merge with a default branch newer than the mirror's fetches it
-    // first (#1353, update.mjs testedBaseOwed), so the update brings in what they ran on.
+    // #1206: an answer pass on a branch the default branch has moved past starts on Pendulum's update.
+    // A held red on a newer default branch fetches it first (#1353). Resolve any conflict before the pass.
+    // Only a finished update goes to pushAnswer, which pushes it with the answer.
+    let up = null;
+    let conflictPr = null;
     if (answering && heldRed?.fromChecks) await testedBaseOwed({ outbox, prNumber: pr.number, red: heldRed.sha });
     if (answering && (await outbox.behind()) > 0) {
-      const up = await outbox.update(botWho);
+      up = await outbox.update(botWho);
       const draft = up.draft;
       const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
       // A Block, or the Question the conflict pass asked (logic.mjs questionAsked).
@@ -3681,9 +3711,7 @@ async function main() {
         await blockWith(draft.handover.length ? `merging ${defaultBranch} into ${branch} conflicts in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : `merging ${defaultBranch} into ${branch} conflicts where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}`);
         return;
       }
-      await endBeside();
-      if (up.sha) await outbox.push({ sha: up.sha });
-      else {
+      if (!up.sha) {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
@@ -3722,36 +3750,17 @@ async function main() {
           await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, (outbox.error === why && outbox.errorCause) || "work");
           return;
         }
-        await outbox.push();
-        // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the answer pass reads it.
-        if (!outbox.failed && last) pr = await publish(pr);
-      }
-      if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
-      if (outbox.failed) {
-        // Every later push is refused (outbox.mjs), so no answer pass is spent on work that cannot go up: the exit Blocks on it.
-        log(`Pendulum's update of ${branch} with ${defaultBranch} was refused (${outbox.error}); no answer pass`);
-        answering = false;
-      } else if (up.sha) {
-        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
-        const moved = await outbox.putOnFromMirror("rebased", outbox.head || up.sha);
-        if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error, mounts: moved.mounts });
-        if (moved.warning) log(`warning: ${moved.warning}`);
-        // A person's push the update met (#1348): the update was not pushed; the answer pass goes on from their head.
-        if (outbox.took) log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}), not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the answer pass goes on from, and a later stage updates it`);
-        else log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) and pushed before the answer pass`);
+        // Give the answer pass the conflict pass's Assumptions locally. Publish them only once the push succeeds.
+        if (last) conflictPr = io.files()["pr.md"];
       }
     }
-    // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
-    // new work, which gets a review pass before the merge (coverAfter).
-    const answerFrom = outbox.expected() || pr.head.sha;
-    let answerTo = answerFrom;
-    if (answering) {
+    const runAnswer = async () => {
       // The pass reads its comments and the PR from $PENDULUM_IN; an exit record from an earlier pass must not speak for it.
       io.set({ reviewComments: toAnswer });
       await io.clear(["exit.json", "replies.json"]);
       // A held red's whole outputs go to $PENDULUM_IN/checks/ with the rest (as a fix pass gets them).
-      if (heldRed) await io.beforeFix(heldRed.failures, { diff: heldRed.detail?.diff ?? null });
-      else await io.render();
+      if (heldRed) await io.beforeFix(heldRed.failures, { diff: heldRed.detail?.diff ?? null, prText: conflictPr });
+      else await io.render({ prText: conflictPr });
       const answerLive = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick, drift: drift?.watch({ stage: "answer", goal: GOALS.answer, root: checkout, plan: io.plan }) });
       const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
       let fed = [];
@@ -3823,23 +3832,27 @@ async function main() {
           await progress(`answer-scope: put back and asked a Question: ${held.refused}`, { step: "scope", answer: true });
         }
       }
-      // Pendulum pushes the answer, updates the PR from pr.md, then posts the replies: only to the comments this pass was given.
-      // A refused push leaves GitHub without the answer: its pr.md and replies ("fixed") would describe work the branch lacks.
-      const answered = queueFix ? await checkoutHead() : null;
-      await endBeside();
-      if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
+      return { rec, out, fed, headBefore, answered: queueFix ? await checkoutHead() : null };
+    };
+    const answer = answering ? await pushAnswer({ outbox, up, run: runAnswer, endBeside, overBudget }) : null;
+    const answerFrom = answer?.answerFrom || outbox.expected() || pr.head.sha;
+    const answerTo = answer?.answerTo || answerFrom;
+    if (answer) {
+      if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")}: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
+      if (!outbox.failed) pr = await publish(pr);
+      answering = !!answer.rec;
+    } else await endBeside();
+    if (answering) {
+      const { rec, out, fed, headBefore, answered, head } = answer;
       // A person's push the answer's push took (#1348), with commits of the answer it could not carry: replies would name
       // work the branch lacks, so none is posted; the review runs again on the new head (coverAfter `taken`) and its
       // findings stay open for that round's answer.
       const lostAnswer = outbox.took?.lost.length ? outbox.took : null;
       if (lostAnswer) log(`no replies posted and nothing recorded as applied (decisions read, a queue fix): ${lostAnswer.lost.length} of the answer's commit(s) could not be carried onto ${lostAnswer.to.slice(0, 7)}, a push Pendulum did not make${lostAnswer.kept ? ` (kept as ${lostAnswer.kept})` : ""}`);
-      const pushed = !outbox.failed;
       // The answer is on GitHub whole: what records it as applied (replies, read decisions, a queue fix `fixed`) reads this.
       const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
-      if (pushed) pr = await publish(pr);
-      if (pushed) answerTo = outbox.expected() || answerFrom;
       const replies = asPushed(out["replies.json"], outbox.took);
-      if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head: answerTo, text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
+      if (landed) answeredNow = await postAnswers(repo, { prNumber: pr.number, issue, head, text: replies, findings: toAnswer }, token).catch((e) => (log(`answers: ${e.message.slice(0, 160)}`), []));
       if (toAnswer.length) log(`${answeredNow.length} of ${toAnswer.length} reviewer comment(s) answered`);
       // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
       // A provider's refusal is not asked again: the answer Blocks with it.
@@ -3856,7 +3869,7 @@ async function main() {
         queueFix = null;
       }
       // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
-      if (asked.checked) {
+      if (!outbox.failed && asked.checked) {
         await io.collect();
         pr = await publish(pr);
       }
@@ -3868,7 +3881,6 @@ async function main() {
       }
       if (answerRecord.exit === "question") log(`answer pass raised a question: ${(answerRecord.questions[0] || answerRecord.reason || "").slice(0, 160)}`);
     }
-    await endBeside();
     if (besideError) throw besideError;
     // The finding check's judging done beside the validation (#1525), for judgeFindings to settle; null: it judges then.
     let prejudged = null;
