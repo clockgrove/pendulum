@@ -372,7 +372,7 @@ export function placesBeside(box, urgent, last, unclaimed) {
   const open = p0.length ? Math.min(available, Math.max(urgent, places + unclaimed - p0.length)) : available;
   const peers = urgent || p0.length ? p0 : ready;
   const before = peers.filter((x) => (x.last ?? -Infinity) < (last ?? -Infinity));
-  const left = Math.max(unclaimed, places + unclaimed - before.length);
+  const left = Math.max(0, places + unclaimed - before.length);
   if (before.length && left < open) return { open: left, leaves: before };
   return { open, leaves: open < available ? p0 : null };
 }

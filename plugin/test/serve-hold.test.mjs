@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, tickWakeAt, unstartStep } from "../scripts/local.mjs";
 import { LEASE_PAUSE_MS, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
-import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
-import { startRanks } from "../scripts/lib/logic.mjs";
+import { commentHold, heldStarts, jobMayReview, roomHold, startOrder, startPicks, stopStep } from "../scripts/dispatch.mjs";
+import { NO_ROOM, selectReady, startRanks } from "../scripts/lib/logic.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
-import { OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
+import { contentHold } from "../scripts/lib/content-hold.mjs";
+import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 import { addUse, tally } from "../scripts/lib/machine.mjs";
@@ -552,6 +553,78 @@ async function oneTick({ room, pending = [], paused = [], issues = {}, noRoom = 
 }
 
 const P = (issue, p, since = null) => ({ issue, labels: [`P${p}`], since });
+
+test("a standing content hold reaches every pick before the first place or lease", async () => {
+  const token = "held";
+  const { until } = contentHold(githubOrigin(), token).refused(Date.now(), null, Date.now());
+  const picked = { ready: [3, 4], skipped: [] };
+  const left = await startPicks(picked, { token, ranks: new Map(), sentBack: [3], localTake: assert.fail, mark: assert.fail });
+  const hold = commentHold(token);
+  assert.equal(picked.contentUntil, until);
+  assert.deepEqual([picked.ready, left], [[], []]);
+  assert.deepEqual(picked.skipped.map((s) => [s.number, s.code]), [[3, CONTENT], [4, CONTENT]]);
+  const held = heldStarts(picked.skipped, { issues: [], statuses: {} });
+  assert.deepEqual(heldLines(held), [{ issues: [3, 4], why: hold.reason }]);
+});
+
+test("a content refusal during a pick releases its place and ends the attempts", async () => {
+  const token = "mid-pick";
+  const picked = { ready: [4, 5], skipped: [] };
+  let kept;
+  const localTake = () => ({ got: 1, release: (n) => (kept = n) });
+  const mark = () => {
+    contentHold(githubOrigin(), token).refused(Date.now(), null, Date.now());
+    return commentHold(token);
+  };
+  const left = await startPicks(picked, { token, ranks: new Map(), sentBack: [], localTake, mark, refill: assert.fail });
+  assert.deepEqual([kept, picked.ready, left], [0, [], []]);
+  assert.deepEqual(picked.skipped.map((s) => s.code), [CONTENT, CONTENT]);
+});
+
+test("a content hold leaves no turn for a review or a resume needing a new lease", () => {
+  const token = "due";
+  const loop = bareLoop({ token, limitHold: () => null, machine: { home: tmpdir() } });
+  const { until } = contentHold(githubOrigin(), token).refused(Date.now(), null, Date.now());
+  const review = { issue: 2, pr: 12, kind: "review", priority: 0 };
+  const resume = { issue: 3, kind: "resume", priority: 0 };
+  const due = new Map([[2, review], [3, resume]]);
+  const slots = { box: () => ({}), look: () => ({ capLeft: 2 }) };
+  loop.sayReady([...due.values()], slots);
+  assert.equal(loop.urgentSaid.ready, 0);
+  const waits = loop.startWaits({ result: {}, slots, due, unstarted: [review] });
+  assert.equal(waits.contentUntil, until);
+  assert.deepEqual([...waits.held, ...waits.waits].map((w) => w.why), [commentHold(token).reason, commentHold(token).reason]);
+  loop.listing = { leases: new Map([[3, { holder: loop.stageOf(3), expires: until }]]) };
+  assert.deepEqual(loop.ableStarts([...due.values()]), [resume]);
+});
+
+test("a loop spreads its wake past the shared content hold", () => {
+  const until = Date.now();
+  const wake = tickWakeAt(null, until);
+  assert.ok(wake > until && wake <= until + OUTAGE.quotaJitterMs);
+});
+
+test("a GitHub failure ends the tick's attempts to refill a place", async () => {
+  const picked = { ready: [1, 2], skipped: [] };
+  const mark = () => ({ error: { status: 502 } });
+  const left = await startPicks(picked, { ranks: new Map(), sentBack: [], localTake: () => ({ got: 1 }), mark, refill: assert.fail });
+  assert.deepEqual(left.map((x) => x.issue), [2]);
+});
+
+test("a pick another holder owns gives its place to the next pick within both caps", async () => {
+  const loop = bareLoop({ machine: { home: tmpdir() }, machineBox: (running) => ({ room: 2 - running, budget: 2, dir: tmpdir() }) });
+  const slots = loop.takeSlots(loop.machineBox(0), new Map());
+  const issues = [1, 2, 3, 4].map((number) => ({ number }));
+  const refill = (failed) => selectReady({ issues, maxConcurrent: 3, held: Object.fromEntries(failed) });
+  const picked = refill([]);
+  const mark = (n) => n === 2 ? { other: { holder: other, action: "work" } } : { ok: true };
+  const localTake = (stages, started) => slots.picks(stages, started, new Map());
+  const left = await startPicks(picked, { ranks: startRanks({ issues }), sentBack: [], localTake, mark, refill });
+  assert.deepEqual(picked.ready, [1, 3]);
+  assert.deepEqual(left.map((x) => x.issue), [4]);
+  assert.deepEqual(picked.skipped.filter((s) => s.code === NO_ROOM).map((s) => s.number), [4]);
+  slots.spare();
+});
 
 test("serve: a slot goes to a P2's review before new P1 work, listed or picked, and to a P0's start before either", async (t) => {
   t.after(stopWaiting);

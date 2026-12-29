@@ -219,6 +219,9 @@ export const OUTAGE = {
     }),
 };
 
+/** Spread the callers of one quota over the first moments after its reset. */
+export const quotaWakeAt = (resetAt) => resetAt + Math.round(OUTAGE.quotaJitterMs * (0.1 + 0.9 * OUTAGE.random()));
+
 const hostOf = (origin) => {
   try {
     return new URL(origin).host;
@@ -553,7 +556,7 @@ function spentEpisode(origin, resetAt, key, bound) {
   const since = again ? last.since : now;
   const stale = resetAt <= now;
   const backoffMs = stale ? Math.min(OUTAGE.probeMs.at(-1), again && last.backoffMs ? last.backoffMs * 2 : OUTAGE.probeMs[0]) : 0;
-  const end = (stale ? now + backoffMs : resetAt) + Math.round(OUTAGE.quotaJitterMs * (0.1 + 0.9 * OUTAGE.random()));
+  const end = quotaWakeAt(stale ? now + backoffMs : resetAt);
   const limit = bound ?? MODE.until(since);
   const stop = new AbortController();
   const gen = GEN;

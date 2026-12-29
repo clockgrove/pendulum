@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, placesBeside, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId, processRecord, processStopped } from "../scripts/lib/proc.mjs";
@@ -692,6 +692,11 @@ test("#1874: a quick loop leaves the next paced start to a ready loop whose tick
   const again = quick.slots.take(1);
   t.mock.timers.tick(CPU_WINDOW_MS / 2);
   assert.deepEqual([again, slow.slots.take(1)], [0, 1]);
+});
+
+test("a failed P0's unclaimed place goes to a longer-waiting peer before ordinary work here", () => {
+  const waiting = [{ issue: null, last: 1, now: true }];
+  assert.equal(placesBeside({ room: 0, waiting }, 0, 2, 1).open, 0);
 });
 
 test("a hung loop keeps just one place for at most its measured tick", (t) => {

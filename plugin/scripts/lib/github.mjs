@@ -745,7 +745,7 @@ let waitingCreates = 0;
  * sent. `landed()` ends the hold, `leave()` the turn alone. `failed(e, sentAt)` records a refusal and returns whether to
  * go again (through `enter`). `wait` false: the refusal or the hold is thrown at once, with `heldUntil`.
  */
-export function contentGate(what, url, token, quota, wait) {
+export function contentGate(what, url, token, wait) {
   const origin = new URL(url).origin;
   let turn = null;
   const of = () => contentHold(origin, tokenOf(token));
@@ -769,8 +769,6 @@ export function contentGate(what, url, token, quota, wait) {
             return waited;
           }
           const until = Math.max(hold.until, now + WRITE_GAP_MS);
-          // A dispatcher's tick starts nothing meanwhile (limitsSince): a stage's first write is a create.
-          noteLimit(quota, until, { asked: false });
           if (!wait) throw thrown(store.key, until);
           if (!waited) waitingCreates += 1;
           waited = true;
@@ -809,8 +807,8 @@ export function contentGate(what, url, token, quota, wait) {
       if (!githubLimit(e) || e.code === RATE_LIMIT_SPENT) return void had?.store.leave(had.hold);
       const store = of();
       const hold = store.refused(sentAt, e.waitMs ?? null, OUTAGE.now());
+      noteLimit(store.key, hold.until, { asked: e.waitMs > 0 });
       had?.store.leave(had.hold);
-      noteLimit(quota, hold.until, { asked: e.waitMs > 0 });
       if (!wait) throw thrown(store.key, hold.until, e);
       return true;
     },
@@ -835,7 +833,7 @@ export const callEnd = () => RETRY.now() + RETRY.maxWaitMs;
 /** Wait out a hold on creating content, as a create would (contentGate `enter`), sending nothing; until `end` (callEnd) at most outside a stage. */
 export async function contentOpen(path, { token, deadlineAt = Infinity, signal = null } = {}, end = callEnd()) {
   const url = `${API()}/${path}`;
-  const gate = contentGate(`POST ${path}`, url, token, quotaKey(url, tokenOf(token)), true);
+  const gate = contentGate(`POST ${path}`, url, token, true);
   await gate.enter({ deadlineAt, signal, end: Math.min(end, deadlineAt) });
   gate.leave();
 }
@@ -1245,7 +1243,7 @@ export async function rest(path, opts = {}) {
   const accept = raw ? raw.replace(/^Accept:\s*/i, "") : JSON_ACCEPT;
   const again = verify ? createAgain(verify) : againFor(method, path, url, body, landed, { token, signal, deadlineAt });
   const quota = quotaKey(url, tokenOf(token));
-  const gate = createsContent(method, path) ? contentGate(`${method} ${String(path).split("?")[0]}`, url, token, quota, holdWait && !noRateWait) : null;
+  const gate = createsContent(method, path) ? contentGate(`${method} ${String(path).split("?")[0]}`, url, token, holdWait && !noRateWait) : null;
   const reads = readsFor({ method, cache, maxBytes });
   // An edit of a comment while this quota is spent or the lower one: through GraphQL (#1019, #1893).
   if (edited !== null) {
