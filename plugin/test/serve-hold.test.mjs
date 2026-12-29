@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, answeredWait, asksStatusPage, heldHere, heldLines, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, reviewAsked, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, startsHeld, tickPause, unstartStep } from "../scripts/local.mjs";
-import { factsOf } from "../scripts/lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { heldStarts, jobMayReview, roomHold, startOrder, stopStep } from "../scripts/dispatch.mjs";
 import { startRanks } from "../scripts/lib/logic.mjs";
@@ -790,6 +790,64 @@ test("#1825 serve: a loop that waits for GitHub's rate limit keeps no place for 
   const begun = {};
   const { loops: [first] } = await served(t, [{}, withP0s(begun, true)], { forS: 100, everyS: 30 });
   assert.deepEqual([first.starts, begun[6]], [[2, 64], undefined]);
+});
+
+test("#1884 serve takes up stages during its first fetch and starts work, resumes and reviews as soon as that fetch fails", async (t) => {
+  const ref = "v1.4.14";
+  const version = "1.4.13";
+  const cause = "ENETDOWN";
+  const git = Promise.withResolvers();
+  const starts = {};
+  const picks = [];
+  function stage(issue) {
+    starts[issue] = this.repin.state;
+    return new Promise(() => {});
+  }
+  const loop = {
+    pendulum: { version, release: true, root: "/f" }, pins: [ref], settingsBranch: "main",
+    followPin: Local.prototype.followPin,
+    releaseOpts: { git: () => git.promise },
+    machineBox: () => ({ room: 4, cap: 4, budget: 4 }),
+    slotFor: () => ({ assign() {}, release() {} }),
+    leftHere: (running) => running.has(7) ? [] : [{ issue: 7, rec: { stage: "work" } }],
+    takeUp({ issue }) { return stage.call(this, issue); },
+    pausedHere: async () => [8],
+    pendingReviews: async () => [{ ...P(9, 1), pr: 19 }],
+    limitHold: () => null,
+    withLease: (n, kind, fn) => fn(),
+    resume: stage, review: stage, runObjective: stage,
+    async dispatchTick(inputs, { localTake }) {
+      const { got, why } = localTake([{ issue: 10, kind: "work", priority: 2 }]);
+      picks.push(got);
+      git.resolve({ code: 1, stderr: cause });
+      return got ? { ready: [10] } : { ready: [], held: [{ number: 10, reason: why }] };
+    },
+  };
+  const { lines } = await served(t, [loop], { forS: 0 });
+  assert.deepEqual(picks, [0, 1]);
+  assert.deepEqual(starts, { 7: "fetching", 8: "failed", 9: "failed", 10: "failed" });
+  const tick = lines.find((l) => l.includes("tick: "));
+  assert.deepEqual([tick.split(ref).length - 1, tick.split(`v${version}`).length - 1], [1, 1]);
+  assert.equal(lines.filter((l) => l.includes(cause) && l.includes(`v${version}`)).length, 1);
+});
+
+test("#1884 during the startup fetch a stage paused past the claim pause waits here without resuming or being Blocked", async (t) => {
+  const issue = listed({ 8: ["pendulum:running"] }).get(8);
+  const lease = { route: "local", action: "work", live: false, renewed: Date.now() - LEASE_PAUSE_MS - 1 };
+  const resumed = [];
+  let decision;
+  await served(t, [{
+    pendulum: { version: "1.4.13", release: true, root: "/f" }, pins: ["v1.4.14"], settingsBranch: "main", settingsRead: {},
+    followPin: Local.prototype.followPin,
+    releaseOpts: { git: () => new Promise(() => {}) },
+    pausedHere: async () => [8],
+    resume: async (n) => resumed.push(n),
+    async dispatchTick(inputs, { localHeld }) {
+      decision = reconcile(factsOf({ issue, lease, comments: [], now: Date.now(), maxParts: inputs.maxParts, localHeld: localHeld[8] }));
+      return { ready: [] };
+    },
+  }], { forS: 0 });
+  assert.deepEqual([resumed, decision.state, decision.action], [[], "Running", "wait"]);
 });
 
 test("serve: a review only the CPU's pace holds starts when a reading next admits one", async (t) => {
