@@ -13,7 +13,8 @@ import { acceptMerge } from "../scripts/lib/accept-merge.mjs";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit, mergesSince, reviewScope, sinceReview } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
-import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef } from "../scripts/lib/logic.mjs";
+import { QUESTION_CAUSE, decideExit, setupPaths, unpushedRef, workflowScopeReason } from "../scripts/lib/logic.mjs";
+import { logName } from "../scripts/lib/inputs.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
 import { adviceSaid, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
 import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
@@ -676,6 +677,21 @@ test("#1842: without workflow write permission a person's rebased workflow is pu
   await box.stageUpdate(up);
   assert.equal(box.failed, true);
   assert.equal(readFileSync(join(r.origin, "attempted"), "utf8").trim(), up.sha);
+});
+
+test("#1911: a local token's refused merge of a person's workflow change is the person's to push, and the reason says so", async () => {
+  const wf = ".github/workflows/ci.yml";
+  const lines = (first, last) => `${first}\n${"#\n".repeat(8)}${last}\n`;
+  const { r } = await movedMain({ before: { [wf]: lines("name: ci", "on: push") }, main: { [wf]: lines("name: checks", "on: push") } });
+  r.put(r.work, wf, lines("name: ci", "on: [push, pull_request]"));
+  r.run(r.work, "commit", "-q", "-m", "hand-over");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  const box = await open(r);
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "merge", "-q", "--no-edit", "FETCH_HEAD");
+  writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.equal(await box.push(), false);
+  assert.equal(box.error, workflowScopeReason({ branch: "pendulum/1", own: [wf], person: true, unsure: logName({}) }));
 });
 
 test("#1842: an answer with no commits leaves an unsynced merge as the answer head", async () => {
