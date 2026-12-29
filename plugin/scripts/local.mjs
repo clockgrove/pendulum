@@ -91,7 +91,7 @@ import { AppReader, setAppReader } from "./lib/app-reads.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
+import { localDatabaseChecks, localNodeChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -1972,7 +1972,7 @@ export class Local {
       await this.startReader();
     }
     // Before any run: a repository that uses Postgres needs PENDULUM_LOCAL_DB=1 here, or its database commands fail (#2601).
-    for (const c of localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf })) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
+    for (const c of [...localDatabaseChecks({ checkout: this.dev, env: process.env, wf: this.wf }), ...(serve ? localNodeChecks({ checkout: this.dev }) : [])]) log(`${c.status} ${c.name}: ${c.detail}${c.status !== "PASS" ? ` — fix: ${c.fix}` : ""}`);
     this.codexSelfTest(this.harness, accountEnv(process.env, this.startAccount));
     await ensureLabel(this.repo, LOCAL_LABEL, "0e8a16", "Pendulum: run this Objective in a developer's local loop, not on Actions", this.opts).catch((e) => log(`label ${LOCAL_LABEL}: ${e.message.slice(0, 120)}`));
     return this;

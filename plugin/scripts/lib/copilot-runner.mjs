@@ -366,7 +366,10 @@ export function localTools({ harness, clone, commands = {}, path = "", off = [],
   const pm = localPackageManager({ clone, path, off, home });
   const repo = repositoryTools({ clone, commands, path, off, home, skip: pm ? [pm.name] : [] });
   const toolBin = join(usageDir, "toolbin");
-  const links = [...(pm?.real ? [[pm.name, pm.real]] : []), ...repo.tools.filter((t) => t.link).map((t) => [t.word, t.real])];
+  // A system node's folder can't lead: it would put every system tool first. Its link does, or the node beside the harness
+  // (lib/local.mjs harnessLinks), the one serve runs on, would run the repository's commands.
+  const node = toolchain && system(toolchain.toolchain.node) ? [["node", toolchain.toolchain.node]] : [];
+  const links = [...node, ...(pm?.real ? [[pm.name, pm.real]] : []), ...repo.tools.filter((t) => t.link).map((t) => [t.word, t.real])];
   if (links.length) mkdirSync(toolBin, { recursive: true });
   for (const [name, real] of links) {
     rmSync(join(toolBin, name), { force: true });
