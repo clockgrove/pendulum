@@ -78,7 +78,7 @@ const FILE = new RegExp(`^(${KEY_SRC})\\.[0-9a-f]{16}\\.json$`);
 const TEMP = new RegExp(`^\\.${KEY_SRC}\\.[0-9a-f]{16}\\.tmp$`);
 const STARTED = new RegExp(`^(${KEY_SRC})\\.started\\.json$`);
 const QUOTA = new RegExp(`^(${KEY_SRC})\\.quota\\.json$`);
-const PROBE = new RegExp(`^(?:${KEY_SRC}\\.probe|github-content\\.[0-9a-f]{16})\\.json$`);
+const PROBE = new RegExp(`^(?:(${KEY_SRC})\\.probe|github-content\\.[0-9a-f]{16})\\.json$`);
 const MAX_BYTES = 4096;
 
 /** A usage limit's window as the harness names it (usage.mjs providerRefusal `limitType`: `five_hour`, `codex/primary`), else null. */
