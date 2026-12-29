@@ -354,6 +354,13 @@ fs.watch(path.dirname(lock), (ev, name) => { if ((!name || name === "index.lock"
 attempt();
 `;
 
+/** Whether a push of `to` brings a branch now at `from` (empty for a new one) more of the default branch (`base`), as a merge or a rebase does. */
+async function takesMore(git, { base, from, to }) {
+  if (!from) return false;
+  const [before, after] = await Promise.all([from, to].map((c) => git(["merge-base", base, c])));
+  return before.stdout.trim() !== after.stdout.trim();
+}
+
 /**
  * The stage's outbox for pendulum/<issue>. `remote` is the repository's URL (GitHub's https URL; a path in tests),
  * `token()` the current write token (null for a remote that needs none), `agentEnv` the env the agent's commands run
@@ -1979,9 +1986,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   /** The workflow files the branch itself changed since its merge-base with the default branch that still differ from it. */
-  const workflowOwn = async (head) => {
-    const differ = (await names([base, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    const own = (await names([`${base}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
+  const workflowOwn = async (head, from = base) => {
+    const differ = (await names([from, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
+    const own = (await names([`${from}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
     return own.filter((f) => differ.includes(f));
   };
 
@@ -2739,14 +2746,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       // outage bounds (network.mjs). An answer means the refusal stands.
       const down = pushOutage(r, `refs/heads/${branch}`, remoteOrigin ? await unreachableNow([remoteOrigin]) : null);
       if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
-      // GitHub's refusal of a branch that itself changes workflow files, by a minted token without the workflows
-      // permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff, the token's known
-      // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
-      const own = await workflowOwn(head).catch(() => []);
-      // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451), under a merge of the
-      // default branch Pendulum made (its update `sha`, its catch-up), is no worker's to redo: the person makes that merge.
-      // Any other refused push keeps the worker's advice.
-      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: (!!sha || !!stagedUpdate || !!caught.merged) && !own.some((f) => files.includes(f)) }));
+      // GitHub's refusal of a merge of the default branch over a person's workflow change (takesMore, workflowOwn), by a token not
+      // known to have the workflows permission (workflowScopeRefused, never GitHub's reason): named with its cause, in
+      // Pendulum's own words, for the person to push (#1451, #1911); `caught.tip` is the default branch as just fetched. Anything else is a plain refusal.
+      const [own, permissions] = [(await takesMore(git, { base: caught.tip || base, from: expected, to: head })) ? await workflowOwn(head, caught.tip || base).catch(() => []) : [], token.permissions?.() ?? null];
+      if (workflowScopeRefused({ out, branch, own, permissions })) return refuse(workflowScopeReason({ branch, own, defaultBranch, unsure: permissions ? "" : logName() }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).

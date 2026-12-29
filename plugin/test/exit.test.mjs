@@ -850,7 +850,7 @@ test("pushRefusal: git's status word, git's own reason and the exit code; never 
   assert.equal(decideExit({ harness: { ok: true }, pushRejected: reason }).reason, reason);
 });
 
-test("#965 workflowScopeRefused: the ref refused, the branch's own workflow change and the minted token's known permissions; never GitHub's reason", () => {
+test("#965 workflowScopeRefused: the ref refused, the branch's own workflow change and a token not known to write workflows; never GitHub's reason", () => {
   const out = ["!\trefs/heads/incoming:refs/heads/pendulum/7\t[remote rejected] (reworded by GitHub)"];
   const own = [".github/workflows/ci.yml"];
   const minted = { contents: "write", pull_requests: "write" };
@@ -858,8 +858,8 @@ test("#965 workflowScopeRefused: the ref refused, the branch's own workflow chan
   // Refused for another reason (push protection, a ruleset) on a branch only behind a default branch that changed a
   // workflow: no change of its own, so the plain refusal.
   assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own: [], permissions: minted }), false);
-  // A token whose permissions are unknown (a person's, one handed over) or that may write workflows: not claimed.
-  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: null }), false);
+  // A token whose permissions are unknown (a local one, #1911) is claimed as the likely cause; one that may write workflows is not.
+  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: null }), true);
   assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: { ...minted, workflows: "write" } }), false);
 });
 
