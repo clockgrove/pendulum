@@ -266,8 +266,8 @@ export const RELEASES_KEPT = 3;
 
 /**
  * Remove the release checkouts in releasesDir past the newest RELEASES_KEPT, never `keep` (the one serve runs, and the one
- * it switches to), one any live serve on this machine runs (markInUse), nor a fetch under way (a `.part` less than an
- * hour old).
+ * it switches to), one any live serve on this machine runs (markInUse), nor anything less than an hour old: a fetch under
+ * way (a `.part`), or a checkout another serve has fetched and not named yet (serves that start together, #1879).
  */
 export function pruneReleases(home = homedir(), keep = []) {
   const root = releasesDir(home);
@@ -289,7 +289,7 @@ export function pruneReleases(home = homedir(), keep = []) {
   const base = real(root);
   const entries = names.map((n) => ({ dir: join(base, n), part: n.endsWith(".part"), at: statSync(join(base, n), { throwIfNoEntry: false })?.mtimeMs ?? 0 }));
   const done = entries.filter((e) => !e.part).sort((a, b) => b.at - a.at);
-  const gone = [...done.slice(RELEASES_KEPT), ...entries.filter((e) => e.part && Date.now() - e.at > 60 * 60_000)];
+  const gone = [...done.slice(RELEASES_KEPT), ...entries.filter((e) => e.part)].filter((e) => Date.now() - e.at > 60 * 60_000);
   for (const e of gone) if (!kept.has(real(e.dir))) rmSync(e.dir, { recursive: true, force: true });
 }
 
