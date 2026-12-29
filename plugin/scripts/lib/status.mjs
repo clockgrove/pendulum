@@ -19,7 +19,7 @@ import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems, unexplained } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
-import { baseWaitRead, baseWaitRecord, jobEvidence } from "./base-wait.mjs";
+import { baseWaitFor, baseWaitRead, baseWaitRecord, jobEvidence, outsideFields } from "./base-wait.mjs";
 import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
 import { sendBacksOf } from "./updates.mjs";
 import { checkRunSteps, githubNow, lacksPermission, unseenWhy, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
@@ -288,7 +288,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   overlap note records (`wait` its kind: rebasewait, queuewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
  *   PR), an open dependency (blocked by), or the blocker an Objective is built ahead on (`builtAhead`, ahead.mjs); each
  *   issue named as blockers are;
- * - `base-waiting`: {jobs, branch, sha, commands, pr, url, stuck, passes, command}: its review waits on a red read as the
+ * - `base-waiting`: {jobs, branch, sha, commands, outside?, shared?, pr, url, stuck, passes, command}: a red outside the change or the
  *   default branch's (`f.baseWait`: {wait, read}, the PR's base-wait record, base-wait.mjs baseWaitRecord, and for a
  *   wait for jobs what the default branch's checks say of it, baseWaitRead). `stuck`: why the wait has no way out by
  *   waiting (a job intermittent there, or a red run nothing makes for the default branch again, #1474), else null;
@@ -349,7 +349,7 @@ function reviewNow(f) {
   if (unread(f.baseWait)) return unknownNow(`PR #${pr}'s base-wait record: ${unread(f.baseWait)}`);
   if (f.baseWait) {
     const { wait, read } = f.baseWait;
-    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
+    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, ...outsideFields(wait), pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
   }
   if (unread(f.checks)) return unknownNow(`the checks on ${sha.slice(0, 7)}: ${unread(f.checks)}`);
   const st = evaluateChecks(f.required, f.checks);
@@ -902,8 +902,7 @@ function nowWords(o) {
       if (n.unseen) return `Waiting on dependencies. ${n.why}`;
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "base-waiting": {
-      const jobs = n.jobs.map((c) => codeSpan(c)).join(", ");
-      const what = n.commands ? `${codeSpan(n.branch)}'s head to move from ${short(n.sha)}, where ${jobs} ${n.jobs.length > 1 ? "fail" : "fails"}` : `${jobs} to pass on ${codeSpan(n.branch)}'s head (red on ${short(n.sha)})`;
+      const what = baseWaitFor(n, codeSpan) + (n.commands ? "" : ` (red on ${short(n.sha)})`);
       const way = n.stuck ? `: no way out by waiting, as ${n.stuck}; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : n.passes ? `: passing there again; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : `${n.headRed?.length ? `: ${n.headRed.map((c) => codeSpan(c)).join(", ")} ${n.headRed.length > 1 ? "are" : "is"} red on ${codeSpan(n.branch)}'s newest commit, and nothing runs ${n.headRed.length > 1 ? "them" : "it"} there again until a new commit, a schedule or a rerun` : ""}; ${codeSpan(n.command)} takes it up without waiting`;
       return `its review${pr} waits for ${what}${way}`;
     }

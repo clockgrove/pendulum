@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ciTokenRow, defaultTokenRow, doctorFooter } from "../scripts/doctor.mjs";
+import { ciRunner, ciTokenRow, defaultTokenRow, doctorFooter, jobsOf } from "../scripts/doctor.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { DEFAULT_TOKEN_STEP, asksWrite, defaultTokenBody, defaultTokenJobs, defaultTokenReach, defaultTokenStateOf, keptArgs, pickRunner, protectionChecksOf, setupSteps, tokenSettingError, withPreset, workflowSettings, workflowText } from "../scripts/setup.mjs";
@@ -40,6 +40,22 @@ test("#1646: setup writes a worker or sub-agent model only as the owner gave it,
   assert.deepEqual(models({ harness: "codex" }), ["", ""]);
   assert.deepEqual(models({}, { PENDULUM_MODEL: "claude-shell", PENDULUM_SUBAGENT_MODEL: "claude-shell" }), ["", ""], "a local loop's own models are this machine's, not the repository's");
   assert.deepEqual(models({ model: "claude-x", subagent_model: "claude-y" }), ["claude-x", "claude-y"]);
+});
+
+test("#1850: the matrix check selects its runner and an ordinary job cannot report a called job", () => {
+  const jobs = jobsOf({ jobs: {
+    test: { name: "Test", "runs-on": "ubuntu-22.04" },
+    build: { name: "Build (node ${{ matrix.node }})", strategy: { matrix: { node: [22, 24] } }, "runs-on": "ubuntu-24.04" },
+  } });
+  assert.equal(ciRunner({ found: true, jobs }, { checks: ["Test / lint", "Build (node 22)"] }).runner, jobs[1].runner);
+});
+
+test("#1850: a job named only by an expression is no maker of an App's check", () => {
+  const jobs = jobsOf({ jobs: {
+    test: { name: "Test", "runs-on": "ubuntu-22.04" },
+    release: { name: "${{ matrix.target }}", strategy: { matrix: { target: ["a", "b"] } }, "runs-on": "ubuntu-24.04" },
+  } });
+  assert.equal(ciRunner({ found: true, jobs }, { checks: ["Vercel"] }).runner, jobs[0].runner);
 });
 
 test("required checks: a candidate from a passed pull request is never applied on its own, and nothing inferred reaches the workflow file", () => {

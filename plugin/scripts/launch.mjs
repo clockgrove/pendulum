@@ -25,7 +25,7 @@
 import "./lib/sealed-env.mjs";
 import { LOCAL_LABEL, hasLocalLabel } from "./lib/local.mjs";
 import { githubNow, checksOn, findPr, findProject, getIssue, getPr, getRepo, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
-import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, stintOf, writeExit } from "./lib/reconcile.mjs";
+import { exitsOf, factsOf, prFact, project as draw, reconcile, releaseLease, reviewRequest, self, stintOf, sweepReview, writeExit } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +40,7 @@ import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
-import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
+import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
 import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
@@ -290,18 +290,6 @@ export function sameRecord(a, b) {
 }
 
 /**
- * When the PR's review was asked for (logic.mjs reviewRequestOf): its labels and draft state now, and its timeline.
- * `labelledOnly`: null for a PR without the review label (the sweep and a stage's end start labelled PRs only).
- */
-async function reviewRequest(repo, pr, opts, { labelledOnly = false } = {}) {
-  if (!pr) return null;
-  const labelled = (pr.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
-  if (labelledOnly && !labelled) return null;
-  const events = (await rest(`repos/${repo.full}/issues/${pr.number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
-  return { pr: pr.number, draft: !!pr.draft, labelled, ...reviewRequestOf(events, { labelled }) };
-}
-
-/**
  * What the decision needs from GitHub for this event, read at once where the reads are independent. Only the event's
  * kind decides which: a sweep or a stage's end reads when the Objective became Running and its PR's review request; a
  * review cue, its PR's review request; a finished check, the branch's head; a comment, who may push.
@@ -322,11 +310,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
     // taken from them; the writer list is still loading beside them.
     rest(`repos/${repo.full}/issues/${n}/comments?per_page=100`, { ...opts, paginate: true }).then((c) => c || []),
     timelineOf(repo, n, opts).catch(() => null),
-    due
-      ? findPr(repo, `pendulum/${n}`, opts).then((pr) => reviewRequest(repo, pr, opts, { labelledOnly: true })).catch(() => null)
-      : ev.kind === "review" && Number.isSafeInteger(ev.pr)
-        ? getPr(repo, ev.pr, opts).then((pr) => reviewRequest(repo, pr, opts)).catch(() => null)
-        : null,
+    due ? findPr(repo, `pendulum/${n}`, opts).catch(() => null) : ev.kind === "review" && Number.isSafeInteger(ev.pr) ? getPr(repo, ev.pr, opts).catch(() => null) : null,
     ev.kind === "checks" ? rest(`repos/${repo.full}/git/ref/heads/pendulum/${n}`, opts).then((r) => r?.object?.sha ?? null, () => null) : null,
     readEventTime ? ev.at || eventAt || (runId ? rest(`repos/${repo.full}/actions/runs/${runId}`, { token: inputs.githubToken || opts.token }).then((r) => r?.created_at ?? null, () => null) : null) : null,
     // A comment by someone who can push may wake a stage: its author's push access is verified once the writer list is in.
@@ -345,10 +329,14 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   // Routing is a person's (the pendulum:local label): a local loop runs those. Who holds any other is its lease's to
   // say, read by the stage as it begins (act.mjs beginStage).
   if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
-  const [{ project }, comments, events, review, headSha, at] = await reads;
+  const [{ project }, comments, events, pr, headSha, at] = await reads;
   // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
-  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder, maxParts: inputs.maxParts });
-  const state = reconcile(facts).state;
+  const facts = factsOf({ issue: issueData, comments, pr: ev.kind === "swept" ? pr : null, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder, maxParts: inputs.maxParts });
+  const decision = reconcile(facts);
+  const { state } = decision;
+  const pull = facts.pr ?? prFact(pr);
+  const requested = ev.kind === "swept" ? sweepReview(facts, decision) : ev.kind === "review" || pull?.review;
+  const review = pull && requested ? await reviewRequest(repo, pull, opts).catch(() => null) : null;
   // A stage's own cleanup can still collect usage and stop its sandbox when the Objective is held.
   let hold = null;
   if (!cause && (ev.kind !== "stage" || ev.want === "ended")) {

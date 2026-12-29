@@ -30,7 +30,7 @@ import { ReadCache, blockedByRelations, keepStageReads, mirrorComments, addLabel
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, questionAsked, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -1634,7 +1634,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
   const recorded = decisionsSection(decisions, afterPush ? Infinity : undefined);
   // A red required check the stage held for this pass (validationLoop `held`, or the merge queue's run: queueRedOf).
   const redAsk = red
-    ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed${red.unsure ? `. ${red.unsure}` : " in this PR's own change"}, and Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
+    ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed (${queueRedCause(red.failure)}). Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
     : "";
   const ask = comments.length
     ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or decline it with a one-line reason (the acceptance entry or repository rule that makes it wrong, what the code does that shows the defect is not there, or that it asks only for a preference). Settle every comment on this PR, never in another issue. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
@@ -2802,7 +2802,7 @@ async function main() {
   let queueFix = null;
   if (queued) {
     log(queued.line);
-    await progress(queued.line, { step: "queue", state: queued.state, unsure: !!queued.red?.unsure });
+    await progress(queued.line, { step: "queue", state: queued.state, ...queued.failure });
     if (queued.state === "fixing") {
       heldRed = queued.red;
       queueFix = queued.record;
@@ -3749,7 +3749,7 @@ async function main() {
       const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.replied ? { replied: c.replied } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
       // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/), with
       // the word on checks that wait for the Objective's hand-over (#1455, session.mjs awaitedAsk).
-      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
+      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], failure: heldRed.failure } : null;
       const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
       const answerArgs = (resume) => {
         const listed = listedFor(resume);

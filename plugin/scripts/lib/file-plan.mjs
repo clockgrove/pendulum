@@ -16,10 +16,12 @@ import { acceptanceEntries } from "./logic.mjs";
 
 /** The marker that ties an issue to its plan entry: `<!-- pendulum-plan:<plan>:<key> -->`. */
 export const planMarker = (plan, key) => `<!-- pendulum-plan:${plan}:${key} -->`;
-const MARKER = /<!-- pendulum-plan:([a-z0-9][a-z0-9-]{0,63}):([a-z0-9][a-z0-9-]{0,63}) -->/;
+const SLUG = "[a-z0-9][a-z0-9-]{0,63}";
+const MARKER = new RegExp(planMarker(`(${SLUG})`, `(${SLUG})`));
 /** An issue's own marker: the last one in its body, which planBody writes below everything it quotes (text a person adds after it keeps it). */
 const lastMarker = (body) => [...String(body ?? "").matchAll(new RegExp(MARKER.source, "g"))].at(-1) ?? null;
-const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const KEY = new RegExp(`^${SLUG}$`);
+const isKey = (value) => typeof value === "string" && KEY.test(value);
 /** GitHub's own limits on sub-issues: 100 per parent and 8 levels of nesting (GitHub Docs, Adding sub-issues). */
 export const SUB_ISSUES_MAX = 100;
 export const SUB_ISSUE_LEVELS = 8;
@@ -54,7 +56,7 @@ export function planProblems(input, { types } = {}) {
   const out = [];
   const bad = (key, kind, problem, more) => out.push(problemOf(key, kind, problem, more));
   if (!input || typeof input !== "object") return [problemOf(null, "plan", "the plan is no JSON object")];
-  if (!KEY.test(String(input.plan ?? ""))) bad(null, "plan", `"plan" must be a slug (a-z, 0-9, -), not ${JSON.stringify(input.plan)}`);
+  if (!isKey(input.plan)) bad(null, "plan", `"plan" must be a string slug (a-z, 0-9, -), not ${JSON.stringify(input.plan)}`);
   const items = Array.isArray(input.objectives) ? input.objectives : null;
   if (!items?.length) return [...out, problemOf(null, "objectives", `"objectives" must be a non-empty list`)];
   const byKey = new Map();
@@ -65,7 +67,7 @@ export function planProblems(input, { types } = {}) {
       continue;
     }
     const key = typeof o.key === "string" ? o.key : null;
-    if (!KEY.test(String(o.key ?? ""))) bad(key, "key", `${at}: "key" must be a slug (a-z, 0-9, -)`);
+    if (!isKey(o.key)) bad(key, "key", `${at}: "key" must be a string slug (a-z, 0-9, -)`);
     else if (byKey.has(o.key)) bad(key, "key", `${at}: key ${o.key} is used twice`);
     else byKey.set(o.key, o);
     if (!String(o.title ?? "").trim()) bad(key, "title", `${at}: "title" is empty`);
@@ -222,7 +224,7 @@ export function planBodyFiles(plan, planFile) {
   const dir = dirname(resolve(planFile));
   const root = realpathSync(dir);
   for (const o of Array.isArray(plan?.objectives) ? plan.objectives : []) {
-    if (!o || typeof o.key !== "string" || typeof o.bodyFile !== "string" || !o.bodyFile.trim()) continue;
+    if (!isKey(o?.key) || typeof o.bodyFile !== "string" || !o.bodyFile.trim()) continue;
     const file = o.bodyFile;
     const bad = (kind, problem, fix, more = {}) => problems.push(problemOf(o.key, kind, problem, { file, fix, ...more }));
     let real;

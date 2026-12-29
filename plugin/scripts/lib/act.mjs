@@ -9,7 +9,7 @@ import { draftedOf } from "./attention.mjs";
 import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, heldText } from "./stop.mjs";
-import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, startStage, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { recordOnPr, applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT, REVIEW_LABEL, evaluateChecks } from "./logic.mjs";
@@ -17,9 +17,6 @@ import { finishedAt, orderGate, orderWaitOn, orderWaitReason } from "./overlap.m
 import { drive } from "./steps.mjs";
 import { waitOut } from "./moment.mjs";
 import { branchUpdated, endUpdates } from "./updates.mjs";
-
-/** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
-const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["start review"]) };
 
 /**
  * Whether a `stage` ("work", "review") starts on the Objective, from its facts and reconcile's decision: "go" when this
@@ -42,7 +39,7 @@ export function startVerdict({ facts, decision, stage, route }) {
   // This pass's own lease for the stage, live or not: the stage is its own.
   if (lease && !lease.unread && lease.holder === facts.holder && (lease.action === `start ${stage}` || lease.action === stage || (lease.action === "answer pass" && decision.action === "answer pass" && decision.stage === stage))) return "go";
   if (decision.action === "wait" && decision.event === "lease") return { wait: decision.until, holder: lease.holder };
-  if (STARTS[stage].has(decision.action) || (decision.action === "answer pass" && decision.stage === stage)) return "go";
+  if (startStage(decision) === stage) return "go";
   return { skip: `${decision.state}: ${decision.why}` };
 }
 
@@ -227,7 +224,7 @@ export const leasesItself = (action) => action === "merge" || ORDERED.has(action
  */
 export async function act(repo, issue, facts, decision, ctx, opts) {
   const { prData = null, notify = "", stage = "dispatch" } = ctx;
-  const out = { action: decision.action, state: decision.state, why: decision.why };
+  const out = { action: decision.action, state: decision.state, why: decision.why, ...(decision.action === "answer pass" ? { stage: decision.stage } : {}) };
   if (decision.followed && decision.books?.length) await bookLedger(repo, issue, decision.followed, decision.books, opts);
   // A merged PR's merge followed: the issue's line on Pendulum's updates of it, if any, says it merged (updates.mjs).
   if (decision.followed) await endUpdates(repo, issue, { prNumber: decision.followed, mergedAt: facts.pr?.number === decision.followed ? (facts.pr.mergedAt ?? null) : null }, opts, { log });
@@ -275,7 +272,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.deferSendBack) return { ...out, dirty: true };
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
-      if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
+      // With the notice deferred this is only a candidate. The dispatcher leases it once it has a slot and budget.
+      if (!ctx.deferNotice && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
       // Overtaken: another PR merged while this one was not finished (overlap.mjs), so this rebase counts toward no limit.
       const read = facts.read?.comments ?? null;
       // So does the move of an Objective built ahead onto the default branch (`restack`, #1729).

@@ -31,7 +31,7 @@ import { appPermissionsText, mintInstallationToken } from "./lib/app-token.mjs";
 import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPermissions, saveAppIdVariable, webOrigin } from "./lib/app-manifest.mjs";
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
-import { cloneRepo, pendulumDir } from "./lib/local.mjs";
+import { cloneOf, cloneRepo, pendulumDir } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
@@ -41,7 +41,8 @@ import { RESTART_LABEL, RESTART_LABEL_SPEC } from "./lib/stop.mjs";
 import { PROJECTION, PR_STATUS, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
-import { sameRepo, RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
+import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
+import { jobCheckName } from "./lib/triage.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -257,7 +258,7 @@ export async function ciCheckCandidates(repo, opts, { queue = false } = {}) {
       const m = marks(doc);
       for (const [id, j] of Object.entries(doc.jobs && typeof doc.jobs === "object" ? doc.jobs : {})) {
         if (j?.strategy?.matrix || typeof j?.uses === "string" || (typeof j?.name === "string" && j.name.includes("${{"))) left.push(`${id} (${w.name})`);
-        else out.push({ name: typeof j?.name === "string" ? j.name : id, workflow: w.name, marks: m });
+        else out.push({ name: jobCheckName(id, j), workflow: w.name, marks: m });
       }
     }
     source = "the job names of the workflows on pull_request (no pull request has passed them yet)";
@@ -630,7 +631,7 @@ const credentialSecrets = (text) => [...secretReferences(text || "").names].filt
 
 /**
  * What an accounts option changes in the secrets: `add`, the ones the jobs need under the new declaration `now` that
- * they did not under `was` (doctor.mjs neededSecrets: `wasInputs` the existing file's harness and credential; a list
+ * they did not under `was` (doctor.mjs neededSecrets: `wasInputs` the existing file's harnesses and credential; a list
  * entry is met by any one of its names, Codex's gateway key or API key), and `gone`, the harness credential secrets the
  * old workflow text names and the new one does not, so a secret the rendered jobs still name is never called unused.
  */
@@ -648,7 +649,7 @@ export function accountSecretChanges({ inputs, was = "", now = "", wasInputs = i
  */
 export function accountsNote({ inputs, before, acc, oldText = "", newText = "" }) {
   if (!acc.given) return "";
-  const wasInputs = { harness: before?.env.PENDULUM_HARNESS || inputs.harness, credential: String(before?.env.PENDULUM_CREDENTIAL || inputs.credential).toLowerCase() };
+  const wasInputs = { route: before?.env.PENDULUM_ROUTE, harness: before?.env.PENDULUM_HARNESS || inputs.harness, reviewerHarness: before?.env.PENDULUM_REVIEWER_HARNESS?.trim().toLowerCase(), credential: String(before?.env.PENDULUM_CREDENTIAL || inputs.credential).toLowerCase() };
   const { add, gone } = accountSecretChanges({ inputs, was: before?.env.PENDULUM_ACCOUNTS ?? "", now: acc.accounts, wasInputs, oldText, newText });
   const each = Object.entries(acc.declared.accounts).filter(([, l]) => l.length).map(([h, l]) => `${h}: ${l.join(", ")} (default ${l[0]})`);
   const usual = (n) => n.split(" or ").every((x) => USUAL_SECRETS.has(x));
@@ -1487,14 +1488,7 @@ async function main() {
     }
   }
   // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
-  const ownClone = () => {
-    try {
-      return sameRepo(cloneRepo(checkout), repo.full);
-    } catch {
-      return false;
-    }
-  };
-  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
+  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && cloneOf(checkout, repo.full)) {
     process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
     try {
       const { probeHere } = await import("./local.mjs");

@@ -5,9 +5,9 @@
 // started it; past that it Blocks for a person. The count is a record Pendulum owns on the issue, so a dispatcher that
 // restarts keeps it. The local route pauses and resumes a stage itself (local.mjs) and never gets here.
 import { listTimeline, rest, upsertComment, workflowFile } from "./github.mjs";
-import { CLOCK_SKEW_MS, blockCauseOf, isSelf, marker, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { CLOCK_SKEW_MS, blockCauseOf, dailyCapReached, isSelf, marker, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { startTime } from "./objective-trust.mjs";
-import { failedStep, neverStarted, reports } from "./triage.mjs";
+import { failedStep, jobCheckName, neverStarted, reports } from "./triage.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 /** How many times a lost stage is relaunched since a person last started the Objective, before it Blocks. */
@@ -175,7 +175,7 @@ export function workStepNumber(text, jobName) {
     return null;
   }
   for (const [id, j] of Object.entries(doc?.jobs || {})) {
-    if (!reports(typeof j?.name === "string" ? j.name : id, jobName) || !Array.isArray(j?.steps)) continue;
+    if (!reports(jobCheckName(id, j), jobName) || !Array.isArray(j?.steps)) continue;
     const i = j.steps.findIndex((st) => /^clockgrove\/pendulum@\S+$/.test(String(st?.uses ?? "").trim()) && st?.with?.mode === "work");
     if (i >= 0) return i + 2;
   }
@@ -202,7 +202,7 @@ export const outageRelaunchable = ({ local, restarting, state }) => !local && !r
  * Whether today's spend has reached daily_usd, so no relaunch starts (as no Queued pick does): `spent` is the tick's spend
  * read (`{spentToday}`), none read never caps; a `dailyUsd` of 0 is no cap.
  */
-export const relaunchCapped = (spent, dailyUsd) => !!spent && Number(dailyUsd) > 0 && spent.spentToday >= Number(dailyUsd);
+export const relaunchCapped = (spent, dailyUsd) => !!spent && dailyCapReached(spent.spentToday, dailyUsd);
 
 /**
  * Whether a relaunch that takes a new slot (an outage Block's; a vanished stage keeps the slot it held) may start now:
@@ -255,7 +255,7 @@ export const RUN_SHOWS_MS = 60_000;
  *  - Its lease names a running review (`review`): the holder's own run's review `job` ended in the stint
  *    (jobEndedInStint: completed, cancelled or failed, with no exit record since) is lost now; an expired lease is too;
  *    a job not readable waits for the lease's expiry.
- *  - A pick's lease (`start review`) or none at all (`anchor`, ISO: the review label's event or the ended wait's
+ *  - A pick's lease (`start review`) or none at all (`anchor`, ISO: the review label, a person's ready mark or the ended wait's
  *    record): no job RUN_SHOWS_MS after its cue is lost.
  */
 export function reviewLost({ lease = null, job = null, anchor = null, now }) {
