@@ -5,12 +5,13 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { quotaHold, restQuota } from "../scripts/dispatch.mjs";
+import { commentHold, quotaHold, restQuota, tickDeadlines, tickHoldUntil, tickLimit } from "../scripts/dispatch.mjs";
+import { RETRY_WAKE_MS, nextWake } from "../scripts/lib/logic.mjs";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { contentHold, nextHold } from "../scripts/lib/content-hold.mjs";
 import { LIMIT_WAIT_MS, RETRY, answerError, contentGate, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, noteSpent, spentMeetings, quotaKey, quotaNow, quotaResource, resetNetwork, secondaryKey, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
 import { holdsDir } from "../scripts/lib/holds.mjs";
 import { processRecord } from "../scripts/lib/proc.mjs";
 import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
@@ -373,13 +374,37 @@ test("a limit on creating content is one hold for the account: a refusal met tog
   assert.equal(b.read(hold.until), null);
 });
 
+test("a refused create and the next create behind it leave the login's REST quota alone", async () => {
+  const token = "creates";
+  const gate = contentGate("POST", githubOrigin(), token, false);
+  const since = spentMeetings();
+  const refusal = answerError("POST", 403, new Headers({ "retry-after": "60" }), "{}");
+  assert.throws(() => gate.failed(refusal, Date.now()), (e) => e === refusal);
+  await assert.rejects(gate.enter({}), { heldUntil: refusal.heldUntil });
+  assert.equal(commentHold(token).until, refusal.heldUntil);
+  assert.equal(tickHoldUntil(since, token), null);
+  assert.equal(tickLimit(since, [token]), null);
+  const tick = { spentFrom: since, token, contentUntil: refusal.heldUntil };
+  assert.deepEqual(tickDeadlines([], { ...tick, localTake: assert.fail }), []);
+  const [wake] = tickDeadlines([], tick);
+  assert.equal(wake.untimed, undefined);
+});
+
+test("Actions backs off an untimed content hold even when it ended during the tick", () => {
+  const now = START + LIMIT_WAIT_MS;
+  const deadlines = tickDeadlines([], { spentFrom: spentMeetings(), token: "actions", contentUntil: START }, now);
+  assert.equal(Date.parse(deadlines[0].at), now + RETRY_WAKE_MS);
+  const wake = nextWake(deadlines, { now, firedBy: { kind: "rate-limit", step: 1 } });
+  assert.equal(Date.parse(wake.at), now + 2 * RETRY_WAKE_MS);
+});
+
 test("a create behind that limit: outside a stage it keeps one bound, a turn left by a gone process is free, and a failed cleanup never fails a create that landed", async () => {
   const what = "POST repos/o/r/issues/7/comments";
   const dir = holdsDir();
   const turnFile = () => join(dir, readdirSync(dir).find((f) => f.endsWith(".turn")));
   await clocks(async ({ release, now }) => {
     waitOutages();
-    const create = (attempt) => withRetry(what, attempt, createAgain(null), { origin: ORIGIN, quota: CORE, gate: contentGate(what, `${ORIGIN}/repos/o/r/issues/7/comments`, "two", CORE, true) });
+    const create = (attempt) => withRetry(what, attempt, createAgain(null), { origin: ORIGIN, quota: CORE, gate: contentGate(what, `${ORIGIN}/repos/o/r/issues/7/comments`, "two", true) });
     let sent = 0;
     const refused = create(async () => {
       sent += 1;

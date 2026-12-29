@@ -1,6 +1,6 @@
-// The answer summary: Pendulum's answers to a PR's review findings, in one PR comment per head they were pushed as
-// (answersMark), edited in place. Each answer is a record line (logic.mjs recordLine) that code reads back, a line a
-// person reads, and the answer's text, quoted: every line of it starts with `>`, so no text can pass for a record.
+// The answer summary: Pendulum's answers to a PR's review findings, in one PR comment (answersMark), edited in place.
+// Each answer has a record line (logic.mjs recordLine), a line a person reads and the answer's text.
+// Every line of the text starts with `>` so none can pass for a record.
 // An answer goes through three states, each written before the next step acts on it: no verdict (the finding check is
 // still to judge it), a verdict with its evidence, and settled (its thread resolved, or its outcome told in the thread
 // of the person who opened it). A stage that dies between two of them leaves the next one what is still owed (answerDue).
@@ -18,23 +18,23 @@ export const settling = (answer) => SETTLING.has(answer?.verdict);
 /** GitHub's limit on a comment's body, in characters, less room for the summary's own marker and heading. */
 const PAGE_ROOM = 65_536 - 500;
 
-/** The marker of the summary of the answers pushed as `head`; `page` from 2 on, a comment that goes on where one was full. */
-export const answersMark = (issue, head, page = 1) => marker(issue, "answers", page > 1 ? `${head}:${page}` : head);
-const MARK = /^<!-- pendulum:(\d+):answers:([^\s:]+)(?::(\d+))? -->/;
+/** One marker per PR comment, continuing on another page only at GitHub's size limit. */
+const answersMark = (issue, page) => marker(issue, "answers", page);
+const MARK = /^<!-- pendulum:(\d+):answers:(\d+) -->/;
 const markOf = (c) => {
   const m = MARK.exec(String(c?.body ?? ""));
-  return m ? { issue: Number(m[1]), head: m[2], page: Number(m[3] ?? 1) } : null;
+  return m ? { issue: Number(m[1]), page: Number(m[2]) } : null;
 };
 
 const isId = (id) => (Number.isSafeInteger(id) && id > 0) || isBodyFindingId(id);
-/** An answer as its record line `r` holds it, on the summary of `head`: null when it is none. */
-function answerFrom(r, head) {
-  if (!isId(r?.id) || !Number.isFinite(Date.parse(r.at))) return null;
+/** An answer as its record line `r` holds it: null when it is none. */
+function answerFrom(r) {
+  if (!isId(r?.id) || typeof r.head !== "string" || !Number.isFinite(Date.parse(r.at))) return null;
   const test = namedTest(r.test);
   return {
     id: r.id,
     at: r.at,
-    head,
+    head: r.head,
     path: typeof r.path === "string" ? r.path : null,
     line: Number.isInteger(r.line) ? r.line : null,
     ...(r.fixed === true ? { fixed: true } : {}),
@@ -57,7 +57,7 @@ export function answersIn(c) {
     const line = raw.replace(/\r$/, "");
     const record = markerRecord(line, "answer");
     if (record) {
-      const answer = answerFrom(record, mark.head);
+      const answer = answerFrom(record);
       quoted = [];
       if (answer) out.push({ answer, quoted });
     } else if (line.startsWith(">")) quoted.push(line.replace(/^> ?/, ""));
@@ -137,7 +137,7 @@ const quote = (s) => s.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
 function answerBlock({ body, url, head, ...record }, pullUrl) {
   const place = record.path ? `\`${oneLine(record.path).replace(/`/g, "'")}${record.line === null ? "" : `:${record.line}`}\`` : "the pull request";
   const anchor = isBodyFindingId(record.id) ? `pullrequestreview-${record.id.slice(1).split("-")[0]}` : `discussion_r${record.id}`;
-  return `${recordLine("answer", record)}\n**[${place}](${pullUrl}#${anchor})**: ${SAID[record.verdict] ?? "answered, still to be checked"}.${record.evidence ? ` ${oneLine(record.evidence)}` : ""}\n\n${quote(body)}`;
+  return `${recordLine("answer", { head, ...record })}\n**[${place}](${pullUrl}#${anchor})** on \`${head.slice(0, 7)}\`: ${SAID[record.verdict] ?? "answered, still to be checked"}.${record.evidence ? ` ${oneLine(record.evidence)}` : ""}\n\n${quote(body)}`;
 }
 
 /**
@@ -175,25 +175,24 @@ function paged(blocks) {
 }
 
 /**
- * The comments to write, `{mark, body}` each, so the summaries among the PR's `comments` hold `answers`: each on the
- * summary of its `head`, in place of an earlier answer to its finding there. A comment that already reads so is left out. Of those already up the last comes first: an answer only ever moves
- * to a later comment, and is in both for a moment, never in none.
+ * The PR's summary, updated by finding id, each answer carrying its own head. Write changed pages only, last first
+ * when editing. An answer only moves forward, so it lands on the next page before leaving its old one.
  */
 export function answerWrites({ comments, issue, answers, pullUrl }) {
-  const writes = [];
-  for (const h of new Set(answers.map((a) => a.head))) {
-    const there = comments.filter((c) => ownComment(c) && markOf(c)?.head === h && markOf(c).issue === Number(issue)).sort((a, b) => markOf(a).page - markOf(b).page);
-    const kept = answersOf({ comments: there, trusted: () => true });
-    const pageOf = new Map(there.flatMap((c) => answersIn(c).map((a) => [String(a.id), markOf(c).page])));
-    for (const a of answers.filter((x) => x.head === h)) kept.set(String(a.id), a);
-    const pages = paged([...kept].map(([id, a]) => ({ text: fittedBlock(a, pullUrl), page: pageOf.get(id) ?? 1 })));
-    while (pages.length < Math.max(0, ...there.map((c) => markOf(c).page))) pages.push([]);
-    const of = pages.map((blocks, i) => ({ mark: answersMark(issue, h, i + 1), body: [`Pendulum's answers to the review findings, on \`${h.slice(0, 7)}\`${i ? ", continued" : ""}.`, ...blocks].join("\n\n") }));
-    const reads = new Set(there.map((c) => c.body.replace(/\r\n/g, "\n").trimEnd()));
-    const due = of.filter((w) => !reads.has(`${w.mark}\n${w.body}`.trimEnd()));
-    writes.push(...(there.length ? due.reverse() : due));
+  if (!answers.length) return [];
+  const there = comments.filter((c) => ownComment(c) && markOf(c)?.issue === Number(issue)).sort((a, b) => markOf(a).page - markOf(b).page);
+  const kept = answersOf({ comments: there, trusted: () => true });
+  const pageOf = new Map(there.flatMap((c) => answersIn(c).map((a) => [String(a.id), markOf(c).page])));
+  for (const a of answers) {
+    const id = String(a.id);
+    if (!kept.has(id) || replaces(a, kept.get(id))) kept.set(id, a);
   }
-  return writes;
+  const pages = paged([...kept].map(([id, a]) => ({ text: fittedBlock(a, pullUrl), page: pageOf.get(id) ?? 1 })));
+  while (pages.length < Math.max(0, ...there.map((c) => markOf(c).page))) pages.push([]);
+  const of = pages.map((blocks, i) => ({ mark: answersMark(issue, i + 1), body: [`Pendulum's answers to the review findings${i ? ", continued" : ""}.`, ...blocks].join("\n\n") }));
+  const reads = new Set(there.map((c) => c.body.replace(/\r\n/g, "\n").trimEnd()));
+  const due = of.filter((w) => !reads.has(`${w.mark}\n${w.body}`.trimEnd()));
+  return there.length ? due.reverse() : due;
 }
 
 /** Pendulum's newest answers on PR `prNumber`, by finding id (answersOf). */

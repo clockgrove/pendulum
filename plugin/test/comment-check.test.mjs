@@ -100,8 +100,8 @@ test("#416: a writer's comment that asks nothing does not hold the merge: the me
     const cleared = await mergeOf({}, { unread: [comment], cleared: "clear" });
     assert.equal(cleared.value, "queued");
     assert.ok(cleared.names.indexOf("merge") > cleared.names.indexOf("cleared"));
-    const held = await mergeOf({}, { unread: [comment], cleared: "unread", unlabel: null, label: null });
-    assert.deepEqual([held.value, held.names.slice(-3)], ["unread", ["cleared", "unlabel", "label"]], "the review label back on, no merge");
+    const held = await mergeOf({}, { unread: [comment], cleared: "unread", label: null });
+    assert.deepEqual([held.value, held.names.slice(-2)], ["unread", ["cleared", "label"]], "the review label back on, no merge");
     const stopped = await mergeOf({}, { unread: [comment], cleared: "stopped" });
     assert.deepEqual([stopped.value, stopped.names.at(-1)], ["stopped", "cleared"]);
   } finally {

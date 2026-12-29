@@ -7,7 +7,9 @@
 import { createHash } from "node:crypto";
 import { unseenBlockers, blockerHere, blockerName, lastRecord, marker, recordLine, STATE_LABELS as LABEL_STATES } from "./logic.mjs";
 import { whenText } from "./clock.mjs";
-import { addLabels, listComments, ownComment, removeLabel, rest } from "./github.mjs";
+import { labelsNow, listComments, ownComment, rest } from "./github.mjs";
+import { displayIO, displaySteps } from "./labels.mjs";
+import { drive } from "./steps.mjs";
 import { log } from "./inputs.mjs";
 
 export const AFTER_PREFIX = "pendulum:after:";
@@ -28,6 +30,9 @@ export const afterLabel = (b, here) => {
 
 const labelOf = (l) => (typeof l === "string" ? l : l?.name);
 export const afterLabelsOf = (labels) => (labels || []).map(labelOf).filter((l) => l?.startsWith(AFTER_PREFIX));
+
+/** The after-labels wanted while waiting. */
+export const afterFor = (blockedBy, here) => [...new Set((blockedBy ?? []).filter((b) => b.state === "open").map((b) => afterLabel(b, here)))];
 
 /** One blocker's state as the comment says it: its Pendulum state, else open; merged (an Objective done) or closed, at its time. */
 export function blockerState(b, { objectiveLabel = "pendulum:objective", zone } = {}) {
@@ -66,27 +71,26 @@ const rephased = (body, phase) => {
 };
 
 /**
- * The writes that make Objective `number` show what it waits on (pure): `{add, remove, note}`, `add`/`remove` the
- * after-labels to put on and take off, `note` `{id, body}` the comment to write (id null: post it), or null.
+ * What Objective `number` should show: `want` the after-labels (null leaves them alone), `note` the comment to
+ * write as `{id, body}` (id null: post it), or null.
  * `state` the state it shows now (Waiting, Queued, Running...), or `stopped` for one stopped, drafted, unlabelled or
- * closed, which takes every after-label off and ends the comment. `labels` its labels, `blockedBy` its relations as read
+ * closed, which takes every after-label off and ends the comment. `blockedBy` its relations as read
  * (each {number, repo, state, title, labels, closedAt, stateReason}), `total` its listing's `total_blocked_by`,
  * `children` its sub-issues as counted (logic.mjs openChildrenOf), `comments` its comments and `own(c)` whether one is Pendulum's. A comment that says it started keeps saying so.
  * Relations not read write nothing on a live Objective: unknown, never none.
  */
-export function waitingWrites({ number, here, state, labels = [], blockedBy, total = null, children = null, comments = [], own, objectiveLabel, zone }) {
-  const have = afterLabelsOf(labels);
+export function waitingWrites({ number, here, state, blockedBy, total = null, children = null, comments = [], own, objectiveLabel, zone }) {
   const mark = marker(number, "waiting");
   const existing = (comments || []).find((c) => own(c) && String(c.body || "").startsWith(mark)) ?? null;
   const was = existing ? phaseOf(existing.body) : null;
   if (state === "stopped") {
     const phase = was === "started" ? "started" : "stopped";
     const body = existing && was !== phase ? rephased(existing.body, phase) : null;
-    return { add: [], remove: have, note: body ? { id: existing.id, body } : null };
+    return { want: [], note: body ? { id: existing.id, body } : null };
   }
-  if (!Array.isArray(blockedBy)) return { add: [], remove: [], note: null };
+  if (!Array.isArray(blockedBy)) return { want: null, note: null };
   const waiting = state === "Waiting";
-  const want = waiting ? [...new Set(blockedBy.filter((b) => b.state === "open").map((b) => afterLabel(b, here)))] : [];
+  const want = waiting ? afterFor(blockedBy, here) : [];
   let note = null;
   if (waiting || existing) {
     const phase = was === "started" ? "started" : waiting ? "waiting" : state === "Running" || state === "In review" ? "started" : "cleared";
@@ -94,7 +98,7 @@ export function waitingWrites({ number, here, state, labels = [], blockedBy, tot
     const body = waitingNoteBody(number, { blockers: blockedBy, unseen, children, here, phase, objectiveLabel, zone });
     if (existing?.body !== body) note = { id: existing?.id ?? null, body };
   }
-  return { add: want.filter((l) => !have.includes(l)), remove: have.filter((l) => !want.includes(l)), note };
+  return { want, note };
 }
 
 /** The repository's after-labels (`repoLabels`, names or label objects) no issue of `issues` (each with its `labels`) carries: the ones to delete. */
@@ -108,13 +112,18 @@ export const unusedAfterLabels = (repoLabels, issues) => {
  * its own, so a refused label never keeps the comment from being written. A failed write is logged; the next tick
  * tries again. Returns whether any label was taken off.
  */
-export async function applyWaitingWrites(repo, n, w, opts) {
+export async function applyWaitingWrites(repo, issue, w, opts) {
+  const n = issue.number;
   let removed = false;
   try {
-    if (w.add.length) await addLabels(repo, n, w.add, opts);
-    for (const l of w.remove) {
-      await removeLabel(repo, n, l, opts);
-      removed = true;
+    if (w.want) {
+      const steps = displaySteps(n, labelsNow(repo, n, issue.labels), w.want, afterLabelsOf);
+      const perform = displayIO(repo, opts);
+      await drive(steps, async (s) => {
+        const answer = await perform(s);
+        if (s.write === "off") removed = true;
+        return answer;
+      });
     }
   } catch (e) {
     log(`  #${n}: its after-labels: ${String(e?.message || e).slice(0, 120)}`);
@@ -134,12 +143,9 @@ export async function applyWaitingWrites(repo, n, w, opts) {
  * Returns whether any label was taken off.
  */
 export async function endWaitingNote(repo, issue, comments, opts) {
-  if (!comments && !afterLabelsOf(issue.labels).length) return false;
+  if (!comments && !afterLabelsOf(labelsNow(repo, issue.number, issue.labels)).length) return false;
   comments ??= await listComments(repo, issue.number, opts).catch(() => null);
   if (!comments) return false;
-  const w = waitingWrites({ number: issue.number, here: repo.full, state: "stopped", labels: issue.labels.map(labelOf), comments, own: ownComment });
-  if (!w.remove.length && !w.note) return false;
-  const removed = await applyWaitingWrites(repo, issue.number, w, opts);
-  issue.labels = issue.labels.map(labelOf).filter((l) => !w.remove.includes(l)).map((name) => ({ name }));
-  return removed;
+  const w = waitingWrites({ number: issue.number, here: repo.full, state: "stopped", comments, own: ownComment });
+  return applyWaitingWrites(repo, issue, w, opts);
 }

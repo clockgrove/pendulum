@@ -10,8 +10,10 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, callEnd, contentOpen, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
+import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
 import { BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
+import { displayIO, displaySteps } from "./labels.mjs";
+import { drive } from "./steps.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { askAhead, sameMoment } from "./moment.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
@@ -138,7 +140,7 @@ export function prStatus(f, d, done = null) {
 }
 
 /** The status labels among `labels` that prStatus' writer may take off an issue: not its state label. */
-export const issueStatus = (labels) => (labels ?? []).filter((l) => l in PR_STATUS && !STATE_LABELS.includes(l));
+export const issueStatus = (labels) => (labels ?? []).filter((l) => Object.hasOwn(PR_STATUS, l) && !STATE_LABELS.includes(l));
 
 /**
  * The column `state`'s card sits in on `board` (a project as findProject reads it, its Status options in `field`): its
@@ -332,13 +334,17 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
   return { drop: drop.map((l) => l.commentId), held, own, adopted, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
 }
 
+/** Only a caller willing to wait takes the lease anew after a content hold. */
+export const retryLease = (error, opts) => !!error?.heldUntil && opts?.holdWait !== false;
+
 /**
  * Take the Objective's lease for `who` (`{holder, route, action}`) as leaseTake says: a gone holder's live lease is
  * deleted; its own live lease, or one adopted, is renewed in place with the new action; with another holder's live
  * lease nothing is written (`{ok: false, other}`); else a lease comment is written
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
  * holds. A lease GitHub's limit on new content holds back is taken anew from the start once that lifts, never written
- * with a stale stamp, within one call's bound outside a stage (`end`). Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
+ * with a stale stamp, unless the caller asks to give up the place at once (`holdWait: false`). Returns
+ * `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
  */
 export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false, end = callEnd() } = {}) {
   const writersKnown = await primeWriters(repo, opts);
@@ -353,7 +359,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
-  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (e?.heldUntil ? null : Promise.reject(e)));
+  const mine = await rest(path, { ...opts, method: "POST", body: { body }, holdWait: false }).catch((e) => (retryLease(e, opts) ? null : Promise.reject(e)));
   if (!mine) {
     await contentOpen(path, opts, end);
     return takeLease(repo, issue, who, opts, { now, gone, adopt, end });
@@ -894,7 +900,7 @@ export function closingBook(ledger, exits, pr) {
 /** How GitHub says a PR stands against its base, from its `mergeable_state`. */
 const baseOf = (state) => (state === "dirty" ? "conflicting" : state === "behind" ? "behind" : !state || state === "unknown" ? "unknown" : "clean");
 
-/** A PR as a fact, from GitHub's own fields; null for none. `review`: its review label is on (a review is owed or runs); `status`: its PR_STATUS labels, shown and never decided by. */
+/** A PR as a fact, from GitHub's own fields; null for none. `review`: its review label is on (a review is owed or runs); `labels`: the names it showed. */
 export function prFact(pr, { reviewLabel = "pendulum:review-trigger" } = {}) {
   if (!pr) return null;
   return {
@@ -905,7 +911,7 @@ export function prFact(pr, { reviewLabel = "pendulum:review-trigger" } = {}) {
     base: baseOf(pr.mergeable_state),
     mergeableState: pr.mergeable_state ?? null,
     review: names(pr).includes(reviewLabel),
-    status: names(pr).filter((l) => l in PR_STATUS),
+    labels: names(pr),
     mergedAt: pr.merged_at ?? null,
     closedAt: pr.closed_at ?? null,
   };
@@ -1242,7 +1248,7 @@ export function questionReady({ exits, pr, go }) {
  * Whether `lease` is `holder`'s own: it names that holder, or it is the pick (`start <stage>`) of the pass or loop
  * whose stage `holder` is (stageHolder), which that stage takes over as it begins.
  */
-const ownLease = (lease, holder) => lease.holder === holder || (String(lease.action).startsWith("start ") && holds(holder, lease.holder));
+export const ownLease = (lease, holder) => lease.holder === holder || (String(lease.action).startsWith("start ") && holds(holder, lease.holder));
 
 function held(facts) {
   const d = decide(facts);
@@ -1520,11 +1526,9 @@ export function stoppedInReview(f, d) {
 // -------------------------------------------------------------- projection
 
 /**
- * Draw `state` on the issue: exactly its state label (PROJECTION) and its card's column. The one writer of both. With
- * the issue's `labels` as just read (and its `card`, the column it shows), only what differs is written; without, they
- * are read first. `board`: the repository's project (found here when undefined; null for none). A card
- * that cannot be moved is logged by the caller's `note`, never thrown: the board is a view. One drawing of an issue at
- * a time in this process, in the order asked: one that waited for another reads the labels and the card again.
+ * Draw `state` on the issue and its card. Return the latest labels. Include `also` in the same add.
+ * Drawings run in order. One that waited for another uses its answer or reads again.
+ * A board left undefined is looked up here. A failed move goes to `note`.
  */
 export function project(repo, issue, state, opts, shows = {}) {
   return inTurn(repo, issue, (waited) => draw(repo, issue, state, opts, waited ? { ...shows, labels: null, card: undefined } : shows));
@@ -1550,22 +1554,28 @@ export function inTurn(repo, issue, make) {
   return mine;
 }
 
-async function draw(repo, issue, state, opts, { labels = null, card = undefined, board = undefined, note = () => {} }) {
+/** Clear other states before adding this one. A single read costs less than removing every possible state blind. */
+export function* stateSteps(number, shown, state, also = [], own) {
+  const { label } = PROJECTION[state];
+  const have = shown ?? (yield { read: "labels", number });
+  const others = (labels) => labels.filter((l) => STATE_LABELS.includes(l) && l !== label);
+  const { labels } = yield* displaySteps(number, have, [], others);
+  // The add may reveal a state missing from the listing.
+  return yield* displaySteps(number, labels, label ? [label, ...also] : also, (all) => others(all).concat(own?.(all) ?? []));
+}
+
+async function draw(repo, issue, state, opts, { labels = null, also, card = undefined, board = undefined, note = () => {} }) {
   const want = PROJECTION[state];
   if (!want) throw new Error(`unknown state ${state}`);
-  // Without them the issue's labels are read once (a conditional read), not every state label removed blind: a DELETE
-  // costs a call even when it answers 404 (#1020). One that cannot be read removes them all, as before.
-  if (!labels) labels = (await getIssue(repo, issue, opts).catch(() => null))?.labels ?? null;
-  const shown = labels ? labels.map((l) => (typeof l === "string" ? l : l?.name)) : null;
-  for (const l of STATE_LABELS) if (l !== want.label && (!shown || shown.includes(l))) await removeLabel(repo, issue, l, opts);
-  if (want.label && !shown?.includes(want.label)) await addLabels(repo, issue, [want.label], opts);
-  if (card === want.column) return;
+  const shown = await drive(stateSteps(issue, labelsNow(repo, issue, labels), state, also), displayIO(repo, opts));
+  if (card === want.column) return shown.labels;
   try {
     if (board === undefined) board = await findProject(repo, opts).catch(() => null);
     const column = columnOn(state, board);
-    if (card === column) return;
+    if (card === column) return shown.labels;
     await moveCard(board, repo, issue, column, opts);
   } catch (e) {
     note(`card #${issue}: ${String(e?.message || e).slice(0, 120)}`);
   }
+  return shown.labels;
 }

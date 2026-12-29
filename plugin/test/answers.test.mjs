@@ -1,4 +1,4 @@
-// The answer summary (answers.mjs): what one comment per head holds of Pendulum's answers, read back as values.
+// The answer summary (answers.mjs): what one comment per PR holds of Pendulum's answers, read back as values.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -75,14 +75,24 @@ test("only a summary by Pendulum or someone who can push counts, and only one wi
 test("the newest answer to a finding counts, and of one answer held twice the state furthest on, in any order", () =>
   asPendulum(() => {
     const older = put([], [answer(100, { settled: true, verdict: "answered" })]);
-    const both = put(older, [answer(100, { at: T2, head: "b".repeat(40), body: "Again." })]);
-    assert.equal(both.length, 2, "one comment per head");
+    const both = [...older, ...put([], [answer(100, { at: T2, head: "b".repeat(40), body: "Again." })])];
     for (const comments of [both, [...both].reverse()]) assert.deepEqual(newest(comments).map((a) => [a.body, a.settled]), [["Again.", false]]);
     const twice = [put([], [answer(100, { verdict: "answered" })])[0], put([], [answer(100)])[0]];
     for (const comments of [twice, [...twice].reverse()]) assert.equal(newest(comments)[0].verdict, "answered");
   }));
 
-test("an answer edits its head's summary in place, others there kept; one that already reads so writes nothing", () =>
+test("a later head edits the same PR comment and each finding keeps its answer's head", () =>
+  asPendulum(() => {
+    const first = put([], [answer(100), answer(200)]);
+    const head = "b".repeat(40);
+    const next = put(first, [answer(100, { at: T2, head })]);
+    assert.deepEqual(next.map((c) => c.id), [first[0].id]);
+    assert.deepEqual(newest(next).map((a) => [a.id, a.head]), [[100, head], [200, HEAD]]);
+    const late = put(next, [answer(100, { verdict: "answered" })]);
+    assert.equal(newest(late)[0].head, head);
+  }));
+
+test("an answer edits its PR's summary in place, others there kept; one that already reads so writes nothing", () =>
   asPendulum(() => {
     const comments = put([], [answer(100), answer(200)]);
     const change = answerWrites({ comments, issue: 7, answers: [answer(200, { verdict: "answered" })], pullUrl });

@@ -1,6 +1,7 @@
 // One GitHub REST call made synchronously, for a process that is stopping (proc.mjs atStop): the call runs in a worker
 // thread while this thread waits on it, at most `ms`, so no other code of the process runs meanwhile.
 import { MessageChannel, Worker, isMainThread, receiveMessageOnPort, workerData } from "node:worker_threads";
+import { GitHubError, rest, stopWriter, useStopWriter } from "./github.mjs";
 import { redactSecrets } from "./inputs.mjs";
 
 // The worker's progress, in its shared slot: nothing sent yet, the request on its way, an answer posted.
@@ -35,7 +36,10 @@ export function restSync(path, { method = "GET", body, token }, { ms = 5_000 } =
   const got = last === DONE ? (receiveMessageOnPort(port1)?.message ?? null) : null;
   void worker.terminate();
   port1.close();
-  if (got) return got;
+  if (got) {
+    if (got.app) useStopWriter(got.app);
+    return got.answer;
+  }
   return { ok: false, error: last === DONE ? "the call ended with no answer" : `no answer in ${ms} ms`, sent: last !== IDLE };
 }
 
@@ -47,7 +51,7 @@ export function restSync(path, { method = "GET", body, token }, { ms = 5_000 } =
  */
 export function restSyncCall(path, { method = "GET", body, token }) {
   const t = typeof token === "function" ? token() : token;
-  return { path, method, body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, deadlineAt: Date.now(), noRateWait: true };
+  return { path, method, app: stopWriter(path, t), body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, deadlineAt: Date.now(), noRateWait: true };
 }
 
 /**
@@ -61,21 +65,22 @@ export const mayHaveLanded = (e, sending, fromGitHub) => {
 };
 
 if (!isMainThread && workerData?.restSync) {
-  const { path, method, body, token, deadlineAt, noRateWait, state, port } = workerData;
+  const { path, method, body, token, deadlineAt, noRateWait, state, port, app } = workerData;
   let answer;
-  let RefusedError = null;
   try {
-    const { GitHubError, rest } = await import("./github.mjs");
-    RefusedError = GitHubError;
+    if (app) {
+      const { AppReader } = await import("./app-reads.mjs");
+      useStopWriter(app, new AppReader({ repo: app.repo, login: () => token, notice: async () => app.writer }));
+    }
     Atomics.store(state, 0, SENDING);
     Atomics.notify(state, 0);
     // One try (restSyncCall).
     answer = { ok: true, data: await rest(path, { method, body, token, deadlineAt, noRateWait }) };
   } catch (e) {
-    const sent = mayHaveLanded(e, Atomics.load(state, 0) === SENDING, !!RefusedError && e instanceof RefusedError);
+    const sent = mayHaveLanded(e, Atomics.load(state, 0) === SENDING, e instanceof GitHubError);
     answer = { ok: false, error: String(e?.message || e).slice(0, 200), sent };
   }
-  port.postMessage(answer);
+  port.postMessage({ answer, app });
   Atomics.store(state, 0, DONE);
   Atomics.notify(state, 0);
 }

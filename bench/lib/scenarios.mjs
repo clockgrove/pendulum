@@ -16,6 +16,7 @@ import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { runAnswerSummary } from "./answer-summary.mjs";
 import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
+import { runTwoWriters, writerNeeds, writerSetup } from "./two-writers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
 import { runHarnessStart, startFiles } from "./harness-start.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
@@ -3631,6 +3632,21 @@ export const SCENARIOS = [
     steps: ["open a plain issue and dispatch bench/harness-start/'s workflow", "on each harness's runner: Pendulum's work stage installs the harness; its launch code starts it once with a prompt that only reports what it was given", "compare each hand-off variable Pendulum made with what the agent's shell had, and the random words in its files with what the agent was told"],
     objectives: () => [],
     run: (c) => runHarnessStart(c),
+  },
+  {
+    name: "two-writers",
+    issues: "local mode with an App",
+    minutes: 10,
+    selectable: false, // The release check has no local App key.
+    proves: "after GitHub refuses the issues-only App on a PR, the login writes there and the App still edits comments and changes labels on an issue",
+    cost: "no model and no stage",
+    changes: "opens a PR and a plain issue with one comment each",
+    needsText: writerSetup,
+    needs: writerNeeds,
+    bases: [],
+    steps: ["check the PR label refusal and the login's writes", "check the App's issue labels and REST and GraphQL edits", "verify authorship, deletion and label actors on both"],
+    objectives: () => [],
+    run: runTwoWriters,
   },
   {
     name: "github-fails",

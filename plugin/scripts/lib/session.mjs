@@ -19,6 +19,7 @@ import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, 
 import { MEMORY_PAUSE, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   githubNow,
+  noticeToken,
   addLabels,
   awaitChecks,
   checkRuns,
@@ -112,6 +113,7 @@ import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
+import { askReview, relabelSteps } from "./labels.mjs";
 import { noteMoment } from "./tick-reads.mjs";
 import { askAhead, sameMoment, waitOut } from "./moment.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
@@ -174,15 +176,15 @@ export async function openAccess({ inputs, repo, args, given }) {
     keeper.app = { appSlug: process.env.PENDULUM_APP_SLUG, missing: [], extra: [] };
     setSelf(`${process.env.PENDULUM_APP_SLUG}[bot]`);
   }
-  // Local mode with a Pendulum App (#2522): the notice token comes from the parent (local.mjs), which alone holds the
-  // App's key, over the stage's IPC channel when a notice is posted; into the keeper's list of every token held (masking).
-  const notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
+  // The stage gets both scoped tokens over IPC. Its stop handler needs the issues token even before the first edit.
+  let notice = args.notice === "ipc" ? noticeFromParent({ issued: keeper.issued }) : null;
   // And its reads of the repository go through the App where they can (app-reads.mjs), with a read-only token that comes
   // the same way: this process's alone, never the harness's or a command's.
   const readerToken = args.reader === "ipc" ? readerFromParent({ issued: keeper.issued }) : null;
   if (readerToken) {
-    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken });
-    await reader.renew();
+    const reader = new AppReader({ repo: repo.full, login: () => keeper.token, mint: readerToken, notice, cues: () => [inputs.objectiveLabel, ...inputs.redFixLabels] });
+    notice = reader.notice;
+    await Promise.all([reader.renew(), notice?.().catch(() => null)]);
     setAppReader(reader);
   }
   if (agentError) return { keeper, notice, agent: null, checkout: given, agentError };
@@ -4125,22 +4127,17 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
  */
 export async function noticePost({ notice, token, what, post }) {
   if (!notice) return post({ token });
-  let appToken;
-  let mintedAt = null;
+  let current;
   try {
-    ({ token: appToken, mintedAt = null } = await notice());
+    current = await noticeToken(notice);
   } catch (e) {
     log(`${what}: no notice token (${e.message.slice(0, 160)}); posting with the local token`);
     return post({ token });
   }
-  const current = () => appToken;
-  current.refresh = async () => {
-    ({ token: appToken, mintedAt = null } = await notice({ stale: appToken }));
-  };
-  current.mintedAt = (t) => (t && t === appToken ? mintedAt : null);
   try {
     return await post({ token: current });
   } catch (e) {
+    if (e.noticeEdit) throw e;
     log(`${what}: the App's post failed (${e.message.slice(0, 160)}); posting with the local token`);
     return post({ token });
   }
@@ -4316,8 +4313,11 @@ export function doctorBlock(rows) {
 const mention = (notify) => (notify ? `@${notify} ` : "");
 
 /** A Blocked notice's text after its marker (applyExit, sayBlock): who it tells, blockedLine, the last output, the cause line. */
-export const blockedBody = ({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false }) =>
-  `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+export function blockedBody({ issue, pr = null, stage, reason, detail = "", fix = null, delivered = false, cause = "pendulum", next = null, repo, notify, commands = false, unjudged = false, key = null }, now = new Date()) {
+  const body = `${mention(notify)}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+  // Status orders repeated Blocks by the notice's last edit.
+  return key ? `${body}\n<!-- ${now.toISOString()} -->` : body;
+}
 
 /**
  * Post the notice, and the finish card, of a Block whose record stands without one (reconcile.mjs blockUnsaid), from
@@ -4429,7 +4429,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     const say = async () => {
       await draw();
       // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged });
+      const body = blockedBody({ issue, pr, stage, reason, detail, fix, delivered, cause, next, repo, notify, commands: !!commands, unjudged, key });
       // A pass that read the record before this notice posted it already (sayBlock): this one takes its place.
       const late = await listComments(repo, issue, { token, fresh: true }).then((list) => {
         const last = exitsOf(list, issue).records?.at(-1);
@@ -6458,7 +6458,7 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  */
 export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all" }, opts) {
   return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, stay, policy }), (s) =>
-    s.read === "rounds" ? readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) : s.write === "record" ? upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts) : addLabels(repo, prNumber, [REVIEW_LABEL], opts),
+    s.read === "rounds" ? readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) : s.write === "record" ? upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts) : askReview(repo, { number: prNumber }, opts),
   );
 }
 
@@ -6680,7 +6680,7 @@ export function* conversationSteps(ctx, report) {
         : `question: ${back.length} review thread(s) still unsettled on PR #${prNumber} after ${round.rounds} answer round(s): ${listed(back.map((t) => `${t.author} on ${placeOf(t)}`))}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason`;
       return "ask";
     }
-    yield* relabelSteps();
+    yield* relabelSteps(ctx.pr?.labels);
     log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${round.bound})`);
     return "answer-threads";
   }
@@ -6771,16 +6771,6 @@ function* redWaitSteps({ issue, prNumber, report, redLabels }) {
   return "red-wait";
 }
 
-/** The review label off (a failure to take it off is no matter) and back on: the review stage runs again. */
-function* relabelSteps() {
-  try {
-    yield { write: "unlabel" };
-  } catch {
-    // Not there, or not taken off: putting it on is what starts the review.
-  }
-  yield { write: "label" };
-}
-
 /**
  * Whether PR `pr` waits for a review nobody will start (#1683): its last stage (`last`, an exit record) is the work that
  * delivered it, which puts the review label on, and the label is off with no review's record since. A review stage
@@ -6832,7 +6822,7 @@ function* reviewOwedSteps({ issue, prNumber, pr }) {
   }
   if (reviewDropped(last, { number: prNumber, labels: pr.labels })) return yield* droppedReviewSteps({ issue, prNumber, pr });
   if (last?.kind !== "delivered" || last.stage !== "review" || Number(last.pr) !== Number(prNumber)) return false;
-  yield* relabelSteps();
+  yield* relabelSteps(pr.labels);
   log(`#${issue}: PR #${prNumber} no longer conflicts and its last review recorded no commit to merge; the review runs again`);
   return true;
 }
@@ -6919,9 +6909,9 @@ export function* unreadClearSteps({ issue, unread, objectiveLabel, judge, note =
  * review label goes back on, so a review stage, whose start judges the edit with its own decider (planGate), decides
  * whether the PR still merges. Returns "text-edit".
  */
-function* textEditSteps(issue) {
+function* textEditSteps(issue, pr) {
   log(`#${issue}: the Objective's text changed since its plan and no decider here can judge the edit; the review stage judges it`);
-  yield* relabelSteps();
+  yield* relabelSteps(pr.labels);
   return "text-edit";
 }
 
@@ -7324,7 +7314,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
         } catch (e) {
           log(`#${issue}: PR #${prNumber} could not be taken out of the merge queue (${errCode(e)})`);
         }
-        return text === "unjudged" ? yield* textEditSteps(issue) : "edited";
+        return text === "unjudged" ? yield* textEditSteps(issue, pr) : "edited";
       }
       // A review thread the answer pass takes opened while the PR waits in the queue (#885: an App's review that came
       // after Pendulum's): taken out (queuedThreadSteps), and this pass goes on below, which sends it to its answer round
@@ -7380,7 +7370,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       sha = pr.head.sha;
       yield { write: "mergeable", sha };
     } else {
-      yield* relabelSteps();
+      yield* relabelSteps(pr.labels);
       return "re-review";
     }
   }
@@ -7399,7 +7389,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   const unread = yield { read: "unread", self };
   const cleared = unread.length ? yield { read: "cleared", pr, issueNow, unread, self } : "clear";
   if (cleared === "unread") {
-    yield* relabelSteps();
+    yield* relabelSteps(pr.labels);
     return "unread";
   }
   if (cleared !== "clear") return cleared;
@@ -7407,7 +7397,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // earlier text does not merge; the caller Blocks. An edit no decider here could judge goes to the review stage.
   const text = yield { read: "edit" };
   if (text === "changed") return "edited";
-  if (text === "unjudged") return yield* textEditSteps(issue);
+  if (text === "unjudged") return yield* textEditSteps(issue, pr);
   // A PR the queue dropped (its checks never ran on the queue's commit, or failed there) goes back in once; dropped
   // again, it Blocks with the queue's reasons rather than waiting with no notice. GitHub's timeline is the record.
   let retry = null;
@@ -7531,7 +7521,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
         const before = removals.map((r) => r.at).filter((t) => Date.parse(t) < Date.parse(retry.last.at) - 60_000).sort().at(-1) ?? null;
         const after = queueSince([since, before]);
         if (!mine) yield { write: "queue-red", rec: { at: retry.last.at, state: "handed", head: sha, ...(after ? { after } : {}) } };
-        yield* relabelSteps();
+        yield* relabelSteps(pr.labels);
         delete report.watch;
         log(`#${issue}: the merge queue's run of PR #${prNumber} failed (${QUEUE_RED_CODE}); the review stage reads the failure`);
         return "queue-red";
@@ -7573,7 +7563,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   }
   // A review conversation the merge would be refused for, read structurally before the merge rather than from GitHub's
   // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationSteps).
-  const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
+  const conversations = { issue, prNumber, pr, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
   if (held) return held;
   // A maintainer's hold label (#1194): everything above went on as usual; only the enqueue or merge waits for it to come
@@ -7660,7 +7650,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     if (said) return said;
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
-    if (now?.state === "open") late = yield* conversationSteps(conversations, report);
+    if (now?.state === "open") late = yield* conversationSteps({ ...conversations, pr: now }, report);
     if (late) return late;
     // That read failing for now leaves the refusal unexplained: its own transient error is thrown, so the review job
     // leaves the PR to the dispatcher's next tick instead of Blocking a PR another pass may have queued.
