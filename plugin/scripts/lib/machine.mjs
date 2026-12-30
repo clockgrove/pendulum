@@ -35,8 +35,7 @@ export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "
  * loaded machine is measured, not guessed: saturation reads the busy CPU threads and the memory (its pressure, and what
  * is available) at each take. A stage spends most of its time waiting on its
  * model or on GitHub, using no CPU, so a fixed share of the threads or of memory would hold starts on a machine with
- * room. This number bounds no burst: many stages can start inside one CPU reading (#1361). The pace of
- * starts, one per CPU reading, does (cpuRoom).
+ * room. The pace of starts within one CPU reading bounds bursts (#1361, cpuRoom).
  */
 export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
 
@@ -363,24 +362,25 @@ export function urgentElsewhere({ dir, repo }) {
 
 /**
  * Leave one of the machine's free places per longer-waiting peer, including when a stage just freed its memory.
- * Equal times can race for the slot. P0s elsewhere also go before ordinary work here, whatever their last start.
+ * Equal times can race for the slot. P0s and one cache writer go before ordinary work, whatever their last start.
  */
 export function placesBeside(box, urgent, last, unclaimed) {
   const { room, places = room, waiting = [], saturated } = box;
   const available = room + unclaimed;
   if (!available || !waiting.length) return { open: available };
   const ready = waiting.filter((x) => !saturated || !box.held || (box.cpuOnly && x.issue !== null));
-  const p0 = ready.filter((x) => x.issue !== null);
+  const refresh = !urgent && ready.find((x) => x.stage === "refresh");
+  const ahead = ready.filter((x) => x.issue !== null || x === refresh);
   const after = (peers) => {
     const free = box.cpu && places ? Math.min(box.budget - box.held - peers.length, box.cpu.after(peers)) : places - peers.length;
     return unclaimed + Math.max(0, free);
   };
-  const open = p0.length ? Math.min(available, Math.max(urgent, after(p0))) : available;
-  const peers = urgent || p0.length ? p0 : ready;
+  const open = ahead.length ? Math.min(available, Math.max(urgent, after(ahead))) : available;
+  const peers = urgent || ahead.length ? ahead : ready;
   const before = peers.filter((x) => (x.last ?? -Infinity) < (last ?? -Infinity));
   const left = after(before);
   if (before.length && left < open) return { open: left, leaves: before };
-  return { open, leaves: open < available ? p0 : null };
+  return { open, leaves: open < available ? ahead : null };
 }
 
 /** A dot file beside slot file `file` to write it whole in: readers skip dot files. */
@@ -472,9 +472,8 @@ function claimSlot(dir, slot, rec) {
  * (an idle loop may exceed the budget). `holder`: what it runs, {repo, issue, stage}. `afterCount`: a
  * test's hook, run between the first count and the take.
  * `fits`: whether one more stage may start beside the slots held (a loop's: cpuFits on its reading), asked of the other
- * holders before the take and again after it, as the count is: a slot another loop took since the reading began is
- * the reading's one start, so loops taking at once never together start more than one on it (each may let go, and
- * then neither starts this tick). Forcing the budget never waives this check.
+ * holders before the take and again after it. Slots taken since the reading began count against the same memory
+ * and threads whichever loop took them. Forcing the budget never waives this check.
  */
 export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {}, fits = null, afterCount = null }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -664,8 +663,8 @@ export function cpuReading(prev, cur, cpus) {
 }
 
 /**
- * The least time a CPU reading covers, in milliseconds: a minute, which a busy machine's bursts even out over, so the
- * next stage starts once a reading covers a minute with the last one running. A reading may run longer: it starts at a snapshot a loop left, and none may have been left for a while (windowBase).
+ * The least time a CPU reading covers, in milliseconds: a minute, which a busy machine's bursts even out over.
+ * A reading may run longer: it starts at a snapshot a loop left, and none may have been left for a while (windowBase).
  */
 export const CPU_WINDOW_MS = 60_000;
 
@@ -966,9 +965,10 @@ export function carries(room, { mean, variance }, running = { mean: 0, variance:
 /**
  * How many of `holders` (slotHolders) took their slot after `from`: stages a CPU reading from then has not wholly
  * seen. A slot taken in the first sample's own millisecond counts until a whole window covers it.
- * A holder whose time does not read counts as one too.
+ * A pick without an issue is still reserved during dispatch, however old its slot. An unreadable time counts too.
  */
 export const takenSince = (holders, from, ms = CPU_WINDOW_MS) => holders.filter((h) => {
+  if (h.repo && h.stage && h.stage !== "refresh" && h.issue == null) return true;
   const since = Date.parse(h.since);
   return !(since < from || (since === from && ms >= CPU_WINDOW_MS));
 }).length;
@@ -988,13 +988,18 @@ function occupied(use, holders, count) {
   return { mean, variance };
 }
 
-/** The pace allows one start even on a short thread estimate. Only the first Objective can start short of memory. */
+/**
+ * Reserve a whole limit for each start the reading has yet to cover. occupied already counts those starts' threads.
+ * Keep one start on a missing or short estimate. Only the first Objective can start short of memory.
+ */
 function capacity({ use, threads, bytes, limit }, next, holders, held, newer) {
   const fits = bytes >= limit;
   const first = !held && next.stage !== "refresh";
+  const byMemory = limit > 0 && Number.isFinite(bytes) ? Math.max(0, Math.floor(bytes / limit) - newer) : null;
   const byThreads = use ? carries(threads, estimate(use, next), occupied(use, holders, held)) : null;
-  const starts = !newer && (fits || first) ? 1 : 0;
-  return { starts, full: fits ? null : "memory", byThreads };
+  const minimum = !newer && (fits || first) ? 1 : 0;
+  const starts = Math.max(minimum, Math.min(byMemory ?? 0, byThreads ?? 0));
+  return { starts, full: fits ? null : "memory", byMemory, byThreads };
 }
 
 /** Keep the reading fixed across a claim and recheck the pace against the actual slots on each side of it. */
@@ -1017,13 +1022,11 @@ export function cpuRoom(cpu, held, newer, { use = null, next = {}, cpus = 0, hol
 export const cpuFits = (room, from) => (holders) => !room || room.fits(holders, takenSince(holders, from, room.ms));
 
 /**
- * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
- * the last of them took its slot is a whole window old, as a reading then begins there (windowBase). Later than now
- * whenever the pace holds a start now. Null with none left since, or with a holder whose time does not read.
+ * When the first snapshot that covers enough starts is a whole window old (windowBase), assuming the same load.
+ * Null if no snapshot yet leaves a place.
  */
-export function paceOpens(shots, holders) {
-  const last = Math.max(...holders.map((h) => Date.parse(h.since)));
-  const from = Math.min(...shots.filter((s) => s.at >= last).map((s) => s.at));
+export function paceOpens(shots, holders, room) {
+  const from = Math.min(...shots.filter((s) => room.fits(holders, takenSince(holders, s.at))).map((s) => s.at));
   return Number.isFinite(from) ? from + CPU_WINDOW_MS : null;
 }
 
@@ -1034,9 +1037,11 @@ export function cpuLine(room, cpus) {
     const { heldBytes, available, keep, limit } = room.memory;
     return `no more fit its memory (${room.held} stage(s) on this machine hold ${gb(heldBytes)}, ${gb(available - keep)} free above the ${gb(keep)} floor, a start needs ${gb(limit)}, one stage's limit)`;
   }
-  const pace = room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
-  const estimate = room.byThreads == null ? "" : `, threads for an estimated ${room.byThreads} more`;
-  return room.busy === null ? pace : `${pace} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s${estimate})`;
+  const pace = `${room.newer} stage(s) started since the reading began, ${room.starts} more allowed`;
+  if (room.busy === null) return `${pace} (no full CPU reading yet)`;
+  const memory = room.byMemory == null ? "available memory unknown" : `memory for ${room.byMemory} more`;
+  const estimate = room.byThreads == null ? "no thread estimate yet" : `threads for an estimated ${room.byThreads} more`;
+  return `${pace} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s, ${memory}, ${estimate})`;
 }
 
 const pct = (n) => `${Number(n.toFixed(1))}%`;
