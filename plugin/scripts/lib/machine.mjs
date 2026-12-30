@@ -71,8 +71,11 @@ function readMachine(home) {
   }
 }
 
-/** machine.json's names for PRESSURE's limits (`available_gb` in GB, memAvailable in bytes), each a number above 0. */
-const PRESSURE_KEYS = { memory_psi: "memPsi", available_gb: "memAvailable" };
+/** Each stage bounded by L has variance at most L²/4. Two standard deviations of the sum of
+ * independent stages then fit above the floor when sqrt(stages) * L fits there. */
+export const stageLimit = ({ memBytes = totalmem(), stages, keep }) => Math.floor((memBytes - keep) / Math.sqrt(stages));
+
+const PRESSURE_KEYS = { memory_psi: "memPsi", available_gb: "memAvailable", stage_gb: "stageBytes" };
 
 /**
  * The machine's limits a person owns, from machine.json beside `stages`: `pressure` (an object of PRESSURE_KEYS's
@@ -81,7 +84,7 @@ const PRESSURE_KEYS = { memory_psi: "memPsi", available_gb: "memAvailable" };
  * many in a row (holds.mjs SPENT_GUESS_MS). Returns `{pressure, guessMs, from: {pressure, guess}, file, problems}`:
  * a value that is not given, or cannot be used (named in `problems`), is Pendulum's default.
  */
-export function machineLimits({ home = homedir() } = {}) {
+export function machineLimits({ home = homedir(), budget = machineBudget({ home }) } = {}) {
   const file = machineFile(home);
   const { data, problem } = readMachine(home);
   const problems = problem ? [problem] : [];
@@ -95,11 +98,12 @@ export function machineLimits({ home = homedir() } = {}) {
       if (!to) problems.push(`${file}: "pressure" has no limit "${k}" (${Object.keys(PRESSURE_KEYS).join(", ")})`);
       else if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) problems.push(`${file}: "pressure.${k}" is not a number above 0`);
       else {
-        pressure[to] = to === "memAvailable" ? v * GB : v;
+        pressure[to] = to === "memPsi" ? v : Math.floor(v * GB);
         from.pressure = "setting";
       }
     }
   }
+  pressure.stageBytes ??= stageLimit({ ...budget, keep: pressure.memAvailable });
   let guessMs = SPENT_GUESS_MS;
   const hours = data?.guess_hours;
   if (hours !== undefined) {
@@ -325,19 +329,17 @@ const selfRecord = () => (self ??= processRecord(process.pid));
 const urgentDir = (dir) => join(dir, "urgent");
 
 /** Of `ready` starts waiting until the next tick (`until`), `issues` are the P0s. Keep the last start even after its slot frees. */
-export function noteUrgent({ dir, repo, stages = [], issues, until, ready = issues.length, last = null, own = null, ownSpare = null }) {
+export function noteUrgent({ dir, repo, stages = [], issues, until, ready = issues.length, last = null }) {
   const file = join(urgentDir(dir), `${process.pid}.${encodeURIComponent(repo)}.json`);
   if (!ready) return rmSync(file, { force: true });
   mkdirSync(urgentDir(dir), { recursive: true, mode: 0o700 });
-  writeSlot(file, { ...selfRecord(), repo, stages, issues, until, ready, last, own, ownSpare });
+  writeSlot(file, { ...selfRecord(), repo, stages, issues, until, ready, last });
 }
 
 /**
  * The P0s waiting elsewhere and one turn per other ready loop (issue null). A dead, stopped or overdue loop holds nothing.
- * `now`: what the loop's own limit allows at this reading. Reserve its turn even while the machine lacks its peak,
- * or lighter stages can keep taking the memory as it frees.
  */
-export function urgentElsewhere({ dir, repo, cpu = null }) {
+export function urgentElsewhere({ dir, repo }) {
   let files;
   try {
     files = readdirSync(urgentDir(dir)).map((n) => join(urgentDir(dir), n));
@@ -350,13 +352,7 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
       if (rec.pid === process.pid && rec.repo === repo) return [];
       if (holderGone(rec)) rmSync(file, { force: true });
       else if (rec.until >= Date.now() && basename(file)[0] !== "." && !processStopped(rec.pid)) {
-        const own = !cpu || rec.own === null ? Infinity : startsWithPace(rec.own, cpu.newer, rec.ownSpare);
-        return (rec.issues.length ? rec.issues : [null]).map((issue, i) => {
-          const peer = { repo: rec.repo, issue, last: rec.last, now: i < own };
-          // Ordinary turns distinguish an earned refresh even without a CPU reading.
-          if (cpu || issue === null) peer.stage = rec.stages[i];
-          return peer;
-        });
+        return (rec.issues.length ? rec.issues : [null]).map((issue, i) => ({ repo: rec.repo, issue, last: rec.last, stage: rec.stages[i] }));
       }
     } catch {
       // removed meanwhile, or no loop's: it keeps no place
@@ -373,7 +369,7 @@ export function placesBeside(box, urgent, last, unclaimed) {
   const { room, places = room, waiting = [], saturated } = box;
   const available = room + unclaimed;
   if (!available || !waiting.length) return { open: available };
-  const ready = waiting.filter((x) => x.now && (!saturated || !box.held || (box.cpuOnly && x.issue !== null)));
+  const ready = waiting.filter((x) => !saturated || !box.held || (box.cpuOnly && x.issue !== null));
   const p0 = ready.filter((x) => x.issue !== null);
   const after = (peers) => {
     const free = box.cpu && places ? Math.min(box.budget - box.held - peers.length, box.cpu.after(peers)) : places - peers.length;
@@ -473,7 +469,7 @@ function claimSlot(dir, slot, rec) {
  * The live slots are counted again once it is taken: a forced slot at or above the budget counts too, and loops that
  * took two free slots below it at once may together be over the budget, so a loop that finds it over lets its slot go
  * (both may, and then neither runs this tick). `force`: taken whatever the count, as the first free slot of any number
- * (an idle loop may exceed the budget). `holder`: what it runs, {repo, issue, stage, cmd}. `afterCount`: a
+ * (an idle loop may exceed the budget). `holder`: what it runs, {repo, issue, stage}. `afterCount`: a
  * test's hook, run between the first count and the take.
  * `fits`: whether one more stage may start beside the slots held (a loop's: cpuFits on its reading), asked of the other
  * holders before the take and again after it, as the count is: a slot another loop took since the reading began is
@@ -545,7 +541,7 @@ const psiAvg10 = (file, line) => {
 };
 
 /** The process's cgroup v2 path (hierarchy 0, `0::<path>`), null without one. */
-function ownGroup(root, pid = "self") {
+export function ownGroup(root, pid = "self") {
   try {
     const entry = readFileSync(join(root, String(pid), "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
     return entry ? entry.slice(2).join(":") : null;
@@ -730,7 +726,7 @@ export function saveCpu(home, shots, room, { from, at }) {
 export function readCpuNote(home = homedir()) {
   try {
     const { note } = JSON.parse(readFileSync(cpuFile(home), "utf8"));
-    return Number.isFinite(note?.at) ? note : null;
+    return Number.isFinite(note?.at) && (!note.full || note.memory) ? note : null;
   } catch {
     return null;
   }
@@ -738,8 +734,6 @@ export function readCpuNote(home = homedir()) {
 
 /** Where the machine's loops keep what each stage that ended took (addUse), a line each. */
 export const useFile = (home = homedir()) => join(home, ".cache", "pendulum", "stage-use.jsonl");
-// A peak only compares with others from the same /proc field.
-const MEMORY_FIELD = "RssAnon";
 const USE_DAY_MS = 24 * 3600_000;
 /** Bound the file read at every take, keeping at least enough stages to estimate a full budget. */
 const useCount = (budget) => Math.max(1000, budget);
@@ -748,8 +742,8 @@ const useCount = (budget) => Math.max(1000, budget);
 const processTicks = (f) => Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]);
 function memory(dir) {
   try {
-    const line = readFileSync(join(dir, "status"), "utf8").split("\n").find((l) => l.startsWith(MEMORY_FIELD + ":"));
-    return line ? parseInt(line.split(":")[1], 10) * 1024 : 0;
+    const status = readFileSync(join(dir, "status"), "utf8").split("\n").map((l) => l.split(":"));
+    return parseInt(Object.fromEntries(status).RssAnon ?? 0, 10) * 1024;
   } catch {
     return 0;
   }
@@ -823,8 +817,7 @@ export function commandUse(host, { root = "/proc", cgroups = "/sys/fs/cgroup" } 
  * a refresh the list of its concurrent command pids. Read from `root`
  * (Linux's /proc): `{at, all, ticks, hosts}`: the machine's clock ticks at `now` (readCpu, busy and idle), those of its
  * ended children included with each process (stat's cutime), and `hosts` by pid `{ticks, bytes}`, `bytes` its memory
- * now (RssAnon: only what each process holds alone. Pages that programs share, and mapped files, which groupMemory counts
- * as left, would count once per process and make room that is not there, #1839). Null where /proc cannot be read.
+ * now (RssAnon, so shared pages do not count once per process). Null where /proc cannot be read.
  */
 export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
   const cpu = readCpu({ root, now });
@@ -865,16 +858,6 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
 }
 
 /**
- * `holders` (slotHolders) with the memory each measured stage holds at this moment, by the host its slot names
- * (`use.host`): cpuRoom adds it to the memory left at this moment, and what a stage let go of since its last measure
- * would count in both (#1839). One whose host ended holds nothing. As written where /proc cannot be read.
- */
-export function holdingNow(holders, { root = "/proc" } = {}) {
-  const look = treeUse(holders.map((h) => h.use?.host).filter(Boolean), { root });
-  return !look ? holders : holders.map((h) => (h.use?.host ? { ...h, use: { ...h.use, bytes: look.hosts.get(h.use.host)?.bytes ?? 0 } } : h));
-}
-
-/**
  * What each stage took between two looks (treeUse), those running at both, by its host's pid: `{threads, bytes}`. Of
  * the machine's own ticks, which stand still while it sleeps, over its `all` threads. A stage whose count fell (a
  * process below it left its tree) is left out.
@@ -885,8 +868,8 @@ export function stageTakes(prev, cur, all) {
   return new Map([...cur.hosts].filter(([pid, u]) => u.ticks >= (prev.hosts.get(pid)?.ticks ?? Infinity)).map(([pid, u]) => [pid, { threads: ((u.ticks - prev.hosts.get(pid).ticks) / ticks) * all, bytes: u.bytes }]));
 }
 
-/** A stage's takes so far (`was`, or null) with one minute's more: `{minutes, threads: [sum, sum of squares], peak}`, `peak` its most memory. */
-export const tally = (was, { threads, bytes }) => ({ minutes: (was?.minutes ?? 0) + 1, threads: [(was?.threads[0] ?? 0) + threads, (was?.threads[1] ?? 0) + threads ** 2], peak: Math.max(was?.peak ?? 0, bytes) });
+/** Minutes and thread counts (sum and sum of squares) through this minute. */
+export const tally = (was, { threads }) => ({ minutes: (was?.minutes ?? 0) + 1, threads: [(was?.threads[0] ?? 0) + threads, (was?.threads[1] ?? 0) + threads ** 2] });
 
 /** The file's newest stages (addUse), oldest first. A line cut short is none. */
 function endedStages(home, keep) {
@@ -899,9 +882,8 @@ function endedStages(home, keep) {
   const out = [];
   for (const line of lines) {
     try {
-      const u = JSON.parse(line);
-      if (u.measure !== MEMORY_FIELD || !Number.isFinite(u.at)) continue;
-      if ([u.minutes, u.peak, ...u.threads].every((v) => Number.isFinite(v) && v >= 0) && u.minutes > 0) out.push(u);
+      const { at, repo, stage, minutes, threads } = JSON.parse(line);
+      if (Number.isFinite(at) && minutes > 0 && [minutes, threads[0], threads[1]].every((v) => Number.isFinite(v) && v >= 0)) out.push({ at, repo, stage, minutes, threads });
     } catch {
       // cut short, or the last line's end
     }
@@ -910,11 +892,11 @@ function endedStages(home, keep) {
 }
 
 /** Keep what an ended stage took (`stage`, tally's) for every loop here. One line is appended, so loops writing at once keep both; past twice what stageUse reads, the older go. */
-export function addUse(home, stage) {
+export function addUse(home, { minutes, threads, repo, stage }) {
   const file = useFile(home);
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    appendFileSync(file, `${JSON.stringify({ ...stage, measure: MEMORY_FIELD, at: Date.now() })}\n`);
+    appendFileSync(file, `${JSON.stringify({ minutes, threads, repo, stage, at: Date.now() })}\n`);
     const keep = useCount(machineBudget({ home }).stages);
     if (readFileSync(file, "utf8").split("\n").length > 2 * keep) viaDot(file, endedStages(home, keep), (tmp) => renameSync(tmp, file), (all) => all.map((u) => `${JSON.stringify(u)}\n`).join(""));
   } catch {
@@ -924,13 +906,14 @@ export function addUse(home, stage) {
 
 const stageKey = ({ repo, stage }) => typeof repo === "string" && repo && (stage === "work" || stage === "review" || stage === "refresh") ? `${repo.toLowerCase()}:${stage}` : null;
 
-/** A day's stages, going back further only to fill the budget. Minutes weight threads, whole stages weight peaks. */
+/** A day's stages, going back further only to fill the budget. Minutes weight threads. */
 function typical(ended, budget, since) {
   const day = ended.filter((u) => u.at > since);
   const all = day.length < budget ? ended.slice(-budget) : day;
-  const of = (n, sum, squares) => ({ mean: sum / n, variance: Math.max(0, squares / n - (sum / n) ** 2) });
   const total = (f) => all.reduce((a, u) => a + f(u), 0);
-  return { threads: of(total((u) => u.minutes), total((u) => u.threads[0]), total((u) => u.threads[1])), bytes: of(all.length, total((u) => u.peak), total((u) => u.peak ** 2)) };
+  const minutes = total((u) => u.minutes);
+  const mean = total((u) => u.threads[0]) / minutes;
+  return { threads: { mean, variance: Math.max(0, total((u) => u.threads[1]) / minutes - mean ** 2) } };
 }
 
 /** Each repository and stage with a budget's worth of samples gets its own estimate. Every sample counts for the machine. */
@@ -982,103 +965,56 @@ export function carries(room, { mean, variance }, running = { mean: 0, variance:
 
 /**
  * How many of `holders` (slotHolders) took their slot after `from`: stages a CPU reading from then has not wholly
- * seen. A holder whose time does not read counts as one: not known to have been held through it.
+ * seen. A slot taken in the first sample's own millisecond counts until a whole window covers it.
+ * A holder whose time does not read counts as one too.
  */
-export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(h.since) <= from)).length;
+export const takenSince = (holders, from, ms = CPU_WINDOW_MS) => holders.filter((h) => {
+  const since = Date.parse(h.since);
+  return !(since < from || (since === from && ms >= CPU_WINDOW_MS));
+}).length;
 
-/**
- * The starts the pace itself admits, with `newer` stages started since the CPU reading began (cpuRoom): none past the
- * memory, for `spare` more stages (null: not measured). Too few threads only slow the stages; memory that runs out stalls them.
- */
-const startsWithPace = (carried, newer, spare) => (spare !== null && spare < 1 ? 0 : Math.max(carried, newer > 0 ? 0 : 1));
-
-/**
- * Serve can hand work's slot to review, except when only collecting a stopped stage.
- * Named commands release it between stages. Keep the current stage's threads and the
- * larger average peak with its variance. Waiting peers are always serve starts.
- */
-function estimate(use, { repo, stage, cmd = "serve", collect }) {
-  const history = (kind) => use.byStage?.get(stageKey({ repo, stage: kind })) ?? use;
-  const current = history(stage);
-  const review = stage === "work" && cmd === "serve" && !collect ? history("review") : null;
-  const heavier = review && review.bytes.mean > current.bytes.mean;
-  const memory = heavier ? review : current;
-  const source = memory === use ? null : { repo, stage: heavier ? "review" : stage };
-  return { threads: current.threads, bytes: memory.bytes, source, specific: current !== use || memory !== use };
-}
+const estimate = (use, stage) => use.byStage?.get(stageKey(stage))?.threads ?? use.threads;
 
 /** Unidentified slots count at the machine estimate. */
-function occupied(use, holders, count, field) {
+function occupied(use, holders, count) {
   const missing = Math.max(0, count - holders.length);
-  let mean = missing * use[field].mean;
-  let variance = missing * use[field].variance;
+  let mean = missing * use.threads.mean;
+  let variance = missing * use.threads.variance;
   for (const holder of holders) {
-    const cost = estimate(use, holder)[field];
+    const cost = estimate(use, holder);
     mean += cost.mean;
     variance += cost.variance;
   }
   return { mean, variance };
 }
 
-/** Only an Objective can take the first place when its peak exceeds the memory left. */
-function onAverage(bytes, running, { mean }, first) {
-  if (!(mean > 0)) return null;
-  const left = bytes - running.mean;
-  return { bytes: left, mean, spare: Math.max(first ? 1 : 0, Math.floor(left / mean)) };
+/** The pace allows one start even on a short thread estimate. Only the first Objective can start short of memory. */
+function capacity({ use, threads, bytes, limit }, next, holders, held, newer) {
+  const fits = bytes >= limit;
+  const first = !held && next.stage !== "refresh";
+  const byThreads = use ? carries(threads, estimate(use, next), occupied(use, holders, held)) : null;
+  const starts = !newer && (fits || first) ? 1 : 0;
+  return { starts, full: fits ? null : "memory", byThreads };
 }
 
-/** Both the machine and the loop reserve each holder's own peak before sizing more starts. */
-function memoryRoom(bytes, use, cost, holders, count, stage) {
-  if (bytes === Infinity) return { more: Infinity, spare: null, peak: null };
-  const running = occupied(use, holders, count, "bytes");
-  const peak = onAverage(bytes, running, cost, !count && stage !== "refresh");
-  return { more: carries(bytes, cost, running), spare: peak?.spare ?? null, peak };
-}
-
-function capacity({ use, threads, bytes, mine }, next, holders, held, newer) {
-  if (!use) {
-    const starts = startsWithPace(0, newer, null);
-    return { starts, carried: starts, by: null, full: null, own: null, spare: null, ownSpare: null };
-  }
-  const cost = estimate(use, next);
-  const machine = memoryRoom(bytes, use, cost.bytes, holders, held, next.stage);
-  const byThreads = carries(threads, cost.threads, occupied(use, holders, held, "threads"));
-  const more = Math.min(byThreads, machine.more);
-  const carried = startsWithPace(more, newer, machine.spare);
-  const group = mine && memoryRoom(mine.bytes, use, cost.bytes, holders.filter((h) => mine.files.has(h.file)), mine.running, next.stage);
-  const own = group?.more ?? null;
-  const ownSpare = group?.spare ?? null;
-  const starts = Math.min(carried, startsWithPace(own ?? Infinity, newer, ownSpare));
-  const full = machine.spare === 0 ? "memory" : ownSpare === 0 ? "limit" : null;
-  const by = own !== null && own < more ? "limit" : machine.more < byThreads ? "memory" : "threads";
-  const peak = (full ?? by) === "limit" ? group.peak : machine.peak;
-  return { starts, carried, by, full, own, spare: machine.spare, ownSpare, peak, source: cost.source, specific: cost.specific };
-}
-
-/**
- * Starts together at two standard deviations, then one per CPU reading while average peaks still fit.
- * Keep the measured capacity fixed across a claim, but count the actual slots on each side of it.
- */
-export function cpuRoom(cpu, held, newer, { use = null, next = {}, cpus = 0, holders = [], memory = null, mine = null } = {}) {
+/** Keep the reading fixed across a claim and recheck the pace against the actual slots on each side of it. */
+export function cpuRoom(cpu, held, newer, { use = null, next = {}, cpus = 0, holders = [], memory = null } = {}) {
   if (!cpu) return null;
-  const now = use ? holders.filter((h) => h.use?.at >= cpu.from - CPU_WINDOW_MS && [h.use.threads, h.use.bytes].every(Number.isFinite)) : [];
-  // Each holder can cover only its own estimated peak. Any excess is already gone from available memory.
-  const credit = (slots) => slots.reduce((sum, h) => sum + Math.min(h.use.bytes, estimate(use, h).bytes.mean), 0);
-  const bytes = memory?.available == null ? Infinity : memory.available - memory.keep + credit(now);
-  // Even a light stage must take the single paced start on a full CPU.
+  const now = use ? holders.filter((h) => h.use?.at >= cpu.from - CPU_WINDOW_MS && Number.isFinite(h.use.threads)) : [];
   const busy = now.reduce((sum, h) => sum + h.use.threads, 0);
   const threads = cpu.busy === null || cpuFull(cpu) ? 0 : cpus - Math.max(0, cpu.busy - busy);
-  const group = mine?.left == null ? null : { ...mine, bytes: mine.left + credit(now.filter((h) => mine.files.has(h.file))) };
-  const reading = { use, threads, bytes, mine: group };
+  const bytes = memory?.available == null ? Infinity : memory.available - memory.keep;
+  const reading = { use, threads, bytes, limit: memory?.limit ?? 0 };
   const room = capacity(reading, next, holders, held, newer);
   const fits = (slots, recent) => capacity(reading, next, slots, slots.length, recent).starts > 0;
-  // Other loops have their own limits. Reserve their turns against the machine only.
-  const after = (peers, start = next) => capacity({ use, threads, bytes }, start, [...holders, ...peers], held + peers.length, newer + peers.length).carried;
-  return { ...room, busy: cpu.busy, idle: cpu.idle, seen: Math.max(0, held - newer), newer, held, ms: cpu.at - cpu.from, fits, after };
+  const after = (peers, start = next) => capacity(reading, start, [...holders, ...peers], held + peers.length, newer + peers.length).starts;
+  // The slots' last samples are for the reader alone. MemAvailable already accounts for what they hold now.
+  const heldBytes = holders.reduce((sum, h) => sum + (h.use?.bytes ?? 0), 0);
+  return { ...room, memory: memory && { ...memory, heldBytes }, busy: cpu.busy, idle: cpu.idle, newer, held, ms: cpu.at - cpu.from, fits, after };
 }
 
 /** Recheck the reading beside every current holder, including slots another loop claimed since. */
-export const cpuFits = (room, from) => (holders) => !room || room.fits(holders, takenSince(holders, from));
+export const cpuFits = (room, from) => (holders) => !room || room.fits(holders, takenSince(holders, from, room.ms));
 
 /**
  * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
@@ -1092,23 +1028,19 @@ export function paceOpens(shots, holders) {
 }
 
 const threads = (n) => Number(n.toFixed(1));
-/** What sets a cpuRoom's starts, as the lines say it. */
-const CARRIED = { threads: "its threads", memory: "its memory", limit: "this loop's own memory limit" };
-/** Name the estimate used for a start, also when it fell back to the machine's history. */
-export const peakLine = ({ peak, source }) => peak ? `${gb(peak.mean)} average peak for ${source ? `${source.repo} ${source.stage}` : "all stages"}` : "";
-
 /** A cpuRoom as one line, shared by the tick and doctor. */
 export function cpuLine(room, cpus) {
-  const left = room.peak?.bytes;
-  const memory = room.peak ? ` (${peakLine(room)}, ${gb(Math.abs(left))} ${left < 0 ? "short" : "left"} after running stages)` : "";
-  if (room.full && !room.starts) return `no more fit ${CARRIED[room.full]}${memory}`;
+  if (room.full && !room.starts) {
+    const { heldBytes, available, keep, limit } = room.memory;
+    return `no more fit its memory (${room.held} stage(s) on this machine hold ${gb(heldBytes)}, ${gb(available - keep)} free above the ${gb(keep)} floor, a start needs ${gb(limit)}, one stage's limit)`;
+  }
   const pace = room.newer ? `nothing starts beside the ${room.newer} stage(s) started since the CPU reading began` : "one stage starts per CPU reading";
-  const line = room.by ? `${room.starts} start(s) allowed by ${CARRIED[room.by]}${memory}, then ${pace}` : pace;
-  return room.busy === null ? line : `${line} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s)`;
+  const estimate = room.byThreads == null ? "" : `, threads for an estimated ${room.byThreads} more`;
+  return room.busy === null ? pace : `${pace} (${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s${estimate})`;
 }
 
 const pct = (n) => `${Number(n.toFixed(1))}%`;
-const gb = (n) => `${(n / GB).toFixed(1)} GB`;
+export const gb = (n) => `${(n / GB).toFixed(1)} GB`;
 
 /**
  * Whether the machine's CPU is full by a reading (`cpu`: `{busy, idle}` threads, cpuRoom's or cpuWindow's `cpu`): fewer
@@ -1131,7 +1063,7 @@ const lowMemory = (p, limits) => p.memAvailable !== null && p.memAvailable < lim
 /** Why the machine is saturated, by its CPU reading (cpuFull) or memory (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not; `own`: only this loop's memory group is. */
 export function saturation(p, limits = PRESSURE, cpu = null) {
   if (p.memPsi !== null && p.memPsi >= limits.memPsi) return { code: "memory", why: `memory pressure ${pct(p.memPsi)} (at least ${limits.memPsi}%)`, ...(p.own ? { own: true } : {}) };
-  if (lowMemory(p, limits)) return { code: "memory", why: `${gb(p.memAvailable)} memory available (under ${gb(limits.memAvailable)})` };
+  if (lowMemory(p, limits)) return { code: "memory", why: `${gb(p.memAvailable)} memory available (a start needs ${gb(limits.stageBytes)} above the ${gb(limits.memAvailable)} floor)` };
   if (cpuFull(cpu)) return { code: "cpu", why: `${threads(cpu.busy)} of ${p.cpus} CPU threads busy (${threads(cpu.idle)} idle, fewer than the square root of those busy)` };
   return null;
 }
@@ -1146,12 +1078,11 @@ export const STALL = Object.freeze({ full: 60, heldMs: 30_000, everyMs: 10_000 }
 
 /**
  * How much of the last 10 seconds memory kept every task from getting on (PSI `full`): `{full, of}`, a percent, of this
- * process's own control group (`group`), which holds every stage it started and counts their waits whoever took the
- * memory, else of the machine (`machine`); null where neither reads (macOS, a kernel without PSI). `root` and `cgroups`:
+ * process's group when it holds the stages, else of the machine (the stages have their own groups); null where neither reads (macOS, a kernel without PSI). `root` and `cgroups`:
  * Linux's /proc and cgroup v2 tree, or a test's own.
  */
-export function readStall({ root = "/proc", cgroups = "/sys/fs/cgroup" } = {}) {
-  const own = ownGroup(root);
+export function readStall({ root = "/proc", cgroups = "/sys/fs/cgroup", scoped = false } = {}) {
+  const own = scoped ? null : ownGroup(root);
   const group = own === null ? null : psiAvg10(join(cgroups, own, "memory.pressure"), "full");
   if (group !== null) return { full: group, of: "group" };
   const full = psiAvg10(join(root, "pressure", "memory"), "full");
@@ -1211,5 +1142,5 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;
   }
-  return { room, force, why, limit, budget, held, pressure, cpu, cpuOnly, capLeft: sat?.own ? 0 : mine, places: full?.code === "memory" ? 0 : Math.min(free, cpu ? cpu.carried : free), saturated: !!full || cpu?.full === "memory" };
+  return { room, force, why, limit, budget, held, pressure, cpu, cpuOnly, capLeft: sat?.own ? 0 : mine, places: full?.code === "memory" ? 0 : Math.min(free, cpu ? cpu.starts : free), saturated: !!full || (!!cpu?.full && !cpu.starts) };
 }

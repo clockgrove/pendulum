@@ -19,7 +19,7 @@ import { askAhead, sameMoment } from "./moment.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { APP_ID_FIX, NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume, resumedPair } from "./commands-resume.mjs";
-import { PENDULUM_VERSION } from "./inputs.mjs";
+import { PENDULUM_VERSION, REASON_MAX } from "./inputs.mjs";
 import { BLOCKER_EVENT, BUILT_AHEAD_LABEL, aheadIn, aheadMarker, builtOnName } from "./ahead.mjs";
 
 // ------------------------------------------------------------------ states
@@ -626,7 +626,6 @@ export const checksWaitResume = ({ wait, head, done, conflict = false, hung = fa
 };
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
-const REASON_MAX = 300;
 /** A reason as an exit record holds it. */
 const reasonKept = (reason) => String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX);
 

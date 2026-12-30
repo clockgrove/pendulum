@@ -65,7 +65,8 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { CPU_WINDOW_MS, cpuLine, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir, working as notIdle } from "./lib/machine.mjs";
+import { scopeProblem } from "./lib/stage-memory.mjs";
+import { CPU_WINDOW_MS, cpuLine, gb, cpuWindow, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir, working as notIdle } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -3329,12 +3330,13 @@ export function localLoginChecks({ inputs, env = process.env, local, home = home
  * reads (doctorSettings `stage`), for the guess when machine.json sets none. Read only: doctor removes no slot. `home`
  * and `proc` are a test's own.
  */
-export function machineChecks({ env = process.env, local, home = homedir(), proc = "/proc", settings = env }) {
+export function machineChecks({ env = process.env, local, home = homedir(), proc = "/proc", settings = env, probe = scopeProblem }) {
   if (!local || env.GITHUB_ACTIONS) return [];
   const budget = machineBudget({ home });
   const holders = slotHolders(slotsDir(home), { reap: false });
   const pressure = readPressure({ root: proc });
-  const limits = machineLimits({ home });
+  const limits = machineLimits({ home, budget });
+  const problem = probe(limits.pressure.stageBytes);
   // Read against the snapshots the loops here left, and kept nowhere: doctor writes none. With no loop running, the last
   // one can be hours old, and an average since then is not the load now: past two windows it is no reading.
   const since = cpuWindow({ home, root: proc, cpus: pressure.cpus })?.cpu;
@@ -3354,7 +3356,8 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   return [
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),
     budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
-    problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes memory_psi and available_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
+    problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes memory_psi, available_gb and stage_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
+    problem ? WARN("stage memory", `stages have no memory limit of their own (${problem})`, "Lower stages in machine.json or enable user scopes with cgroup v2 memory controls.") : PASS("stage memory", `${gb(limits.pressure.stageBytes)} per stage with no swap, set pressure.stage_gb in ${limits.file} to change it`),
     PASS("machine slots", `${notIdle(holders).length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
     sat ? WARN("machine load", `${pressureLine(pressure, reading)}: saturated (${sat.why}), so the loops here hold new starts${sat.code === "memory" ? ", all but those that see only another loop at its own memory limit" : " except one P0 per reading if memory allows"}; an idle loop can start one if memory and the pace allow${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, reading)}: loops here start stages as the budget and the pace of starts allow${cpu}`),
   ];

@@ -16,7 +16,7 @@
 GitHub holds every Objective's state on every route: branch, PR, issue comments and labels, board, usage artifact.
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
-- **Local mode** ([LOCAL.md](LOCAL.md)): the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow `workflow_dispatch` and a closed issue's wake of other repositories' Objectives (App secrets needed); `serve` takes every Objective.
+- **[Local mode](LOCAL.md)** runs sandboxed commands via `pendulum serve` or `pendulum run <issue>`. Check stage memory limits with `pendulum doctor --local`. Actions skip `pendulum:local` Objectives. With setup's `--route local` (`PENDULUM_ROUTE: local`), `serve` takes every Objective. The workflow keeps `workflow_dispatch` and cross-repository wakes on issue closure (App secrets required).
 - **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Enable: setup's `--sandbox vercel` and the secrets `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
 
 This page covers Actions.

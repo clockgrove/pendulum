@@ -5,13 +5,15 @@ description: "Start and watch Pendulum's local loop (pendulum serve), which work
 
 # Run the local loop
 
-`pendulum serve` checks the repository every 30 seconds, sooner when stages end. It takes up this machine's paused Objectives first, then reviews, then new work, within the machine's capacity and `PENDULUM_LOCAL_MAX_CONCURRENT`.
+Within machine capacity and `PENDULUM_LOCAL_MAX_CONCURRENT`, `serve` checks every 30 seconds and when stages end. It starts one per CPU reading, prioritizing P0, earned refreshes, pauses, rebases and reviews over new work.
+
+Pressure pauses work. A command stopped twice at its stage's memory limit Blocks it. Show the command and figures. Before resuming, reduce workers or raise `pressure.stage_gb` in `~/.cache/pendulum/machine.json`.
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
 ## What you do, and what the worker does
 
-You watch the queue; the worker builds. Do not read the code, make a branch or edit files for an Objective here: the worker does that in a sandbox, from its task card, inside the spend caps, and work done in this session has none of the three.
+Watch the queue. Leave code reading, branches and edits to the sandboxed worker with its task card and spend caps.
 
 - Say that work started only when you can point to it: a progress comment, a run, or a `[#<issue> …]` line from `serve`. A Running label can come before its stage starts.
 - A draft, or an issue waiting on an open one, is not eligible: say what holds it and move on. Starting it is pendulum-file's, on the user's yes.
@@ -37,4 +39,4 @@ A usage limit pauses a stage rather than failing it; moving a paused Objective t
 
 ## Stop
 
-Stop it with Ctrl-C, or by ending that process. Stopping pauses its Objectives: they stay Running with their leases, and the next `pendulum serve` on this machine resumes them first. The dispatcher Blocks one after `claim_pause_hours` away (a day by default).
+Ctrl-C pauses its Objectives. They stay Running with leases until this machine’s next `pendulum serve` resumes them. The dispatcher Blocks one after `claim_pause_hours` away (a day by default).

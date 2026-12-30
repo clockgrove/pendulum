@@ -1171,6 +1171,9 @@ export const withoutLocalPaths = (text, mounts = []) =>
     (m, quote, _path, scheme, rest, lead) => (quote ? `${quote}<path>${quote}` : scheme ? `${scheme}${rest.replace(/^[^\s/@]+@/, "***@")}` : lead === undefined ? "<path>" : `${lead}<path>`),
   );
 
+/** How much of a reason the Objective's exit record retains. */
+export const REASON_MAX = 300;
+
 /** The log a Blocked reason points to: this machine's (local mode), or the job's (a runner, a cloud sandbox stage). */
 export const logName = (env = process.env) => (env.PENDULUM_LOCAL === "1" || !env.GITHUB_ACTIONS ? "this machine's log" : "the job log");
 
