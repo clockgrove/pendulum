@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.18](https://github.com/clockgrove/pendulum/releases/tag/v1.6.18) · 2026-12-30
+
+- **Drafts are checked against the code before several start** ([#1972](https://github.com/clockgrove/pendulum/issues/1972)). `pendulum-file` has a fresh agent read a batch's texts with the code and the writing rules open. It suggests new wording, joins and splits, each with the line behind it, and the session that wrote the texts decides. It costs about 25 cents an Objective.
+- **Better rules for writing an Objective** ([#1970](https://github.com/clockgrove/pendulum/issues/1970)). A rule for what to delete or keep rests on the fact its goal is about, such as time. An Objective no longer asks for lists in the pull request, for long runs before and after, or for what Pendulum checks itself.
+
 ### [1.6.17](https://github.com/clockgrove/pendulum/releases/tag/v1.6.17) · 2026-12-30
 
 - **Work starts when memory is free** ([#1946](https://github.com/clockgrove/pendulum/issues/1946)). A machine that runs several stages used to set aside each one's highest expected memory for its whole life, so new work waited while memory stood free. A stage now starts when there is room for one more at that moment.
