@@ -10,7 +10,7 @@ import { readBaseRuns, recordBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { logTo, settingLayers, valueProblem } from "../scripts/lib/inputs.mjs";
 import { gitPinFile, pinGitDir, serveRef } from "../scripts/lib/local.mjs";
 import { finishedValidation, layResults, refreshResults, resultCache, resultHead } from "../scripts/lib/result-cache.mjs";
-import { CPU_WINDOW_MS, addUse, machineFile, noteUrgent, slotHolders, slotsDir, stageUse, takeSlot, tally } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, machineFile, noteUrgent, slotHolders, slotsDir, stageUse, takeSlot } from "../scripts/lib/machine.mjs";
 import { PROBE_OWNER } from "../scripts/lib/probe.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 import { repos } from "./fixtures/outbox.mjs";
@@ -349,7 +349,7 @@ test("#1927 a place forced open for a stage is not spare capacity", async () => 
 
 test("#1927 a waiting peer goes before an unearned refresh", async () => {
   const { loop } = await scheduled();
-  loop.refreshCache(() => ({ room: 1, waiting: [{ issue: null, now: true }] }));
+  loop.refreshCache(() => ({ room: 1, waiting: [{ issue: null }] }));
   assert.equal(!!loop.cacheRun, false);
 });
 
@@ -457,7 +457,7 @@ test("#1927 an earned refresh yields only for a peer P0 without a free machine p
   loop.refreshCache(slots.look);
   const { signal } = loop.cacheStop;
   const peer = (places, issue) => {
-    const waiting = [{ now: true, issue }];
+    const waiting = [{ issue }];
     const room = (free) => ({ budget: 2, held: 2 - free, room: 0, places: free, waiting });
     loop.refreshCache(() => ({ ...room(places), withoutCache: () => room(places + 1) }));
   };
@@ -489,22 +489,16 @@ test("#1927 a refresh records its concurrent commands together, excluding the lo
   loop.cacheSlot = null;
   loop.endUse(rec);
   const [held] = slotHolders(slotsDir(home));
-  assert.deepEqual([held.use?.bytes, stageUse(home, 1)?.byStage?.get(`${repo}:refresh`)?.bytes.mean], [2048, 2048]);
+  assert.deepEqual([held.use?.bytes, stageUse(home, 1)?.byStage?.get(`${repo}:refresh`)?.threads.mean], [2048, held.use.threads]);
 });
 
-// A measured machine with room for light stages or one heavy start.
-function measured(t, { refresh = 1, review = 1 } = {}) {
+// A CPU reading with room for one start once 8 GB are available.
+function measured(t) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const home = dir();
   const proc = fakeProc(dir(), { availGb: 7 });
   mkdirSync(dirname(machineFile(home)), { recursive: true });
-  writeFileSync(machineFile(home), JSON.stringify({ stages: 2 }));
-  const sample = (owner, stage, gb) => {
-    for (let i = 0; i < 2; i++) addUse(home, { repo: owner, stage, ...tally(null, { threads: 0.1, bytes: gb * 2 ** 30 }) });
-  };
-  sample(repo, "refresh", refresh);
-  sample(repo, "work", 1);
-  sample(repo, "review", review);
+  writeFileSync(machineFile(home), JSON.stringify({ stages: 2, pressure: { stage_gb: 4 } }));
   const loop = local({ machine: { home, proc } });
   const slots = loop.takeSlots(loop.machineBox(0, null), new Map());
   const read = (busy, idle) => writeFileSync(join(proc, "stat"), `cpu  ${busy} 0 0 ${idle} 0 0 0 0 0 0\n`);
@@ -513,13 +507,11 @@ function measured(t, { refresh = 1, review = 1 } = {}) {
   t.mock.timers.tick(CPU_WINDOW_MS);
   read(0, 1);
   const machine = slotsDir(home);
-  return { loop, slots, sample, machine };
+  return { loop, slots, machine };
 }
 
 function earned(t) {
-  const { loop, slots, machine, sample } = measured(t, { refresh: 4 });
-  sample("o/b", "work", 1);
-  sample("o/b", "review", 1);
+  const { loop, slots, machine } = measured(t);
   const cache = loop.results();
   loop.cacheRead = loop.settingsRead;
   loop.cachePending = { cache, sha: "a" };
@@ -538,60 +530,27 @@ test("#1927 an earned refresh too large for the empty machine holds no start her
   assert.deepEqual([here, other.take(1), lines.length], [1, 1, 1]);
 });
 
-test("#1927 an earned refresh that fits after stages end keeps its turn until a refresh takes a slot", (t) => {
+test("#1927 an earned refresh takes a turn only once the available memory actually rises", (t) => {
   const { loop, slots, machine, other } = earned(t);
   const work = takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "work", use: { bytes: 2 ** 31 } } });
   loop.sayReady([], slots);
-  assert.deepEqual([slots.take(1), other.take(1)], [0, 0]);
+  assert.equal(loop.urgentSaid.ready, 0);
   work.release();
   fakeProc(loop.machine.proc, { availGb: 9 });
+  loop.sayReady([], slots);
   assert.equal(other.take(1), 0);
-  // Another writer wins the slot before the waiting loop can renew its notice.
-  takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "refresh" } });
+  // A writer that has run for the whole CPU reading needs no second place.
+  const writer = takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "refresh" } });
+  writer.assign({ since: new Date(Date.now() - CPU_WINDOW_MS).toISOString() });
   assert.equal(other.take(1), 1);
 });
 
-function refreshing(t, prices) {
-  const { loop, slots, sample, machine } = measured(t, prices);
+test("#1927 a spare refresh yields the reading's one start to a waiting peer", (t) => {
+  const { loop, slots, machine } = measured(t);
+  fakeProc(loop.machine.proc, { availGb: 9 });
   loop.cacheRun = Promise.resolve();
   loop.cacheStop = new AbortController();
   loop.cacheSlot = takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "refresh" } });
-  loop.cacheSlot.assign({ since: new Date(Date.now() - CPU_WINDOW_MS).toISOString() });
-  return { loop, slots, sample, machine };
-}
-
-test("#1927 a running refresh leaves the memory a peer P0 review needs even with a slot free", (t) => {
-  const { loop, slots, sample, machine } = refreshing(t);
-  sample("o/b", "review", 3);
-  noteUrgent({ dir: machine, repo: "o/b", stages: ["review"], issues: [5], until: Date.now() + CPU_WINDOW_MS });
-  loop.refreshCache(slots.look);
-  assert.equal(loop.cacheStop.signal.aborted, true);
-});
-
-test("#1927 an earned refresh keeps its place when a local ordinary review needs its memory", (t) => {
-  const { loop, slots } = refreshing(t, { review: 3 });
-  loop.cacheOrdinary = true;
-  slots.reserve([{ kind: "review", issue: 1, priority: 1 }]);
-  assert.equal(loop.cacheStop.signal.aborted, false);
-});
-
-test("#1927 a local P0 can reclaim a refresh's memory before its first sample", (t) => {
-  const { loop, slots, machine } = refreshing(t);
-  const { proc } = loop.machine;
-  fakeProc(proc, { availGb: 5 });
-  loop.cacheOrdinary = true;
-  loop.cacheSlot.pids = [10];
-  mkdirSync(join(proc, "10"));
-  writeFileSync(join(proc, "10/stat"), "10 (a) S 1 0 0 0 0 0 0 0 0 0 1 0 0 0 20 0\n");
-  writeFileSync(join(proc, "10/status"), "RssAnon: 1048576 kB\n");
-  takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "work" } });
-  slots.reserve([{ kind: "work", issue: 1, priority: 0 }]);
-  assert.equal(loop.cacheStop.signal.aborted, true);
-});
-
-test("#1927 a spare refresh yields to an ordinary start waiting in another loop", (t) => {
-  const { loop, slots, sample, machine } = refreshing(t);
-  sample("o/b", "review", 3);
   noteUrgent({ dir: machine, repo: "o/b", stages: ["review"], issues: [], ready: 1, until: Date.now() + CPU_WINDOW_MS });
   loop.refreshCache(slots.look);
   assert.equal(loop.cacheStop.signal.aborted, true);

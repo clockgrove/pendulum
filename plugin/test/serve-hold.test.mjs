@@ -735,7 +735,7 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, st
   const at = () => (Date.now() - t0) / 1000;
   const home = mkdtempSync(join(tmpdir(), "home-"));
   mkdirSync(join(home, ".cache", "pendulum"), { recursive: true });
-  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages }));
+  writeFileSync(join(home, ".cache", "pendulum", "machine.json"), JSON.stringify({ stages, pressure: { stage_gb: 2 } }));
   const proc = fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
   writeFileSync(join(proc, "stat"), "cpu  100 0 0 900 0 0 0 0 0 0\n");
   if (use) for (let i = 0; i < stages; i++) addUse(home, use);
@@ -748,7 +748,7 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, st
       children: new Set(),
       stopOnSignals() {},
       async refreshSettings() {
-        // Advance the idle counter so the reading can admit measured starts together.
+        // Advance the idle counter for the thread estimate.
         if (use) writeFileSync(join(proc, "stat"), `cpu  100 0 0 ${900 + at()} 0 0 0 0 0 0\n`);
       },
       applyLocalLimits() {},
@@ -837,8 +837,8 @@ test("serve: quick and slow loops share starts both when memory fills and when t
     const average = starts.reduce((a, b) => a + b) / starts.length;
     assert.ok(average > 0 && Math.min(...starts) >= average / 2, `${machine} starts per loop: ${starts}`);
   };
-  // Two GB above the reserve fit exactly one measured stage. Without measurements, one starts per reading.
-  fair("Memory-limited", await simulate(tally(null, { threads: 1, bytes: 2 * 2 ** 30 })));
+  // Two GB above the floor fit exactly one stage with or without thread history.
+  fair("Memory-limited", await simulate(tally(null, { threads: 1 })));
   fair("CPU-paced", await simulate(null));
 });
 
@@ -993,9 +993,8 @@ test("serve: a review only the CPU's pace holds starts when a reading next admit
       return { spentToday: 0, ready: [], noRoom: [] };
     },
   };
-  await served(t, [loop], { forS: 100 });
-  // The second starts beside the first, taken as the reading began.
-  assert.deepEqual(reviewed.map((r) => (r.at - reviewed[0].at) / 1000), [0, 2, 62]);
+  await served(t, [loop], { forS: 130 });
+  assert.deepEqual(reviewed.map((r) => (r.at - reviewed[0].at) / 1000), [0, 60, 120]);
 });
 
 test("serve: starts the machine's memory holds wait the interval", async (t) => {

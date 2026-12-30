@@ -10,14 +10,17 @@
 // stop signal on to it, and once it has ended writes its exit code and signal (STAGE_EXIT) in its usage directory,
 // where any loop of this checkout collects it. fd 3 stays open in the host until it exits: the loop that started it
 // hears the end there, and a loop that took the stage up after a switch watches for the exit record.
-//   node scripts/stage-host.mjs launch|host <usage-dir> <log prefix> <stage script> [stage args...]
+//   node scripts/stage-host.mjs (launch <limit> | host) <usage-dir> <log prefix> <stage script> [stage args...]
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, readerMinter, serveNotices, serveReader } from "./lib/app-token.mjs";
-import { appendOwn } from "./lib/fsafe.mjs";
+import { appendOwn, writeNew } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
+import { machineLimits } from "./lib/machine.mjs";
+import { LOOK_MS, MEMORY_LIMIT, MEMORY_NOTE, scopeCommand, scopeProblem, stageMonitor } from "./lib/stage-memory.mjs";
 import { PAUSE_SIGNAL, processRecord, sameProcess } from "./lib/proc.mjs";
 import { pinDecision, runningName } from "./lib/release.mjs";
 
@@ -34,7 +37,7 @@ export const STAGE_RECORD = "stage-process.json";
  * The form of STAGE_RECORD and STAGE_EXIT this release writes and reads, and of the signals its host passes on (`format` in the record). A loop takes up or
  * collects only a stage whose record has its own form; another release's stage is left to end, then resumed as paused.
  */
-export const STAGE_FORMAT = 2;
+export const STAGE_FORMAT = 3;
 
 /** The usage directories of Objective directory `ws` (one per stage started there: usage-<stage>-<time>), none when it cannot be read. */
 export const usageDirs = (ws) => {
@@ -130,11 +133,16 @@ export function stageExitOf(usageDir) {
  * `pid`, the host's (a signal to it reaches the stage); `gone`, a promise that settles when the host has ended (its exit
  * record written, or it was killed). Rejects when no host started.
  */
-export function launchStage({ script, args = [], env, usageDir, prefix, payload }) {
+export function launchStage({ script, args = [], env = process.env, usageDir, prefix, payload, home }) {
+  const { stageBytes } = machineLimits({ home }).pressure;
+  const limit = scopeProblem(stageBytes) ? 0 : stageBytes;
+  // The user bus is the launcher's. Hand the stage its exact environment on fd 3, including its own runtime directory.
+  const { XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PATH } = process.env;
+  const hostEnv = limit ? { ...env, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PATH } : env;
   return new Promise((resolve, reject) => {
     // fd 4 of the launch is this process's stdout, the host's own stdout; fd 3 carries the payload and stays the host's.
     // In a session of its own: a Ctrl-C to this process's group never ends it before it has told this process its host.
-    const hop = spawn(process.execPath, [HOST, "launch", usageDir, prefix, script, ...args], { env, detached: true, stdio: ["ignore", "pipe", "inherit", "pipe", 1] });
+    const hop = spawn(process.execPath, [HOST, "launch", String(limit), usageDir, prefix, script, ...args], { env: hostEnv, detached: true, stdio: ["ignore", "pipe", "inherit", "pipe", 1] });
     let out = "";
     let exited = null;
     let read = false;
@@ -160,7 +168,7 @@ export function launchStage({ script, args = [], env, usageDir, prefix, payload 
       line.on("close", done);
     });
     line.resume();
-    line.end(JSON.stringify(payload ?? {}));
+    line.end(JSON.stringify(limit ? { ...payload, limit, env } : payload ?? {}));
     hop.on("error", reject);
     hop.on("exit", (code, signal) => {
       exited = { code, signal };
@@ -202,9 +210,10 @@ function dropDeadRecord(usageDir) {
  * the loop's to pass on, never this process's end: the loop never takes a host it has not heard of for one that did
  * not start.
  */
-function launch(rest) {
+function launch([limit, ...rest]) {
   for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => {});
-  const child = spawn(process.execPath, [HOST, "host", ...rest], { detached: true, stdio: ["ignore", 4, 2, 3, "pipe"] });
+  const [cmd, ...args] = scopeCommand(Number(limit), [process.execPath, HOST, "host", ...rest]);
+  const child = spawn(cmd, args, { detached: true, stdio: ["ignore", 4, 2, 3, "pipe"] });
   child.on("error", (e) => {
     process.stderr.write(`[pendulum] the stage's host could not start: ${e.message}\n`);
     process.exitCode = 1;
@@ -225,20 +234,52 @@ function launch(rest) {
   });
 }
 
+/** The second stop uses the stage's normal memory signal, with a distinct cause in its record. */
+function watchLimit(look, { usageDir, stageTmp }, prefix, write, child) {
+  const file = join(usageDir, STAGE_RECORD);
+  const log = stageRelay({ logFile: join(usageDir, "stage.log"), prefix, write });
+  let reason = null;
+  let said = "";
+  const timer = setInterval(() => {
+    const step = look();
+    if (!step?.reason) return;
+    log.push(`${step.reason}\n`);
+    said += `${step.reason}\n`;
+    try {
+      if (stageTmp) {
+        // The agent can write there. A new file under a name it cannot know, renamed, opens nothing it put there.
+        const part = join(stageTmp, randomUUID());
+        writeNew(part, said);
+        renameSync(part, join(stageTmp, MEMORY_NOTE));
+      }
+    } catch {
+      // The agent still sees its command killed, and the log has the reason.
+    }
+    if (!step.exit) return;
+    clearInterval(timer);
+    reason = step.reason;
+    writeWhole(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), memoryLimit: reason }));
+    child.kill(PAUSE_SIGNAL);
+  }, LOOK_MS);
+  child.once("exit", () => {
+    clearInterval(timer);
+    // A stop before the stage installed its listener still has a cause, also for a loop taking it up.
+    const result = join(usageDir, "result.json");
+    if (reason && !existsSync(result)) writeWhole(result, JSON.stringify({ exit: MEMORY_LIMIT, reason }));
+  });
+}
+
 /** The host: the stage, run to its end. */
 function host([usageDir, prefix, script, ...args]) {
-  let payload = {};
-  try {
-    payload = JSON.parse(readFileSync(3, "utf8") || "{}");
-  } catch {
-    // none: the stage reads no token and asks for no notice token
-  }
+  // Without the payload a scoped host has no safe environment for the stage. Fail before naming it.
+  const payload = JSON.parse(readFileSync(3, "utf8"));
+  const look = payload.limit && stageMonitor(payload.limit);
   holdSecrets([...(Array.isArray(payload.secrets) ? payload.secrets : []), payload.token, payload.reader?.token]);
   const card = payload.card ?? {};
   // Named before the stage starts, so no start on this machine runs a second stage beside it (local.mjs liveStage) and
   // a loop of this checkout collects its end; its temp directory is this process's while it runs (fsafe.mjs sweepOwned).
   try {
-    writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify({ ...processRecord(process.pid), format: STAGE_FORMAT, ...card }));
+    writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify({ ...processRecord(process.pid), format: STAGE_FORMAT, scopeBytes: payload.limit ?? 0, ...card }));
     if (card.stageTmp) writeWhole(`${card.stageTmp}.pid`, `${process.pid}\n`);
   } catch (e) {
     // No stage runs: nothing names one (launchStage drops what a host killed here leaves).
@@ -256,7 +297,8 @@ function host([usageDir, prefix, script, ...args]) {
     }
   };
   const notice = payload.notice ?? null;
-  const child = spawn(process.execPath, [script, ...args], { env: process.env, stdio: ["ignore", "pipe", "pipe", "pipe", ...(notice ? ["ipc"] : [])] });
+  const env = payload.limit ? payload.env : process.env;
+  const child = spawn(process.execPath, [script, ...args], { env, stdio: ["ignore", "pipe", "pipe", "pipe", ...(notice ? ["ipc"] : [])] });
   // A stop for the stage: it stops its harness and writes its spend (proc.mjs stopGroups); its end ends this process.
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP", PAUSE_SIGNAL]) {
     process.on(s, () => {
@@ -294,6 +336,7 @@ function host([usageDir, prefix, script, ...args]) {
     // never opened
   }
   if (!child.pid) return;
+  if (look) watchLimit(look, { usageDir, stageTmp: card.stageTmp }, prefix, write, child);
   child.stdio[3].on("error", () => {});
   child.stdio[3].end(typeof payload.token === "string" ? payload.token : "");
   if (notice) {
@@ -308,7 +351,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (mode === "launch") launch(rest);
   else if (mode === "host") host(rest);
   else {
-    process.stderr.write("usage: stage-host.mjs launch|host <usage-dir> <log prefix> <stage script> [stage args...]\n");
+    process.stderr.write("usage: stage-host.mjs (launch <limit> | host) <usage-dir> <log prefix> <stage script> [stage args...]\n");
     process.exitCode = 2;
   }
 }

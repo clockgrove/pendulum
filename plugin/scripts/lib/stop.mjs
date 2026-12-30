@@ -7,11 +7,13 @@
 // An open issue that blocks a started Objective (a GitHub issue dependency) stops its stage the same way (stopCause
 // "blocked", #1467), with no label of a person's: it goes on by itself once every blocker has closed.
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
 import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, transientError, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
-import { PAUSE_SIGNAL } from "./proc.mjs";
+import { MEMORY_LIMIT, MEMORY_NOTE } from "./stage-memory.mjs";
+import { PAUSE_SIGNAL, STAGE_MEMORY } from "./proc.mjs";
 import { drive } from "./steps.mjs";
 import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, ownRecord, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
@@ -301,25 +303,36 @@ export function objectiveReader({ read, list, blockers = (issue) => issue }) {
 export const MEMORY_PAUSE = "memory";
 
 /**
- * A stage's ear for its loop's pause (PAUSE_SIGNAL, passed on by its host): `onStop(MEMORY_PAUSE)`, the pause read from
- * the stage's record `file`, where the loop wrote it first (`paused`: `{why, beside}`, the stages it ran beside).
+ * The stage record distinguishes a pause for machine pressure from a stop at the stage's limit.
+ * Both use PAUSE_SIGNAL so every running pass ends through the same stop path.
  */
 export function onPause(file, onStop) {
-  process.on(PAUSE_SIGNAL, () => {
+  const record = () => {
     try {
-      STOP.pause = JSON.parse(readFileSync(file, "utf8")).paused ?? null;
+      return JSON.parse(readFileSync(file, "utf8"));
     } catch {
-      // paused all the same, with no measure to say
+      return {}; // No local host, or a pause with no measure to say.
     }
-    onStop(MEMORY_PAUSE);
+  };
+  const { scopeBytes = 0, stageTmp = "" } = record();
+  Object.assign(STAGE_MEMORY, { bytes: scopeBytes, note: join(stageTmp, MEMORY_NOTE) });
+  process.on(PAUSE_SIGNAL, () => {
+    if (STOP.cause) return; // Its reason is already being written.
+    const { paused, memoryLimit } = record();
+    STOP.pause = paused ?? null;
+    STOP.limit = memoryLimit ?? null;
+    onStop(STOP.limit ? MEMORY_LIMIT : MEMORY_PAUSE);
   });
 }
 /** The pause this stage stops for (`{why, beside}`), or null: such a stage ends `paused`, its Objective left as it stands for its loop to resume. */
 export const stagePause = () => (STOP.cause === MEMORY_PAUSE ? (STOP.pause ?? { why: stopText(MEMORY_PAUSE), beside: [] }) : null);
 
+/** The normal stop and its time-bound fallback must write the same exit. */
+export const stopExit = (cause = STOP.cause) => cause === MEMORY_PAUSE ? "paused" : cause === MEMORY_LIMIT ? MEMORY_LIMIT : "stopped";
+
 /** The stop's cause in words, for logs, the progress comment and the stage's exit reason (its exit is `stopped`). */
 export const stopText = (cause, label = "pendulum:objective", blockers = STOP.blockers) =>
-  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : cause === "blocked" ? heldText(blockers) : cause === MEMORY_PAUSE ? STOP.pause?.why || "this machine's memory was full" : `\`${label}\` was removed`;
+  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : cause === "blocked" ? heldText(blockers) : cause === MEMORY_LIMIT ? STOP.limit : cause === MEMORY_PAUSE ? STOP.pause?.why || "this machine's memory was full" : `\`${label}\` was removed`;
 
 /** A hold's reason, on the stopped stage's card and its exit record: the open blockers by name (`blockers`), and that it goes on by itself. */
 export const heldText = (blockers) => `blocked by ${blockers?.length ? blockers.join(", ") : "an open issue"}: it goes on from its branch and PR once every Blocked-by dependency has closed`;
@@ -341,7 +354,7 @@ export const stageHeldBy = (blockers) => void (STOP.blockers = blockers ?? []);
 // This process's stage: whether a stop was asked for (its cause), the abort its harness passes listen to, who ends it
 // (`exit`), and whether its own exit is under way (`committed`: an exit being applied, or a merge), which a later stop
 // never overrides.
-const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [], ahead: null, pause: null };
+const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [], ahead: null, pause: null, limit: null };
 
 /** The signal every harness pass of this stage is stopped by (harness.mjs runOnce). */
 export const stageStopSignal = () => STOP.ctl.signal;
@@ -428,6 +441,8 @@ export function resetStageStop() {
   STOP.blockers = [];
   STOP.ahead = null;
   STOP.pause = null;
+  STOP.limit = null;
+  STAGE_MEMORY.bytes = 0;
 }
 
 /**

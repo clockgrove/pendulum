@@ -18,7 +18,7 @@ import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { projectCardNote } from "./project.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { MEMORY_PAUSE, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
+import { stopExit, STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   githubNow,
   addLabels,
@@ -4694,12 +4694,13 @@ export async function stopStage({ cause, label, repo, issue, pr = undefined, rec
 /**
  * A stopped stage's end (stopStage, and a review stage whose merge pass found the Objective stopped): `finish("stopped",
  * reason)` first (its usage, its spend line, its last progress line; `paused` for its loop's pause, stop.mjs stagePause,
- * with nothing after it: that loop resumes the Objective as it stands), then the Objective left stopped (`tidy`, stop.mjs
+ * or `memory limit`, which the loop Blocks), then the Objective left stopped (`tidy`, stop.mjs
  * applyStop) for at most `tidyMs`: the dispatcher's stopped pass finishes what the tidy did not.
  */
 export async function stoppedEnd({ cause, label, repo, issue, pr = undefined, finish, opts, tidyMs = STOP_TIDY_MS, onEnded = () => {}, tidy = applyStop }) {
-  if (cause === MEMORY_PAUSE) {
-    await finish("paused", stopText(cause), null, null, { event: MEMORY_PAUSE });
+  const exit = stopExit(cause);
+  if (exit !== "stopped") {
+    await finish(exit, stopText(cause), null, null, { event: cause });
     onEnded();
     return;
   }

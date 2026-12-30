@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PENDULUM_AGENT_KEYS, agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
+import { PENDULUM_AGENT_KEYS, STAGE_MEMORY, agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
 import { readAgentFiles } from "./handoff.mjs";
 import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./claude-local-probe.mjs";
 import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
@@ -21,6 +21,7 @@ import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, l
 import { backend, markStart } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
 import { CODEX_VERCEL_AI_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, holdSecrets, input, localLimits, log, maskable } from "./inputs.mjs";
+import { gb } from "./machine.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
@@ -1680,7 +1681,10 @@ async function runOnce(opts) {
   };
   told("start");
   try {
-    rec = await runPass(opts);
+    // Include the limit on every task card, even a review or resumed pass with a shorter prompt.
+    const limit = STAGE_MEMORY.bytes;
+    const note = limit ? `\n\nYour commands share ${gb(limit)} of memory. After one is Killed (137) or loses workers, read ${STAGE_MEMORY.note}: if the limit stopped it, the file names it and what it held. Retry with fewer workers or in parts, never unchanged: the same command stopped twice ends the stage.` : "";
+    rec = await runPass(note ? { ...opts, prompt: opts.prompt + note } : opts);
     // A pass that ran is among them since its end (runPass); one refused before its start joins them now.
     if (!PASSES.includes(rec)) PASSES.push(rec);
   } finally {

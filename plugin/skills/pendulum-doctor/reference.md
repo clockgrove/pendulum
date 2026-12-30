@@ -18,6 +18,7 @@ What doctor reads, by area, when the user asks what a check covers. Each fix doc
 
 - The harness's credential is present and is an API credential: Claude `ANTHROPIC_API_KEY` or workload identity federation (`id-token: write` on the job and the Anthropic organization linked); Codex `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY` (a Vercel AI Gateway key; `--probe` checks it against the gateway's free model list) or `CODEX_API_KEY`; Copilot `COPILOT_GITHUB_TOKEN`, which a probe shows cannot write to the repository. Fix: add the secret the workflow names.
 - `credential: plan` runs Claude on `CLAUDE_CODE_OAUTH_TOKEN` alone, the user's subscription: a warning, as plan limits assume ordinary individual use on their own repository. Fix: the secret if missing.
+- `--local` reports each stage's memory limit or warns why the machine cannot enforce it. The start rule still applies. Set `pressure.stage_gb` in `~/.cache/pendulum/machine.json` to override the calculated size.
 - Accounts: `PENDULUM_ACCOUNTS` parses, matches the rendered workflow, and each account's secret exists; `PENDULUM_AUTO_ACCOUNT` is `1` or `0`, and with it on, one locked holds issue; `--local`: one `account <name>` row per declared account. Fix: per row (pendulum-setup's reference.md, Several accounts).
 - With `--probe`, a one-call probe through the worker's harness command reports the resolved model and that usage output is present. Fix: install or log in to the CLI; for Codex confirm the key is on the step, not the job.
 

@@ -6,9 +6,9 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { Local, answeredOut, holderId, outageBlocks } from "../scripts/local.mjs";
+import { Local, answeredOut, holderId, outageBlocks, reapLeftRuns } from "../scripts/local.mjs";
 import { STAGE_RECORD, launchStage } from "../scripts/stage-host.mjs";
 import { sh } from "../scripts/lib/checkout.mjs";
 import { continueDecision } from "../scripts/lib/continue.mjs";
@@ -16,7 +16,7 @@ import { finishData } from "../scripts/lib/finish-card.mjs";
 import { STALL, readStall, slotHolders, slotsDir, stageToPause, stallStep, stallText, takeSlot } from "../scripts/lib/machine.mjs";
 import { setSelf, spendMarker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { stopWaiting } from "../scripts/lib/network.mjs";
-import { processRecord } from "../scripts/lib/proc.mjs";
+import { groupRecordName, processRecord } from "../scripts/lib/proc.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { exitRecord, exitsBody, waitFields } from "../scripts/lib/reconcile.mjs";
 import { endStep } from "../scripts/lib/session.mjs";
@@ -52,6 +52,7 @@ test("readStall: `full`, of this process's own control group, else of the machin
   mkdirSync(join(cgroups, "a", "b"), { recursive: true });
   writeFileSync(join(cgroups, "a", "b", "memory.pressure"), psi(97, 95));
   assert.deepEqual(readStall({ root: proc(12), cgroups }), { full: 95, of: "group" });
+  assert.deepEqual(readStall({ root: proc(12), cgroups, scoped: true }), { full: 12, of: "machine" });
   assert.equal(readStall({ root: proc(null), cgroups: mkdtempSync(join(tmpdir(), "cg-")) }), null);
 });
 
@@ -81,8 +82,8 @@ function stalled() {
   return { loop, home, look, pausing: () => slotHolders(slotsDir(home)).filter((h) => h.pausing).length };
 }
 
-/** #7's stage under its real host, its script `body`; `ended` is its end as the loop collects it. */
-async function runStage(t, loop, body) {
+/** #7's stage under its real host. */
+async function launch(t, loop, body) {
   const usageDir = join(loop.dev, ".pendulum", "7", "usage-work-2026-12-27T00-00-00-000Z");
   mkdirSync(usageDir, { recursive: true });
   const up = join(usageDir, "up");
@@ -98,16 +99,72 @@ async function runStage(t, loop, body) {
     }
   });
   const rec = JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
-  const ended = loop.awaitStage(usageDir, rec, host.gone);
+  assert.equal(rec.pid, host.pid);
   await appears(usageDir, "up");
+  return { usageDir, rec, host };
+}
+
+async function runStage(t, loop, body) {
+  const { usageDir, rec, host } = await launch(t, loop, body);
+  const ended = loop.awaitStage(usageDir, rec, host.gone);
   return { ended, usageDir };
 }
 
+// Both the detached harness and its child must close fd 9 before the reader gets EOF.
+function descendants(t, loop) {
+  const held = join(loop.dev, "held");
+  execFileSync("mkfifo", [held, join(loop.dev, "gate")]);
+  const reader = createReadStream(held);
+  t.after(() => {
+    if (reader.readableEnded) return;
+    reader.destroy();
+    try {
+      const pid = Number(readFileSync(join(loop.dev, "harness"), "utf8"));
+      if (pid > 1) process.kill(-pid, "SIGKILL");
+    } catch {
+      // ended
+    }
+  });
+  const gone = once(reader, "end");
+  reader.resume();
+  const start = ({ usageDir, up }) => `
+    import { exec } from ${JSON.stringify(LIB("proc.mjs"))};
+    await exec("sh", ["-c", 'exec 9>held; echo $$ > harness; (touch "$1"; read x < gate) & wait', "sh", ${JSON.stringify(up)}],
+      { cwd: ${JSON.stringify(loop.dev)}, group: true, record: ${JSON.stringify(usageDir)} });`;
+  return { start, gone };
+}
+
+test("a loop taking up a stage stops the host's whole tree through the recorded pid", { skip: process.platform !== "linux" }, async (t) => {
+  const loop = loopOf();
+  const children = descendants(t, loop);
+  const { host } = await launch(t, loop, children.start);
+  const restarted = loopOf({ dev: loop.dev, holder: loop.holder });
+  const [left] = restarted.leftHere(new Map());
+  assert.equal(left.rec.pid, host.pid);
+  restarted.stageHandle(left.usageDir, left.rec).kill("SIGTERM");
+  await Promise.all([host.gone, children.gone]);
+  assert.equal(reapLeftRuns(dirname(left.usageDir)), 0);
+});
+
+test("a dead stage's recorded harness and its child are reaped from their scope", { skip: process.platform !== "linux" }, async (t) => {
+  const loop = loopOf();
+  const children = descendants(t, loop);
+  const { host, usageDir } = await launch(t, loop, children.start);
+  const harness = Number(readFileSync(join(loop.dev, "harness"), "utf8"));
+  const { owner } = JSON.parse(readFileSync(join(usageDir, groupRecordName(harness)), "utf8"));
+  // Leave its host to reap the stage. Only then is the owner known gone.
+  process.kill(owner, "SIGKILL");
+  await host.gone;
+  assert.equal(reapLeftRuns(dirname(usageDir)), 1);
+  await children.gone;
+});
+
 test("a stall that lasted pauses the newest stage through its real host and stop; its Objective waits for the stages it stalled with, then resumes, never Blocked", async (t) => {
   const { loop, look, pausing } = stalled();
+  const children = descendants(t, loop);
   const { ended, usageDir } = await runStage(t, loop, ({ usageDir, up }) => `
     import { writeFileSync } from "node:fs";
-    import { join } from "node:path";
+    import { dirname, join } from "node:path";
     import { stopStage, writeUsage } from ${JSON.stringify(LIB("session.mjs"))};
     import { onPause, stagePause } from ${JSON.stringify(LIB("stop.mjs"))};
     const dir = ${JSON.stringify(usageDir)};
@@ -116,11 +173,11 @@ test("a stall that lasted pauses the newest stage through its real host and stop
       await stopStage({ cause, label: "pendulum:objective", repo: { full: "o/r" }, issue: 7, records: [], finish, opts: {}, tidy: async () => writeFileSync(join(dir, "tidied"), "") });
       process.exit(0);
     });
-    setInterval(() => {}, 1 << 30);
-    writeFileSync(${JSON.stringify(up)}, "");`);
+    ${children.start({ usageDir, up })}`);
   look();
   assert.equal(pausing(), 1, "its slot says so while it ends");
   const end = await ended;
+  await children.gone;
   assert.deepEqual([end.code, end.exit, end.memory], [0, "paused", { why: WHY, beside: [{ issue: 5, stage: "work", started: 1000 }] }]);
   assert.equal(existsSync(join(usageDir, "tidied")), false, "no person's stop: its PR and labels are left as they stand");
   loop.stagesHere.delete(7);

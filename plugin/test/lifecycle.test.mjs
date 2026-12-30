@@ -196,6 +196,21 @@ const PLAN = { id: 2, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at:
 const record = (...exits) => [{ id: 1, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: exitsBody(7, exits.map((x) => exitRecord({ at: "2026-11-01T00:00:00Z", ...x }))) }, PLAN];
 const decisionOf = (p, exits = [], more = {}) => reconcile(factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: record(...exits), pr: p, now: Date.parse("2026-11-01T01:00:00Z"), holder: "box", maxParts: 6, ...more }));
 
+test("a stage taken up after a memory limit Blocks until a person resumes it", async () => {
+  const loop = Object.create(Local.prototype);
+  const end = { exit: "memory limit", stage: "work", reason: "6 GB" };
+  let block;
+  loop.block = async (issue, stage, reason, options) => {
+    block = { issue, stage, reason, ...options };
+  };
+  const out = await loop.stage(7, end.stage, null, [], { left: { end } });
+  assert.deepEqual([block.issue, block.stage, block.reason, out.exit], [7, end.stage, end.reason, "blocked"]);
+  const exits = [{ ...block, kind: out.exit }];
+  const tick = decisionOf(null, exits, { resume: true });
+  assert.deepEqual([tick.state, tick.action], ["Blocked", "nothing"]);
+  assert.equal(stageFor(decisionOf(null, exits, { go: "2026-11-01T00:02:00Z" })), "work");
+});
+
 test("stageFor: the stage an Objective's state calls for", () => {
   const delivered = { kind: "delivered", stage: "work", pr: 5 };
   assert.equal(stageFor(decisionOf(pr(), [delivered])), "review");

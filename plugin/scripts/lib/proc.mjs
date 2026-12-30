@@ -705,8 +705,20 @@ export const SRT_GONE = { wait: null };
 const childPids = new AsyncLocalStorage();
 export const withChildPids = (pids, run) => childPids.run(pids, run);
 
+/** The local host's limit and its note to the agent, read once by the stage when it installs its memory signal handler (stop.mjs onPause). */
+export const STAGE_MEMORY = { bytes: 0, note: "" };
+
+/**
+ * The kernel's bias (oom_score_adj) towards ending a command before Pendulum's own processes. What Chromium gives its
+ * renderers (services/resource_coordinator OOM scores): above it, a small process would go before a runaway page.
+ */
+export const COMMAND_SCORE = 300;
+
 function spawnTracked(cmd, args, options) {
-  const child = spawn(cmd, args, options);
+  // After the sandbox start mark has been installed. Keep a missing srt's ENOENT for exec's reinstall wait.
+  // Only the harnesses and sandbox commands inherit this score. The host and stage keep their own.
+  const mark = STAGE_MEMORY.bytes && (options.detached || cmd === "srt") && (cmd !== "srt" || whichSync(cmd, options.env));
+  const child = mark ? spawn("/bin/sh", ["-c", `echo ${COMMAND_SCORE} > /proc/$$/oom_score_adj; exec "$@"`, "sh", cmd, ...args], options) : spawn(cmd, args, options);
   const pids = childPids.getStore();
   if (pids && child.pid) {
     pids.push(child.pid);

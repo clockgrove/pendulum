@@ -35,7 +35,7 @@ import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
-import { DRAFT_LABEL, MEMORY_PAUSE, RESTART_LABEL, claimExit, onPause, stagePause, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageBuiltOn, stageCause, stopText, blockersOn, blockersUnread, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { DRAFT_LABEL, MEMORY_PAUSE, RESTART_LABEL, claimExit, onPause, stagePause, stopExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageBuiltOn, stageCause, stopText, blockersOn, blockersUnread, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
@@ -1171,7 +1171,7 @@ async function main() {
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
     if (st.rebaseStage) stoppedRebase(st.progress, st.rebaseStage.conflict, recs, st.rebaseStage.restack);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: st.progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes: st.passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: st.credentialBasis, billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), workerKey: st.relay ? st.relay.totals() : null });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: st.progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes: st.passes, exit: stopExit(), reason: why, memory: stagePause(), credentialBasis: st.credentialBasis, billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), workerKey: st.relay ? st.relay.totals() : null });
     st.progress.flushNow();
   };
   const stopNow = async (cause) => {

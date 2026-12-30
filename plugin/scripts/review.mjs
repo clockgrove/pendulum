@@ -153,7 +153,7 @@ import {
 } from "./lib/session.mjs";
 import { stageFailed, stageSetup, stagePush } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
-import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { MEMORY_PAUSE, claimExit, commitExit, confirmRunning, holdIfStopped, onPause, stagePause, stopExit, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stageHeldBy, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -2617,7 +2617,7 @@ async function main() {
     const secrets = [...Object.values(st.cred.env), ...Object.values(st.reviewerCred.env), ...Object.values(st.decisionCred), ...st.shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes: st.passes, exit: stagePause() ? "paused" : "stopped", reason: why, memory: stagePause(), credentialBasis: "see worker", billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), judgeOnly: st.judgeOnly, reviewPasses: st.reviewPasses, workerKey: st.relay ? st.relay.totals() : null, reviewer: reviewerUsage() });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, st.chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes: st.passes, exit: stopExit(), reason: why, memory: stagePause(), credentialBasis: "see worker", billing: st.credentialBilling, reentry: st.reentry, rerun: rerunRecord(), judgeOnly: st.judgeOnly, reviewPasses: st.reviewPasses, workerKey: st.relay ? st.relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
