@@ -458,11 +458,8 @@ export const ranWith = (inputs, labels = [], account = null, stage = "review") =
   return { harness: inputs.harness, ...(reviews && inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: (reviews && inputs.reviewerModel) || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: (reviews && inputs.reviewerEffort) || null, ...(rebaseEffortSet(inputs) ? { rebaseEffort: rebaseEffortOf(inputs) } : {}), ...(stageAccountName(account) ? { account } : {}) };
 };
 /**
- * The reasoning effort of every pass that brings a PR up to date with its base (`rebase_effort`): a send-back's conflict
- * pass and its reruns (worker.mjs), the fix passes of a send-back's rebase stage, the catch-up conflict pass a work stage
- * runs when the default branch changed a workflow file, the regeneration fix passes after a conflict, and the conflict
- * pass before a review stage's answer pass (review.mjs). The repository's rebase_effort where set and one the harness
- * takes (Claude Code: CLAUDE_EFFORTS; doctor.mjs defaultsCheck warns of any other), else the worker's effort.
+ * The effort for conflict passes in every stage, regeneration fixes and a rebase stage's validation fixes.
+ * Falls back to the worker's effort when unset or unsupported.
  */
 export const rebaseEffortOf = (inputs) => (rebaseEffortSet(inputs) ? inputs.rebaseEffort : inputs?.effort || "");
 /**

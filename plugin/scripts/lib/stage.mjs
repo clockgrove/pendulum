@@ -3,15 +3,17 @@ import { join, resolve } from "node:path";
 import { STAGE_WAIT, writeWhole } from "../stage-host.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { backend } from "./backend.mjs";
-import { ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
+import { githubNow, ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
 import { USAGE_LIMIT, srtBack, stageLimits } from "./harness.mjs";
 import { log, postedError } from "./inputs.mjs";
 import { refusalExit, stageReadsFile } from "./local.mjs";
 import { protectedPaths } from "./logic.mjs";
 import { OUTAGE, isGithubOrigin, unreachable, waitOutages } from "./network.mjs";
 import { SRT_GONE, onCommandActivity } from "./proc.mjs";
+import { leaseOf, leaseVerdict, takeLease } from "./reconcile.mjs";
 import { stageSealKey } from "./seal.mjs";
 import { deadline, outageExit, usageLimitExit } from "./session.mjs";
+import { drive } from "./steps.mjs";
 
 /** The oldest request still waiting, only while no command or harness runs. */
 export function stageWaits(show) {
@@ -88,8 +90,41 @@ export async function stageSetup(inputs, args, startedAt) {
   return { repo, checkout, watch, sealKey, deadlineAt, local, reads, protectedList };
 }
 
+class LeaseLost extends Error {}
+
+/** Only this stage's expired lease can be retaken. Even the stop check can outlast a live lease. */
+export function* pushLeaseSteps(lease, who, now = githubNow) {
+  for (;;) {
+    const verdict = leaseVerdict(lease, who.holder);
+    if (verdict !== "mine" && verdict !== "renew") return { lost: lease };
+    yield { running: true };
+    if (verdict === "mine" && now() < lease.expires) return { ok: true };
+    const took = yield { take: who, recover: true };
+    lease = took.lease ?? took.other;
+  }
+}
+
+/** The outbox calls this before every send, retries included. */
+export function stagePush({ repo, issue, token, progress, stage }, st, listComments, running) {
+  return async () => {
+    const comments = await listComments(repo, issue, { ...token, fresh: true });
+    const steps = pushLeaseSteps(leaseOf(comments, issue, githubNow()), { ...st.leased, action: stage });
+    const result = await drive(steps, (s) => s.running ? running?.() : takeLease(repo, issue, s.take, token, { recover: s.recover }));
+    if (!result.ok) {
+      progress.lost(result.lost);
+      throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
+    }
+  };
+}
+
 /** What a stage does with a failure its run let through. Returns whether to throw it again (a crash). */
-export async function stageFailed(e, { stage, issue, local, records, deadlineAt, goOn, pause = null, notify, block, finish }) {
+export async function stageFailed(e, { st, stage, issue, local, records, deadlineAt, goOn, pause = null, notify, block, finish }) {
+  if (e instanceof LeaseLost) {
+    await st.stopLease();
+    st.leased = null;
+    await finish("skipped", e.message);
+    return false;
+  }
   // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
   const refused = refusalExit(e, { stage, issue });
   if (refused) {

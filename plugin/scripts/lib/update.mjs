@@ -1,15 +1,14 @@
-// #1206, #1595: a branch brought up to date with a default branch it conflicts with, as one Pendulum-owned transaction
-// every call site goes through (a send-back's conflict pass, the conflict before a resumed work pass, the catch-up
-// conflict of a new branch, the review stage's update before its answer pass): resolveMerge. Pendulum merges in its
+// Every stage that resolves a conflict with the default branch goes through resolveMerge. Pendulum merges in its
 // mirror and commits a draft with git's conflict markers in the conflicted files (outbox.mjs draft); the conflict pass
 // finishes the merge in the checkout, changing any file it needs; Pendulum builds the merge commit from what the pass
 // chose (its changes to tracked files, the new files it staged) and checks exact facts only (outbox.mjs result). Whether the resolution is right is judged once, where changes
 // are judged: by the repository's checks on the pull request and the review of the resolution (review.mjs
 // resolutionBrief). What the harness does with git is never read.
+import { githubNow } from "./github.mjs";
 import { USAGE_LIMIT, ranNoTurn } from "./harness.mjs";
 import { shellQuote } from "./handover.mjs";
 import { commandFailed, log } from "./inputs.mjs";
-import { QUESTION_CAUSE, conflictFiles, cutOffStop, decisionsSection, standingQuestions } from "./logic.mjs";
+import { QUESTION_CAUSE, conflictFiles, conflictsAt, cutOffStop, decisionsSection, ontoRecord, standingQuestions } from "./logic.mjs";
 import { unreachable } from "./network.mjs";
 import { cutOffStands } from "./usage.mjs";
 
@@ -27,6 +26,13 @@ export function manualConflict(draft, defaultBranch, branch, cause = "") {
   if (!draft || draft.problem) return "";
   const where = draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
   return where ? `merging ${defaultBranch} into ${branch}${cause ? ` ${cause}` : ""} conflicts ${where}` : "";
+}
+
+/** Give a protected conflict back to its owner before touching the checkout. */
+export async function manualUpdate({ repo, issue, token, defaultBranch, branch }, draft, notify) {
+  const reason = manualConflict(draft, defaultBranch, branch);
+  if (reason && draft.handover.length) await notify(repo, issue, { paths: draft.handover, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
+  return reason;
 }
 
 export const manualMergeFix = (defaultBranch, branch) => `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving those files, and pushing it.`;
@@ -338,44 +344,115 @@ export async function pushUpdate(outbox, { sha, how }, onto) {
  * checks ran on. {} when none is owed; {dirty} when the checkout holds uncommitted changes to tracked files, or an
  * untracked file at a path the update adds, which moving it would discard (the pass then runs as before); {updated: {sha, how, onto, took}}, `took` the person's push the update
  * met (outbox.mjs push, #1348), which the checkout is on instead, the update not pushed; {conflict: draft, onto} when the
- * update conflicts, which ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and
- * conflict pass); {refused} when the push was refused.
+ * update conflicts, handed to the stage like a conflict on the PR; {refused} when the push was refused.
  */
-export async function updateToTested({ outbox, prNumber, red }) {
+export async function updateToTested({ outbox, prNumber, red, resolveConflicts = false, mergeOnly = false }) {
   const tested = await testedBaseOwed({ outbox, prNumber, red, refresh: false });
   if (!tested) return {};
-  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
-  if (status.code !== 0 || String(status.stdout).trim()) return { dirty: status.code !== 0 ? `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})` : "the checkout holds uncommitted changes to tracked files", onto: tested.onto };
+  const dirty = await trackedChanges(outbox);
+  if (dirty) return { dirty, onto: tested.onto };
   if ((await outbox.refresh().then(() => true, (e) => unread(e, "the default branch could not be fetched again"))) === null) return {};
-  const up = await outbox.update(outbox.author);
-  if (!up.sha) return { conflict: up.draft, onto: tested.onto };
+  const up = await outbox.update(outbox.author, { mergeOnly });
+  if (!up.sha || (resolveConflicts && up.draft?.stages.size)) return { conflict: up.draft, onto: tested.onto };
   // An untracked file the checkout holds at a path the update adds (a pass's own, the files #1353 is about) would be
   // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
-  const clash = await untrackedAdded(outbox, up.sha);
+  const clash = await outbox.untrackedAdded(up.sha);
   if (clash.length) return { dirty: `the checkout holds untracked ${clash.length > 1 ? "files" : "a file"} at ${conflictFiles(clash)}, which the default branch adds`, onto: tested.onto };
   return pushUpdate(outbox, up, tested.onto);
 }
 
-/**
- * #1353: the untracked files in the checkout (ignored ones included) at paths `sha`, Pendulum's update in its mirror,
- * adds to the branch as pushed: what putting the checkout on it would overwrite. Listed in batches of paths, git's
- * argument list being bounded by the system's.
- */
-async function untrackedAdded(outbox, sha) {
-  const from = outbox.expected();
-  if (!from) return [];
-  const diff = await outbox.git(["diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", from, sha, "--"]);
-  if (diff.code !== 0) throw commandFailed("git diff in Pendulum's mirror failed", diff);
-  const added = String(diff.stdout).split("\0").filter(Boolean);
-  const found = [];
-  for (let i = 0; i < added.length; i += ARGS_BATCH) {
-    const r = await outbox.agentGit(["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...added.slice(i, i + ARGS_BATCH)]);
-    if (r.code !== 0) throw commandFailed("git ls-files in the checkout failed", r);
-    found.push(...String(r.stdout).split("\0").filter(Boolean));
-  }
-  return found;
+async function trackedChanges(outbox) {
+  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
+  if (status.code !== 0) return `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})`;
+  return String(status.stdout).trim() ? "the checkout holds uncommitted changes to tracked files" : "";
 }
 
-// Paths per git command in untrackedAdded: well under the system's argument list bound (ARG_MAX, 128 KiB at least)
-// for paths of usual length.
-const ARGS_BATCH = 500;
+export async function recordConflict({ repo, issue, token }, number, rebase, defaultBranch, draft, write) {
+  rebase.base = draft.onto;
+  rebase.onto = { from: draft.from, base: draft.onto, files: [...draft.stages.keys()] };
+  rebase.resolutions += 1;
+  log(`resolution ${rebase.resolutions} onto ${defaultBranch}@${draft.onto}`);
+  const line = ontoRecord(issue, { ...rebase.onto, defaultBranch, at: new Date(githubNow()).toISOString() });
+  await write(repo, number, issue, line, token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
+}
+
+export async function checkoutDraft(outbox, defaultBranch, draft) {
+  const on = await outbox.putOnDraft(draft);
+  if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
+  if (on.warning) log(`warning: ${on.warning}`);
+}
+
+/** A stage owns the checkout until this update has stopped or installed the new head. */
+export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, on, up) {
+  if (await protectedConflict(up.draft)) return { finished: true };
+  on.reset();
+  rebase.validating = true;
+  try {
+    if (!up.draft.stages.size) {
+      rebase.base = up.draft.onto;
+      if (!(await takeRebase(up))) return { finished: true };
+    } else {
+      await recordConflict(job, number, rebase, defaultBranch, up.draft, on.recordOnPr);
+      on.beforeDraft?.();
+      await checkoutDraft(outbox, defaultBranch, up.draft);
+      const cap = on.stopped();
+      if (cap) return { mergeStopped: true, harness: cap };
+      const unresolved = await on.resolve(up.draft);
+      if (await on.blockedOnMerge?.()) return { finished: true };
+      if (unresolved || !(await outbox.push())) return { mergeStopped: true, unresolved };
+    }
+    const harness = on.stopped();
+    if (harness) return { mergeStopped: true, harness };
+    if (!(await on.installOnMerge())) return { finished: true };
+    return { resolved: true };
+  } finally {
+    rebase.validating = false;
+  }
+}
+
+/**
+ * Whether the PR conflicts at `sha` as GitHub says it (conflictsAt), unless this stage's mirror merged that head with the
+ * default branch where it still is (conflictUpdate): GitHub's reading is then an old one. The PR's own `base.sha` does not
+ * follow the default branch, so the branch itself is asked.
+ */
+export async function conflictNow(pr, sha, outbox) {
+  if (!conflictsAt(pr, sha)) return false;
+  const checked = outbox?.checkedMerge;
+  return checked?.head !== sha || (await outbox.baseNow()) !== checked.base;
+}
+
+/**
+ * A clean update can wait for the next push (skipped). A base the branch already holds needs no update
+ * (current). Remember either finding for this head and base so a stale PR read cannot keep interrupting checks.
+ * Only a conflict the stage cannot take returns null.
+ */
+export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false }) {
+  const head = outbox.expected();
+  const changed = (await outbox.passRefs()).head !== head;
+  if (draft && draft.from !== head) draft = null;
+  if (beforeAnswer && changed && !draft) return { skipped: true };
+  const base = draft?.onto ?? await outbox.refresh();
+  if (!(await outbox.updateOwed())) {
+    outbox.checkedMerge = { head, base };
+    return { current: true };
+  }
+  // Another push can replace the merge this stage made of the same base: a second pass on it cannot make progress.
+  if (base === last || await outbox.carried()) return null;
+  const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
+  const target = up.sha || up.draft.sha;
+  if (changed || await trackedChanges(outbox) || (target && (await outbox.untrackedAdded(target)).length)) {
+    if (up.draft.stages.size) return null;
+    outbox.checkedMerge = { head, base };
+    return { skipped: true };
+  }
+  return up;
+}
+
+/** Keep a completed validation on an unchanged head. An interrupted one still owes its checks. */
+export async function validationConflict(validation, onConflict) {
+  const result = await onConflict?.(validation.draft);
+  const completed = validation.green || validation.handedOff;
+  if (result?.current || result?.skipped) return completed ? null : { retry: true };
+  if (!result && completed) Object.assign(validation, { green: false, handedOff: null, conflict: true, commandsGreen: true });
+  return result;
+}

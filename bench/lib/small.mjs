@@ -18,7 +18,7 @@ const names = (list) => list.map((u) => `\`${u}\``).join(" and ");
 
 /**
  * `count` Objectives of the small set, or with `conflict` of the conflict set (each also adds one line at the end of
- * README.md, so the second to merge conflicts and is sent back to rebase). Each function is its shape's `base` suffixed
+ * README.md, so the second to merge must resolve the conflict). Each function is its shape's `base` suffixed
  * `<stamp><i>`, so repeated drills never collide; `uses` names the src/math.mjs functions it calls.
  */
 export const smallObjectives = (count, stamp, { conflict = false } = {}) =>
