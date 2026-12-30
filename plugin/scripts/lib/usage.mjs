@@ -1186,12 +1186,24 @@ export function transcriptTotal(text) {
   return usd === null ? null : { usd, tokens: m?.tokens ?? { input: null, output: null, cached: null, written: null }, models: m?.models ?? null };
 }
 
+const CLAUDE_COUNTS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+
+/** An accepted answer can end the session before its result. Count each assistant message's usage once,
+ * even when Claude Code repeats it for several content blocks. Only the result can report dollars. */
+function claudeStreamUsage(lines) {
+  const messages = new Map();
+  for (const e of lines) if (e?.type === "assistant" && e.message?.usage) messages.set(e.message.id ?? e.message, e.message.usage);
+  const usage = {};
+  for (const u of messages.values()) for (const k of CLAUDE_COUNTS) usage[k] = add(usage[k] ?? null, num(u[k]));
+  return usage;
+}
+
 /**
  * Claude Code: `claude -p --output-format json` prints one result object; with
  * stream-json it prints one object per line ending in the same result. Either way the
  * last {type: "result"} wins. `modelUsage` includes sub-agents; top-level `usage` does not.
  */
-export function parseClaude(stdout, model) {
+export function parseClaude(stdout, model, { accepted = false } = {}) {
   const rec = empty("claude", model);
   let result = null;
   const trimmed = String(stdout || "").trim();
@@ -1207,7 +1219,7 @@ export function parseClaude(stdout, model) {
   let lines = result ? [result] : [];
   if (!result) {
     lines = jsonLines(stdout);
-    result = [...lines].reverse().find((l) => l && l.type === "result") ?? lines.at(-1) ?? null;
+    result = lines.findLast((l) => l?.type === "result") ?? (accepted ? { usage: claudeStreamUsage(lines) } : lines.at(-1));
     init = lines.find((l) => l && l.type === "system" && l.session_id) ?? null;
     first = claudeFirstRequest(lines);
   }
@@ -1273,7 +1285,7 @@ export function parseClaude(stdout, model) {
   }
   // A crashed session's final result can carry zeroed totals (Anthropic's cost-tracking docs): an error result at $0
   // after the stream's own messages reported tokens is no $0.
-  const streamed = lines.some((l) => l?.type === "assistant" && ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].some((k) => num(l.message?.usage?.[k]) > 0));
+  const streamed = lines.some((l) => l?.type === "assistant" && CLAUDE_COUNTS.some((k) => num(l.message?.usage?.[k]) > 0));
   if (rec.usd === 0 && (result.is_error === true || (result.subtype && result.subtype !== "success")) && streamed) {
     rec.usd = null;
     rec.basis = `unknown: ${UNKNOWN_WHY.zeroed}`;
@@ -1751,7 +1763,7 @@ export function parseCopilot(stdout, model, exitCode = 0, { usageFile, creditUsd
 
 /** One entry point: harness name to parser. A provider's refusal, or its busy answer, is the run's error, in its structured fields. */
 export function parseUsage(harness, stdout, model, exitCode = 0, extra = {}) {
-  const parse = { claude: () => parseClaude(stdout, model), codex: () => parseCodex(stdout, model, extra), copilot: () => parseCopilot(stdout, model, exitCode, extra) }[harness];
+  const parse = { claude: () => parseClaude(stdout, model, extra), codex: () => parseCodex(stdout, model, extra), copilot: () => parseCopilot(stdout, model, exitCode, extra) }[harness];
   if (!parse) throw new Error(`unknown harness ${harness}`);
   const rec = parse();
   if (rec.refusal) rec.error = `refused by the provider: ${refusalFields(rec.refusal)}`;

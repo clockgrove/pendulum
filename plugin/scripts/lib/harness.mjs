@@ -1108,7 +1108,7 @@ export const passesRunning = () => RUNNING;
  * harnessShell) and loads none of the repository's instruction files (NO_INSTRUCTION_FILES). A pass its provider or this machine's network cut off runs again once the provider answers (runCutOff),
  * as one record.
  * `schema`: the JSON Schema the pass's answer must match. The record's `structured` is that answer: Claude Code's
- * `structured_output` (--json-schema; a Claude Code agent definition with a tools list must name StructuredOutput) and
+ * accepted StructuredOutput input (--json-schema) or its result's `structured_output`, and
  * Codex's last agent message (--output-schema, held to the schema) read as JSON; Copilot's last message read whole as
  * one JSON value (one surrounding code fence allowed), as it has no such option. Null when the pass gave none.
  * A pass that ended on its subscription's usage limit (usage.mjs usageLimited) is no death, and no other model runs it,
@@ -1169,7 +1169,7 @@ export async function runHarness(opts) {
  * command running again is not run a third time.
  */
 export const EXIT_ASK_MIN_MS = 60_000;
-/** How long a session whose turn ended with its exit record written may stay open before Pendulum ends it (#685). */
+/** How long a finished session may stay open to report its result or exit (#685, #1953). */
 export const SETTLE = { graceMs: 15_000 };
 
 export const JOBS = { minRunMs: 5 * 60_000, reserveMs: EXIT_ASK_MIN_MS + 60_000 };
@@ -1875,7 +1875,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // record, or with its background work running, keeps the session open as before (#440).
   const exitBefore = settled ? await Promise.resolve().then(() => settled()).catch(() => null) : null;
   const passDeadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
-  let settledAt = null;
+  let accepted = null;
+  const answers = new Map();
   let settleTimer = null;
   let checkedTurn = -1;
   let mainTurn = 0;
@@ -1887,28 +1888,34 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const unsettle = () => {
     clearTimeout(settleTimer);
     settleTimer = null;
-    settledAt = null;
   };
-  const settle = () => {
+  const settle = async () => {
     const turn = mainTurn;
-    Promise.resolve()
-      .then(() => settled())
-      .catch(() => null)
-      .then((text) => {
-        if (typeof text !== "string" || text === exitBefore || turn !== mainTurn || tasksRunning() || subStop.signal.aborted) return;
-        settledAt = Date.now();
-        // Inside the pass's wall clock, so a finished turn never reads as a timed-out one.
-        const grace = Math.max(0, Math.min(SETTLE.graceMs, passDeadline - Date.now() - 1_000));
-        settleTimer = setTimeout(() => {
-          if (turn !== mainTurn) return unsettle();
-          log(`${label}: the session's turn ended with its exit record written; ending the session it kept open`);
-          subStop.abort();
-        }, grace);
-        settleTimer.unref?.();
-      });
+    if (!accepted) {
+      const text = await Promise.resolve().then(() => settled()).catch(() => null);
+      if (typeof text !== "string" || text === exitBefore || turn !== mainTurn || tasksRunning() || subStop.signal.aborted) return;
+    }
+    // Inside the pass's wall clock, so a finished turn never reads as a timed-out one.
+    const grace = Math.max(0, Math.min(SETTLE.graceMs, passDeadline - Date.now() - 1_000));
+    settleTimer = setTimeout(() => {
+      if (turn !== mainTurn) return unsettle();
+      log(`${label}: ending the session after ${accepted ? "its answer was accepted" : "it wrote its exit record"}`);
+      subStop.abort();
+    }, grace);
+    settleTimer.unref?.();
   };
   const watchSettle = (e) => {
     if (e?.parent_tool_use_id) return;
+    // Once Claude Code accepts the answer, only its usage is outstanding. Stop on the result or at the
+    // existing grace bound if it withholds that event. Background work can no longer reopen the pass.
+    if (schema) {
+      if (!accepted) {
+        accepted = claudeAnswer(e, answers);
+        if (accepted) settle();
+      }
+      if (accepted && e.type === "result") subStop.abort();
+      return;
+    }
     if (e?.type === "system") {
       if (e.subtype === "background_tasks_changed" && Array.isArray(e.tasks)) liveTasks = e.tasks;
       else if (e.subtype === "task_started" && typeof e.task_id === "string") startedTasks.set(e.task_id, { backgrounded: e.is_backgrounded === true, ended: false });
@@ -1934,7 +1941,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     // Claude Code's stream-json event, parsed whole: its fields decide, never the line's spelling.
     const [event] = jsonLines(l);
     if (!event) return;
-    if (settled) watchSettle(event);
+    if (settled || schema) watchSettle(event);
     if (!subRefused) {
       subRefused = subAgentRefusal([event]);
       if (subRefused) {
@@ -1945,8 +1952,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   };
   // What lives as the agent while it runs is started (proc.mjs onAgentRun: the request watcher, which a reap kills).
   agentRunStarts();
-  // Local mode: the harness leads its own process group, named in the usage directory while it runs (proc.mjs exec `record`).
-  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => {
+  // Use the same process group as local mode for a direct schema pass with no agent sandbox to reap its commands.
+  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local" || (!!schema && !agentUid), record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => {
     answerFile?.drop();
     agentRunEnded();
   });
@@ -1954,8 +1961,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
   // Ended after its finished turn (SETTLE): the pass ended as that turn did, at the turn's end.
   clearTimeout(settleTimer);
-  const settledEnd = !subRefused && settledAt && (r.stopped || r.timedOut) && !signal.aborted;
-  if (settledEnd) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
+  if (!subRefused && settleTimer && (r.stopped || r.timedOut) && !signal.aborted) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
   await backend(env).sandbox.reap();
   const ended = new Date().toISOString();
   // A runner's Claude Code or Codex session, captured before anything else runs as the agent: the next start and the
@@ -1978,7 +1984,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     if (got !== undefined) writeNew(usagePath, got);
   }
   // The rollout also prices a Codex run past the long-context threshold, request by request (usage.mjs rolloutLong).
-  const reported = parseUsage(harness, r.stdout, model || null, r.code ?? 1, { usageFile: usagePath, creditUsd, rollout: !ran?.ok && !ran?.refusal ? rollout : null, requests: rollout, since: started, at: ended });
+  const reported = parseUsage(harness, r.stdout, model || null, r.code ?? 1, { accepted: !!accepted, usageFile: usagePath, creditUsd, rollout: !ran?.ok && !ran?.refusal ? rollout : null, requests: rollout, since: started, at: ended });
   // Each sub-agent thread's own share joins the pass's record, so the caps count it from this pass on; the share is its
   // running total less the one already counted (an earlier pass, or the stage that saved a restored thread).
   const counted = withSubAgents(prior ? sinceSession(reported, prior, { at: ended }) : reported, found.threads, (id) => SESSION_TOTALS.get(id) ?? null, { at: ended });
@@ -2032,7 +2038,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // How long its prompt cache stays warm past `ended` (cacheLifetimeMs): the stage's `cacheWarmUntil`.
   rec.cacheWarmMs = cacheLifetimeMs(harness, env);
   rec.finalText = finalText(harness, r.stdout);
-  if (schema) rec.structured = built.structured ? structuredAnswer(harness, r.stdout) : wholeJson(answerText(harness, r.stdout));
+  if (schema) rec.structured = accepted ?? (built.structured ? structuredAnswer(harness, r.stdout) : wholeJson(answerText(harness, r.stdout)));
   rec.started = started;
   rec.ended = ended;
   rec.timedOut = r.timedOut;
@@ -2062,7 +2068,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // Sub-agents the harness stopped before they reported (usage.mjs stoppedSubAgents), unless the pass ended on a cap or a
   // stop of its own (Pendulum's stop, wall clock or hung kill, a sub-agent's refused model, the dollar cap: each stops the
   // sub-agents with it): their unreported work is lost, so the log names them and the stage records the fault (#1324).
-  const cut = r.stopped || r.timedOut || r.idle || subRefused || rec.budgetExceeded ? [] : stoppedSubAgents(harness, r.stdout);
+  const cut = r.stopped || r.timedOut || r.idle || subRefused || accepted || rec.budgetExceeded ? [] : stoppedSubAgents(harness, r.stdout);
   if (cut.length) {
     rec.stoppedSubAgents = cut;
     noteFault("subagent-stopped");
@@ -2416,17 +2422,33 @@ export function answerText(harness, stdout) {
   return events.findLast((e) => e?.type === "assistant.message" && typeof e.data?.content === "string")?.data.content ?? "";
 }
 
+const answerObject = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+
+/** The main session's answer. A StructuredOutput call is only a proposal until its own tool result accepts it. */
+function claudeAnswer(e, pending) {
+  if (e.type === "result" && !e.is_error) return answerObject(e.structured_output);
+  if (!Array.isArray(e.message?.content)) return null;
+  for (const c of e.message.content) {
+    if (e.type === "assistant" && c?.type === "tool_use" && c.name === "StructuredOutput" && typeof c.id === "string") pending.set(c.id, c.input);
+    if (e.type === "user" && c?.type === "tool_result" && pending.has(c.tool_use_id)) {
+      const answer = pending.get(c.tool_use_id);
+      pending.delete(c.tool_use_id);
+      if (!c.is_error) return answerObject(answer);
+    }
+  }
+  return null;
+}
+
 /**
  * The answer a harness gave in its structured output (decisionCommand `schema`), or null when it gave none: Claude Code's
  * result's `structured_output` (the StructuredOutput tool's input the CLI checked against the schema), Codex's last agent
  * message read as JSON (`--output-schema` constrains that message to the schema).
  */
 export function structuredAnswer(harness, stdout) {
-  const object = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
-  if (harness === "claude") return object(decisionEvents(stdout).findLast((e) => e?.type === "result")?.structured_output);
+  if (harness === "claude") return answerObject(decisionEvents(stdout).findLast((e) => e?.type === "result")?.structured_output);
   if (harness === "codex") {
     try {
-      return object(JSON.parse(answerText(harness, stdout)));
+      return answerObject(JSON.parse(answerText(harness, stdout)));
     } catch {
       return null;
     }

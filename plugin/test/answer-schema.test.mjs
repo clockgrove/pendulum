@@ -12,13 +12,13 @@ import { reviewSchema } from "../scripts/lib/logic.mjs";
 // (finding-check.mjs recheckSchema). The CLI holds the answer to it, and the record's `structured` is what is read.
 
 const SCHEMA = reviewSchema({ entries: [{ id: "A", text: "a" }] });
-const ANSWER = { acceptance: [{ entry: "A", met: true, path: null, line: null, evidence: "e", deferred: false, decision: null }], comments: [] };
+const ANSWER = { acceptance: [{ entry: "A", met: true, path: null, line: null, evidence: "e", deferred: false, decision: null }], comments: [], removal: { kind: "none", lost: "", path: null, asked: null } };
 
 /**
  * A stand-in CLI `name` that logs its argv and the file its --output-schema names (read while it runs), then prints
  * `out`.
  */
-function fakeCli(name, out) {
+function fakeCli(name, out, background = null) {
   const bin = mkdtempSync(join(tmpdir(), `pendulum-answer-${name}-`));
   const log = join(bin, "call.json");
   const code = `const fs = require("node:fs");
@@ -26,13 +26,37 @@ const args = process.argv.slice(2);
 const at = args.indexOf("--output-schema");
 fs.readFileSync(0);
 fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, schemaFile: at < 0 ? null : args[at + 1], schema: at < 0 ? null : fs.readFileSync(args[at + 1], "utf8") }));
+${background ? `require("node:child_process").spawn(${JSON.stringify(background)});` : ""}
 process.stdout.write(${JSON.stringify(out)});`;
   writeFileSync(join(bin, name), `#!${process.execPath}\n${code}\n`, { mode: 0o755 });
   return { bin, call: () => JSON.parse(readFileSync(log, "utf8")) };
 }
 
 const lines = (events) => `${events.map((e) => JSON.stringify(e)).join("\n")}\n`;
-const run = (harness, bin) => runHarness({ harness, model: "m", prompt: "p", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}` }, timeoutMs: 60_000, label: "review", reviewer: true, schema: SCHEMA });
+const run = (harness, bin, onLine) => runHarness({ harness, model: "m", prompt: "p", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}` }, timeoutMs: 60_000, label: "review", reviewer: true, schema: SCHEMA, onLine });
+
+test("#1953: an accepted answer ends the session with its background command still running, even without a final result", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const call = (id, input) => ({ type: "assistant", message: { id, content: [{ type: "tool_use", name: "StructuredOutput", id, input }], usage: { input_tokens: 9, output_tokens: 2 } } });
+  const result = (id, is_error) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error }] } });
+  // cat keeps waiting on its open stdin. Advance the pass's clock only once the stream has been read.
+  const events = [
+    { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "job", task_type: "local_bash" }] },
+    call("first", {}), result("other", false), result("first", true),
+    call("second", ANSWER), result("second", false),
+  ];
+  const cli = fakeCli("claude", lines(events), "cat");
+  try {
+    let read = 0;
+    const rec = await run("claude", cli.bin, () => {
+      if (++read === events.length) queueMicrotask(() => t.mock.timers.runAll());
+    });
+    assert.deepEqual([rec.ok, rec.timedOut, rec.stopped, rec.structured], [true, false, false, ANSWER]);
+    assert.deepEqual([rec.usd, rec.usdUnknownWhy, rec.tokens.input, rec.tokens.output], [null, ["unreported"], 18, 4]);
+  } finally {
+    rmSync(cli.bin, { recursive: true, force: true });
+  }
+});
 
 test("Claude Code gets the answer schema as --json-schema, and its result's structured_output is the answer, whatever its text says", async () => {
   const sid = "11111111-1111-1111-1111-111111111111";
