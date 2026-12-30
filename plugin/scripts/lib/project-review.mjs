@@ -2,8 +2,8 @@
 // Objective is the home of, which the reviewer then judges, and the deletions the pull request may not make yet. Each
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
-import { blockerHere, sameRepo, issueRepo, acceptanceEntries, lastRecord, marker, recordLine } from "./logic.mjs";
-import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines } from "./project.mjs";
+import { blockerHere, sameRepo, issueRepo, acceptanceEntries, lastRecord, marker, pooled, recordLine } from "./logic.mjs";
+import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineOfFinding, lineStates, linesFor, linesIn, listOf, moreLines, unmetBy } from "./project.mjs";
 
 /**
  * Objective `issue`'s project parent as GitHub gives it, or null. `read.parent(n)`: its parent issue or null. Only a
@@ -11,7 +11,7 @@ import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePro
  * or a parent elsewhere, is none, and nothing more is read or said for it. `read.trusted(n)`: whether Pendulum may act
  * on that issue's text (objective-trust.mjs); a parent it may not act on is no project either.
  */
-export async function projectParent({ issue, read, here, objectiveLabel }) {
+async function projectParent({ issue, read, here, objectiveLabel }) {
   const parent = await read.parent(issue);
   if (!parent?.number || !inRepo(parent, here) || !(parent.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).includes(objectiveLabel)) return null;
   return (await read.trusted(parent.number)) ? parent : null;
@@ -34,6 +34,29 @@ export async function childProject({ issue, read, own, here, objectiveLabel, lat
   return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: later ? [] : linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
 
+// Treat every line as open before reading any siblings. A line this PR would return cannot claim the
+// exemption for delivering it, so this is also the deletion check for a return.
+async function deletedLines(parent, entries, deleted, read, own) {
+  const record = deleted.length ? compareIn(await read.comments(parent.number), parent.number, own) : null;
+  if (!Object.keys(record?.paths ?? {}).length) return { held: [] };
+  const renamed = record.commit ? await read.renamed(record.commit) : {};
+  const held = heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries }) }, renamed });
+  return { record, renamed, held };
+}
+
+/** Which project findings are still listed and which would leave a needed file deleted on the answer head. */
+export async function lineFacts(findings, { read, own, issue, here, objectiveLabel }) {
+  const parent = await projectParent({ issue, read, here, objectiveLabel });
+  if (!parent) return findings;
+  const entries = acceptanceEntries(parent.body);
+  const keys = new Set(entries.map((e) => lineKey(e.text)));
+  const { held } = await deletedLines(parent, entries, await read.deleted(), read, own);
+  return findings.map((f) => {
+    const key = lineOfFinding(f.body);
+    return key ? { ...f, parent: parent.number, listed: keys.has(key), deletes: held.some((h) => h.key === key) } : f;
+  });
+}
+
 /**
  * The deletions of Objective `issue`'s pull request that a line of its own project still needs (project.mjs
  * heldDeletions). One project only: its direct parent (projectParent). With no parent nothing is held (every review
@@ -48,15 +71,11 @@ export async function deletionsHeld({ read, own, issue, here, objectiveLabel }) 
   if (!deleted.length) return [];
   const parent = await projectParent({ issue, read, here, objectiveLabel });
   if (!parent) return [];
-  const record = compareIn(await read.comments(parent.number), parent.number, own);
-  if (!record || !Object.keys(record.paths ?? {}).length) return [];
-  const renamed = record.commit ? await read.renamed(record.commit) : {};
   const entries = acceptanceEntries(parent.body);
-  // Every line open: whether a deleted file is one this project names at all, before anything more is read.
-  const open = entries.map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text, state: "none" }));
-  if (!heldDeletions({ deleted, project: { number: parent.number, record, states: open }, renamed }).length) return [];
+  const { record, renamed, held } = await deletedLines(parent, entries, deleted, read, own);
+  if (!held.length) return [];
   const children = [];
-  for (const c of (await read.children(parent.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" ? null : linesIn(await read.comments(c.number), c.number, own)));
+  for (const c of (await read.children(parent.number)).filter((x) => inRepo(x, here))) children.push(await readChild(c, parent.number, record, read.comments, own));
   return heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries, record, children }) }, renamed, by: issue });
 }
 
@@ -91,15 +110,32 @@ export async function closedParentLines({ issue, comments, read, own, here }) {
   if (!record) return null;
   const closing = await read.closing();
   if (closing.whole || closedByMerge(closing)) return null;
-  const homes = new Set(Object.values(record.homes ?? {}));
   const children = [];
-  for (const c of (await read.children(issue.number)).filter((x) => inRepo(x, here))) children.push(childState(c, c.state === "open" || !homes.has(c.number) ? null : linesIn(await read.comments(c.number), c.number, own)));
+  for (const c of (await read.children(issue.number)).filter((x) => inRepo(x, here))) children.push(await readChild(c, issue.number, record, read.comments, own));
   const open = openLines(lineStates({ entries: acceptanceEntries(issue.body), record, children }));
   return open.length ? open : null;
 }
 
 /** A sub-issue as GitHub lists it (`c`) with its lines record, as lineStates reads it: closed as not planned, it proved nothing. */
 export const childState = (c, lines) => ({ number: c.number, open: c.state === "open", completed: c.state_reason !== "not_planned", lines });
+
+/** A comparison needs every closed piece. With a compare record, read only the homes it names. */
+async function readChild(c, parent, record, comments, own) {
+  const needed = c.state === "closed" && (!record || Object.values(record.homes ?? {}).includes(c.number));
+  const lines = needed ? linesIn(await comments(c.number), c.number, own) : null;
+  return childState(c, lines?.parent === parent ? lines : null);
+}
+
+/** How many issues a project's compare reads at a time. */
+export const ISSUE_READS = 6;
+
+/** Both comparisons read vouched text. The parent's final run needs only the lines records. */
+export function compareChildren(children, { parent, vouched, comments, own }) {
+  return pooled(children, ISSUE_READS, async (c) => {
+    const trusted = await vouched?.(c.number);
+    return { ...await readChild(c, parent, null, comments, own), state: c.state, title: trusted?.title ?? "", entries: acceptanceEntries(trusted?.body) };
+  });
+}
 
 /**
  * Who waits for whom, as far as a deletion hold needs it: `{number: [the open issues of this repository it waits
@@ -210,11 +246,16 @@ export async function secondCompare({ parent, base, deleted, states = null, chil
   // A rule or a limit is nothing to build, but it is there today: its removal is a loss as any other line's is.
   const missing = new Set([...out.missing, ...out.rules].map((m) => m.text));
   // "Already true" was read while the files this pull request deletes were there: here it is no home.
-  const none = new Set((states ?? entries.map((e) => ({ id: String(e.id), state: "none" }))).filter((x) => x.state === "none" || x.state === "true").map((x) => x.id));
+  const none = new Map((states ?? lineStates({ entries })).filter((x) => x.state === "none" || x.state === "true").map((x) => [x.id, x.key]));
   // A line under an entry with no home is homeless unless a sub-issue asks for the line itself.
-  const numbers = new Set(children.map((c) => c.number));
+  const byNumber = new Map(children.map((c) => [c.number, c]));
   const under = new Map((Array.isArray(answer.mine) ? answer.mine : []).map((m) => [m?.line, m]));
-  const bare = (i) => none.has(String(under.get(i + 1)?.entry)) && !numbers.has(under.get(i + 1)?.issue);
+  const bare = (i) => {
+    const m = under.get(i + 1);
+    const child = byNumber.get(m?.issue);
+    const id = String(m?.entry);
+    return none.has(id) && (!child || unmetBy(child, none.get(id)));
+  };
   return { lines: lines.length, homeless: lines.filter((l, i) => missing.has(l.text) || bare(i)).map((l) => ({ text: l.text, source: l.source, paths: l.paths })) };
 }
 

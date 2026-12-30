@@ -55,7 +55,8 @@ import { askReview } from "./lib/labels.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
-import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
+import { compareChildren, ISSUE_READS } from "./lib/project-review.mjs";
+import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, linesLeft, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
@@ -89,9 +90,6 @@ import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
-
-/** How many issues a project's compare reads at a time. */
-const ISSUE_READS = 6;
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -1318,6 +1316,15 @@ async function main() {
     return r?.code === 0 && Number(r.stdout.trim()) === 0;
   };
   let partsStopped = null;
+  async function projectChildren(vouched) {
+    const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
+    // A number from another repository means nothing here.
+    const own = (listed || []).filter((x) => sameRepo(issueRepo(x), repo.full));
+    return compareChildren(own, { parent: issue, vouched, comments: (n) => listComments(repo, n, token), own: ownNote });
+  }
+  const kids = rebase.mode ? { open: 0 } : children;
+  const parent = kids.total > 0 && !kids.open;
+  const projectLines = parent ? linesLeft({ entries: proofEntries, record: compareIn(aheadNotes, issue, ownNote), children: await projectChildren() }) : [];
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
@@ -1328,6 +1335,7 @@ async function main() {
     issueBody: issueData.body,
     decisions,
     subIssues: children.total,
+    projectLines,
     maxUsd: passCap(),
     maxParts: inputs.maxParts,
     timeoutMinutes: inputs.timeoutMinutes,
@@ -1391,7 +1399,6 @@ async function main() {
   // goal and builds nothing. Each read is a session of its own, so the reader's list is answered before it is shown the
   // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
   // Question, and with none the parent waits for its sub-issues, which go on either way.
-  const kids = rebase.mode ? { open: 0 } : children;
   // What a judging read's session gets: the harness's own environment without the worker's secrets, which a read of
   // issue text has no use for.
   const secretNames = Object.keys(packShellSecrets(shellSecrets));
@@ -1468,6 +1475,13 @@ async function main() {
       if (readBy) readBy = pass.model ?? readBy;
       return pass.structured ?? null;
     };
+    async function compareWithGoal(decisions) {
+      const children = await projectChildren(vouched);
+      // The repository's other open projects have their own lists. What they cover is accounted for.
+      const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
+      const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);
+      return compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: proofEntries, children, others, decisions, has: (p) => existsSync(join(st.checkout, p)), call, tag: randomBytes(8).toString("hex") });
+    }
     let end;
     let prior = null;
     try {
@@ -1475,16 +1489,8 @@ async function main() {
       const readAt = new Date().toISOString();
       const said = await decisionsNow();
       prior = compareIn(await listComments(repo, issue, token), issue, ownNote);
-      const listed = await restCall(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...token, paginate: true });
-      // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
-      // One of another repository is left out: its number means nothing here.
-      const own = (listed || []).filter((x) => sameRepo(issueRepo(x), repo.full));
-      const children = await pooled(own, ISSUE_READS, async (c) => ({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) }));
-      // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
-      const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
-      const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);
-      end = await compare({ issue, title: issueData.title, outside: outsideAcceptance(issueData.body), entries: acceptanceEntries(issueData.body), children, others, decisions: said, has: (p) => existsSync(join(st.checkout, p)), call, tag: randomBytes(8).toString("hex") });
-      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
+      end = await compareWithGoal(said);
+      if (!end.failed) await upsertComment(repo, issue, compareMark(issue), compareNote(end.outcome, { plain: sanitize, sha: end.sha, at: readAt, total: end.total, commit: base, asked: !!compareQuestion(compareAsks(end.outcome, prior)), settled: !!(prior?.asked || prior?.settled), reader: `${readBy || `${reader.harness}'s default model`} on ${reader.harness}${reader.stoodIn ? `, the work's harness: ${reader.stoodIn}` : ""}` }), token);
     } catch (e) {
       // A usage limit, an outage or a harness refused its start ends the stage as it ends any other; none is a compare that failed.
       if (e instanceof UsageLimitReached || outageMet(e) || e instanceof GitRefusal) throw e;
@@ -2110,7 +2116,8 @@ async function main() {
     handoverRefused: handoverRed || pending.refused,
     handoverOnly: !st.pr && !delta.count && (!!pending.handover || !!pending.carried),
     handoverCarried: pending.carried,
-    parent: kids.total > 0 && !kids.open,
+    parent,
+    projectLines,
   }));
   if (firstStop && !firstUnresolved && outbox.failed) decision.reason = firstStopWhy;
   refusedExit(st, decision);

@@ -5,15 +5,16 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobsAt, childProject, childState, closedParentLines, deletedBetween, deletionsHeld, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf, wholeStands } from "../scripts/lib/project-review.mjs";
+import { blobsAt, childProject, childState, closedParentLines, compareChildren, deletedBetween, deletionsHeld, lineFacts, listSha, relistDue, relistFindings, renamedSince, secondCompare, waitsOf, wholeStands } from "../scripts/lib/project-review.mjs";
 import { reviewPost } from "../scripts/lib/handoff.mjs";
-import { findingInput } from "../scripts/lib/finding-check.mjs";
+import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
+import { findingInput, recheckSchema } from "../scripts/lib/finding-check.mjs";
 import { readerPick } from "../scripts/lib/choice.mjs";
 import { draftOf, groupJudges, groupIn, groupMark, groupNote, linkedSets, parentBody as groupParentBody } from "../scripts/lib/project-group.mjs";
 import { toldOf } from "../scripts/lib/status.mjs";
 import { Local } from "../scripts/local.mjs";
-import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf, marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
-import { closedIn, closedMark, closedNote, otherProjects, compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
+import { acceptanceEntries, bodyFindings, decideExit, findingLine, personAnswer, removalFinding, reviewBody, setSelf, marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
+import { closedIn, closedMark, closedNote, otherProjects, compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesLeft, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { phaseOf, waitingNoteBody, waitingWrites } from "../scripts/lib/waiting-note.mjs";
 import { factsOf, prStatus, reconcile } from "../scripts/lib/reconcile.mjs";
@@ -193,6 +194,48 @@ test("#1738: only a project's parent is told to prove the whole", () => {
   assert.deepEqual([projectCardNote(0), projectCardNote(3).length > 0], ["", true]);
 });
 
+const returned = { parent: 7, met: [], unmet: [E1], why: { [E1]: "restart" } };
+const lineComments = (n, lines = returned) => [{ body: `${linesMark(n)}\n${linesNote(7, lines)}` }];
+
+test("#1964: a comparison refuses the closed home and reports what it left", async () => {
+  const kids = await compareChildren([{ number: 11, state: "closed" }], { parent: 7, vouched: async () => null, comments: lineComments, own: ownAll });
+  const out = compareOutcome({ entries: entries.slice(0, 1), children: kids, answer: { entries: [{ entry: "1", issue: 11 }] } });
+  const body = `${compareMark(7)}\n${compareNote(out, { total: 1 })}`;
+  const next = compareIn([{ body }], 7, ownAll);
+  assert.deepEqual([next.homes, next.uncovered], [{}, [E1]]);
+  const question = compareQuestion(compareAsks(out));
+  const left = [`#${kids[0].number}`, returned.why[E1]];
+  assert.deepEqual(left.filter((value) => !body.includes(value) || !question.includes(value)), []);
+});
+
+test("#1964: the parent builds what was left even after a comparison removed the home", async () => {
+  const reports = { 11: { ...returned, unmet: [E1, E2, E3] }, 12: { met: [E2], unmet: [] } };
+  const kids = await compareChildren([{ number: 11, state: "closed" }, { number: 12, state: "closed" }], { parent: 7, comments: (n) => lineComments(n, reports[n]), own: ownAll });
+  const record = { homes: { [E2]: 12, [E3]: 11 } };
+  const left = linesLeft({ entries, record, children: kids });
+  assert.deepEqual(left, [{ ...entries[0], issue: 11, why: returned.why[E1] }, { ...entries[2], issue: 11, why: "" }]);
+  assert.ok(projectCardNote(kids.length, left).includes(JSON.stringify(left)));
+  assert.deepEqual(linesLeft({ entries, record: { ...record, holds: [E1] }, children: kids }), left, "a reader who finds the line true already settles nothing");
+});
+
+test("#1964: a parent with no commit names the line and its sub-issue in the whole Question", () => {
+  const line = { ...entries[0], issue: 11, why: returned.why[E1] };
+  const decision = decideExit({ harness: { ok: true }, pr: null, commits: 0, record: { exit: "delivered" }, parent: true, projectLines: [line] });
+  assert.deepEqual([decision.whole, ...[line.text, `#${line.issue}`, line.why].map((v) => decision.reason.includes(v))], [true, true, true, true]);
+});
+
+test("#1964: the lines record keeps the review's evidence for an unmet line without held secrets", () => {
+  const secret = "private-value";
+  holdSecrets([secret]);
+  try {
+    const judged = { met: [], unmet: [E1], why: { [E1]: secret } };
+    const body = `${linesMark(11)}\n${linesNote(7, judged)}`;
+    assert.deepEqual(linesInOf([{ body }], ownAll).why, { [E1]: "***" });
+  } finally {
+    dropHeldSecrets();
+  }
+});
+
 // A parent as GitHub holds it once compared: line 1's home is #11, line 2 has none, line 3 holds already.
 const parentBody = "## Goal\nOne engine.\n\n## Acceptance\n- [ ] a player can start again\n- [ ] an author can list choices\n- [ ] saved wins replay\n";
 const entries3 = acceptanceEntries(parentBody);
@@ -275,6 +318,19 @@ test("#1738: a held deletion waits for the open sibling that carries its line, a
   // (its own answer commit first made it, or the pass could not read the list) is not merged; one it raised, or none, merges.
   const raised = way("none").found.map((h) => heldFinding(h).record.deleted);
   assert.deepEqual([deletionAtMerge({ way: way("asked") }), deletionAtMerge({ way: way("none") }), deletionAtMerge({ way: way("none"), raised: [{ ...raised[0], path: "other.mjs" }] }), deletionAtMerge({ way: way("none"), raised }), deletionAtMerge({ way: way("proved") })], ["wait", "rerun", "rerun", "merge", "merge"]);
+});
+
+test("#1964: an Objective cannot return a line whose file it deletes, even after a rename", async () => {
+  const read = {
+    parent: async () => asParent(),
+    trusted: async () => true,
+    comments: async () => parentComments,
+    renamed: async () => ({ "old/restart.mjs": "kept/restart.mjs" }),
+    deleted: async () => ["kept/restart.mjs"],
+  };
+  const finding = { id: 1, body: findingLine({ project: K1 }) };
+  const items = await lineFacts([finding], { read, own: ownAll, issue: 11, here: HERE, objectiveLabel: "pendulum:objective" });
+  assert.deepEqual([items[0].listed, items[0].deletes, recheckSchema(items).properties.findings.items.properties.verdict.enum.includes("returned")], [true, true, false]);
 });
 
 test("#1738: the deletion hold reads the deleting Objective's own parent, and no other project", async () => {
@@ -460,7 +516,8 @@ test("#1738: a line fixed in the answer pass is delivered once its finding is se
   assert.deepEqual(found.map((f) => lineOfFinding(f.body)), [K1]);
   const state = (record) => lineStates({ entries: entries3, record: compared, children: [{ number: 11, open: false, lines: record }] })[0].state;
   const before = { parent: 7, met: judged.met, unmet: judged.unmet };
-  assert.deepEqual([state(before), state(linesFixed(before, [K1])), state(linesFixed(before, ["another"]))], ["none", "proved", "none"]);
+  const fixed = (id) => linesFixed(before, found, { resolved: [id], verdicts: [{ id, verdict: "fixed" }] });
+  assert.deepEqual([state(before), state(fixed(found[0].id)), state(fixed("another"))], ["none", "proved", "none"]);
 });
 
 test("#1738: a record is the line's, not its place's: an edited list leaves no line proved by another's record", () => {
@@ -505,6 +562,19 @@ test("#1738: a removal of behaviour nothing asks for is a finding, whatever the 
   assert.deepEqual([removalFinding({ ...removal, asked: "project" }), removalFinding({ ...removal, kind: "moved" }), removalFinding({ kind: "none", lost: "", path: null, asked: null }), removalFinding(undefined)], [null, null, null, null]);
   // Every review answers it: the field is required.
   assert.deepEqual(reviewSchema({ entries: [] }).required, ["acceptance", "comments", "removal"]);
+});
+
+test("#1964: a second comparison cannot count a returned line as covered by the piece that returned it", async () => {
+  const parent = { number: 7, body: parentBody };
+  const line = { text: entries3[0].text, source: "old", paths: [] };
+  const child = { ...children[0], state: "closed", lines: { parent: 7, unmet: [K1] } };
+  const call = async (prompt, schema, label) => {
+    if (label === "relist") return { lines: [line] };
+    if (label === "relist-more") return null;
+    return { mine: [{ line: 1, entry: "1", issue: child.number }], entries: [] };
+  };
+  const result = await secondCompare({ parent, children: [child], deleted: ["old"], call });
+  assert.deepEqual(result.homeless, [line]);
 });
 
 test("#1738: the second comparison lists what is removed without the project's list, and holds what has no home", async () => {

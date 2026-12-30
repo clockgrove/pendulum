@@ -26,7 +26,7 @@ import { answerPrompt, findingReads } from "../scripts/review.mjs";
 import { afterAnswers, answeredBy, findingsOf as openOf, refusal, runSteps, summaryOf, threadNodes } from "./fixtures/review-steps.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
-import { projectRule } from "../scripts/lib/project.mjs";
+import { lineFindings, lineKey, linesFixed, linesIn, linesJudged, linesMark, linesNote, projectRule } from "../scripts/lib/project.mjs";
 
 const SELF = "pendulum-app[bot]";
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -62,7 +62,7 @@ const WHO = "the reviewer's re-check (claude-fable-5-2)";
  * (openFindingCheck with `run` in place of harness.mjs runHarness). `asked`: each finding's part of the prompt (from its
  * `### Finding` heading) with the parts every finding shares after it; `prompts`, each session's prompt.
  */
-function fakeReviewer(judge) {
+function fakeReviewer(judge, reason = "Read at the head.") {
   const asked = [];
   const prompts = [];
   const run = async ({ prompt }) => {
@@ -73,7 +73,7 @@ function fakeReviewer(judge) {
       const id = part.split("\n", 1)[0];
       asked.push({ id, input: `${part}\n${shared}` });
       const verdict = judge(part, shared);
-      if (verdict) findings.push({ id: /^\d+$/.test(id) ? Number(id) : id, verdict, reason: "Read at the head." });
+      if (verdict) findings.push({ id: /^\d+$/.test(id) ? Number(id) : id, verdict, reason });
     }
     return { ok: true, usd: 0.5, finalText: "Checked.", structured: { findings } };
   };
@@ -184,10 +184,10 @@ test("#815: the re-check's answer is its run's structured value, per finding id;
 });
 
 test("#815: the re-check's answer schema names exactly the findings asked and the verdicts the part allows", () => {
-  const s = recheckSchema([100, "r1-2", 100]);
+  const s = recheckSchema([{ id: 100 }, { id: "r1-2" }, { id: 100 }]);
   const one = s.properties.findings.items;
   assert.deepEqual([one.properties.id.enum, one.properties.verdict.enum], [["100", "r1-2"], ["fixed", "answered", "unresolved"]]);
-  assert.deepEqual(recheckSchema([1], { split: true }).properties.findings.items.properties.verdict.enum, RECHECK_VERDICTS);
+  assert.deepEqual(recheckSchema([{ id: 1 }], { split: true }).properties.findings.items.properties.verdict.enum, RECHECK_VERDICTS.filter((v) => v !== "returned"));
   // Strict (Codex --output-schema): every object closed, every field required.
   for (const o of [s, one]) assert.deepEqual([o.additionalProperties, o.required], [false, Object.keys(o.properties)]);
 });
@@ -219,7 +219,7 @@ test("#815: one re-check session per call, run as the stage's reviewer (its harn
   assert.equal(check.model, "claude-fable-5-2");
   assert.deepEqual(await check.judge(items, { repo: "acme/app", prNumber: 12 }), [{ id: 100, verdict: "fixed", reason: "Guarded.", error: null }]);
   const { prompt, ...args } = runs[0];
-  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", schema: recheckSchema([100]), maxUsd: 5, agent: "reviewer", reviewer: true, cwd: CHECKOUT.dir, env: CHECKOUT.env, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
+  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", schema: recheckSchema(items), maxUsd: 5, agent: "reviewer", reviewer: true, cwd: CHECKOUT.dir, env: CHECKOUT.env, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
   assert.match(prompt, /^### Finding 100$/m);
   assert.deepEqual(recorded, [answer], "its spend goes on the stage's meter");
   assert.equal(passKind(RECHECK_LABEL), "review");
@@ -310,6 +310,51 @@ test("#1738: a held deletion's finding that Pendulum reads as still standing sta
     const w = pr({ lineComments: [held], comments: ourReplies(replies, [100]) });
     const end = async (stands, verdict) => (await checked(w, { findings: toAnswer.map((f) => ({ ...f, stands })), repliesText: replies, check: sure(verdict).check, diffOf, since: RAISED })).result;
     assert.deepEqual([(await end(true, "answered")).open, (await end(true, "fixed")).open, (await end(false, "fixed")).resolved, (await end(undefined, "answered")).resolved], [[100], [100], [100], [100]]);
+  }));
+
+test("#1964: the re-check can return only the project's own line in a mixed review", () => {
+  const line = { id: 100, body: findingLine({ project: lineKey("restart") }), parent: 9, listed: true };
+  const deletion = findingLine({ deleted: { project: 9, key: lineKey("restart"), path: "a" } });
+  const others = [{ id: 200, body: "restart" }, { ...line, id: 300, writer: true }, { ...line, id: 400, from: CODE_SCANNING }, { id: 500, body: deletion }, { ...line, id: 600, deletes: true }];
+  const items = [line, ...others];
+  const offered = (xs) => recheckSchema(xs).properties.findings.items.properties.verdict.enum.includes("returned");
+  assert.equal(offered(items), true);
+  assert.equal(offered([{ ...line, later: true }, ...others]), false);
+  const findings = items.map(({ id }) => ({ id, verdict: "returned" }));
+  const result = recheckResults(items, { ok: true, structured: { findings } });
+  assert.deepEqual(result.filter((v) => v.verdict === "returned").map((v) => v.id), [line.id]);
+  assert.deepEqual(result.filter((v) => v.verdict === "unresolved").map((v) => v.id), others.map((v) => v.id));
+});
+
+test("#1964: a return on an ordinary finding is judged and stays open", () =>
+  asPendulum(async () => {
+    const w = pr({ lineComments: [root(100, "a", 1, "restart")] });
+    const repliesText = JSON.stringify([{ id: 100, body: "later" }]);
+    const { result } = await checked(w, { findings: await list(w), repliesText, check: sure("returned").check });
+    assert.deepEqual([result.open, result.unjudged, result.outcomes], [[100], [], [{ id: 100, outcome: "not-fixed" }]]);
+  }));
+
+test("#1964: a returned line settles the thread and leaves the project the part still missing", () =>
+  asPendulum(async () => {
+    const key = lineKey("restart");
+    const w = pr({ lineComments: [root(100, "a", 1, findingLine({ project: key }))] });
+    const findings = (await list(w)).map((f) => ({ ...f, parent: 9, listed: true }));
+    const repliesText = JSON.stringify([{ id: 100, body: "The entry asks for saving." }]);
+    const missing = "restart";
+    const { result, steps, after } = await checked(w, { findings, repliesText, check: fakeReviewer(() => "returned", missing).check });
+    assert.deepEqual([resolvedBy(steps), exitFor(result.open.length).exit], [["T100"], "delivered"]);
+    const answer = answersIn(after[0])[0];
+    assert.deepEqual([answer.verdict, answer.settled], ["returned", true]);
+    const record = { parent: 9, met: [], unmet: [key], why: { [key]: "earlier" } };
+    const updated = linesFixed(record, findings, result);
+    const note = `${linesMark(7)}\n${linesNote(9, updated)}`;
+    const lines = linesIn([{ body: note }], 7, () => true);
+    assert.deepEqual([lines.met, lines.unmet, lines.why[key]], [[], [key], missing]);
+    // A later pass refreshes the evidence without raising the settled line again.
+    const assigned = [{ id: "1", key, text: missing }];
+    const next = linesJudged({ lines: [{ line: "1", met: false, evidence: "restore" }] }, assigned);
+    const again = lineFindings(9, assigned, next, answersOf({ comments: after }));
+    assert.deepEqual([again, next.unmet, next.why[key]], [[], [key], "restore"]);
   }));
 
 test("#1738: a named test settles no project finding: the re-check decides it by its rule", async () => {
@@ -1209,7 +1254,7 @@ test("#546: the real finding check writes each finding's outcome into the review
   try {
     const comments = [{ id: 1, user: app, author_association: "NONE", body: stage, created_at: "2026-11-17T10:00:00Z", updated_at: "2026-11-17T10:00:00Z", issue_url: "https://api.github.com/repos/acme/app/issues/7" }];
     const r = buildReport(reportRead(comments), { now: "2026-11-18T00:00:00Z" });
-    const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, deferred: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
+    const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, deferred: 0, returned: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
     const api = (n) => ({ usd: { api: n, subscription: 0, credits: 0, unknown: 0, sandbox: 0 }, unknownRuns: 0, unknownDecisionCalls: 0, unknownUnsplitRuns: 0, unknownWhy: [] });
     assert.deepEqual(r.findings.totals, { findings: 7, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 1, "not-fixed": 2, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5), unnamed: 0 });
     assert.deepEqual(r.findings.byReviewer, [

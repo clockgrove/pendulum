@@ -12,7 +12,7 @@ import { sameMoment } from "./moment.mjs";
 import { holdIfStopped } from "./stop.mjs";
 
 /** The verdicts that settle a finding: its fix or its answer holds (logic.mjs FINDING_OUTCOMES). */
-const SETTLING = new Set(["fixed-test", "fixed-verdict", "answered", "deferred"]);
+const SETTLING = new Set(["fixed-test", "fixed-verdict", "answered", "deferred", "returned"]);
 export const settling = (answer) => SETTLING.has(answer?.verdict);
 
 /** GitHub's limit on a comment's body, in characters, less room for the summary's own marker and heading. */
@@ -42,6 +42,7 @@ function answerFrom(r) {
     ...(r.prBody === true ? { prBody: true } : {}),
     ...(typeof r.later === "string" && ITEM_ID.test(r.later) ? { later: r.later } : {}),
     verdict: FINDING_OUTCOMES.includes(r.verdict) ? r.verdict : null,
+    ...(r.verdict === "returned" && typeof r.project === "string" ? { project: r.project } : {}),
     evidence: typeof r.evidence === "string" ? r.evidence : "",
     settled: r.settled === true,
     ...(r.inThread === true ? { inThread: true } : {}),
@@ -130,7 +131,7 @@ export function newAnswers(replies, findings, { head, at }) {
 }
 
 // What a person reads of a verdict (logic.mjs FINDING_OUTCOMES); none yet reads as still to be checked.
-const SAID = { "fixed-test": "fixed, as its test shows", "fixed-verdict": "fixed", answered: "answered", deferred: "left to a later part", "not-fixed": "not settled" };
+const SAID = { "fixed-test": "fixed, as its test shows", "fixed-verdict": "fixed", answered: "answered", deferred: "left to a later part", returned: "left to its project", "not-fixed": "not settled" };
 const oneLine = (s) => sanitize(s).replace(/\s+/g, " ").trim();
 const quote = (s) => s.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
 /** Answer `a` as its summary shows it, its finding linked on the PR at `pullUrl`. */
