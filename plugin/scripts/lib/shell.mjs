@@ -1213,10 +1213,10 @@ const SETUP = new Set([...DATA_BUILTINS, "cd", "pushd", "popd", "source", ".", "
 const TOOL_RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx"]);
 const RUNNER_TOOLS = new Set(["exec", "x", "dlx"]);
 const BUILD_TOOLS = new Set([...PACKAGE_MANAGERS, "deno", "uv", "poetry", "cargo", "go", "dotnet", "make", "just", "mix", "gradle", "mvn", "bundle", "rake", "git"]);
-const TEST_TOOLS = new Set(["vitest", "jest", "pytest", "mocha", "ava", "tap", "playwright", "phpunit", "rspec"]);
+export const TEST_TOOLS = new Set(["vitest", "jest", "pytest", "mocha", "ava", "tap", "playwright", "phpunit", "rspec"]);
 const SOURCE_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "go", "rs", "rb", "java", "kt", "cs", "cpp", "cc", "c", "h", "swift", "php", "ex", "exs", "gd", "sh", "json", "yml", "yaml", "toml", "md", "css", "html", "sql", "proto", "svelte", "vue"]);
 /** A literal word's text, else null (an expansion, a substitution, a glob). */
-const literalText = (w) => (w?.type === "Word" && literal(w) ? segments(w).map((x) => x.lit).join("") : null);
+export const literalText = (w) => (w?.type === "Word" && literal(w) ? segments(w).map((x) => x.lit).join("") : null);
 /** A positional file glob expanded by the shell or quoted for the runner to expand. */
 export const fileGlob = (w) => w?.type === "Word" && w.value[0] !== "-" && (w.parts?.some((p) => p.type === "Glob" || p.type === "ExtendedGlob") || literalText(w)?.includes("*"));
 /** An option word naming shell code to run (`-c`, `-lc`): one dash, `c` among its letters. */

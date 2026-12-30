@@ -72,11 +72,11 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists commands separated by commas or newlines. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. The agent runs tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs validation commands together. Review waits for required checks by default (`review_validation: checks`). Set `review_validation: local` to run commands too.
+`PENDULUM_VALIDATION` (setup's `--validation`) separates commands with commas or newlines. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. Agents test affected files. Pendulum runs commands together locally or without `ci_checks`. Review waits for required checks (`review_validation: checks`). Set `review_validation: local` to run commands too.
 
-Prefix a command with `serial:` to run it alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML value), replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, even in plan proofs. A whole command or required check must run the same tests. Doctor rejects lists containing only `named:` entries.
+Prefix a command with `serial:` to run it alone in order. In `'pnpm check, named: pnpm test'` (quote in YAML), replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, even in plan proofs. Another command or required check must cover those tests. Doctor rejects all-`named:` lists.
 
-Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge_group`. With a queue, doctor warns (`ci split`) on workflows lacking `if:`.
+Doctor and setup flag duplicate tests, scheduled commands repeated on PRs or merges, shared TypeScript inputs and clone-local build caches. Check timings before changing coverage. With a queue, doctor also flags unsplit CI (`ci split`).
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
 
