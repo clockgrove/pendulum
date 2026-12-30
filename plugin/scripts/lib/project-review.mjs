@@ -3,7 +3,7 @@
 // read is handed in (`read`), so a test answers it with plain values. A pull request that is no project's and deletes
 // no file reads one thing, its issue's parent.
 import { blockerHere, sameRepo, issueRepo, acceptanceEntries, lastRecord, marker, pooled, recordLine } from "./logic.mjs";
-import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineStates, linesFor, linesIn, listOf, moreLines, unmetBy } from "./project.mjs";
+import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePrompt, compareSchema, compareSha, heldDeletions, lineKey, lineOfFinding, lineStates, linesFor, linesIn, listOf, moreLines, unmetBy } from "./project.mjs";
 
 /**
  * Objective `issue`'s project parent as GitHub gives it, or null. `read.parent(n)`: its parent issue or null. Only a
@@ -11,7 +11,7 @@ import { LIST_SCHEMA, closedIn, openLines, compareIn, compareOutcome, comparePro
  * or a parent elsewhere, is none, and nothing more is read or said for it. `read.trusted(n)`: whether Pendulum may act
  * on that issue's text (objective-trust.mjs); a parent it may not act on is no project either.
  */
-export async function projectParent({ issue, read, here, objectiveLabel }) {
+async function projectParent({ issue, read, here, objectiveLabel }) {
   const parent = await read.parent(issue);
   if (!parent?.number || !inRepo(parent, here) || !(parent.labels || []).map((l) => (typeof l === "string" ? l : l?.name)).includes(objectiveLabel)) return null;
   return (await read.trusted(parent.number)) ? parent : null;
@@ -34,6 +34,29 @@ export async function childProject({ issue, read, own, here, objectiveLabel, lat
   return { parent: parent.number, title: parent.title ?? "", body: parent.body, compared: !!record, record, lines: later ? [] : linesFor(issue, record, acceptanceEntries(parent.body)) };
 }
 
+// Treat every line as open before reading any siblings. A line this PR would return cannot claim the
+// exemption for delivering it, so this is also the deletion check for a return.
+async function deletedLines(parent, entries, deleted, read, own) {
+  const record = deleted.length ? compareIn(await read.comments(parent.number), parent.number, own) : null;
+  if (!Object.keys(record?.paths ?? {}).length) return { held: [] };
+  const renamed = record.commit ? await read.renamed(record.commit) : {};
+  const held = heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries }) }, renamed });
+  return { record, renamed, held };
+}
+
+/** Which project findings are still listed and which would leave a needed file deleted on the answer head. */
+export async function lineFacts(findings, { read, own, issue, here, objectiveLabel }) {
+  const parent = await projectParent({ issue, read, here, objectiveLabel });
+  if (!parent) return findings;
+  const entries = acceptanceEntries(parent.body);
+  const keys = new Set(entries.map((e) => lineKey(e.text)));
+  const { held } = await deletedLines(parent, entries, await read.deleted(), read, own);
+  return findings.map((f) => {
+    const key = lineOfFinding(f.body);
+    return key ? { ...f, parent: parent.number, listed: keys.has(key), deletes: held.some((h) => h.key === key) } : f;
+  });
+}
+
 /**
  * The deletions of Objective `issue`'s pull request that a line of its own project still needs (project.mjs
  * heldDeletions). One project only: its direct parent (projectParent). With no parent nothing is held (every review
@@ -48,13 +71,9 @@ export async function deletionsHeld({ read, own, issue, here, objectiveLabel }) 
   if (!deleted.length) return [];
   const parent = await projectParent({ issue, read, here, objectiveLabel });
   if (!parent) return [];
-  const record = compareIn(await read.comments(parent.number), parent.number, own);
-  if (!record || !Object.keys(record.paths ?? {}).length) return [];
-  const renamed = record.commit ? await read.renamed(record.commit) : {};
   const entries = acceptanceEntries(parent.body);
-  // Every line open: whether a deleted file is one this project names at all, before anything more is read.
-  const open = entries.map((e) => ({ id: String(e.id), key: lineKey(e.text), text: e.text, state: "none" }));
-  if (!heldDeletions({ deleted, project: { number: parent.number, record, states: open }, renamed }).length) return [];
+  const { record, renamed, held } = await deletedLines(parent, entries, deleted, read, own);
+  if (!held.length) return [];
   const children = [];
   for (const c of (await read.children(parent.number)).filter((x) => inRepo(x, here))) children.push(await readChild(c, parent.number, record, read.comments, own));
   return heldDeletions({ deleted, project: { number: parent.number, record, states: lineStates({ entries, record, children }) }, renamed, by: issue });
@@ -110,10 +129,10 @@ async function readChild(c, parent, record, comments, own) {
 /** How many issues a project's compare reads at a time. */
 export const ISSUE_READS = 6;
 
-/** Both comparisons give a sub-issue only the text its authors can vouch for. */
+/** Both comparisons read vouched text. The parent's final run needs only the lines records. */
 export function compareChildren(children, { parent, vouched, comments, own }) {
   return pooled(children, ISSUE_READS, async (c) => {
-    const trusted = await vouched(c.number);
+    const trusted = await vouched?.(c.number);
     return { ...await readChild(c, parent, null, comments, own), state: c.state, title: trusted?.title ?? "", entries: acceptanceEntries(trusted?.body) };
   });
 }

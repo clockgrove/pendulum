@@ -42,6 +42,7 @@ function answerFrom(r) {
     ...(r.prBody === true ? { prBody: true } : {}),
     ...(typeof r.later === "string" && ITEM_ID.test(r.later) ? { later: r.later } : {}),
     verdict: FINDING_OUTCOMES.includes(r.verdict) ? r.verdict : null,
+    ...(r.verdict === "returned" && typeof r.project === "string" ? { project: r.project } : {}),
     evidence: typeof r.evidence === "string" ? r.evidence : "",
     settled: r.settled === true,
     ...(r.inThread === true ? { inThread: true } : {}),

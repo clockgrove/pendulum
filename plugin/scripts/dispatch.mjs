@@ -24,7 +24,7 @@ import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
 import { afterFor, applyWaitingWrites, endWaitingNote, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { closedParentLines, wholeStands } from "./lib/project-review.mjs";
 import { sanitize } from "./lib/handoff.mjs";
-import { closedMark, closedNote, compareDue, compareIn, homesStand, linesIn, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
+import { closedMark, closedNote, compareDue, compareIn, homesStand, stagePaused, dropBlocker, ownBlockerMark, ownBlockerNote, ownBlockers, projectHolds, saidAtOf } from "./lib/project.mjs";
 import { groupJudges, groupIn, groupMark, groupNote, linkedSets } from "./lib/project-group.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -227,26 +227,6 @@ const finishedSeen = new Set();
 /** The closed Objectives (closeKey) whose finish card this process found nothing late on, by when their pull requests had last changed then. */
 const lateChecked = new Map();
 const closeKey = (repo, c) => `${repo.full}#${c.number}@${c.closed_at}`;
-
-// A closed home's lines stay as its review left them until it reopens and closes again.
-const linesSeen = new Map();
-
-/** This parent's lines records from closed homes. A failed read tells us nothing and retries next tick. */
-export async function homeLines(repo, parent, record, children, comments) {
-  const homes = new Set(Object.values(record?.homes ?? {}));
-  const lines = {};
-  await pooled(children.filter((c) => c.state === "closed" && homes.has(c.number)), RELATION_READS, async (c) => {
-    const key = closeKey(repo, c);
-    if (!linesSeen.has(key)) {
-      const list = await comments(c.number).catch(() => null);
-      if (!list) return;
-      linesSeen.set(key, linesIn(list, c.number, ownComment));
-    }
-    const read = linesSeen.get(key);
-    if (read?.parent === parent) lines[c.number] = read;
-  });
-  return lines;
-}
 
 export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
 
@@ -672,8 +652,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
       issue.childrenUnread = true;
       continue;
     }
-    const local = listed.filter((i) => sameRepo(issueRepo(i), repo.full));
-    const children = local.map((i) => i.number);
+    const children = listed.filter((i) => sameRepo(issueRepo(i), repo.full)).map((i) => i.number);
     for (const d of dryRun ? [] : ownBlockers({ number: issue.number, children }, by, repo.full)) {
       const said = (failed) => {
         const body = `${ownBlockerMark(d.issue)}\n${ownBlockerNote({ blocker: d.blocker, parent: issue.number, failed })}`;
@@ -695,8 +674,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
     }
     const record = compareIn(comments, issue.number, ownComment);
     const entries = acceptanceEntries(issue.body);
-    const lines = await homeLines(repo, issue.number, record, local, (n) => listComments(repo, n, opts));
-    const compared = !compareDue(record, { entries, children, lines, saidAt: saidAtOf(comments, personAnswer) });
+    const compared = !compareDue(record, { entries, children, saidAt: saidAtOf(comments, personAnswer) });
     parents.push({ number: issue.number, open: kids.open, compared, homes: homesStand(record, entries), children, state: statuses[issue.number], paused: stagePaused(recon[issue.number]?.decision), blocked: openBlockersOf({ ...issue, compares: true }, repo.full).count, refused: refused(issue) });
   }
   const holds = projectHolds({ parents, fresh: (n) => !(recon[n]?.facts.exits?.length > 0) });

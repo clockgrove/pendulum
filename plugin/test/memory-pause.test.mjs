@@ -151,6 +151,8 @@ test("a dead stage's recorded harness and its child are reaped from their scope"
   const children = descendants(t, loop);
   const { host, usageDir } = await launch(t, loop, children.start);
   const harness = Number(readFileSync(join(loop.dev, "harness"), "utf8"));
+  // The run's child can be up before its host has written the record.
+  await appears(usageDir, groupRecordName(harness));
   const { owner } = JSON.parse(readFileSync(join(usageDir, groupRecordName(harness)), "utf8"));
   // Leave its host to reap the stage. Only then is the owner known gone.
   process.kill(owner, "SIGKILL");

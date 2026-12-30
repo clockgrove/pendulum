@@ -53,8 +53,8 @@ const RESOLVING = new Set(["fixed", "answered", "deferred", "returned"]);
 export const RECHECK_VERDICTS = Object.freeze([...RESOLVING, "unresolved"]);
 
 // Only Pendulum's own line, still listed by its parent, on the part that judges it. Anyone can paste a marker.
-const canReturn = (it) => Number.isSafeInteger(it.parent) && it.listed === true && !it.writer && !it.from && !it.later && lineOfFinding(it.body) && !deletedOfFinding(it.body);
-const verdictFor = (it, v, split) => (v?.verdict === "returned" && (split || !canReturn(it)) ? null : v);
+const canReturn = (it) => Number.isSafeInteger(it.parent) && it.listed === true && !it.writer && !it.from && !it.later && !it.deletes && lineOfFinding(it.body) && !deletedOfFinding(it.body);
+const verdictFor = (it, v, split) => (v?.verdict === "returned" && (split || !canReturn(it)) ? { ...v, verdict: "unresolved" } : v);
 const verdictsFor = (items, split) => {
   const returned = !split && items.some(canReturn);
   return { returned, verdicts: RECHECK_VERDICTS.filter((v) => (v !== "deferred" || split) && (v !== "returned" || returned)) };
@@ -840,7 +840,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     };
     const places = new Map();
     for (const f of judged) places.set(String(f.id), await placeOf(f));
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, ...(typeof f.stands === "boolean" ? { stands: f.stands } : {}), ...(typeof f.listed === "boolean" ? { listed: f.listed, parent: f.parent } : {}), ...(typeof f.later === "boolean" ? { later: f.later } : {}), diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, ...(typeof f.stands === "boolean" ? { stands: f.stands } : {}), ...(typeof f.listed === "boolean" ? { listed: f.listed, parent: f.parent, deletes: f.deletes } : {}), ...(typeof f.later === "boolean" ? { later: f.later } : {}), diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     // On a split part that is not the last, the plan items it claims and those open for later parts (#1092).
     const split = splitItems(part);
     const verdicts = await check.judge(items, { repo: repoFull, prNumber, head, diffs, issue: issueBody, rules, decisions, handover, split });
@@ -893,7 +893,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
 /** Finding `f`'s answer with the check's verdict on it: `evidence` of one it resolves as `outcome` (FINDING_OUTCOMES), or what it `found`; null for no verdict. */
 function verdictOn(f, { outcome, evidence, found, head, settled }) {
   if (!outcome && (!found || found.kind === FOUND.notCheckable)) return null;
-  return { ...f.answer, head: f.answer.head ?? head, ...(outcome ? { verdict: outcome, evidence, settled } : { verdict: "not-fixed", evidence: found.note }) };
+  return { ...f.answer, head: f.answer.head ?? head, ...(outcome === "returned" ? { project: lineOfFinding(f.body) } : {}), ...(outcome ? { verdict: outcome, evidence, settled } : { verdict: "not-fixed", evidence: found.note }) };
 }
 
 /**

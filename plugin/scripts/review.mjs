@@ -160,8 +160,8 @@ import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } 
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openBaseProofs, openBaseTestCheck, raisedTests, reviewProofs } from "./lib/base-proofs.mjs";
-import { deletedOfFinding, deletionAtMerge, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
-import { blobsAt, childProject, compareChildren, deletedBetween, deletionsHeld, listSha, projectParent, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
+import { deletedOfFinding, deletionAtMerge, deletionMark, deletionWaitNote, deletionWay, heldFinding, uncheckedNote, ownNote, lineFindings, lineOfFinding, lineStates, linesFixed, linesIn, linesBrief, linesJudged, linesMark, linesNote } from "./lib/project.mjs";
+import { blobsAt, childProject, compareChildren, deletedBetween, deletionsHeld, lineFacts, listSha, relistDue, relistFindings, relistIn, relistMark, relistNote, renamedSince, secondCompare, waitsOf } from "./lib/project-review.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageTends } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
@@ -3097,10 +3097,14 @@ async function main() {
   const { diff, reviewDiff, since: sinceReviewed, scoped, conflicts } = read;
   // Every later pass reads the earlier reviews' findings, each settled or open as its thread is on GitHub now, and their
   // answers (#1315, #1578, handoff.mjs earlierReview); with any of these reads failed, it goes on without them.
+  let lineAnswers = answersFound;
   const earlier =
     laterPass(scope)
       ? await Promise.all([listReviewComments(repo, st.pr.number, token), reviewThreads(repo, st.pr.number, issue, token), listComments(repo, st.pr.number, token)]).then(
-          ([c, threads, comments]) => earlierReview(carry.reviews, c, issue, { threads, answers: answersOf({ comments, lineComments: c }) }),
+          ([c, threads, comments]) => {
+            lineAnswers = answersOf({ comments, lineComments: c });
+            return earlierReview(carry.reviews, c, issue, { threads, answers: lineAnswers });
+          },
           (e) => {
             if (outageMet(e)) throw e;
             log(`the earlier review's findings could not be read (${String(e?.message || e).slice(0, 120)}); the reviewer goes on without them`);
@@ -3137,8 +3141,9 @@ async function main() {
   if (project?.lines.length) log(`project #${project.parent} counts on this Objective for line(s) ${project.lines.map((l) => l.id).join(", ")} of its list: the reviewer judges each`);
   // The deletion hold on `head` (project.mjs deletionWay): the files it deletes that a line of this Objective's own
   // project names, and what becomes of each.
+  const projectAt = (head) => ({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, head) }, own: ownNote, issue, here: repo.full, objectiveLabel: inputs.objectiveLabel });
   const deletionGate = async (head) => {
-    const held = await deletionsHeld({ read: { ...projectReads, deleted: () => deletedBetween(outbox.git, outbox.base, head) }, own: ownNote, issue, here: repo.full, objectiveLabel: inputs.objectiveLabel });
+    const held = await deletionsHeld(projectAt(head));
     if (!held.length) return { held, way: deletionWay({ held, issue }) };
     const carriers = [...new Set(held.map((h) => h.carrier).filter((n) => n !== null))];
     const waits = await waitsOf({ issue, carriers, blockers: (n) => blockedByRelations(repo, n, token), children: projectReads.children, here: repo.full });
@@ -3545,7 +3550,7 @@ async function main() {
       : [];
   const newDeleted = heldDeleted.filter((f) => !raised.some((d) => ["project", "key", "path"].every((k) => d[k] === f.record.deleted[k])));
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: [...newDeleted, ...[removalFinding(answer.structured?.removal)].filter(Boolean), ...(second?.findings ?? []), ...(lineJudged ? lineFindings(project.parent, project.lines, lineJudged) : [])] })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs, held: [...newDeleted, ...[removalFinding(answer.structured?.removal)].filter(Boolean), ...(second?.findings ?? []), ...(lineJudged ? lineFindings(project.parent, project.lines, lineJudged, lineAnswers) : [])] })
     : found || newDeleted.length
       ? reviewPost({ issue, review: null, diff, entries, foundation: found?.review ?? null, held: newDeleted })
       : null;
@@ -3704,12 +3709,9 @@ async function main() {
         return d && now ? { ...f, stands: now.held.some((h) => h.project === d.project && h.key === d.key && h.path === d.path) } : f;
       });
     }
-    if (findings.some((f) => lineOfFinding(f.body))) {
-      const parent = await projectParent({ issue, read: projectReads, here: repo.full, objectiveLabel: inputs.objectiveLabel }).catch(projectUnread("this Objective's parent"));
-      const keys = parent ? acceptanceEntries(parent.body).map((e) => lineKey(e.text)) : null;
-      findings = findings.map((f) => (lineOfFinding(f.body) ? { ...f, later: splitPart, ...(keys ? { parent: parent.number, listed: keys.includes(lineOfFinding(f.body)) } : {}) } : f));
-    }
-    return findings;
+    if (!findings.some((f) => lineOfFinding(f.body))) return findings;
+    if (splitPart) return findings.map((f) => lineOfFinding(f.body) ? { ...f, later: true } : f);
+    return (await lineFacts(findings, projectAt(head)).catch(projectUnread("its project's lines"))) ?? findings;
   };
   const answerCheck = async (findings, repliesText, headGreen = null) => {
     await installed();

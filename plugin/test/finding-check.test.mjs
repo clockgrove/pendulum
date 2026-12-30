@@ -26,7 +26,7 @@ import { answerPrompt, findingReads } from "../scripts/review.mjs";
 import { afterAnswers, answeredBy, findingsOf as openOf, refusal, runSteps, summaryOf, threadNodes } from "./fixtures/review-steps.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
-import { lineKey, linesFixed, linesIn, linesMark, linesNote, projectRule } from "../scripts/lib/project.mjs";
+import { lineFindings, lineKey, linesFixed, linesIn, linesJudged, linesMark, linesNote, projectRule } from "../scripts/lib/project.mjs";
 
 const SELF = "pendulum-app[bot]";
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -315,15 +315,24 @@ test("#1738: a held deletion's finding that Pendulum reads as still standing sta
 test("#1964: the re-check can return only the project's own line in a mixed review", () => {
   const line = { id: 100, body: findingLine({ project: lineKey("restart") }), parent: 9, listed: true };
   const deletion = findingLine({ deleted: { project: 9, key: lineKey("restart"), path: "a" } });
-  const others = [{ id: 200, body: "restart" }, { ...line, id: 300, writer: true }, { ...line, id: 400, from: CODE_SCANNING }, { id: 500, body: deletion }];
+  const others = [{ id: 200, body: "restart" }, { ...line, id: 300, writer: true }, { ...line, id: 400, from: CODE_SCANNING }, { id: 500, body: deletion }, { ...line, id: 600, deletes: true }];
   const items = [line, ...others];
   const offered = (xs) => recheckSchema(xs).properties.findings.items.properties.verdict.enum.includes("returned");
   assert.equal(offered(items), true);
   assert.equal(offered([{ ...line, later: true }, ...others]), false);
   const findings = items.map(({ id }) => ({ id, verdict: "returned" }));
   const result = recheckResults(items, { ok: true, structured: { findings } });
-  assert.deepEqual(result.filter((v) => v.verdict).map((v) => v.id), [line.id]);
+  assert.deepEqual(result.filter((v) => v.verdict === "returned").map((v) => v.id), [line.id]);
+  assert.deepEqual(result.filter((v) => v.verdict === "unresolved").map((v) => v.id), others.map((v) => v.id));
 });
+
+test("#1964: a return on an ordinary finding is judged and stays open", () =>
+  asPendulum(async () => {
+    const w = pr({ lineComments: [root(100, "a", 1, "restart")] });
+    const repliesText = JSON.stringify([{ id: 100, body: "later" }]);
+    const { result } = await checked(w, { findings: await list(w), repliesText, check: sure("returned").check });
+    assert.deepEqual([result.open, result.unjudged, result.outcomes], [[100], [], [{ id: 100, outcome: "not-fixed" }]]);
+  }));
 
 test("#1964: a returned line settles the thread and leaves the project the part still missing", () =>
   asPendulum(async () => {
@@ -341,6 +350,11 @@ test("#1964: a returned line settles the thread and leaves the project the part 
     const note = `${linesMark(7)}\n${linesNote(9, updated)}`;
     const lines = linesIn([{ body: note }], 7, () => true);
     assert.deepEqual([lines.met, lines.unmet, lines.why[key]], [[], [key], missing]);
+    // A later pass refreshes the evidence without raising the settled line again.
+    const assigned = [{ id: "1", key, text: missing }];
+    const next = linesJudged({ lines: [{ line: "1", met: false, evidence: "restore" }] }, assigned);
+    const again = lineFindings(9, assigned, next, answersOf({ comments: after }));
+    assert.deepEqual([again, next.unmet, next.why[key]], [[], [key], "restore"]);
   }));
 
 test("#1738: a named test settles no project finding: the re-check decides it by its rule", async () => {
