@@ -12,7 +12,7 @@
         "path": "plugin",
         "ref": "main"
       },
-      "description": "Label a GitHub issue and walk away: a coding agent (Claude Code, Codex or Copilot CLI) plans, builds and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
+      "description": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want and walk away: it files a GitHub issue, an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
       "homepage": "https://github.com/clockgrove/pendulum#readme",
       "keywords": [
         "claude-code",

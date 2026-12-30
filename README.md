@@ -16,7 +16,7 @@
 
 </div>
 
-File a GitHub issue with a goal and acceptance entries, then walk away. Claude Code, Codex or Copilot CLI builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
+Tell Claude Code, Codex or Copilot CLI what you want, then walk away. It files a GitHub issue with you, an agent builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
 
 ## Quick start
 
@@ -49,14 +49,14 @@ copilot -i "Set up Pendulum for this repository."
 Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, a ruleset), and you save the model credential with `gh secret set`. For a first run it recommends $5 per job, one Objective at a time, and merging left to you.
 
 1. Merge the setup PR and ask "Is Pendulum set up correctly here?" It ends with `ready`, or names each fix.
-2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read it, then say "start it".
+2. Say "File a Pendulum Objective: …" with what you want. Read the draft ([example](docs/USAGE.md#write-an-objective)), then say "start it".
 3. Follow the issue until a reviewed PR waits for your merge.
 
 [Manual setup](docs/INSTALL.md#set-it-up) needs no plugin.
 
 ## How it works
 
-1. **You write an Objective:** an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. `pendulum start` removes `pendulum:draft` and queues it.
+1. **Your agent writes an Objective with you:** an issue with a Goal and Acceptance entries. A fresh agent checks a batch against your code first.
 
    <img src="assets/screenshots/objective-issue.png" width="720" alt="An Objective: Goal, Acceptance, then pendulum:draft removed.">
 
