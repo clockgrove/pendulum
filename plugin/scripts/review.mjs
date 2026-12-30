@@ -30,7 +30,7 @@ import { labelsNow, blockedByRelations, mirrorComments, addLabels, setDraft, ups
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput, splitValidation } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationLists, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationLists, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openReviewAnswers } from "./lib/kept-review.mjs";
@@ -61,7 +61,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/hunks.mjs";
-import { EXIT_FILE, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed, validationConflict } from "./lib/update.mjs";
+import { EXIT_FILE, conflictNow, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed, validationConflict } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
 import { askReview, mayHaveReview, relabelSteps } from "./lib/labels.mjs";
@@ -2175,7 +2175,7 @@ function reviewMerge(job, st, { outbox, installed, io, decisions, passEnv, event
 
 /** Before reading validation markers, take any scripts the head lacks even on a mergeable PR. */
 export async function reviewUpdates(st, { outbox, rebase }, readConflict, updateOrEnd) {
-  while (rebase.scripts.behind || conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge) || (await readConflict())) {
+  while (rebase.scripts.behind || (await conflictNow(st.pr, outbox.expected(), outbox)) || (await readConflict())) {
     const result = await updateOrEnd();
     if (result.finished) return false;
     if (!result.resolved) break;
@@ -2795,7 +2795,7 @@ async function main() {
   const update = (args) => reviewUpdate(job, st, { ...tree, installed, io, decisions, passEnv, eventsFile, session, taskCard, regeneration, drift, stageProgress }, { ...ends, movedEnd, publish, passCap, mark, over }, args);
   const readConflict = async () => {
     st.pr = await getPr(repo, st.pr.number, token);
-    return conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge);
+    return conflictNow(st.pr, outbox.expected(), outbox);
   };
   const updateOrEnd = async (args) => {
     const result = await update(args);

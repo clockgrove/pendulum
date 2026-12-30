@@ -1,9 +1,9 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { conflictsAt, prNotes, setSelf } from "../scripts/lib/logic.mjs";
+import { prNotes, setSelf } from "../scripts/lib/logic.mjs";
 import { rebaseNotice, validationLoop } from "../scripts/lib/session.mjs";
-import { pushUpdate } from "../scripts/lib/update.mjs";
+import { conflictNow, pushUpdate } from "../scripts/lib/update.mjs";
 import { validatePushed, workAttempt, mergeInstallers, workConflict, workRebase, workResolution, workResume, workSendBack } from "../scripts/worker.mjs";
 
 const job = { repo: { full: "o/r" }, issue: 7, inputs: { harness: "codex" } };
@@ -222,6 +222,8 @@ async function validating() {
   outbox.passRefs = async () => ({ head });
   outbox.agentGit = async () => ({ code: 0, stdout: "" });
   outbox.refresh = async () => draft.onto;
+  outbox.baseNow = outbox.refresh;
+  outbox.updateOwed = async () => !installs.includes(draft.onto);
   outbox.update = async () => ({ draft: { ...draft, from: head } });
   outbox.putOnDraft = async () => ({ code: 0 });
   outbox.push = async () => { head += "a"; return true; };
@@ -247,16 +249,25 @@ test("a stale conflict on the base just merged keeps the validated hand-off", as
   assert.deepEqual([v.handedOff, v.passes, notes.length], [outbox.expected(), 2, 1]);
 });
 
-test("a checked merge suppresses a stale conflict only until the base moves", () => {
-  const checked = { head: draft.from, base: draft.onto };
-  const dirty = (sha) => conflictsAt({ ...openPr, base: { sha } }, checked.head, checked);
-  assert.equal(dirty(checked.base), false);
-  assert.equal(dirty("fed"), true);
+test("a checked merge answers a conflict GitHub still reports only until the default branch moves", async () => {
+  const at = (base) => conflictNow({ ...openPr, base: { sha: "old" } }, draft.from, { checkedMerge: { head: draft.from, base: draft.onto }, baseNow: async () => base });
+  assert.deepEqual([await at(draft.onto), await at("fed")], [false, true]);
+});
+
+test("a push that replaces the stage's merge and still conflicts is no resolved base", async () => {
+  const { onConflict, outbox } = await validating();
+  await onConflict();
+  const merged = outbox.expected();
+  outbox.expected = () => "person";
+  outbox.passRefs = async () => ({ head: "person" });
+  outbox.updateOwed = async () => outbox.expected() !== merged;
+  assert.equal(await onConflict(), null);
 });
 
 test("each resolution installs once and regenerates against its own base", async () => {
   const { onConflict, installs, outbox } = await validating();
   await onConflict();
+  outbox.updateOwed = async () => true;
   await onConflict({ ...draft, from: outbox.expected(), onto: "fed" });
   assert.deepEqual(installs, [draft.onto, "fed"]);
 });
@@ -267,6 +278,7 @@ test("a rebase reports the whole resolution even when another merge changed its 
   st.rebaseStage = { conflict: true };
   await onConflict();
   const from = outbox.expected();
+  outbox.updateOwed = async () => true;
   await onConflict({ ...draft, from, onto: "fed" });
   assert.deepEqual(notes.map((n) => n.key), ["abc:def", `${from}:fed`]);
   assert.deepEqual(workResolution(update.rebase, outbox, outbox.expected()), { from: draft.from, to: outbox.expected() });

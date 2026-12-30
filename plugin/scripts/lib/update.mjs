@@ -8,7 +8,7 @@ import { githubNow } from "./github.mjs";
 import { USAGE_LIMIT, ranNoTurn } from "./harness.mjs";
 import { shellQuote } from "./handover.mjs";
 import { commandFailed, log } from "./inputs.mjs";
-import { QUESTION_CAUSE, conflictFiles, cutOffStop, decisionsSection, ontoRecord, standingQuestions } from "./logic.mjs";
+import { QUESTION_CAUSE, conflictFiles, conflictsAt, cutOffStop, decisionsSection, ontoRecord, standingQuestions } from "./logic.mjs";
 import { unreachable } from "./network.mjs";
 import { cutOffStands } from "./usage.mjs";
 
@@ -411,6 +411,17 @@ export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, 
 }
 
 /**
+ * Whether the PR conflicts at `sha` as GitHub says it (conflictsAt), unless this stage's mirror merged that head with the
+ * default branch where it still is (conflictUpdate): GitHub's reading is then an old one. The PR's own `base.sha` does not
+ * follow the default branch, so the branch itself is asked.
+ */
+export async function conflictNow(pr, sha, outbox) {
+  if (!conflictsAt(pr, sha)) return false;
+  const checked = outbox?.checkedMerge;
+  return checked?.head !== sha || (await outbox.baseNow()) !== checked.base;
+}
+
+/**
  * A clean update can wait for the next push (skipped). A base the branch already holds needs no update
  * (current). Remember either finding for this head and base so a stale PR read cannot keep interrupting checks.
  * A required update cannot wait for the dispatcher. Return its refusal to the stage.
@@ -423,10 +434,12 @@ export async function conflictUpdate(outbox, { draft, last, beforePass = false, 
   if (changed && required) return decline("the checkout is not on the pushed head");
   if (beforePass && changed && !draft) return { skipped: true };
   const base = draft?.onto ?? await outbox.refresh();
-  if (base === last || !(await outbox.updateOwed())) {
+  if (!(await outbox.updateOwed())) {
     outbox.checkedMerge = { head, base };
     return required ? decline("the branch is already up to date") : { current: true };
   }
+  // Another push can replace the merge this stage made of the same base: a second pass on it cannot make progress.
+  if (base === last) return decline("the branch was pushed again without the merge this stage made");
   if (await outbox.carried()) return decline("the branch still holds another pull request's commits");
   const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
   const target = up.sha || up.draft.sha;
