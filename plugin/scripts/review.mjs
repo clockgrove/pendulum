@@ -27,10 +27,10 @@ import { randomBytes } from "node:crypto";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, branchSettings, endInstall, handoverFollow, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { labelsNow, blockedByRelations, mirrorComments, addLabels, setDraft, upsertComment, rest as restCall, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, readWatched, removeLabel, resolvePendulumThreads, rest, reviewThreads, transientError } from "./lib/github.mjs";
-import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandFailed, eventAction, eventSender, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput, splitValidation } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { queueRedCause, REVIEW_LABEL, SAFETY_ONLY, removalFinding, acceptanceEntries, capReached, conflictFiles, conflictsAt, copilotCount, costByPhase, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffPaths, findingPath, ruleFileCandidates, promptDiff, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, sumSpend, toolchainFile, validationLists, validationOutweighs, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { agentUser, handed, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openReviewAnswers } from "./lib/kept-review.mjs";
@@ -73,7 +73,7 @@ import { decidedEntries } from "./lib/proofs.mjs";
 import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { RECHECK_VERDICTS, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck, settleOwed } from "./lib/finding-check.mjs";
+import { RECHECK_VERDICTS, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck, openFocusedTestCheck, settleOwed } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -319,7 +319,14 @@ export const ruleFilesBrief = (files, base) => {
   ].join(" ");
 };
 
-export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], project = null, part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
+/** The reviewer, finding check and resumed answer pass don't get the worker's task card. */
+function validationBrief(commands) {
+  if (!commands.length) return "";
+  const { validation, named_tests } = validationLists(commands);
+  return `Validation commands: ${validation}. Commands for single tests only: ${named_tests}.`;
+}
+
+export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, validation = [], decisions = [], project = null, part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
@@ -333,6 +340,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ruleFilesBrief(ruleFiles, ruleBase),
+    ...(validation.length ? [validationBrief(validation)] : []),
     ...(part ? [splitPartBrief(part)] : []),
     ...(project?.lines.length ? [linesBrief(project.parent, project.lines)] : []),
     ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
@@ -382,13 +390,14 @@ export async function reviewerCall(io, call, run = runHarness) {
  * only: the first pass judges the acceptance entries. `earlier` (handoff.mjs earlierReview) goes in the prompt itself: on
  * a backend that runs both passes at once, the first pass's call writes $PENDULUM_IN after this one starts.
  */
-export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, since = null, scoped = null, conflicts = null, conflictOnly = false, earlier = null, policy = "all", generated = null }) {
+export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, validation = [], since = null, scoped = null, conflicts = null, conflictOnly = false, earlier = null, policy = "all", generated = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/${FOUNDATION_AGENT}${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   return [
     `You are the Pendulum reviewer's foundation pass for the pull request on issue #${issue}: ${issueTitle}. The Objective is labelled \`pendulum:foundation\`: later work builds on what it adds.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr), its reference.md section "Foundation review", exactly. Another pass reviews the rest of the PR and judges the acceptance entries; this pass does neither.`,
     "Read the repository as you need to: the callers are in the checkout, on the PR's head. Do NOT post anything to GitHub yourself: the job posts your findings with the other pass's. Your answer is one JSON object of this shape, which the run's answer schema checks; the end of this prompt says how to deliver it:",
     '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
     "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the id of the acceptance entry the finding falls under, exactly as the issue's list gives it, else `foundation`.",
+    ...(validation.length ? [validationBrief(validation)] : []),
     ...(since ? [sinceBrief(since, { judge: false, scoped, conflicts, conflictOnly })] : []),
     ...(earlier ? [earlierBrief('under "Earlier findings" below')] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
@@ -1653,7 +1662,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
     ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed (${queueRedCause(red.failure)}). Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
     : "";
   const ask = comments.length
-    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or decline it with a one-line reason (the acceptance entry or repository rule that makes it wrong, what the code does that shows the defect is not there, or that it asks only for a preference). Settle every comment on this PR, never in another issue. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
+    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or decline it with a one-line reason (the acceptance entry or repository rule that makes it wrong, what the code does that shows the defect is not there, or that it asks only for a preference). Settle every comment on this PR, never in another issue. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation or single-test command, exactly as listed>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
     : afterPush
       ? `A maintainer commented on PR #${prNumber} after the last pass read the decisions (new or edited comments). Apply the decisions below to the branch: they are the specification where they differ from the code or your assumptions. If a decision asks for nothing to change, change nothing for it.${red ? ` ${redAsk}` : ""}`
       : question
@@ -2990,7 +2999,7 @@ async function main() {
   // The hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
   const entries = acceptanceEntries(issueData.body);
-  const brief = { issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated };
+  const brief = { issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: st.pr.body, diff: reviewDiff, since: sinceReviewed, scoped, conflicts, conflictOnly: read.scope.conflictOnly, earlier, harness: inputs.reviewerHarness, validation: inputs.validation, policy: inputs.reviewPolicy, generated };
   const reviewRequest = alreadyReviewed ? null : reviewerRequest({ ...brief, ruleFiles, ruleBase, lfsLeftOut: st.lfsAsked ? outbox.lfsLeftOut : null, ciOpen: !!st.ciAsked, merges: read.merges, decisions, project, part, handoverPatch }, entries);
   const foundationRequest = foundationDue ? { prompt: foundationPrompt(brief), schema: reviewSchema({ entries, foundation: true }) } : null;
   const saved = local && (reviewRequest || foundationRequest) ? openReviewAnswers({ usageDir, reentry: st.reentry, progress, review: reviewRequest?.compare, foundation: foundationRequest, entries, inputs, issueData, decisions, pr: st.pr.number, read, earlier, ruleFiles, parts: io.reviewerParts() }) : null;
@@ -3432,7 +3441,7 @@ async function main() {
   // each to its first 64 KiB, the bound this prompt's one AGENTS.md read had; last, so a long one never cuts the rest.
   const findingRules = () => {
     const cut = (text) => Buffer.from(text).subarray(0, 64 * 1024).toString();
-    return [`Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : "", ...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`)].filter(Boolean).join("\n\n");
+    return [`Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, validationBrief(inputs.validation), ...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`)].filter(Boolean).join("\n\n");
   };
   // The hand-over as the answer pass left it (#705): the one its hand-over directory holds (handoverChecker), else the one Pendulum's
   // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.
@@ -3472,10 +3481,9 @@ async function main() {
     const head = outbox.expected() || st.pr.head.sha;
     // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
     // ended green on it (validatedHead, or the wait beside the judging: headGreen), and it is no red the stage held
-    // (heldRed), which the answer pass may have fixed beside the finding. The finding's commit counts as the code without
-    // the fix only then; a red of the named test on a head known green is its arguments', not a failed fix (#927).
+    // (heldRed), which the answer pass may have fixed beside the finding. This covers only commands run whole (#927).
     const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, st.pr.number, issue, sha, token)));
-    const runTest = namedTestRunner({ checkout: st.checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
+    const runTest = namedTestRunner({ checkout: st.checkout, commands: inputs.validation, env: passEnv, head, knownGreen, focused: openFocusedTestCheck({ inputs, stage: decisionStage }), timeoutMs: () => remainingMs(deadlineAt) });
     const handoverText = await handoverNow();
     return { head, handover: handoverText, args: { repo, issue, prNumber: st.pr.number, findings: await projectFacts(findings, head), repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: st.pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
   };
@@ -3765,7 +3773,7 @@ async function main() {
           onResume: answerLive.onResume,
           ...workerRun(inputs),
           resume,
-          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: st.pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
+          prompt: answerPrompt({ taskCard: resume ? validationBrief(inputs.validation) : taskCard, prNumber: st.pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
           // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
           ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: st.pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }) } : {}),
           maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
@@ -3974,7 +3982,7 @@ async function main() {
     // The answer pass's own result counts: one that failed while applying maintainers' decisions Blocks even on green
     // validation (green proves the old code, not the change asked for); one that only answered findings is judged as
     // the worker's run is, where green validation outweighs a late harness error.
-    const answerOk = !answerRun || answerRun.ok || (!answerQuestion && validationOutweighs(validation, inputs.validation.length));
+    const answerOk = !answerRun || answerRun.ok || (!answerQuestion && validationOutweighs(validation, splitValidation(inputs.validation).whole.length));
     // A PR that started conflicting during validation is not red: every other gate still decides (a Question, a Blocked
     // answer, findings still open past their answer rounds); a delivered exit merges nothing and goes to the dispatcher's
     // send-back, whose rebase brings it back to review, where open findings within their rounds get their answer (#677).
