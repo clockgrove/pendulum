@@ -21,10 +21,11 @@ import { labelTrust } from "./stop.mjs";
  */
 export async function openRedIssues(repo, labels, opts) {
   const found = new Map();
-  for (const label of labels) {
-    for (const i of await listIssuesByLabel(repo, label, opts)) {
+  const lists = await Promise.all(labels.map((label) => listIssuesByLabel(repo, label, opts)));
+  for (const [index, issues] of lists.entries()) {
+    for (const i of issues) {
       const had = found.get(i.number) ?? { number: i.number, labels: [] };
-      had.labels.push(label);
+      had.labels.push(labels[index]);
       found.set(i.number, had);
     }
   }

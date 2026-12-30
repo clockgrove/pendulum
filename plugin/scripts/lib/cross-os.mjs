@@ -12,6 +12,7 @@
 // is dispatched and waited for by this same machinery, under the same rules and bound.
 import { stageRoute } from "./backend.mjs";
 import { githubNow, rest } from "./github.mjs";
+import { commitWorkflows } from "./workflows.mjs";
 import { BLOCK_CAUSES } from "./logic.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./yaml.mjs";
 
@@ -155,7 +156,7 @@ export function legsUnmade(setting, run, sha, runs, kind = CROSS_OS) {
 
 /**
  * The checks the cross-OS loop waits for (session.mjs validationLoop's `checks`): the legs, read with `token` (the
- * check runs) and `actionsToken` (the workflow file, its runs, the jobs, a rerun, the dispatch), and these hooks:
+ * check runs and workflow file) and `actionsToken` (runs, jobs, reruns and dispatch), and these hooks:
  * - `request(sha, {remainingMs})`, before the wait on a head (`remainingMs`: what is left of the stage's wall clock):
  *   the named workflow as `sha` has it must pass workflowProblem; a dispatched, not cancelled run of it on `sha` is reused; else the workflow is dispatched on `branch`, asking for the run's details
  *   (`return_run_details`: GitHub then answers 200 with the run's id, which must be on `sha`; an answer without one, 204,
@@ -227,7 +228,7 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
       // The copy of the workflow a dispatched run on this head runs.
       let doc;
       try {
-        doc = parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(workflow)}?ref=${sha}`, { token: actionsToken, raw: "Accept: application/vnd.github.raw+json" })));
+        doc = parseYaml(await commitWorkflows(repo, token)(sha, `.github/workflows/${workflow}`));
       } catch (e) {
         return e.status === 404 ? refused(`no workflow .github/workflows/${workflow} on ${sha.slice(0, 7)}; fix ${kind.workflowSetting}, then resume`) : refused(`.github/workflows/${workflow} could not be read on ${sha.slice(0, 7)}: ${String(e.message || e).slice(0, 160)}`, e.status === 403 ? "setup" : "outage");
       }

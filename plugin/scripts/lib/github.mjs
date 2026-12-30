@@ -1444,7 +1444,7 @@ export const readKey = (url, { raw = null, token = null } = {}) => `${tokenTag(t
  * The stage process's read cache (#1021): rest makes every GET of the process conditional through it when its caller
  * gives none, so a page the stage read before answers 304 while it is unchanged, which GitHub's rate limit does not count.
  * With `file` (local mode: stageReadsFile), the cache starts from the pages earlier stages on this machine kept there,
- * and leaves its own there as the process exits (saveReads): a repository's settings, workflow files, writers and the
+ * and leaves its own there as the process exits (saveReads): a repository's settings, writers and the
  * token's own login, which every stage start reads, answer 304 while unchanged. GitHub still answers every read.
  */
 let STAGE_READS = null;
@@ -3243,8 +3243,8 @@ export const statusRun = (x) => ({ id: x.id, name: x.context, status: x.state ==
  * as "nothing running".
  */
 export async function queueCommitChecks(repo, sha, opts) {
-  const runs = (await checkRuns(repo, sha, opts, { all: true })).map(commitCheck);
-  return [...runs, ...(await commitStatuses(repo, sha, opts)).map(statusRun).map(commitCheck)];
+  const [runs, statuses] = await Promise.all([checkRuns(repo, sha, opts, { all: true }), commitStatuses(repo, sha, opts)]);
+  return [...runs, ...statuses.map(statusRun)].map(commitCheck);
 }
 
 /** The gate's first request and the very same checks for judging progress. A failed read never means no CI. */
@@ -3292,14 +3292,10 @@ export async function stepDurations(repo, { runId, jobName, stepName }, opts, ca
  * merge_queue rule), or null when no such rule is readable.
  */
 export async function queueCheckTimeout(repo, opts) {
-  const branch = (await getRepo(repo, opts)).default_branch;
-  for (const r of await listRulesets(repo, opts)) {
-    if (r.target !== "branch" || r.enforcement !== "active") continue;
-    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
-    const inc = full?.conditions?.ref_name?.include || [];
-    if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
-    const m = Number((full.rules || []).find((rule) => rule.type === "merge_queue")?.parameters?.check_response_timeout_minutes);
+  const { branch, ids } = await branchRulesets(repo, opts);
+  for (const id of ids) {
+    const full = await rest(`repos/${repo.full}/rulesets/${id}`, opts);
+    const m = Number(rulesOn(full, branch).find((rule) => rule.type === "merge_queue")?.parameters?.check_response_timeout_minutes);
     if (Number.isFinite(m) && m > 0) return m;
   }
   return null;
@@ -3347,10 +3343,15 @@ export async function requiredChecks(repo, opts) {
 /** A commit's combined status (GitHub's `commits/{sha}/status`) as check runs: each status by its context, pending in progress. */
 export const statusChecks = (st) => (st?.statuses || []).map((x) => ({ name: x.context, id: x.id, started_at: x.updated_at, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "success" ? "success" : x.state === "pending" ? null : "failure" }));
 
+/** The check runs and commit statuses a stage judges together. */
+export async function commitChecks(repo, sha, opts) {
+  const [runs, statuses] = await Promise.all([checkRuns(repo, sha, opts), commitStatuses(repo, sha, opts)]);
+  return [...runs, ...statusChecks({ statuses })];
+}
+
 /** The named checks on a commit, from its check-runs and its commit statuses (logic.mjs evaluateChecks). */
 export async function checksOn(repo, sha, names, opts) {
-  const [runs, statuses] = await Promise.all([checkRuns(repo, sha, opts), commitStatuses(repo, sha, opts)]);
-  return evaluateChecks(names, [...runs, ...statusChecks({ statuses })]);
+  return evaluateChecks(names, await commitChecks(repo, sha, opts));
 }
 
 /** One commit as the REST API shows it (parents, committer, signature verification). */
@@ -3856,12 +3857,17 @@ export async function hasMergeQueue(repo, opts) {
 
 /** The repository's default `branch` and the `ids` of its active rulesets for branches, which only its own page names the branches of (rulesOn). */
 async function branchRulesets(repo, opts) {
-  const [{ default_branch: branch }, list] = await Promise.all([getRepo(repo, opts), listRulesets(repo, opts)]);
-  return { branch, ids: list.filter((r) => r.target === "branch" && r.enforcement === "active").map((r) => r.id) };
+  const [{ default_branch: branch }, ids] = await Promise.all([getRepo(repo, opts), activeBranchRulesets(repo, opts)]);
+  return { branch, ids };
+}
+
+export async function activeBranchRulesets(repo, opts) {
+  const list = await listRulesets(repo, opts);
+  return list.filter((r) => r.target === "branch" && r.enforcement === "active").map((r) => r.id);
 }
 
 /** The rules a ruleset (`full`, its own page) sets on the default branch `branch`; none when it is for other branches. */
-const rulesOn = (full, branch) => ((full?.conditions?.ref_name?.include || []).some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH") ? full.rules || [] : []);
+export const rulesOn = (full, branch) => ((full?.conditions?.ref_name?.include || []).some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH") ? full.rules || [] : []);
 
 /**
  * Whether the default branch's rules require a PR's branch to be up to date before it merges (GitHub's "require
@@ -3931,7 +3937,11 @@ const primed = new Map();
 export const writersFresh = (repoFull, at, now = Date.now()) => sameRepo(writersRepo(), repoFull) && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
 export async function primeWriters(repo, opts, { maintainers = null } = {}) {
   if (maintainers) setMaintainers(repo.full, maintainers);
-  if (!selfLogin()) await primeSelf(opts);
+  const [, known] = await Promise.all([selfLogin() || primeSelf(opts), refreshWriters(repo, opts)]);
+  return known;
+}
+
+async function refreshWriters(repo, opts) {
   // A long-lived loop (local serve) re-reads them, so access revoked meanwhile stops counting within minutes.
   // Fresh and for this repository: the list is one per process, so another repository's read never counts here.
   // Listed too: reads for another repository start the list over (logic.mjs setVerified), so this one's is read again.

@@ -53,14 +53,13 @@ export function rerunAfter(comments, n, { self = null, mine, timeline = [] }) {
  * only theirs. `self`, this stage's progress comment key (`<stage>:<run id>`), is left out with its vendor comment: the
  * stage asking has spent nothing yet. A failed read throws, as the stage's other gates do.
  */
-export async function capGate({ repo, issue, cap, pr = null, notify, opts, apply, before = null, stage, self = null, appId = null, comments = null, timeline = null, records = async () => [] }) {
+export async function capGate({ repo, issue, cap, pr = null, notify, opts, apply, before = null, stage, self = null, appId = null, comments, timeline, records = async () => [] }) {
   if (!(Number(cap) > 0)) return { ok: true, spent: null };
   const n = Number(issue);
   const own = self ? [`<!-- pendulum:${n}:progress:${self} -->`, `<!-- pendulum:${n}:vendor:${self} -->`] : [];
-  const all = withStageSections(comments ?? (await listComments(repo, n, opts)), n).filter((c) => !own.some((m) => (c.body || "").startsWith(m)));
+  const all = withStageSections(comments, n).filter((c) => !own.some((m) => (c.body || "").startsWith(m)));
   const mine = pendulumOwn(appId);
-  const events = timeline ?? ((await rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true })) || []);
-  const since = objectiveWindow(all.filter((c) => mine(c)), events);
+  const since = objectiveWindow(all.filter((c) => mine(c)), timeline || []);
   const inWindow = all.filter((c) => !since || Date.parse(c.created_at) >= Date.parse(since));
   const want = unlinedStages(inWindow, n, mine);
   const spent = objectiveSpend({ issue: n, comments: all, records: want.length ? await records(n, want) : [], mine, since });
@@ -81,10 +80,14 @@ export async function capGate({ repo, issue, cap, pr = null, notify, opts, apply
 export async function stageStart({ inputs, repo, issue, pr = null, opts, apply, before = null, stage, self = null }) {
   const n = Number(issue);
   const appId = inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null;
-  const comments = await listComments(repo, n, opts);
+  const cap = inputs.maxObjectiveUsd;
+  const [comments, timeline] = await Promise.all([
+    listComments(repo, n, opts),
+    Number(cap) > 0 ? rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true }) : null,
+  ]);
   const afterBlock = rerunAfter(comments, n, { self, mine: pendulumOwn(appId) });
   const token = inputs.githubToken || opts.token;
-  const r = await capGate({ repo, issue: n, cap: inputs.maxObjectiveUsd, pr, notify: inputs.notify, opts, apply, before, stage, self, appId, comments, records: (k, want) => objectiveRecords(repo, k, { token, want, download: (a) => downloadArtifactResult(repo, a, token) }) });
+  const r = await capGate({ repo, issue: n, cap, pr, notify: inputs.notify, opts, apply, before, stage, self, appId, comments, timeline, records: (k, want) => objectiveRecords(repo, k, { token, want, download: (a) => downloadArtifactResult(repo, a, token) }) });
   if (r.ok && r.spent) log(`max_objective_usd: the Objective's known spend${r.since ? ` since ${logTime(r.since)}` : ""} is ${totalWords(r.spent)} of ${usd(Number(inputs.maxObjectiveUsd))}${unknownWords(r.spent.unknown)}`);
   return { ...r, afterBlock };
 }
