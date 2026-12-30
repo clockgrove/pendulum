@@ -6,7 +6,7 @@
 //   each fix pass was started for (its `fix` steps); and a local stage's first-time clone (its `setup` step marked `first`).
 // - objectiveTime: the clock from its start to its end, each moment in the first of these layers that covers it: a
 //   harness pass by kind (the stage's ledger times), a validation command, a wait on checks in a stage, the rest of a
-//   stage, a Block, a hold (paused, a Question), blocking issues, the merge queue, then what the last exit record before
+//   stage, a Block, a hold (paused, a Question), blocking issues, Draft, the merge queue, then what the last exit record before
 //   it says the Objective waited on until its next stage, then the time before its first stage (`starting`: no record
 //   says what held it); else `between`. The parts add up to the clock.
 import { FINDINGS_MAX, lastRecord, recordLine } from "./logic.mjs";
@@ -14,7 +14,7 @@ import { checkFields } from "./check-costs.mjs";
 import { passKind } from "./usage.mjs";
 
 /** The parts of an Objective's clock, in the order a moment is given to the first that covers it. */
-export const TIME_PARTS = Object.freeze(["build", "conflict", "review", "answer", "fix", "validation", "checks", "stage", "blocked", "onHold", "blockedBy", "mergeQueue", "defaultBranch", "outsideReview", "ready", "queued", "starting", "between"]);
+export const TIME_PARTS = Object.freeze(["build", "conflict", "review", "answer", "fix", "validation", "checks", "stage", "blocked", "onHold", "blockedBy", "draft", "mergeQueue", "defaultBranch", "outsideReview", "ready", "queued", "starting", "between"]);
 /** Bound display names. Local checks keep the configured text for exact comparisons. */
 export const STEP_COMMAND_CHARS = 200;
 const commandName = (command, kind) => kind ? command : command.slice(0, STEP_COMMAND_CHARS);
@@ -109,7 +109,7 @@ export function exitPart(r) {
   return null;
 }
 /** A finish card's hold (finish-card.mjs holdsOf, blockedWaits) as its part. */
-const HOLD_PART = Object.freeze({ blocked: "blocked", question: "onHold", paused: "onHold", "blocked-by": "blockedBy" });
+const HOLD_PART = Object.freeze({ blocked: "blocked", question: "onHold", paused: "onHold", "blocked-by": "blockedBy", draft: "draft" });
 
 /** Each moment of [from, to] given to the first layer ({part, spans}) that covers it, else `between`: ms per part. */
 function partition(from, to, layers) {
@@ -128,7 +128,7 @@ function partition(from, to, layers) {
  * The Objective's time roll-up (pure), or null with no clock (`started` or `ended` unknown, or the end before the start):
  *  stages   its stages in time order, each {key, start, end, ledger (its passes: label, started, ended, decision), steps
  *           (stepsOf, null for none)}
- *  holds    the finish card's holds: {kind (blocked, question, paused, blocked-by), start, end}
+ *  holds    the finish card's holds: {kind (blocked, question, paused, blocked-by, draft), start, end}
  *  queue    its PRs' merge queue entries: {start, end}
  *  exits    its exit records (reconcile.mjs), oldest first: each one's wait runs from its time to the next stage's start
  * Returns {started, ended, wallMs, parts (ms per TIME_PARTS, adding up to wallMs), commands ({command, runs, failed, ms}:
@@ -148,7 +148,7 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
   add("validation", stages.flatMap((s) => (s.steps?.commands ?? []).map((c) => span(c.ms[0], c.ms[1]))));
   add("checks", stages.flatMap((s) => (s.steps?.waits ?? []).map((w) => span(w[0], w[1]))));
   add("stage", stages.map((s) => span(at(s.start), at(s.end))));
-  for (const part of ["blocked", "onHold", "blockedBy"]) add(part, holds.filter((h) => HOLD_PART[h.kind] === part).map((h) => span(at(h.start), at(h.end))));
+  for (const part of new Set(Object.values(HOLD_PART))) add(part, holds.filter((h) => HOLD_PART[h.kind] === part).map((h) => span(at(h.start), at(h.end))));
   add("mergeQueue", queue.map((q) => span(at(q.start), at(q.end))));
   // Each exit record's wait: from its time to the first stage that started after it, else the clock's end.
   const starts = stages.map((s) => at(s.start)).filter((t) => t !== null).sort((a, b) => a - b);

@@ -3,6 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
 import { ledgerMarker, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { finishCardBody, finishData, readSummary } from "../scripts/lib/finish-card.mjs";
@@ -29,7 +30,7 @@ const stage = (kind, key, from, to, passes, { lines = [], runs = [] } = {}) =>
     stepsMarker(stepsRecord(lines.map(([m, step]) => [t(m), "a line", step]), runs.map(([command, a, b, ok]) => ({ command, start: t(a), end: t(b), ok })), t(from))),
   ].join("\n"));
 
-test("time roll-up: an Objective's stages, exits and merge queue split its wall clock into parts that add up to it, each moment once", () => {
+test("time roll-up: time back in Draft is separate from waiting to start and each moment counts once", () => {
   const comments = [
     // The build: a work pass, two commands side by side (one red), its fix pass for that check, then a wait on CI.
     stage("work", "1", 1, 40, [pass("work-1", 2, 20), pass("validation-fix-1", 31, 38)], {
@@ -46,7 +47,14 @@ test("time roll-up: an Objective's stages, exits and merge queue split its wall 
     ])),
   ];
   const pr = { number: 12, user: bot, created_at: iso(20), merged_at: iso(100), state: "closed", html_url: "https://github.com/acme/app/pull/12", commits: 1, additions: 1, deletions: 0, changed_files: 1 };
-  const timeline = [{ event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "kirk" }, created_at: iso(0) }];
+  const draft = { name: DRAFT_LABEL };
+  const timeline = [
+    { event: "labeled", label: { name: "pendulum:objective" }, created_at: iso(-12) },
+    { event: "labeled", label: draft, created_at: iso(-12) },
+    { event: "unlabeled", label: draft, created_at: iso(-10) },
+    { event: "labeled", label: draft, created_at: iso(-8) },
+    { event: "unlabeled", label: draft, created_at: iso(0) },
+  ];
   setSelf(SELF);
   try {
     const d = finishData({ repo: "acme/app", issue: { number: N, user: { login: "kirk" }, body: "" }, timeline, comments, pulls: [{ pr, timeline: [{ event: "added_to_merge_queue", created_at: iso(95) }, { event: "removed_from_merge_queue", created_at: iso(100) }], reviews: [], reviewComments: [] }] });
@@ -57,12 +65,12 @@ test("time roll-up: an Objective's stages, exits and merge queue split its wall 
       validation: m(9), checks: m(1.5 + 4 + 10),
       // Each stage's own time no pass, command or wait covers.
       stage: m(3.5 + 11 + 6),
-      blocked: 0, onHold: 0, blockedBy: 0, mergeQueue: m(5), defaultBranch: 0, outsideReview: 0,
-      // The minute from the label to the first stage: its own part, before any stage, not time between stages.
-      ready: m(5), queued: m(5), starting: m(1), between: 0,
+      blocked: 0, onHold: 0, blockedBy: 0, draft: m(8), mergeQueue: m(5), defaultBranch: 0, outsideReview: 0,
+      // Two minutes before going back to Draft and one after its release.
+      ready: m(5), queued: m(5), starting: m(3), between: 0,
     });
     assert.equal(Object.values(d.time.parts).reduce((s, x) => s + x, 0), d.time.wallMs);
-    assert.equal(d.time.wallMs, m(100));
+    assert.equal(d.time.wallMs, m(110));
     assert.deepEqual(d.time.commands, [{ command: "npm test", runs: 1, failed: 1, ms: m(9) }, { command: "npm run lint", runs: 1, failed: 0, ms: m(4) }]);
     assert.deepEqual(d.time.fixes, [{ stage: "1", check: "npm test", ms: m(7) }]);
     assert.deepEqual(d.time.rounds, [{ pr: 12, reviews: 2 }]);
@@ -70,7 +78,9 @@ test("time roll-up: an Objective's stages, exits and merge queue split its wall 
     assert.equal(finishCardBody(d).split("\n").find((l) => l.startsWith("- **Review rounds:**")), "- **Review rounds:** 2 (PR #12)");
     assert.equal(d.time.unsplit, 0);
     // The finish card's summary carries it, and reads it back for the report.
-    assert.deepEqual(readSummary(finishCardBody(d), N).time, d.time);
+    const summary = readSummary(finishCardBody(d), N);
+    assert.deepEqual(summary.time, d.time);
+    assert.equal(summary.waitMs, m(8));
   } finally {
     setSelf(null);
   }

@@ -33,7 +33,8 @@ function labelToggles(events, labels) {
   return out;
 }
 
-export const latestDraftEvent = (events) => labelToggles(events, [DRAFT_LABEL]).at(-1) ?? null;
+export const draftEvents = (events) => labelToggles(events, [DRAFT_LABEL]);
+export const latestDraftEvent = (events) => draftEvents(events).at(-1) ?? null;
 
 function sameActor(a, b) {
   if (a?.id && b?.id) return a.id === b.id;

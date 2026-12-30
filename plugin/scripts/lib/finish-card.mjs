@@ -16,7 +16,7 @@
 
 import { dirname } from "node:path";
 import { pendulumBuild } from "./release.mjs";
-import { activationEvents, DRAFT_LABEL, latestDraftEvent, resumeHow } from "./activation.mjs";
+import { activationEvents, DRAFT_LABEL, draftEvents, latestDraftEvent, resumeHow } from "./activation.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
@@ -29,7 +29,7 @@ import { withStageSections, sameRepo, doneLine, doneLines, doneRecord, VERSION_S
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
-import { timeRead } from "./stage-time.mjs";
+import { less, timeRead } from "./stage-time.mjs";
 import { checkHistory, checkLines, readChecks, stageChecks } from "./check-costs.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
@@ -443,6 +443,19 @@ const blockerRepo = (b, repo) => {
 const blockerId = (b, repo) => (Number.isSafeInteger(b?.number) && b.number > 0 && blockerRepo(b, repo) ? `${blockerRepo(b, repo)}#${b.number}` : null);
 const isoTime = (t) => new Date(t).toISOString().replace(".000Z", "Z");
 
+/** Time back in Draft during this run, up to removal or the run's end. A stage winding down keeps its time. */
+function draftHolds(timeline, started, ended, stages) {
+  if (!started) return [];
+  const events = draftEvents(timeline);
+  const running = stages.map((s) => [ms(s.start), ms(s.end)]);
+  return events.flatMap((e, i) => {
+    if (e.event !== "labeled") return [];
+    const from = Math.max(ms(started), ms(e.created_at));
+    const to = Math.min(ms(ended), ms(events[i + 1]?.created_at ?? ended));
+    return less(from, to, running).map(([a, b]) => ({ kind: "draft", start: isoTime(a), end: isoTime(b) }));
+  });
+}
+
 /**
  * The issues that blocked the run before its first stage (#614), from recorded times alone (pure). A wait starts at the
  * issue timeline's `blocked_by_added` event, or at the clock (`started`) when the relation was already there, and ends at
@@ -632,7 +645,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
   const sum = (k) => shown.reduce((s, p) => s + (Number.isInteger(p.pr[k]) ? p.pr[k] : 0), 0);
-  const holds = apart([...blockedWaits({ repo, timeline, blockers, started, stages }), ...holdsOf(n, own.filter((c) => inRun(noticeAt(c))), stages)]);
+  const holds = apart([...draftHolds(timeline, start?.created_at, endAt, stages), ...blockedWaits({ repo, timeline, blockers, started, stages }), ...holdsOf(n, own.filter((c) => inRun(noticeAt(c))), stages)]);
   // The Objective's exit records in its run (reconcile.mjs): what each stage's end says it waited on until the next.
   const exits = own.filter((c) => String(c.body || "").split("\n", 1)[0] === marker(n, "exits")).flatMap((c) => exitRecordsIn(c.body)).filter((r) => inRun(r.at));
   const closer = (timeline || []).filter((e) => e.event === "closed").sort((a, b) => ms(a.created_at) - ms(b.created_at)).at(-1)?.actor?.login;
@@ -656,8 +669,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     // A Block's way on (session.mjs nextStep's code: resume, work, restart, replan, none), when the caller knows it.
     next: BLOCK_NEXT.includes(other?.next) ? other.next : null,
     closer: login(closer),
-    // The run's recorded waits (#589, #614): the issues that blocked it before its first stage, and the time on hold after
-    // each Blocked or Question notice and each paused stage until the next stage started, no time in two of them (apart).
+    // The run's recorded waits in Draft, on blocking issues and after a Block, Question or pause, each moment once.
     holds,
     // What its early start saved (#1729): how long its stages ran while the blocker it was built on was still open.
     ahead: aheadTime({ repo, issue: n, comments: own.filter((c) => inRun(c.created_at)), blockers, stages }),
@@ -789,9 +801,9 @@ export function subline(d) {
 }
 
 /** What a wait was for, in the card's words: "blocked by #12", "waiting for a usage limit"; null when no record names it. */
-const waitWords = (h) => (h.why === "blocked-by" ? `blocked by ${h.cause}` : h.cause ? `waiting for ${h.cause}` : null);
+const waitWords = (h) => (h.kind === "draft" ? "in Draft" : h.why === "blocked-by" ? `blocked by ${h.cause}` : h.cause ? `waiting for ${h.cause}` : null);
 /** The same after a duration in the headline's third line: "blocked by #12", "on a usage limit", "for you"; "on hold" when no record names it. */
-const waitedWords = (h) => (h.why === "blocked-by" ? `blocked by ${h.cause}` : { "usage-limit": "on a usage limit", outage: "on an outage", memory: "for the machine's memory", you: "for you" }[h.why] ?? "on hold");
+const waitedWords = (h) => ({ "usage-limit": "on a usage limit", outage: "on an outage", memory: "for the machine's memory", you: "for you" }[h.why] ?? waitWords(h) ?? "on hold");
 const listed = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
 
 /**
@@ -1233,6 +1245,7 @@ export const TIME_PART_WORDS = Object.freeze({
   blocked: "Blocked",
   onHold: "On hold (paused, a Question, stopped)",
   blockedBy: "Blocked by other issues",
+  draft: "In Draft",
   mergeQueue: "In the merge queue",
   defaultBranch: "Waiting for the default branch's checks",
   outsideReview: "Waiting for an outside reviewer",
@@ -1283,6 +1296,7 @@ function runLog(d) {
   }
   for (const h of d.holds ?? []) {
     if (h.kind === "blocked-by") out.push([h.start, `blocked by ${h.cause}: on hold`], [h.end, `no longer blocked by ${h.cause}`]);
+    else if (h.kind === "draft") out.push([h.start, "on hold in Draft"], [h.end, "Draft hold ended"]);
     else out.push([h.start, `${{ blocked: "Blocked notice", question: "Question notice", paused: h.cause ? `paused for ${h.cause}` : "paused" }[h.kind]}: on hold until the next stage`]);
   }
   for (const p of d.prs) out.push([p.opened, `opened PR #${p.number}`]);
@@ -1354,7 +1368,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const unknown = unknownSentence(d, t);
   if (unknown) details.push(`- **Unknown cost:** ${unknown}`);
   details.push("- **Where figures come from:** times from the issue, the PR and each stage's own record; dollars from each stage's own record. Nothing is estimated.");
-  if (t.waited > 0) details.push(`- **Working and waiting:** ${WAIT_NOTE}`);
+  if (t.waited > 0) details.push(`- **Working and waiting:** ${WAIT_NOTE}${d.time?.parts.draft ? " Waiting includes time back in Draft after activation." : ""}`);
   const times = timeLines(rows);
   if (times.length) details.push(`- **Where each stage's time went:** ${TIME_NOTE}`, ...times);
   details.push("- — in Took means no time was recorded for that row; in Cost, that no AI dollars were (a stage that ran no AI, the merge queue, time on hold).");
@@ -1542,7 +1556,7 @@ const passesRead = (list) => {
   return out.includes(null) ? undefined : out;
 };
 /** The kinds of wait a summary names (finishData's holds): what recorded it. */
-export const WAIT_KINDS = Object.freeze(["blocked-by", "blocked", "question", "paused"]);
+export const WAIT_KINDS = Object.freeze(["blocked-by", "blocked", "question", "paused", "draft"]);
 const BLOCKER = new RegExp(`^(?:${OWNER}/[A-Za-z0-9._-]{1,100})?#[1-9]\\d{0,15}$`);
 /**
  * A summary's waits read back (#614): each {kind (WAIT_KINDS), why (WAIT_WHY, or null), start, end, blockers (a blocked-by
