@@ -942,7 +942,7 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
     const runTest = async () => ({ failed: true, head: "f8f8118f8f8118", run: "node scripts/test.mjs test/store.test.mjs", code: 1, output });
     const { result: out } = await checked(w, { findings: await list(w), repliesText: replies, check: sure("fixed").check, runTest, diffOf });
     // The review stage's exit: open findings and a conflict (review.mjs passes `sendBack: conflict`).
-    assert.match(reviewSrc, /if \(decision\.findingsOpen && !publishRefused && !st\.overBudget && decideExit\(/);
+    assert.match(reviewSrc, /if \(decision\.findingsOpen && !st\.publishRefused && !st\.overBudget && decideExit\(/);
     assert.match(reviewSrc, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy \}/);
     const d = await exitOn(null, { open: await list(w), found: out.found, sendBack: true });
     assert.deepEqual(d.result, { exit: "delivered", rerun: false, reason: `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (test failed: \`node scripts/test.mjs test/store.test.mjs\` exited 1 on f8f8118)); the review after the rebase answers them (round 1 of ${ANSWER_ROUNDS})` });

@@ -1703,6 +1703,18 @@ export function* reviewExitSteps(st, pending, { pre = false, moved = false } = {
   if (pending) yield* pending.post(st);
 }
 
+/**
+ * What ends the stage before its review: a red that stands, a refused push, or a PR that would close another issue (the
+ * next stage skips a validated head, and with it that reading). Null: the review goes on.
+ */
+export function preReviewExit(pre, outbox, st) {
+  const red = (!pre.green && !pre.held) || outbox.failed;
+  if (!red && !st.publishRefused) return null;
+  const d = red ? decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause, stalledUnjudged: pre.stalledUnjudged }, ...pushFields(outbox), sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) }) : {};
+  refusedExit(st, d);
+  return d;
+}
+
 export async function reviewUnready({ pr, agentError }, on) {
   if (agentError) {
     const block = doctorBlock([agentError]);
@@ -2687,8 +2699,8 @@ async function main() {
     // A red that stands Blocks; a red held for the answer pass (pre.held) goes on to it. A refused push Blocks with its
     // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
     // head it left (a person's, taken by a push whose retry was then refused) was never validated.
-    if ((!pre.green && !pre.held) || outbox.failed) {
-      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause, stalledUnjudged: pre.stalledUnjudged }, ...pushFields(outbox), sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+    const d = preReviewExit(pre, outbox, st);
+    if (d) {
       // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();

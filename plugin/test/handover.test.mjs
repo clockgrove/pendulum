@@ -23,7 +23,7 @@ import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated }
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
 import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock, validationLoop } from "../scripts/lib/session.mjs";
 import { workExitSteps } from "../scripts/worker.mjs";
-import { reviewExitSteps } from "../scripts/review.mjs";
+import { preReviewExit, reviewExitSteps } from "../scripts/review.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -838,6 +838,11 @@ test("#1925: a PR that would close another issue Blocks the stage, and its poste
     refusedExit(st, decision);
     assert.deepEqual([decision.exit, decision.reason, st.handoverWarning], ["blocked", refused.message, ""]);
   }
+});
+
+test("#1925: a green head whose PR would close another issue Blocks before it is marked validated", () => {
+  const exits = [{}, { publishRefused: "closes 12" }].map((st) => preReviewExit({ green: true }, {}, st));
+  assert.deepEqual(exits, [null, { exit: "blocked", reason: "closes 12", cause: "work" }]);
 });
 
 test("#1925: a hand-over comment outage reaches the stage's outage handler unchanged", async () => {
