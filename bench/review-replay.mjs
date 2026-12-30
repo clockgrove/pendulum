@@ -151,7 +151,7 @@ async function reviewOne(r) {
   // Short, under /tmp: srt makes its bridge sockets in the temp directory, and a unix socket's path is short.
   const tmp = mkdtempSync("/tmp/rrp-");
   try {
-    const env = stageEnv({ root, tree: wt, home, tmp }, { plugin: true });
+    const env = stageEnv({ root, tree: wt, home, tmp }, { plugin });
     await installPlugin(wt, plugin, { harness: "claude", env });
     const diff = await git(["diff", `${r.candidate.base}..${r.candidate.commit}`]);
     // The rule files the review stage gives the reviewer (review.mjs ruleFilesAt): the base's, never the candidate's, in

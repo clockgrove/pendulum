@@ -72,7 +72,7 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists comma- or newline-separated commands. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. Agents test affected code. Commands run together locally or without `ci_checks`. Review awaits required checks (`review_validation: checks`). Set `review_validation: local` for commands too.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists comma- or newline-separated commands. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. Builders run them once before stopping. Commands run together locally or without `ci_checks`. Review awaits required checks (`review_validation: checks`). Set `review_validation: local` for commands too.
 
 `serial:` runs one command alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML), replies can use `pnpm test` with a file or filter. It never runs whole, even for plan proofs. A whole command or required check must cover those tests. Doctor rejects all-`named:` lists.
 

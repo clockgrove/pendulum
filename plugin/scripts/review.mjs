@@ -324,6 +324,10 @@ function validationBrief(commands) {
   return `Validation commands: ${validation}. Commands for single tests only: ${named_tests}.`;
 }
 
+// A reviewer that tests a doubt on whole groups of tests, or runs again what validation runs, takes longer than its reading (#1949).
+const RUNS_BRIEF =
+  "Run a command only to settle a doubt that reading leaves open, and take the smallest run that could show it: the one test that would notice, once on the code as it is and once with the break, with a time limit that fits it. Never run a suite or a group of tests to see whether it passes: the repository's validation runs on this commit without you, and a red one holds the merge. Measure a figure again only when the diff or the issue gives you a reason to doubt it, and say the reason in your comment.";
+
 export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, validation = [], decisions = [], project = null, part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
@@ -339,6 +343,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(validation.length ? [validationBrief(validation)] : []),
+    RUNS_BRIEF,
     ...(part ? [splitPartBrief(part)] : []),
     ...(project?.lines.length ? [linesBrief(project.parent, project.lines)] : []),
     ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
@@ -396,6 +401,7 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
     '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
     "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the id of the acceptance entry the finding falls under, exactly as the issue's list gives it, else `foundation`.",
     ...(validation.length ? [validationBrief(validation)] : []),
+    RUNS_BRIEF,
     ...(since ? [sinceBrief(since, { judge: false, scoped, conflicts, conflictOnly })] : []),
     ...(earlier ? [earlierBrief('under "Earlier findings" below')] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
