@@ -45,7 +45,7 @@ import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, trustedIssue } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
-import { credentialChecks } from "./doctor.mjs";
+import { credentialChecks, stageScripts } from "./doctor.mjs";
 import { answerDue, answersOf, postAnswers, readAnswers, repliesOf } from "./lib/answers.mjs";
 import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -2031,10 +2031,15 @@ export async function reviewBranch({ repo, issue, token, inputs, progress, branc
     await on.finish("blocked", branchSet.block.reason);
     return null;
   }
+  rebase.scripts = await stageScripts(inputs, outbox, on, st.checkout);
+  if (!rebase.scripts) {
+    preparing.end();
+    return null;
+  }
   return { childBase, conflictEnd, preparing, identity, built, outbox, rebase };
 }
 
-export async function reviewInstall({ repo, issue, token, inputs, progress, branch, access, tmp, pendulumTree, protectedList, deadlineAt }, st, { childBase, preparing, identity, outbox, split }, on) {
+export async function reviewInstall({ repo, issue, token, inputs, progress, branch, access, tmp, pendulumTree, protectedList, deadlineAt }, st, { childBase, preparing, identity, outbox, rebase, split }, on) {
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
@@ -2060,7 +2065,7 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
   await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
   // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
   if (split) await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
-  if (inputs.setup) {
+  const setup = async () => {
     const setupStep = { step: "setup", span: true };
     await progress("setup", setupStep);
     // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
@@ -2068,15 +2073,21 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
     const tree = access.agent ? await outbox.defaultTree() : st.checkout;
     const s = await on.runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed before review:" });
     setupStep.end = Date.now();
+    if (!s.ok) return s;
+    const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
+    Object.assign(childBase, wrote);
+    on.allowAgentEnv(Object.keys(wrote));
+    return s;
+  };
+  let afterMerge = inputs.setup && !access.agent && rebase?.scripts.setup;
+  if (inputs.setup && !afterMerge) {
+    const s = await setup();
     if (!s.ok) {
       await on.drop();
       await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
       await on.finish("blocked", s.reason);
       return null;
     }
-    const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
-    Object.assign(childBase, wrote);
-    on.allowAgentEnv(Object.keys(wrote));
   }
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : st.checkout;
@@ -2096,6 +2107,11 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
   // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
   const installed = (st.stopInstall = lazyInstall(
     async (signal) => {
+      if (afterMerge) {
+        const s = await setup();
+        if (!s.ok) return s;
+        afterMerge = false;
+      }
       if (!install) return { ok: true };
       const installStep = { step: "setup", span: true };
       await progress("install", installStep);
@@ -2103,7 +2119,7 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
       endInstall(installStep, install, i, progress);
       return i;
     },
-    { beside: !!backend().sandbox.apart },
+    { beside: !!backend().sandbox.apart && !rebase?.scripts.behind },
   ));
   return { botWho, lfs, install, scratch, installed };
 }
@@ -2157,22 +2173,36 @@ function reviewMerge(job, st, { outbox, installed, io, decisions, passEnv, event
   return { resolve: resolveDraft, stopped, pass: () => last };
 }
 
+/** Before reading validation markers, take any scripts the head lacks even on a mergeable PR. */
+export async function reviewUpdates(st, { outbox, rebase }, readConflict, updateOrEnd) {
+  while (rebase.scripts.behind || (await conflictNow(st.pr, outbox.expected(), outbox)) || (await readConflict())) {
+    const result = await updateOrEnd();
+    if (result.finished) return false;
+    if (!result.resolved) break;
+  }
+  return true;
+}
+
 /** A clean update before an answer can wait for the answer's push. Validation needs its new head now. */
 async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } = {}) {
   const { defaultBranch, branch } = job;
   const { outbox, rebase, installed } = tree;
   const merge = reviewMerge(job, st, tree, on);
-  const taken = outbox.taken.length;
-  await installed.pending();
-  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer });
-  if (!up || up.skipped || up.current) return up;
-  if (merge.stopped()) return null;
   const end = async (decision) => {
     log(decision.reason);
     await on.block(decision);
     await on.finish(decision.exit, decision.reason);
     return { finished: true };
   };
+  const required = rebase.scripts.behind;
+  const stopped = () => required ? end(decideExit({ harness: merge.stopped() })) : null;
+  if (required && merge.stopped()) return stopped();
+  const taken = outbox.taken.length;
+  await installed.pending();
+  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforePass: beforeAnswer, required });
+  if (!up || up.skipped || up.current) return up;
+  if (merge.stopped()) return stopped();
+  if (up.refused) return end({ exit: "blocked", reason: up.refused, cause: "work", fix: manualMergeFix(defaultBranch, branch) });
   const manual = (unresolved) => reviewConflictExit({ unresolved, unresolvedCause: outbox.errorCause, pass: merge.stopped() ?? merge.pass(), fix: manualMergeFix(defaultBranch, branch) });
   const protectedConflict = async (d) => {
     const why = await manualUpdate(job, d, handoverRebase);
@@ -2203,6 +2233,7 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
     await on.movedEnd(outbox.expected());
     return { finished: true };
   }
+  if (rebase.scripts.behind && !(await rebase.scripts.recheck())) return { finished: true };
   if (merge.pass()) st.pr = await on.publish(st.pr);
   return result;
 }
@@ -2870,11 +2901,7 @@ async function main() {
   const passAt = Date.now();
   const passUsd = sumSpend(records).usd;
   restart = false;
-  while ((await conflictNow(st.pr, outbox.expected(), outbox)) || (await readConflict())) {
-    const result = await updateOrEnd();
-    if (result.finished) return;
-    if (!result.resolved) break;
-  }
+  if (!(await reviewUpdates(st, tree, readConflict, updateOrEnd))) return;
   const startHead = outbox.expected() || st.pr.head.sha;
   const marks = await headMarks(repo, st.pr.number, issue, startHead, token);
   // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own

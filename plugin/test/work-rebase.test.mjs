@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { prNotes, setSelf } from "../scripts/lib/logic.mjs";
 import { rebaseNotice, validationLoop } from "../scripts/lib/session.mjs";
 import { conflictNow, pushUpdate } from "../scripts/lib/update.mjs";
-import { mergeInstallers, workConflict, workRebase, workResolution, workResume, workSendBack } from "../scripts/worker.mjs";
+import { validatePushed, workAttempt, mergeInstallers, workConflict, workRebase, workResolution, workResume, workSendBack } from "../scripts/worker.mjs";
 
 const job = { repo: { full: "o/r" }, issue: 7, inputs: { harness: "codex" } };
 const openPr = { number: 8, head: { sha: "abc" }, mergeable_state: "dirty" };
@@ -33,7 +33,7 @@ function stage() {
     kindPending: (pending) => { calls.push(pending); },
   };
   const st = { pr: openPr, progress, rebaseStage: null };
-  const outbox = { base: "aaa", carried: async () => null, behind: async () => 1, updateOwed: async () => true };
+  const outbox = { git: async () => ({ code: 0, stdout: "" }), base: "aaa", carried: async () => null, behind: async () => 1, updateOwed: async () => true };
   const tree = { outbox, branch: "pendulum/7", defaultBranch: "main", preparing: { end: () => { calls.push("end"); } }, aheadNow: () => null, planned: { state: "same" }, resumed: true };
   const on = {
     listComments: async () => [{ user: { login: "bot" }, body: rebaseNotice(job.issue, openPr) }],
@@ -61,6 +61,120 @@ test("without CI checks the conflict pass sees the pushed fix", async () => {
   const onConflict = async () => ({ finished: true, sha: outbox.expected() });
   const result = await validationLoop({ outbox, readPr, onConflict }, () => ({ green: true, usage: [{}], passes: 2 }));
   assert.equal(result.sha, "fixed");
+});
+
+test("#1933 work merges for a new validation script and hands a clash to its first conflict pass", async () => {
+  const { st, tree, on, outbox } = stage();
+  const work = { ...job, inputs: { ...job.inputs, validation: ["npm run verify"] } };
+  outbox.expected = () => draft.from;
+  outbox.trunk = outbox.base;
+  outbox.treeIo = (rev) => ({ read: (path) => path === "package.json" ? JSON.stringify({ scripts: rev === outbox.trunk ? { verify: "true" } : {} }) : null });
+  outbox.update = async (_, options) => options?.mergeOnly ? { draft } : clean;
+  on.pushUpdate = async () => ({ updated: clean });
+  outbox.head = clean.sha;
+  const update = await workRebase(work, st, tree, on);
+  await workResume(work, st, { ...tree, ...update }, on);
+  assert.equal(update.rebase.firstDraft, draft);
+});
+
+test("#1933 a first run without the script on the default branch stops before work", async () => {
+  const { st, tree, on, outbox, calls } = stage();
+  outbox.expected = () => null;
+  outbox.trunk = outbox.base;
+  outbox.treeIo = () => ({ read: (path) => path === "package.json" ? "{}" : null });
+  const work = { ...job, inputs: { ...job.inputs, validation: ["pnpm run verify"] } };
+  const result = await workRebase(work, st, tree, on);
+  assert.equal(result, null);
+  assert.equal(calls[0].cause, "setup");
+});
+
+test("#1933 a paused pass on the pushed head takes the merge before continuing", async () => {
+  const { st, tree, on, outbox } = stage();
+  const work = { ...job, inputs: { ...job.inputs, validation: ["pnpm --filter lib run verify"] } };
+  outbox.head = draft.from;
+  outbox.trunk = outbox.base;
+  outbox.expected = () => outbox.head;
+  outbox.treeIo = (rev) => {
+    const files = {
+      "pnpm-workspace.yaml": "packages: ['modules/*']",
+      "modules/lib/package.json": JSON.stringify({ name: "lib", scripts: rev === draft.from ? {} : { verify: "true" } }),
+    };
+    return { list: () => ["modules/lib/package.json"], read: (path) => files[path] ?? null };
+  };
+  outbox.passRefs = () => ({ head: outbox.head });
+  outbox.refresh = () => outbox.base;
+  outbox.agentGit = outbox.git;
+  outbox.untrackedAdded = () => [];
+  outbox.update = () => ({ sha: clean.sha, how: "merge" });
+  on.pushUpdate = async (_, up) => { outbox.head = up.sha; return { updated: up }; };
+  const update = await workRebase(work, st, tree, on);
+  await workResume(work, st, { ...tree, ...update, continued: {} }, on);
+  assert.equal(outbox.head, clean.sha);
+});
+
+test("#1933 a paused pass keeps a private commit until the pass pushes", async () => {
+  const { st, tree, on, outbox } = stage();
+  outbox.expected = () => draft.from;
+  outbox.passRefs = () => ({ head: "private" });
+  const result = await workResume(job, st, { ...tree, continued: {}, rebase: { scripts: { behind: true } } }, on);
+  assert.deepEqual(result, { recovered: null });
+});
+
+test("#1933 an uncommitted edit stays with the paused pass even when the merge conflicts", async () => {
+  const { st, tree, on, outbox } = stage();
+  outbox.expected = () => draft.from;
+  outbox.passRefs = () => ({ head: draft.from });
+  outbox.refresh = () => draft.onto;
+  outbox.update = () => ({ draft });
+  outbox.agentGit = async () => ({ code: 0, stdout: " M src/a" });
+  const result = await workResume(job, st, { ...tree, continued: {}, rebase: { scripts: { behind: true } } }, on);
+  assert.deepEqual(result, { recovered: null });
+});
+
+test("#1933 a restored source ahead of the published head reaches the pass intact", async () => {
+  const { st, tree, on, outbox } = stage();
+  const source = { head: "private", tree: "tree" };
+  outbox.expected = () => draft.from;
+  outbox.putOnFromMirror = () => ({ code: 0 });
+  outbox.passRefs = () => ({ head: source.head });
+  const result = await workResume(job, st, { ...tree, entry: { source }, rebase: { scripts: { behind: true } } }, on);
+  assert.equal(result?.recovered, source);
+});
+
+test("#1933 the update takes the pushed work before validation starts", async () => {
+  const seen = [];
+  const scripts = { behind: true, recheck: () => true };
+  let head = "pushed";
+  const onConflict = () => {
+    seen.push(head);
+    head = "merged";
+    return { resolved: true };
+  };
+  await validatePushed(scripts, { commands: [], deadlineAt: Infinity, onConflict, onValidated: () => seen.push(head) });
+  assert.deepEqual(seen, ["pushed", "merged"]);
+});
+
+test("#1933 a fresh work session after the conflict pass gets the full card", () => {
+  const call = workAttempt({ attempt: 1, session: { id: null, canResume: true }, restored: { id: "paused" }, resumedPrompt: "resume", workPrompt: "card" });
+  assert.deepEqual([call.resume, call.full, call.prompt], [null, true, "card"]);
+});
+
+test("#1933 a resumed branch cannot take a validation script its blocker lacks", async () => {
+  const { st, tree, on, outbox, calls } = stage();
+  outbox.expected = () => draft.from;
+  outbox.trunk = "trunk";
+  outbox.updateOwed = () => false;
+  outbox.treeIo = (rev) => ({ read: (path) => path === "package.json" ? JSON.stringify({ scripts: rev === outbox.trunk ? { verify: "true" } : {} }) : null });
+  const work = { ...job, inputs: { ...job.inputs, validation: ["npm run verify"] } };
+  const result = await workRebase(work, st, { ...tree, stacked: true }, on);
+  assert.equal(result, null);
+  assert.equal(calls[0].cause, "setup");
+  // The way on differs where the default branch has the script: the blocker's branch takes it from there.
+  const { fix } = calls[0];
+  calls.length = 0;
+  outbox.treeIo = () => ({ read: (path) => path === "package.json" ? "{}" : null });
+  await workRebase(work, st, { ...tree, stacked: true }, on);
+  assert.notEqual(calls[0].fix, fix);
 });
 
 test("unread blockers skip before the branch moves", async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { commandsDigest } from "../scripts/lib/commands-resume.mjs";
 import { installEnd } from "../scripts/lib/continue.mjs";
-import { workInstall, workSetup } from "../scripts/worker.mjs";
+import { mergeInstallers, workInstall, workSetup } from "../scripts/worker.mjs";
 
 const failure = { ok: false, reason: "dependencies", missing: [], output: "", repairs: 1, code: 1 };
 function stage() {
@@ -41,6 +41,22 @@ test("setup passes its environment to the install and allows only the written ke
   assert.deepEqual(tree.childBase, { BUILD: "yes" });
   assert.ok(Number.isFinite(calls[0].end));
   assert.deepEqual(calls[1], ["BUILD"]);
+});
+
+test("#1933 local work waits for a missing setup script before installing on the merge", async () => {
+  const { job, st, tree, on } = stage();
+  const ran = [];
+  tree.rebase.scripts = { setup: true };
+  let head = "branch";
+  on.runSetup = async () => { ran.push(head); return { ok: true }; };
+  on.runnerFileEnv = () => ({});
+  on.allowAgentEnv = () => {};
+  on.installDeps = async () => { ran.push(job.inputs.install); return { ok: true }; };
+  const setup = await workSetup(job, st, tree, on);
+  const install = await workInstall(job, st, { ...tree, ...setup }, on);
+  head = "merged";
+  await mergeInstallers(job, st, { ...tree, ...setup, ...install }, on).installOnMerge();
+  assert.deepEqual(ran, ["merged", job.inputs.install]);
 });
 
 test("a failed work install blocks before passing the checkout to the harness", async () => {

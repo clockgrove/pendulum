@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, githubChecks, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
+import { setupFilesCheck, commandCheck, jobRepositoryChecks, stageScripts, actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, githubChecks, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
 import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
@@ -23,6 +23,77 @@ function clone(text) {
   }
   return root;
 }
+
+test("#1933 the job defers script and attribute checks on a stale clone to the fetch", async () => {
+  const checkout = clone(null);
+  const git = (...args) => execFileSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(checkout, "package.json"), "{}");
+  writeFileSync(join(checkout, ".gitattributes"), "package.json pendulum-check=old pendulum-generated\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const inputs = { ...resolveInputs({ env: {} }), validation: ["npm run verify"], setup: "npm run prepare", regenerate: "npm run generate", pathChecks: "new: npm run unit" };
+  const rows = await jobRepositoryChecks({ inputs, checkout });
+  assert.deepEqual(rows.filter((r) => r.status === "FAIL").map((r) => r.name), []);
+  assert.equal((await commandCheck("validation", inputs.validation[0], { checkout })).status, "FAIL");
+});
+
+test("#1933 doctor leaves a selector it cannot resolve to the package manager", async () => {
+  const checkout = clone(null);
+  mkdirSync(join(checkout, "modules", "core"), { recursive: true });
+  writeFileSync(join(checkout, "pnpm-workspace.yaml"), "packages: ['modules/*']");
+  writeFileSync(join(checkout, "modules", "core", "package.json"), JSON.stringify({ name: "@scope/core", scripts: { unit: "true" } }));
+  const row = await commandCheck("validation", "pnpm --filter core run unit", { checkout });
+  assert.notEqual(row.status, "FAIL");
+});
+
+function scriptTrees() {
+  return {
+    base: "base", trunk: "base", expected: () => "branch", updateOwed: () => true,
+    git: ([cmd]) => ({ code: 0, stdout: cmd === "ls-tree" ? ".gitattributes\0output\0" : "output\0pendulum-generated\0set\0output\0pendulum-check\0unit\0" }),
+    treeIo: (rev) => ({
+      isFile: (path) => path === "package.json",
+      read: (path) => path === "package.json" ? JSON.stringify({ scripts: rev === "base" ? { verify: "true" } : {} }) : null,
+    }),
+  };
+}
+
+const checkedScripts = (inputs) => stageScripts({ pathChecks: "unit: true", ...inputs }, scriptTrees(), { block: () => {}, finish: () => {} }, tmpdir());
+
+test("#1933 a directory created during install needs no script verdict or merge", async () => {
+  const scripts = await checkedScripts({ validation: ["pnpm --dir generated run x"] });
+  assert.equal(scripts?.behind, false);
+});
+
+test("#1933 a setup that names a folder needs no protected path for it", async () => {
+  const io = { read: () => null, link: () => null, list: () => [], exists: () => true, isFile: () => false };
+  const rows = await setupFilesCheck({ inputs: { setup: "pip install -e ./backend" }, checkout: tmpdir(), list: [], io });
+  assert.deepEqual(rows.filter((r) => r.status === "FAIL"), []);
+});
+
+test("#1933 a branch that holds the whole base and took the script out owes no update", async () => {
+  const scripts = await stageScripts({ pathChecks: "unit: true", validation: ["npm run verify"] }, { ...scriptTrees(), updateOwed: () => false }, {}, tmpdir());
+  assert.equal(scripts?.behind, false);
+});
+
+test("#1933 a regeneration script supplied by the fetched base needs an update", async () => {
+  const scripts = await checkedScripts({ regenerate: "npm run verify" });
+  assert.equal(scripts?.behind, true);
+});
+
+test("#1933 a path check script supplied by the fetched base needs an update", async () => {
+  const scripts = await checkedScripts({ pathChecks: "unit: npm run verify" });
+  assert.equal(scripts?.behind, true);
+});
+
+test("#1933 the fetched attributes still reject an undeclared check", async () => {
+  assert.equal(await checkedScripts({ pathChecks: "other: npm run verify" }), null);
+});
+
+test("#1933 an update supplies the local setup script before setup runs", async () => {
+  const scripts = await checkedScripts({ setup: "npm run verify" });
+  assert.equal(scripts?.setup, true);
+});
 
 test("#1871: doctor warns with a fix for fixed globs and recursive scripts and accepts a plain runner", async () => {
   const scripts = { files: "node --test test/*.test.mjs", all: "pnpm -r run test", plain: "vitest run", test: "pnpm -r run check" };
@@ -77,7 +148,6 @@ test("#1914: the independent checks start before any answer and keep row order w
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {
-  const { setupFilesCheck } = await import("../scripts/doctor.mjs");
   const { protectSetup } = await import("../scripts/setup.mjs");
   const dir = mkdtempSync(join(tmpdir(), "pendulum-setup-files-"));
   mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
@@ -171,7 +241,7 @@ test("doctor without --checkout takes the settings from the default branch's wor
 });
 
 test("doctor never starts a bash, or any program, the repository ships, whatever PATH holds (#386)", async () => {
-  const { commandCheck, systemBash } = await import("../scripts/doctor.mjs");
+  const { systemBash } = await import("../scripts/doctor.mjs");
   const { chmodSync, existsSync } = await import("node:fs");
   const dir = mkdtempSync(join(tmpdir(), "doctor-repo-"));
   const marker = join(mkdtempSync(join(tmpdir(), "doctor-marker-")), "ran");
