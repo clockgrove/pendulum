@@ -326,7 +326,7 @@ function validationBrief(commands) {
 
 // A reviewer that tests a doubt on whole groups of tests, or runs again what validation runs, takes longer than its reading (#1949).
 const RUNS_BRIEF =
-  "Run a command only to settle a doubt that reading leaves open, and take the smallest run that could show it: the one test that would notice, once on the code as it is and once with the break, with a time limit that fits it. Never run a suite or a group of tests to see whether it passes: the repository's validation runs on this commit without you, and a red one holds the merge. Measure a figure again only when the diff or the issue gives you a reason to doubt it, and say the reason in your comment.";
+  "Never run a suite, a group of test files or the tests the PR touched to see whether they pass or how long they take: the validation commands and the repository's required checks run on this commit without you, and a red one holds the merge. Run something only to settle a doubt that reading leaves open, and then one test by its name: once on the code as it is and once with the break, with a time limit that fits it, in the background too. To learn whether any test covers a behaviour, search for the tests that reach it and read them; do not run many to see which one fails. Make the break, and any file you add, in a copy of the tree under `$TMPDIR` (`git archive`, with the installed packages linked in), never in this checkout: another pass may be reading it. A proof the PR body names that neither the validation commands nor the required checks run, you may run once when you doubt it. Measure a figure again only when the diff or the issue gives you a reason to doubt that figure, and say the reason in your comment.";
 
 export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, validation = [], decisions = [], project = null, part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
@@ -1684,7 +1684,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
       : question
         ? `A maintainer answered PR #${prNumber}'s question and marked it ready. Apply the decisions below to the branch: they are the specification where they differ from your assumptions. Update the Assumptions in \`$PENDULUM_OUT/pr.md\` (start from \`$PENDULUM_IN/pr.md\`) so no answered item starts with QUESTION: any more.${red ? ` ${redAsk}` : ""}`
         : `${redAsk} There are no reviewer comments to answer: write no replies.${recorded ? " Apply the maintainers' decisions below as well." : ""}`;
-  const how = `${ask} Never fetch, pull, rebase or merge: Pendulum keeps the branch up to date. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
+  const how = `${ask} Never fetch, pull, rebase or merge: Pendulum keeps the branch up to date. Run the validation commands once, run again only what was red, commit, write your exit record, and stop: Pendulum pushes the branch.`;
   return [
     taskCard.trimEnd(),
     "",

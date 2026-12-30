@@ -6,7 +6,7 @@ user-invocable: false
 
 # Plan the Objective
 
-Decide what will be built and how each acceptance entry will be proved, before any code. A person and the reviewer read it for your choices, and Pendulum checks your delivery against it.
+Decide what will be built and how each acceptance entry will be proved, before any code. People read it for your choices, and Pendulum checks your delivery against it.
 
 Read the issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDULUM_IN/decisions.md`), the repository's instructions and any skill of its own that fits the work. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`.
 
@@ -23,7 +23,7 @@ A mechanism an entry needs and the repository lacks is part of this Objective: p
 
 ## Parts
 
-One PR is the default. Give an item a later `part` only when it cannot be built or proved until an earlier part is merged, released or deployed, or when its proof needs another runner (an engine, device or live service), and say which in its text. Size, budget and touching several packages are no reason.
+One PR is the default. Give an item a later `part` only when it cannot be built or proved until an earlier part is merged, released or deployed, its proof needs another runner (an engine, device or live service), or a recorded decision asks for it, and say which in its text. Size, budget and several packages are no reason.
 
 ## Choose or ask (the Question rule)
 
