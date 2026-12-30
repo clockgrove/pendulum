@@ -18,7 +18,7 @@ import { logTo } from "../scripts/lib/inputs.mjs";
 import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
 import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, validationOf, withoutHandoverLine } from "../scripts/lib/handover.mjs";
-import { OUT_FILES, appliedFrom, carriedHandover, finishHandover, handoverExit, handoverChecker, handoverKept, handoverLabel, handoverOutcome, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
+import { OUT_FILES, appliedFrom, carriedHandover, finishHandover, refusedExit, handoverExit, handoverChecker, handoverKept, handoverLabel, handoverOutcome, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
 import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock, validationLoop } from "../scripts/lib/session.mjs";
@@ -823,6 +823,21 @@ test("#1925: a refused PR edit during review keeps the PR and warns on the exit"
   assert.ifError(error);
   assert.equal(st.pr, pr);
   assert.ok(st.handoverWarning);
+});
+
+test("#1925: a PR that would close another issue Blocks the stage, and its posted hand-over is not called out of date", async () => {
+  const pr = { number: 8 };
+  const refused = Object.assign(new Error("closes 12"), { code: "closing-refs", pr });
+  for (const steps of [workExitSteps, reviewExitSteps]) {
+    const checker = exitChecker();
+    checker.record("edit", { passed: ["check"] }, exitPatch);
+    const st = { pr };
+    const { error } = await posting(steps(st, await pendingFor(checker, { green: true })), { handover: null, label: null, comment: {}, pr: refused });
+    assert.ifError(error);
+    const decision = { exit: "delivered" };
+    refusedExit(st, decision);
+    assert.deepEqual([decision.exit, decision.reason, st.handoverWarning], ["blocked", refused.message, ""]);
+  }
 });
 
 test("#1925: a hand-over comment outage reaches the stage's outage handler unchanged", async () => {

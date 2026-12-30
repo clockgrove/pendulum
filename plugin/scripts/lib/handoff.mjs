@@ -1465,20 +1465,23 @@ export async function finishHandover(repo, { checker, end, issue, branch, base, 
         if (handover.validation?.failed && posted?.patch && validationOf(posted.text, posted.patch)?.passed.length) return;
         if (st.pr) st.pr = yield* prSteps(repo, { issue, branch, base, splitPart, pr: st.pr, handover, written }, posted);
         else yield* issueSteps({ issue, handover, defaultBranch: base, written }, posted);
-        if (checker.settled()) {
-          st.handoverWarning = "";
-          return;
-        }
       } catch (e) {
+        if (e?.code === "closing-refs") st.publishRefused = e.message;
         outage = outageMet(e);
         st.pr = e?.pr ?? st.pr;
         log(`hand-over publish on #${issue}: ${String(e?.message || e).slice(0, 160)}`);
       }
-      st.handoverWarning = `The hand-over comment on #${issue} is out of date.`;
-      log(st.handoverWarning);
+      // The comment can be up to date when only the PR's edit after it failed.
+      st.handoverWarning = checker.settled() ? "" : `The hand-over comment on #${issue} is out of date.`;
+      if (st.handoverWarning) log(st.handoverWarning);
       if (outage) throw outage;
     },
   };
+}
+
+/** A PR GitHub would read as closing anything but this Objective's issue (closingChecked) Blocks the stage, whichever edit found it. */
+export function refusedExit({ publishRefused }, decision) {
+  if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
 }
 
 /** Add the warning when recording the exit, after the review or merge may have changed its reason. */

@@ -47,7 +47,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { answerDue, answersOf, postAnswers, readAnswers, repliesOf } from "./lib/answers.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, finishHandover, handoverStep, handoverExit, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -2589,14 +2589,12 @@ async function main() {
   const ledgerNow = ledgerOf(commentsNow, issue);
   const splitPart = !closesWith(ledgerNow, exitsNow, st.pr.number);
   const part = partBrief(ledgerNow, claimOf(exitsNow, st.pr.number), { parts: mergedPartsOf(exitsNow, ledgerNow).filter((n) => n !== st.pr.number).length });
-  // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
-  let publishRefused = "";
   // The answer and fix passes can change the hand-over. PR edits keep the posted one until the pass settles.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const reviewHandover = (end) => finishHandover(repo, { checker: handover, branch, base: defaultBranch, issue, splitPart, end: { ...end, failed: publishRefused } });
+  const reviewHandover = (end) => finishHandover(repo, { checker: handover, branch, base: defaultBranch, issue, splitPart, end: { ...end, failed: st.publishRefused } });
   const publish = async (current) => publishPr(repo, { outbox, branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
-    if (e.code === "closing-refs") publishRefused = e.message;
+    if (e.code === "closing-refs") st.publishRefused = e.message;
     return e.pr || current;
   });
   const taskCard = buildPrompt({
@@ -4023,9 +4021,10 @@ async function main() {
     // the red it was given) carries Pendulum's way on; one that does not stand leaves the validation's Block.
     const awaited = validation.awaited || !heldRed?.awaits?.length ? validation : { ...validation, awaited: awaitedWay(issue, heldRed.awaits) };
     const decision = awaitedExit(awaited, (v) => decideExit({ ...exitArgs, validation: validationOf(v) }));
-    if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+    refusedExit(st, decision);
     capOrOwedExit(decision, { overBudget: st.overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
     await drive(reviewExitSteps(st, pending), handoverStep(repo, token));
+    refusedExit(st, decision);
     // On Actions, a Question answered while this job ran (a writer's decision and a person's ready mark, both) is not put
     // back to draft (locally the Question stands: logic.mjs answerDuring). The PR stays ready and unlabelled: the review job the ready mark started runs next, and its answer pass
     // applies the answer (or, with nothing new since the Question, makes it a Question again). Either alone, or
@@ -4090,7 +4089,7 @@ async function main() {
     // the rest of the exit delivered: another answer round within the bound, else a Question holds the merge (session.mjs).
     // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
     let heldFindings = "";
-    if (decision.findingsOpen && !publishRefused && !st.overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
+    if (decision.findingsOpen && !st.publishRefused && !st.overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
       // maintainer's comment came meanwhile (a stage started for the round would apply it).
       const here = roundHere({ conflict, cover, overBudget: st.overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });

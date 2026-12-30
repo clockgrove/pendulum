@@ -58,7 +58,7 @@ import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } fro
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -1857,12 +1857,10 @@ async function main() {
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (st.pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // Intermediate PR updates keep the posted hand-over. The final pass supplies its validation or why it skipped it.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
-  let publishRefused = "";
   const publish = async (current) =>
     publishPr(repo, { outbox, branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current }, token).catch((e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
-      if (e.code === "closing-refs") publishRefused = e.message;
+      if (e.code === "closing-refs") st.publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block
       // for the missing PR.
       if (!(e.pr || current) && outageMet(e)) throw e;
@@ -1995,7 +1993,7 @@ async function main() {
   const evidenceOk = !!st.pr && validationOutweighs(validation, splitValidation(inputs.validation).whole.length);
   // Capture what was checked before the exit-record and plan asks. Only a later edit can have missed a green run.
   const workHandover = (previous = null, changed = false) => {
-    const failed = changed || !pushed || (!st.pr && delta.count > 0) || handoverRed || publishRefused;
+    const failed = changed || !pushed || (!st.pr && delta.count > 0) || handoverRed || st.publishRefused;
     const late = !!previous && !previous.refused && (validation?.green || validation?.handedOff);
     const end = { harness: { ...rec, ok: rec.ok || evidenceOk }, validation, planHeld, question: !!planNeeds, late, failed };
     return finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart: splitNow(), end });
@@ -2044,7 +2042,7 @@ async function main() {
     parent: kids.total > 0 && !kids.open,
   }));
   if (firstStop && !firstUnresolved && outbox.failed) decision.reason = firstStopWhy;
-  if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+  refusedExit(st, decision);
   if (partsHold) {
     for (const k of ["fix", "next", "question", "deniedHosts", "missingSecrets", "unprovenEntries", "ownBlock"]) delete decision[k];
     Object.assign(decision, { exit: "blocked", reason: partsHold.reason, cause: "work" });
@@ -2132,6 +2130,7 @@ async function main() {
     }
   }
   await drive(workExitSteps(st, pending), handoverStep(repo, token));
+  refusedExit(st, decision);
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, withFirstNote(io.files()["note.md"], decision.exit === "blocked" ? firstNote : ""), token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).
