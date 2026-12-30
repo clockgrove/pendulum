@@ -17,7 +17,7 @@
  *   --set small|medium|conflict  small: one-function additions over src/math.mjs, each in its own module and
  *                            needing only `npm test`, so they hold with or without the medium base (lib/small.mjs;
  *                            default); conflict: two small Objectives that must both add a line at the end of
- *                            README.md, so the second to merge conflicts and is sent back to rebase;
+ *                            README.md, so the second to merge must resolve the conflict;
  *                            medium: the fixed
  *                            five-Objective set over the notes CLI (a format, a command, a column with
  *                            its migration, a rule, a tagged similarity search), each several files with

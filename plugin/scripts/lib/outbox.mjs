@@ -9,7 +9,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, posix } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
@@ -371,6 +371,38 @@ async function takesMore(git, { base, from, to }) {
   return before.stdout.trim() !== after.stdout.trim();
 }
 
+/** The checkout's untracked files, read as the agent. An update must also protect ignored files. */
+async function untracked(box, { ignored = false } = {}) {
+  const r = await box.agentGit(["ls-files", "--others", ...(ignored ? [] : ["--exclude-standard"]), "-z"]);
+  if (r.code !== 0 || r.truncated || r.readError) throw commandFailed("git ls-files in the checkout failed", r);
+  return r.stdout.split("\0").filter(Boolean);
+}
+
+/**
+ * Read the mirror's tree into a temporary index inside the checkout's sandbox. Git lists both the paths it
+ * would write and the files it would remove to switch between a file and a directory in either direction.
+ */
+async function untrackedAdded(box, sha, { boxed, checkout, agentEnv }) {
+  const files = await untracked(box, { ignored: true });
+  if (!files.length) return [];
+  const tree = await box.git(["ls-tree", "-rz", sha], { encoding: "buffer" });
+  if (tree.code !== 0 || tree.truncated || tree.readError) throw commandFailed("git ls-tree in the mirror failed", tree);
+  const script = `
+    set -e
+    d=$(mktemp -d)
+    trap 'rm -f "$d/index" "$d/index.lock"; rmdir "$d"' EXIT
+    export GIT_INDEX_FILE="$d/index"
+    git -C "$1" update-index -z --index-info
+    git -C "$1" ls-files --cached --killed -z
+  `;
+  const r = await exec(...boxed(["sh", "-c", script, "sh", checkout]), { env: agentEnv, input: tree.stdout });
+  if (r.code !== 0 || r.truncated || r.readError) throw commandFailed("git could not check the checkout for files in the way", r);
+  const paths = r.stdout.split("\0");
+  const replaced = new Set(paths);
+  // Git reports an untracked repository as its root alone, even if the checkout would write inside it.
+  return files.filter((p) => replaced.has(p) || (p.endsWith(posix.sep) && paths.some((path) => path.startsWith(p))));
+}
+
 /**
  * The stage's outbox for pendulum/<issue>. `remote` is the repository's URL (GitHub's https URL; a path in tests),
  * `token()` the current write token (null for a remote that needs none), `agentEnv` the env the agent's commands run
@@ -442,12 +474,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * again, its bound started afresh. `networkOrigin`: the host probed, the remote's own (none for a path).
    */
   const remoteOrigin = networkOrigin;
-  const net = async (what, args, { ref = null, landed = null } = {}) => {
+  const net = async (what, args, { ref = null, landed = null, pushing = !!ref } = {}) => {
     let end = Math.min(RETRY.now() + GIT_RETRY.maxWaitMs, stageEnd());
     // When a try first got no final answer (gitTransport), on OUTAGE's clock: an outage's start, should the push's
     // refusal path find GitHub not answering once the tries are spent.
     let failingSince = null;
     for (let n = 1; ; n += 1) {
+      // A retry after an outage or a lease race is another push.
+      if (pushing) {
+        await holdIfStopped();
+        await box.beforePush?.();
+      }
       const r = await git(args, NET);
       if (gitTransport(r, ref)) failingSince ??= OUTAGE.now();
       r.failingSince = failingSince;
@@ -618,8 +655,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const written = new Set();
   // New-branch conflicts with the default branch seen so far (catchUp): the second is refused.
   let conflicts = 0;
-  // The catch-up merges (catchUp) this outbox pushed, by commit id: a validated head that is one of them is Pendulum's
-  // own merge, not the agent's change (box.caughtUp).
+  // The merges this outbox pushed itself. A red on one is new (box.caughtUp).
   const catchUps = new Set();
   // A merge of Pendulum's the checkout could not take (box.synced false): {from: the agent's head it was made from, to:
   // the merge pushed}. The next push builds on that merge instead of making a fresh one that would replace it.
@@ -864,7 +900,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (protectedTouched(changed, protectedList).length) return null;
     const guard = await box.setupFiles();
     if (guard) {
-      const links = await guardLinks(guard.files, await treeIo(head));
+      const links = await guardLinks(guard.files, await box.treeIo(head));
       if (guard.unresolved.length || links.unresolved.length) return null;
       if (changed.some((path) => [...guard.files, ...links.paths].some((entry) => guardCovers(entry, path)))) return null;
       if ((await scriptsMoved(changed, anchor, head, guard.scripts)).length) return null;
@@ -1001,12 +1037,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * (#1729) is counted from the commit it is built on, worked out here (builtOnOf) and by no caller: the rebase
    * replays, and the merge merges, only what the branch changed after it. A stage that runs on that commit moves nothing off it.
    */
-  box.update = async (who) => {
+  box.update = async (who, { mergeOnly = false } = {}) => {
     const on = stack ? { sha: null, unsure: false } : await builtOnAt(expected);
     const since = on.sha;
     // Which commits are the branch's own is not known: it is not moved, and the caller ends where a person sees it.
     if (on.unsure) throw Object.assign(new Error(`history does not say which commits of ${branch} before ${since.slice(0, 7)} are its own and which its blocker's pull request's, so nothing is moved onto ${defaultBranch}`), { code: "built-on-unsure" });
-    if (!(await box.holdsMerge({ since }))) {
+    if (!mergeOnly && !(await box.holdsMerge({ since }))) {
       const sha = await box.rebase(who, { since });
       if (sha) return { sha, how: "rebase", draft: null };
     }
@@ -1192,13 +1228,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   let landing = "";
   // The untracked files the checkout held when it was put on a draft (putOnFromMirror): what a pass found, not what it left.
   let strayBefore = new Set();
-  /** The checkout's untracked files that git does not ignore, read as the agent. */
-  const untracked = async () => {
-    const r = await box.agentGit(["ls-files", "--others", "--exclude-standard", "-z"]);
-    if (r.code !== 0) throw new Error(gitError(r.stderr) || `git ls-files exited ${r.code}`);
-    return r.stdout.split("\0").filter(Boolean);
-  };
+  box.untrackedAdded = (sha) => untrackedAdded(box, sha, { boxed, checkout, agentEnv });
   box.result = async (draft) => {
+    // A fix pass's fence ends at the pushed head. The merge has its own checks.
+    if (draft.from === expected) fence = null;
     const first = await buildOn(draft, draft.conflicts.length ? null : []);
     if (first.problem) return first;
     const on = await box.putOn(first.sha);
@@ -1251,7 +1284,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         const staged = await box.agentGit(["--literal-pathspecs", "add", ...(only ? [] : ["-u"]), "--pathspec-from-file=-", "--pathspec-file-nul"], { input: paths.map((p) => `${p}\0`).join("") });
         if (staged.code !== 0) throw new Error(gitError(staged.stderr) || `git add exited ${staged.code}`);
       }
-      if (!only) unstaged = (await untracked()).filter((p) => !strayBefore.has(p)).sort();
+      if (!only) unstaged = (await untracked(box)).filter((p) => !strayBefore.has(p)).sort();
     } catch (e) {
       return { problem: `Pendulum could not read what the pass changed in the checkout: ${String(e?.message || e).slice(0, 200)}` };
     }
@@ -1365,6 +1398,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     box.base = base;
     return base;
   };
+
+  /** Where the default branch is on GitHub now, the mirror and the base the stage counts from left as they are. */
+  box.baseNow = async () => (stack ? base : serverHead(defaultBranch));
 
   /** Whether a .gitattributes in `rev`'s tree routes any path through Git LFS (comment lines aside). */
   const routedAt = async (rev) => !!rev && (await git(lfsRoutedGrep(rev))).code === 0;
@@ -1892,7 +1928,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     const on = await box.putOn(`refs/pendulum/${name}`, { feed: { [name]: sha, ...extra } });
     if (on.code !== 0) return { ...on, warning: "" };
     // What a conflict pass finds untracked in the checkout is not what it leaves (box.result `unstaged`).
-    if (name === DRAFT_REF) strayBefore = new Set(await untracked().catch(() => []));
+    if (name === DRAFT_REF) strayBefore = new Set(await untracked(box).catch(() => []));
     return { ...on, warning: (await box.lfsHandOver(sha, opts)).warning };
   };
 
@@ -1920,7 +1956,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * Pendulum merges in its own mirror (git merge-tree, no worktree, no hooks) with its own identity. Returns {head} (no
    * change), {head, merged} (the merge commit) or {head, conflict} (the merge conflicts; head unchanged). A branch already on
    * GitHub that conflicts takes the default branch only up to its last workflow change where that merges cleanly (#1667):
-   * its workflow files are then the newest, and the conflict is left to the PR's next rebase. A default
+   * its workflow files are then the newest, and validation can still meet the conflict. A default
    * branch that cannot be read or merged changes nothing: the push goes as it would have.
    */
   const catchUp = async (head) => {
@@ -2206,9 +2242,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   const commandNamedHas = (guards, f) => guards.some((g) => g.named.includes(f));
-  // The setup guard's view of a commit (logic.mjs setupGuard `io`), from one listing of its tree.
-  const treeIo = async (rev) => {
-    const ls = await git(["ls-tree", "-r", "-z", "--full-tree", rev]);
+  // The setup guard and validation script checks read regular files from the mirror, never through checkout links.
+  box.treeIo = async (rev, paths = []) => {
+    const ls = await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths]);
     const entries = new Map();
     const dirs = new Set();
     if (ls.code === 0) {
@@ -2233,6 +2269,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         return e.mode === "100644" || e.mode === "100755" ? blob(e.sha) : undefined;
       },
       exists: (p) => ls.code !== 0 || entries.has(p) || dirs.has(p),
+      isFile: (p) => ls.code !== 0 || (entries.has(p) && entries.get(p).mode !== "160000"),
       list: (name) => [...entries.keys()].filter((p) => p.split("/").at(-1) === name),
       link: async (p) => (entries.get(p)?.mode === "120000" ? blob(entries.get(p).sha) : null),
     };
@@ -2257,7 +2294,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
   box.setupFiles = async () => {
     if (!setup) return null;
-    guardAtBase ??= setupGuard(setup, await treeIo(box.trunk));
+    guardAtBase ??= setupGuard(setup, await box.treeIo(box.trunk));
     return guardAtBase;
   };
 
@@ -2547,10 +2584,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * box.error set, and the outbox refuses every later push.
    */
   box.push = async ({ sha = null } = {}) => {
-    // A stopped stage pushes nothing more (stop.mjs holdIfStopped), nor one whose Objective was stopped or restarted
-    // since its watch last read it (`box.beforePush`, the stage's last read of its issue).
+    // A stopped stage pushes nothing more. net checks the stage again at each send.
     await holdIfStopped();
-    await box.beforePush?.();
     if (box.failed) return false;
     // What this push did, never an earlier one's: Pendulum's merge, a conflict, whether the checkout took it, a person's
     // push it took (#1348).
@@ -2596,7 +2631,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass finishes it and
-    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes with what catchUp could merge, and its PR's conflict takes the send-back path.
+    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused.
     const caught = await catchUp(head).catch(() => ({ head }));
     // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
     // Pendulum's draft merge of it, so its media is in the checkout's store first.
@@ -2628,7 +2663,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       const mb = await git(["merge-base", base, head]);
       const fork = mb.code === 0 ? mb.stdout.trim() : null;
       const at = new Map();
-      for (const rev of new Set([fork, base, start, box.trunk].filter(Boolean))) at.set(rev, await setupGuard(setup, await treeIo(rev)));
+      for (const rev of new Set([fork, base, start, box.trunk].filter(Boolean))) at.set(rev, await setupGuard(setup, await box.treeIo(rev)));
       const guards = [...at.values()];
       // What cannot be named where the branch left counts only while it still cannot at the stage's start: a script the
       // default branch has fixed since (taken in by a catch-up merge) no longer refuses the push.
@@ -2637,7 +2672,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       if (unresolved.length) return refuse(setupGuardReason([], unresolved), { kind: "protected" });
       // Every guarded path with the pushed tree's symlinks followed too: a link the branch made along it leads elsewhere.
       const covered = [...new Set(guards.flatMap((g) => g.files))];
-      const linked = await guardLinks(covered, await treeIo(head));
+      const linked = await guardLinks(covered, await box.treeIo(head));
       if (linked.unresolved.length) return refuse(setupGuardReason([], linked.unresolved), { kind: "protected" });
       covered.push(...linked.paths);
       // A change to pnpm-workspace.yaml's packages list alone stays the branch's (logic.mjs membershipOnly), though a
@@ -2682,7 +2717,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       for (let k = 0; k < media.objects.length; k += 100) {
         // An upload of objects GitHub already holds sends nothing, so a batch goes again whole.
         const batch = media.objects.slice(k, k + 100);
-        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)]);
+        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)], { pushing: true });
         if (up.code !== 0) {
           // The cause from GitHub's Git LFS batch API, asked for the same upload: its status and object codes
           // (lfsQuotaOf), else the decision model on its message (lfsCheck): lfsRefusal. A refusal of the API's own stays a
@@ -2780,7 +2815,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!expected) await dropUnpushed();
     expected = head;
     if (head !== took?.to) written.add(head);
-    if (caught.merged) catchUps.add(head);
+    if (caught.merged || (!took && head === builtMerge)) catchUps.add(head);
     await git(["update-ref", `refs/remotes/origin/${branch}`, head]);
     box.took = took;
     if (took) {
@@ -2859,7 +2894,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return expected && (await git(["merge-base", "--is-ancestor", now, expected])).code === 0 ? null : now;
   };
 
-  /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */
+  /** Whether `sha` is a merge this outbox made and pushed: Pendulum's own commit, never the agent's. */
   box.caughtUp = (sha) => catchUps.has(sha);
 
   /** The branch as pushed: its commits beyond the default branch and the paths this stage changed (protected check). */
