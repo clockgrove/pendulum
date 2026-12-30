@@ -1270,8 +1270,8 @@ async function syncHandover(repo, { issue, posted, text, label, onWritten = () =
  * regenerated patch, the files git read back and what the stage's validation said with it applied (#1105,
  * handover.mjs handoverValidated; null before it ran); undefined too for one that cannot go out, which `refused()` then
  * names (handoverRefusedReason): its stage Blocks. `now({hold: true})`, a publish before the stage's validation: a new
- * hand-over not yet validated is held back (undefined: the one Pendulum's comment holds stands), so none is posted
- * before its validation. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
+ * hand-over not yet validated is held back. With `end`, a pass that ended before validation can instead give its
+ * reason for skipping it. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
  * `carrier()`: the issue's open hand-over PR ({number, branch}: `pendulum-handover/<issue>`), or null; one whose change
  * is the hand-over as just regenerated (outbox.mjs handoverCarries) carries it (#1181): nothing is posted again (undefined), and `carried()` names that PR
  * until the next now(), so a hand-over-only stage's Block names it. `references` (uses.mjs referenceReader) looks up the
@@ -1353,15 +1353,13 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     },
     /** Whether the newest hand-over was held back from a publish and has no record of the patch it goes out as yet. */
     held: () => !!held && !(seen.get(held)?.patch && validated.get(held)?.patch === patchId(seen.get(held).patch)),
-    /** Whether a publish now would carry news: a validation record not yet in Pendulum's comment. */
-    async news() {
-      const text = await Promise.resolve().then(built).catch(() => null);
-      return !!text && validated.has(text) && validated.get(text) !== shown;
-    },
-    async now({ hold = false } = {}) {
+    async now({ hold = false, end = null } = {}) {
       refused = "";
       last = null;
+      held = null;
       carriedPr = null;
+      const skipped = end && handoverSkipped(end);
+      if (end && (outbox.failed || handoverFailed(end, skipped))) return undefined;
       const text = await Promise.resolve()
         .then(read)
         .catch((e) => ({ problem: `could not be read: ${String(e?.message || e).slice(0, 120)}` }));
@@ -1378,7 +1376,6 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         const checked = await check(now);
         return checked.ok && checked.patch && v.patch === patchId(checked.patch) && !(await carriedBy(checked)) ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
       }
-      held = null;
       if (!text) return settle("");
       const checked = await check(text);
       if (checked.ok) {
@@ -1388,6 +1385,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         const had = validated.get(text) ?? null;
         const v = had && had.patch === patchId(checked.patch) ? had : null;
         if (hold && !v) {
+          if (skipped) return settle({ patch: checked.patch, files: checked.files, validation: handoverValidated(checked.patch, { skipped, unchecked: unchecked.get(text) }) });
           held = text;
           return undefined;
         }
@@ -1400,6 +1398,51 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   };
 }
 
+/** A cap or an intentional plan stop can leave work to hand over. A failed pass cannot, even a withdrawal. */
+function handoverFailed({ harness, validation, planHeld, failed }, skipped) {
+  if (failed || validation?.died || validation?.aborted || validation?.pushRefused || validation?.stuck) return true;
+  if (validation?.green === false && !validation.handedOff && !skipped) return true;
+  const failedPass = (pass) => pass?.refusal || (pass?.ok === false && !pass.budgetExceeded && !pass.timedOut && !(planHeld && pass.stopped));
+  return failedPass(harness) || failedPass(validation?.harness);
+}
+
+/** Only a validation deliberately left for later gets a skip. A red or missing result of a run stays held. */
+function handoverSkipped({ validation, harness, question, applyingDecisions, planHeld, overBudget, late }) {
+  if (late) return "the hand-over changed after the stage's validation";
+  if (validation?.owed) return "the hand-over's validation was deferred until after review";
+  if (validation?.green || validation?.handedOff) return null;
+  if (validation?.question || question) return "the stage stopped for a Question before validating this change";
+  if (applyingDecisions) return "the next review validates the commits applying the maintainer's decisions";
+  if (planHeld) return "the stage stopped at the plan";
+  if (validation?.harness?.budgetExceeded || harness?.budgetExceeded || overBudget) return "the stage reached its dollar cap before validating this change";
+  if (validation?.harness?.timedOut || harness?.timedOut) return "the stage reached its time cap before validating this change";
+  if (validation?.moved) return "the branch moved before validation finished";
+  if (validation?.conflict) return "the branch needs a rebase before validation can finish";
+  if (validation?.baseWait) return "validation is waiting for the default branch";
+  return validation ? null : "the stage ended before the validation step";
+}
+
+/**
+ * Check the last pass's files for the exit decision. Capture the matching acknowledgement now, then post after
+ * the stop check and before the exit. A failed write cannot leave a Question pointing at an older patch.
+ */
+export async function finishHandover(repo, { checker, end, issue, branch, base, splitPart }, opts) {
+  const handover = await checker.now({ hold: true, end });
+  const written = checker.written();
+  return {
+    handover,
+    carried: checker.carried()?.number ?? null,
+    refused: checker.refused() || heldRefusal(checker, { validated: end.validation?.green || end.validation?.handedOff }),
+    async post(pr) {
+      if (handover === undefined) return pr;
+      await holdIfStopped();
+      if (pr) pr = await publishPr(repo, { issue, branch, base, splitPart, pr, handover, written }, opts);
+      else await handoverOnIssue(repo, { issue, handover, defaultBranch: base, written }, opts);
+      if (!checker.settled()) throw new Error(`the hand-over comment on #${issue} could not be written`);
+      return pr;
+    },
+  };
+}
 
 /** handoverChecker's `carrier` for `issue` on GitHub: its open PR from `pendulum-handover/<issue>` (#1181), or null. */
 export const handoverCarrier = (repo, issue, opts) => async () => {
@@ -1412,8 +1455,7 @@ export const handoverCarrier = (repo, issue, opts) => async () => {
 export const HANDOVER_HELD = handoverRefusedReason("could not be validated with its change applied (its files could not be read as they would go out)");
 /**
  * The Block a held-back hand-over (handoverChecker `handover`) makes: HANDOVER_HELD only when this stage's validation
- * ran and passed (`validated`) and the hand-over still has no record; else "". A stage that ran none (a Question, a
- * review that runs again) leaves the posted one standing, and the next stage's validation sends the new one.
+ * ran and passed (`validated`) and the hand-over still has no record; else "". A deliberate skip carries its reason.
  */
 export const heldRefusal = (handover, { validated }) => (validated && handover.held() ? HANDOVER_HELD : "");
 
@@ -1444,7 +1486,7 @@ export async function handoverRebase(repo, issue, { paths, defaultBranch }, opts
 export const upFrontText = ({ issue, named }, posted) => (named.length && !posted ? sanitize(handoverText({ issue, named })) : null);
 
 /**
- * The whole change is a hand-over (nothing to push, so no PR): Pendulum's comment on the issue carries it, with the
+ * With no PR, Pendulum's comment on the issue carries the change, even if work is still to come. It has the
  * pendulum:handover label.
  */
 export async function handoverOnIssue(repo, { issue, handover, defaultBranch, written = () => {} }, opts) {

@@ -28,7 +28,7 @@ import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { workflowFiles } from "../../plugin/scripts/lib/workflows.mjs";
-import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
+import { HANDOVER_LABEL } from "../../plugin/scripts/lib/handover.mjs";
 import { ghLoginToken, queueChecks, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
@@ -2235,14 +2235,14 @@ export const SCENARIOS = [
   },
   {
     name: "hand-over",
-    issues: "#691, #705",
+    issues: "#691, #705, #1925, #1926",
     minutes: 75,
     proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, is followed by `pendulum handover --push`'s landing through its checks and the merge queue to merged, which takes the label off",
     cost: "one small Objective (a work and a review stage); the hand-over PR's CI and queue run",
     changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens and follows to merged); takes ${HANDOVER_LABEL} off the issue`,
-    covers: ["plugin/scripts/lib/land.mjs", "plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/uses.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
+    covers: ["plugin/scripts/lib/land.mjs", "plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/uses.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/local.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
-    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), follow it to merged with pendulum handover's landing (lib/land.mjs) as the operator; assert it took the label off", `assert the issue form is on main and the issue closed`, "sweep"],
+    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the App trusted through PENDULUM_APP_ID, its patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), follow it to merged with pendulum handover's landing (lib/land.mjs) as the operator; assert it took the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{
       ...mathObjective(fn, "how many odd decimal digits an integer has", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(13579)\` returns 5 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`.github/ISSUE_TEMPLATE/${fn}.yml\` is a GitHub issue form for reporting a wrong result of \`${fn}\`: \`name: ${fn} wrong result\`, a one-line \`description\`, and one required \`input\` field with id \`argument\` labelled \`The argument you passed\`.`], also: [`.github/ISSUE_TEMPLATE/${fn}.yml`] }),
       title: `Add ${fn}(n) in its own module, and an issue form for it`,
@@ -2254,13 +2254,12 @@ export const SCENARIOS = [
       const pr = await c.prOrEnd(n, { every: 15_000 });
       await c.whileRuns(n, `PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 30_000 });
       if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
-      const mark = handoverMarker(n);
-      const ho = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(`${mark}\n`)).at(-1);
-      const patch = ho ? handoverOf(ho.body.slice(mark.length + 1)) : null;
-      if (!patch) return c.fail(`no hand-over comment with a patch on #${n}`);
+      const { trustedHandover } = await import("../../plugin/scripts/local.mjs");
+      const { patch, url, app } = await trustedHandover(repoOf(c.repo), n, { token: ghLoginToken() });
+      if (app?.id !== APP_ID) return c.fail(`the App named by PENDULUM_APP_ID did not hand over #${n}`);
       if (!(await c.issue(n)).labels.includes(HANDOVER_LABEL)) return c.fail(`#${n} does not carry ${HANDOVER_LABEL}`);
       const form = `.github/ISSUE_TEMPLATE/${o.fn}.yml`;
-      const applied = await c.applyPatch({ branch: `pendulum-handover/${n}`, patch, title: `Apply Pendulum's hand-over for #${n}`, body: `Refs #${n}\n\nThe change under \`.github/\` Pendulum handed over for #${n}: ${ho.html_url}. Applied by the bench scenario (bench/drill.mjs --scenario hand-over) as \`pendulum handover ${n} --push\` would.` });
+      const applied = await c.applyPatch({ branch: `pendulum-handover/${n}`, patch, title: `Apply Pendulum's hand-over for #${n}`, body: `Refs #${n}\n\nThe change under \`.github/\` Pendulum handed over for #${n}: ${url}. Applied by the bench scenario (bench/drill.mjs --scenario hand-over) as \`pendulum handover ${n} --push\` would.` });
       c.evidence.handoverPr = applied.number;
       if (!applied.files.includes(form)) return c.fail(`the hand-over patch does not add ${form} (it changes ${applied.files.join(", ") || "nothing"})`);
       const landed = await c.landHandover({ issue: n, number: applied.number, patch });

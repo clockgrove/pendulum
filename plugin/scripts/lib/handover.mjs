@@ -162,7 +162,7 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
  *  - `patch` (git's own, checked) and its checked `files` with `pr`: the PR leaves this change for a person, who puts
  *    it onto the PR's branch while it is open (#1451), or applies it after it merges (`pr: true` for a PR whose number
  *    is not known yet)
- *  - `patch` with no `pr`: the whole change is the hand-over, and there is no PR
+ *  - `patch` with no `pr`: the stage has no PR, even when it stopped to ask a Question
  *  - `pr` with no `patch`: the PR carries none (an earlier notice or hand-over no longer holds)
  * The patch sits in a fenced block longer than any backtick run in it; the steps name a fixed command, and the by-hand
  * steps quote every value they carry. `validation` (handoverValidated): what the repository's validation said with the
@@ -182,7 +182,7 @@ export function handoverText({ issue, named = [], pr = null, patch = null, files
     ? `commits it without checking anything out: while ${prName} is open, onto its branch \`${own}\`, so that pull request's checks run with it and it is reviewed and merged with it; once it merged, on \`${defaultBranch}\`, pushed as \`${branch}\`, whose pull request it opens and follows to merged. Either way it then`
     : `commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\`, opens its pull request and follows it to merged, then`;
   return [
-    `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Handover lines say why. Close this issue once it is applied.`}`,
+    `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `There is no pull request for this Objective yet. After applying the hand-over, close this issue only if the Objective is complete.`}`,
     "",
     `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` ${pushes} takes the \`${HANDOVER_LABEL}\` label off #${issue}.`,
     "",

@@ -447,7 +447,7 @@ test("#1105: beside a harness no hand-over's command runs: its validation is an 
   assert.deepEqual([after.green, recorded, lines()], [true, [{ head, passed: args.commands }], ["validation", "handover", "slow"]]);
 });
 
-test("#1105: a hand-over held back unvalidated Blocks only a stage whose validation ran and passed; one that ran none leaves the posted one standing", async () => {
+test("#1105: a missing hand-over result Blocks only a stage whose validation ran and passed", async () => {
   const text = `diff --git a/${A} b/${A}\n`;
   const h = handoverChecker(async () => text, { handover: async () => ({ ok: true, patch: text, files: [A] }) }, () => null, async () => text);
   assert.equal(await h.now({ hold: true }), undefined);
