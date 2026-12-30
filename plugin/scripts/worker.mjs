@@ -180,7 +180,11 @@ export async function workStopped({ repo, issue, token, inputs }, st, { issueDat
 export async function workBegin({ repo, issue, token, inputs, deadlineAt }, st, { issueData, aheadNotes, startEvents, startPr, aheadHeld, built }, on) {
   // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
   // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
-  const begun = await on.beginStage(repo, issue, "work", token, { read: { issue: issueData, comments: aheadNotes, events: startEvents, openPr: startPr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
+  // One count for the lease, the progress card and the decision after install. With both an open PR
+  // and open sub-issues, only the mirror can rule out a rebase (workSendBack), after the lease write.
+  const children = openChildrenOf(issueData);
+  const compares = children.open > 0;
+  const begun = await on.beginStage(repo, issue, "work", token, { compares: startPr && compares ? undefined : compares, read: { issue: issueData, comments: aheadNotes, events: startEvents, openPr: startPr, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
@@ -203,7 +207,8 @@ export async function workBegin({ repo, issue, token, inputs, deadlineAt }, st, 
     return null;
   }
   st.stopLease = on.keepLease(repo, issue, st.leased, "work", token, { onLost: (other) => st.progress.lost(other) });
-  return { begun };
+  st.progress.compares = compares;
+  return { begun, children };
 }
 
 export async function workReady({ repo, issue, token, inputs }, { begun, agentError }, on) {
@@ -249,9 +254,6 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
     return null;
   }
   issueData = trusted.issueData;
-  // The card goes up before checkout. The comparison itself still follows the install.
-  const children = openChildrenOf(issueData);
-  st.progress.compares = children.open > 0;
 
   // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
   // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
@@ -293,7 +295,7 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
   // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
   if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
   if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
-  return { issueData, labeledAt, trusted, readerChoice, foundation, children };
+  return { issueData, labeledAt, trusted, readerChoice, foundation };
 }
 
 export async function workCapacity({ inputs, repo, issue, token, keeper, app, pendulumTree }, st, { prNow }, on) {
@@ -1154,7 +1156,7 @@ async function main() {
   if (!(await workStopped(job, st, { issueData }, { ...ends, takePick, stoppedEnd }))) return;
   const started = await workBegin(job, st, { issueData, aheadNotes, startEvents, startPr, aheadHeld, built }, { ...ends, beginStage, keepLease });
   if (!started) return;
-  const { begun } = started;
+  const { begun, children } = started;
   // The run of stages this one belongs to (reconcile.mjs epochOf: since the last restart or the exit that ended the run
   // before), and the newest restart: read from the issue's comments, the guards a pause's continuation checks.
   const runGuards = async () => {
@@ -1325,7 +1327,7 @@ async function main() {
     issueTitle: issueData.title,
     issueBody: issueData.body,
     decisions,
-    subIssues: gates.children.total,
+    subIssues: children.total,
     maxUsd: passCap(),
     maxParts: inputs.maxParts,
     timeoutMinutes: inputs.timeoutMinutes,
@@ -1389,7 +1391,7 @@ async function main() {
   // goal and builds nothing. Each read is a session of its own, so the reader's list is answered before it is shown the
   // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
   // Question, and with none the parent waits for its sub-issues, which go on either way.
-  const kids = rebase.mode ? { open: 0 } : gates.children;
+  const kids = rebase.mode ? { open: 0 } : children;
   // What a judging read's session gets: the harness's own environment without the worker's secrets, which a read of
   // issue text has no use for.
   const secretNames = Object.keys(packShellSecrets(shellSecrets));

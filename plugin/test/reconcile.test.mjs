@@ -30,7 +30,7 @@ const issue = (labels = ["pendulum:objective"], state = "open") => ({ number: 7,
 const exit = (kind, min, more = {}) => ({ kind, stage: "work", at: at(min), ...more });
 const open = (more = {}) => ({ number: 40, state: "open", draft: false, head: "a".repeat(40), base: "clean", mergeableState: "clean", review: false, ...more });
 const merged = (number = 40) => ({ ...open({ number }), state: "merged" });
-const lease = (more = {}) => ({ holder: "actions:1", route: "actions", action: "work", since: at(-5), renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true, ...more });
+const lease = (more = {}) => ({ holder: "actions:1", route: "actions", action: "work", compares: false, since: at(-5), renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true, ...more });
 /** A plan ledger (lib/ledger.mjs) of items `ids`, those in `booked` delivered by the PR it names. */
 const ledger = (ids, booked = {}) => ({ items: ids.map((id) => ({ id, text: `item ${id}`, acceptance: ["1"], ...(booked[id] ? { pr: booked[id] } : {}) })), revisions: [], proofs: [{ entry: "1", by: "diff" }] });
 /** Facts as a pass assembles them: an open Objective with nothing else (a plan ledger with nothing open), plus what the case says. */
@@ -840,6 +840,21 @@ const comment = (id, body, { created = at(-5), updated = created, user = bot } =
 /** A lease comment as takeLease writes it: created and last renewed at `min` (minutes from NOW) unless `renewed` says otherwise. */
 const leased = (id, who, min, renewed = min) => comment(id, leaseBody(7, { ...who, since: at(min), renewed: NOW + renewed * 60_000 }), { created: at(min) });
 
+test("#1962: the worker's comparison survives the loop's renewal and retake of the running lease", () => {
+  const loop = { holder: "loop:stage:7", route: "local", action: "work" };
+  const held = leased(1, { ...loop, compares: true }, -1);
+  const { next } = leaseRenewal(leaseOf([held], 7, NOW), loop);
+  const again = leaseTake([leased(1, next, -1, 0)], 7, loop, NOW);
+  assert.equal(leaseOf([comment(1, again.body)], 7, NOW).compares, true);
+});
+
+test("#1962: a local read before the worker names its stage cannot hide the worker's lease edit", () => {
+  const listed = { ...issue(), comments: 1, updated_at: at(-1) };
+  const comments = [leased(1, { holder: "loop:stage:7", route: "local", action: "work" }, -1)];
+  const kept = { ...keptOf(listed, { comments }), checked: NOW };
+  assert.equal(keptReads(kept, { ...listed, updated_at: at(0) }, { since: NOW - 1, now: NOW }), null);
+});
+
 test("the lease is the oldest unexpired holder's: a later writer reads the other's name back and loses; an expired one is read as its holder gone", () => {
   const me = { holder: "actions:9", route: "actions", action: "merge" };
   const them = { holder: "box:1:ab:m:b", route: "local", action: "review" };
@@ -1070,7 +1085,7 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
 test("an Objective whose stage runs in this loop keeps its read through the stage's edits, until a label, a comment, the stage's end or a lease gone quiet", async () => {
   const SINCE = NOW - 60_000;
   const issue = { number: 7, updated_at: at(0), comments: 2, labels: [{ name: "pendulum:objective" }, { name: "pendulum:running" }] };
-  const comments = [comment(1, "plan"), leased(2, { holder: "loop:stage:7", route: "local", action: "work" }, 0)];
+  const comments = [comment(1, "plan"), leased(2, { holder: "loop:stage:7", route: "local", action: "work", compares: false }, 0)];
   const kept = { ...keptOf(issue, { comments, events: [] }), checked: NOW };
   const edited = { ...issue, updated_at: at(1) };
   const taken = (listed, { since = SINCE, now = NOW + 60_000, from = kept } = {}) => keptReads(from, listed, { since, now })?.comments ?? null;
@@ -1095,7 +1110,7 @@ test("a read kept through a stage's edits is never kept as the newer listing's, 
   const now = Date.now();
   const stamp = new Date(now).toISOString();
   const issue = { number: 7, updated_at: stamp, comments: 1, labels: [] };
-  const comments = [comment(2, leaseBody(7, { holder: "loop:stage:7", route: "local", action: "work", since: stamp, renewed: now }), { created: stamp })];
+  const comments = [comment(2, leaseBody(7, { holder: "loop:stage:7", route: "local", action: "work", compares: false, since: stamp, renewed: now }), { created: stamp })];
   const kept = { ...keptOf(issue, { comments, events: [{ event: "labeled" }] }), checked: now };
   const edited = { ...issue, updated_at: new Date(now + 1000).toISOString() };
   const running = await tickGiven(repo, kept, edited, {}, { since: now - 1 });

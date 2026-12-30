@@ -141,7 +141,7 @@ Pendulum checks after at least 30 minutes of silence, sometimes nearly an hour.
 - **Install, setup, validation and open harness commands** stop as hung only if their processes show no CPU or I/O progress. Waiting solely on database queries, another process's lock, Docker or remote builds counts as idle. Unreadable runs continue. Hung commands fail.
 - **Without open commands**, silence signals a hang on Claude Code and Copilot. Codex detects stalls itself. Pendulum retries hung harnesses once.
 
-State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks running stages. Issue and open PR share one status except during comparisons. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks running stages. A comparison carries no status label. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
 | Status | Labels |
 |---|---|

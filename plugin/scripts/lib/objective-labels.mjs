@@ -17,7 +17,7 @@ import { endWaitingNote } from "./waiting-note.mjs";
 export const STOPPED_LABELS = Object.freeze([PROJECTION["In review"].label, PROJECTION.Running.label]);
 
 /** What active.mjs tickSteps shows of an open Objective from its `facts`, reconcile's `decision` and what a pass did on it (`done`: prStatus); with no facts, its status stays as it is. */
-export const standingShows = (issue, labels, facts, decision, done) => ({ issue, labels, children: facts?.issue.children, pr: facts?.pr?.state === "open" ? facts.pr : null, want: facts ? prStatus(facts, decision, done) : null, ran: stageRuns(facts?.lease), off: waitingLabels(labels) });
+export const standingShows = (issue, labels, facts, decision, done) => ({ issue, labels, pr: facts?.pr?.state === "open" ? facts.pr : null, want: facts ? prStatus(facts, decision, done) : null, ran: stageRuns(facts?.lease), off: waitingLabels(labels) });
 /** The same of a draft, `pr` its open PR (prFact) or null; `labels` null when only the PR is written. */
 export const draftShows = (issue, labels, pr) => ({ issue, labels, pr, want: draftStatus(pr) });
 /** The same of a closed issue, or one whose Objective label is off: no status. */

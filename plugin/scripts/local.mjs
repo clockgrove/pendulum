@@ -61,7 +61,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptLease, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
 import { APP_ID_VARIABLE, MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, splitValidation, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -451,13 +451,13 @@ export const PIN_RETRY_MS = 10 * 60_000;
 const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
 /**
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
- * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`). The tick's ranks
- * identify a comparison even when this loop took up a stage that was already running.
+ * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`). The lease read on each tick
+ * identifies a comparison even when this loop took up a stage that was already running.
  */
 export function flightName(h, ranks) {
   let name = `${h.stage === "resume" ? "resumed" : h.stage} stage`;
-  if (h.kind === "rebase") name = `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}`;
-  else if (h.stage === "work" && ranks?.get(h.issue)?.compares) name = "comparison";
+  if (h.stage === "work" && ranks?.get(h.issue)?.running === "compare") name = "comparison";
+  else if (h.kind === "rebase") name = `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}`;
   return h.wait ? `${name}, ${h.wait}` : name;
 }
 
@@ -3552,7 +3552,7 @@ export class Local {
    */
   async renewHere(issue, who, opts, wroteAt) {
     const kept = (this.kept ??= new Map()).get(issue);
-    const known = kept && kept.checked > wroteAt;
+    const known = keptLease(kept, issue, wroteAt);
     const comments = known ? await verifyAuthors(this.repo, kept.comments, opts) : null;
     const r = await renewLease(this.repo, issue, who, opts, { comments });
     const next = r.ok && known && this.kept.get(issue) === kept ? keptAfterEdit(kept, r.comment) : null;

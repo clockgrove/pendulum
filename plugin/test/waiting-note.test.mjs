@@ -17,7 +17,7 @@ test("#1962: the parent compares again after a sub-issue is added and starts onl
   const first = waitingWrites(parent).note;
   assert.equal(phaseOf(first?.body), "comparing");
   assert.equal(waitingWrites({ ...parent, comments: as(first) }).note, null);
-  const waiting = waitingWrites({ ...parent, compares: false, comments: as(first) }).note;
+  const waiting = waitingWrites({ ...parent, state: "Waiting", comments: as(first) }).note;
   assert.equal(phaseOf(waiting.body), "waiting");
   const again = waitingWrites({ ...parent, children: { open: 2, total: 2 }, comments: as(waiting) }).note;
   assert.equal(phaseOf(again.body), "comparing");
@@ -27,14 +27,14 @@ test("#1962: the parent compares again after a sub-issue is added and starts onl
 
 test("#1962: an open sub-issue puts a started notice back to waiting even before the comparison runs", () => {
   const waiting = waitingWrites({ ...base, state: "Waiting", blockedBy: [b40] }).note;
-  const started = waitingWrites({ ...base, state: "Running", blockedBy: [], comments: as(waiting) }).note;
+  const started = waitingWrites({ ...base, state: "Running", compares: false, blockedBy: [], comments: as(waiting) }).note;
   const next = waitingWrites({ ...base, state: "Queued", blockedBy: [], compares: true, children: { open: 1, total: 1 }, comments: as(started) });
   assert.equal(phaseOf(next.note.body), "waiting");
 });
 
 test("#1962: an unread sub-issue count leaves the notice alone", () => {
   const waiting = waitingWrites({ ...base, state: "Waiting", blockedBy: [], children: { open: 1, total: 1 } }).note;
-  assert.equal(waitingWrites({ ...base, state: "Running", blockedBy: [], children: null, comments: as(waiting) }).note, null);
+  assert.equal(waitingWrites({ ...base, state: "Running", compares: false, blockedBy: [], children: null, comments: as(waiting) }).note, null);
 });
 
 test("a waiting Objective's after-labels and its one comment follow its blockers and its start (#1550)", () => {
@@ -61,7 +61,7 @@ test("a waiting Objective's after-labels and its one comment follow its blockers
   const done = [b39, { ...b40, state: "closed" }, { ...x7, state: "closed" }];
   const blocked = waitingWrites({ ...base, state: "Blocked", blockedBy: done, comments: as(w.note) });
   assert.deepEqual([writes(labels, blocked).map((s) => s.label), blocked.note.id, phaseOf(blocked.note.body)], [labels, 5, "cleared"]);
-  const started = waitingWrites({ ...base, state: "Running", blockedBy: done, comments: as(w.note) });
+  const started = waitingWrites({ ...base, state: "Running", compares: false, blockedBy: done, comments: as(w.note) });
   assert.equal(phaseOf(started.note.body), "started");
   assert.equal(waitingWrites({ ...base, state: "Queued", blockedBy: done, comments: as(started.note) }).note, null);
   assert.equal(waitingWrites({ ...base, state: "stopped", comments: as(started.note) }).note, null);

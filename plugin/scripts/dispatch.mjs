@@ -52,7 +52,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, backToReview, bookClosingMerge, leasesItself, ordered, reviewBackIO, reviewBackSteps } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, stateSteps, project as project_, readFacts, reconcile, releaseLease, reviewRequest, self, startStage, stintOf, stoppedInReview, sweepReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockUnsaid, questionUnsaid, recordAuthor, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptTimeline, keptStamp, tickGiven, lazyLease, ownResume, prFact, stateSteps, project as project_, readFacts, reconcile, releaseLease, runningKind, reviewRequest, self, startStage, stintOf, stoppedInReview, sweepReview, takeLease, withLease, writeExit, followedOf } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, pendulumEvent, refusedMarker, restartObjective, stopCause } from "./lib/stop.mjs";
 import { CONTENT, RATE_LIMIT_SPENT, githubOrigin, limitText, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { answerSteps, openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -649,7 +649,7 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
     const listed = lists.get(issue.number);
     // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
     if (!listed) {
-      issue.compares = null;
+      issue.childrenUnread = true;
       continue;
     }
     const children = listed.filter((i) => sameRepo(issueRepo(i), repo.full)).map((i) => i.number);
@@ -724,7 +724,7 @@ function waitingBlockers(issue, here) {
  * state this tick; `started`: the ones this tick picked, Running from now; `kept`: the kept reads (keptOf), which lose
  * one whose comment this edits, so the next tick sees the edit and does not write it again. Returns whether any label was taken off.
  */
-async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends, kept }, opts) {
+async function tendWaitingNotes(repo, { wanted, recon, statuses, started, openPrs, objectiveLabel, tends, kept }, opts) {
   const zone = repositoryZone();
   let removed = false;
   for (const issue of wanted) {
@@ -732,10 +732,11 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     if (!r || r.decision.stops || !tends(issue)) continue;
     // Built ahead, its draft PR waiting for its blocker (#1729): its after-labels say which, as a Waiting one's do.
     const builtAhead = r.decision.action === "wait" && r.decision.event === BLOCKER_EVENT;
-    const state = started.includes(issue.number) ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
+    const picked = started.includes(issue.number);
+    const state = picked ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
     const blockedBy = waitingBlockers(issue, repo.full);
-    const children = issue.compares === null ? null : r.facts.issue.children;
-    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children, compares: issue.compares, comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
+    const children = issue.childrenUnread ? null : r.facts.issue.children;
+    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children, lease: picked ? null : r.facts.lease, compares: picked ? !!issue.compares : undefined, openPr: openPrs[issue.number], comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     removed = (await applyWaitingWrites(repo, issue, w, opts)) || removed;
     if (w.note) kept.delete(issue.number);
   }
@@ -2691,7 +2692,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       );
     });
   }
-  const ranks = startRanks(rankBy);
+  const ranks = dispatchRanks(rankBy, recon);
   // The sandbox vendor refusing starts (its retry pending): the queue is not drained into an outage. The retries
   // themselves still go. Whether it refuses everyone is read from the other Objectives' sandbox records since each
   // refusal streak began (logic.mjs vendorEvidence): one that started since says the vendor serves others, and that
@@ -2840,7 +2841,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // Labels taken off this tick: the after-labels nothing carries are deleted once the tidies below are done.
-  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
+  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, openPrs, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).
@@ -3352,6 +3353,13 @@ export const tickReads = (listed, scope, routes) => listed.filter((i) => routes(
 /** The deadline kinds an event or a local loop owns: listed, never slept to on any repository. */
 const WAKE_OWNED = new Set(["launch-grace", "review-grace", "checks-grace", "answer-grace", "local-pause"]);
 
+/** Keep what the loop has in flight separate from what the next pick would do. */
+function dispatchRanks(rankBy, recon) {
+  const ranks = startRanks(rankBy);
+  for (const [n, rank] of ranks) rank.running = runningKind(recon[n]?.facts.lease);
+  return ranks;
+}
+
 /** The Action and the local tick name comparisons separately from work starting alongside them. */
 export function picksText(picks, ranks, prefix = "") {
   const { work = [], compare = [] } = Object.groupBy(picks, (n) => ranks?.get(n)?.compares ? "compare" : "work");
@@ -3360,9 +3368,11 @@ export function picksText(picks, ranks, prefix = "") {
   return lines.join("; ") || "none";
 }
 
+const skipText = ({ number, reason }, ranks) => `#${number}: ${reason}${ranks?.get(number)?.running === "compare" ? " (comparison)" : ""}`;
+
 /** The tick's step summary (Markdown) from its result and reportDispatch's summary: ready, running, today's spend and how it is billed, the skips. */
 export const dispatchStepSummary = (result, inputs, summary) =>
-  `### Pendulum dispatch\n\nReady: ${picksText(result.ready, result.ranks)}  \nRunning: ${result.running} · Spent today: ${spendText({ usd: result.spentToday, unknown: summary.spent_today_unknown_runs, byBilling: summary.spent_today_by_billing })} / $${inputs.dailyUsd}\n\n${result.skipped.map((s) => `- #${s.number}: ${s.reason}`).join("\n")}\n`;
+  `### Pendulum dispatch\n\nReady: ${picksText(result.ready, result.ranks)}  \nRunning: ${result.running} · Spent today: ${spendText({ usd: result.spentToday, unknown: summary.spent_today_unknown_runs, byBilling: summary.spent_today_by_billing })} / $${inputs.dailyUsd}\n\n${result.skipped.map((s) => `- ${skipText(s, result.ranks)}`).join("\n")}\n`;
 
 /** The tick's summary (JSON with `json`, else log lines), as main() reports it; returns the summary. */
 export function reportDispatch(result, inputs, { json = false } = {}) {
@@ -3404,7 +3414,7 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
     for (const n of result.relaunchesUsed || []) log(`  #${n}: its stage ended on its network with its relaunches used; Blocked`);
     for (const n of result.paused || []) log(`  #${n}: paused; the local machine holding it is away, and its serve resumes it`);
     for (const n of result.sentBack) log(`  #${n}: behind the default branch; sent back to rebase`);
-    for (const s of result.skipped) log(`  skip #${s.number}: ${s.reason}`);
+    for (const s of result.skipped) log(`  skip ${skipText(s, result.ranks)}`);
     if (result.ms) log(`dispatch timing: ${timingLine(result.ms)}`);
   }
   return summary;

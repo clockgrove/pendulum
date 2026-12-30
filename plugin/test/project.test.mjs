@@ -15,7 +15,7 @@ import { Local } from "../scripts/local.mjs";
 import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFinding, reviewBody, setSelf, marker, outsideAcceptance, recordLine, reviewSchema, selectReady } from "../scripts/lib/logic.mjs";
 import { closedIn, closedMark, closedNote, otherProjects, compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
-import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
+import { phaseOf, waitingNoteBody, waitingWrites } from "../scripts/lib/waiting-note.mjs";
 import { factsOf, prStatus, reconcile } from "../scripts/lib/reconcile.mjs";
 
 const objective = (number, more = {}) => ({ number, labels: [{ name: "pendulum:objective" }, { name: "P1" }], ...more });
@@ -35,8 +35,57 @@ test("#1738: a waiting parent's comment counts its open sub-issues", () => {
 
 test("#1962: a parent's comparison carries no build status", () => {
   const issue = objective(7, { sub_issues_summary: { total: 2, completed: 1 } });
-  const facts = factsOf({ issue, comments: [], maxParts: 1, lease: { live: true, action: "work" } });
+  const facts = factsOf({ issue, comments: [], maxParts: 1, lease: { live: true, action: "work", compares: true } });
   assert.equal(prStatus(facts, reconcile(facts)), "");
+});
+
+const build = { live: true, action: "work", compares: false };
+const pull = { number: 8, state: "open" };
+
+function parentShows({ total, completed, lease, pr, compares, phase = "started", exits = [] }) {
+  const issue = objective(7, { sub_issues_summary: { total, completed } });
+  const facts = factsOf({ issue, comments: [], maxParts: 1, lease, pr, exits });
+  const decision = reconcile(facts);
+  const body = waitingNoteBody(7, { phase, blockers: [] });
+  const w = waitingWrites({ number: 7, state: decision.state, blockedBy: [], children: facts.issue.children, compares, lease, openPr: pr?.number, comments: [{ id: 1, body }], own: () => true });
+  return { phase: phaseOf(w.note?.body ?? body), status: prStatus(facts, decision) };
+}
+
+test("#1962: adding a sub-issue during the final build leaves the build running", () => {
+  const shown = parentShows({ total: 2, completed: 1, lease: build, pr: pull, compares: true });
+  assert.deepEqual(shown, { phase: "started", status: "pendulum:building" });
+});
+
+test("#1962: reopening a sub-issue during the final build leaves the build running", () => {
+  const shown = parentShows({ total: 1, completed: 0, lease: build, compares: false });
+  assert.deepEqual(shown, { phase: "started", status: "pendulum:building" });
+});
+
+test("#1962: adding a sub-issue during a send-back keeps the parent started", () => {
+  const exits = [{ kind: "delivered", stage: "work", pr: pull.number }];
+  const shown = parentShows({ total: 2, completed: 1, lease: build, pr: { ...pull, mergeable_state: "dirty" }, exits, compares: true });
+  assert.deepEqual(shown, { phase: "started", status: "pendulum:fixing" });
+});
+
+test("#1962: closing the last sub-issue during a comparison starts no build", () => {
+  const shown = parentShows({ total: 1, completed: 1, lease: { ...build, compares: true }, phase: "comparing" });
+  assert.deepEqual(shown, { phase: "comparing", status: "" });
+});
+
+test("#1962: adding a sub-issue while the parent's PR is open leaves it started between stages", () => {
+  const shown = parentShows({ total: 2, completed: 1, pr: pull });
+  assert.equal(shown.phase, "started");
+});
+
+test("#1962: an unclassified worker leaves the notice and status alone", () => {
+  const shown = parentShows({ total: 2, completed: 1, lease: { live: true, action: "work" }, phase: "waiting", compares: true });
+  assert.deepEqual(shown, { phase: "waiting", status: null });
+});
+
+test("#1962: a Waiting issue without a sub-issue summary gets its Blocked-by notice", () => {
+  const facts = factsOf({ issue: objective(7), comments: [], maxParts: 1 });
+  const w = waitingWrites({ number: 7, here: HERE, state: "Waiting", blockedBy: [{ number: 8, repo: HERE, state: "open" }], children: facts.issue.children });
+  assert.equal(phaseOf(w.note?.body), "waiting");
 });
 
 test("#1738: file-plan takes an Objective as the parent of others", () => {
