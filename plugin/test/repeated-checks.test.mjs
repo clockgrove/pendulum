@@ -35,6 +35,15 @@ test("a second call inside the same script must be edited there", async () => {
   assert.deepEqual(rows.map((r) => [r.named, r.edit]), [[null, "npm run check"]]);
 });
 
+test("only tests preceded by checks in their own validation command can repeat", async () => {
+  const scripts = { "test:cjs": "build:cjs && node --test", "test:esm": "build:esm && node --test" };
+  const checks = "eslint . && tsc --noEmit && node --test";
+  const rows = await scan({ "package.json": { scripts } }, [
+    "npm run test:cjs", "npm run test:esm", "vitest run && npm i react@19 && vitest run", checks, "node --test",
+  ]);
+  assert.deepEqual(rows.map((r) => r.commands), [[checks, "node --test"]]);
+});
+
 test("a command with a type check cannot become a named test runner", async () => {
   const mixed = "tsc && node --test a.js";
   const rows = await scan({}, [mixed, "node --test *.js"]);
@@ -96,6 +105,11 @@ const sameSteps = (...steps) => scan({ [ci]: workflow(both, { steps }) });
 function scheduled(job, env) {
   return scan({ [ci]: workflow("pull_request"), [later]: workflow("schedule", job, env) });
 }
+
+test("matching scheduled and PR suites keep full coverage before merge", async () => {
+  assert.deepEqual(await scheduled({ steps: [{ run: "vitest run" }] }), []);
+  assert.deepEqual((await scheduled({})).map((r) => r.fix), ["compare coverage, and keep the full suite where merges wait for it"]);
+});
 
 test("only unfiltered pull requests count", async () => {
   const scanWith = (pull_request) => scan({ [ci]: workflow({ pull_request, merge_group: null, schedule: [{ cron: "0 0 * * *" }] }) });

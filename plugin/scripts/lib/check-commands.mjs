@@ -70,6 +70,17 @@ async function matchingDirs(entries, dir, [part, ...rest], seen) {
 
 const operand = (w) => literalText(w) ?? (w.type === "Word" && w.parts?.every((p) => p.type === "Literal" || p.type === "Glob") ? w.value : null);
 
+function checkKind([bin, ...args]) {
+  if (bin === "npx" || (bin === "pnpm" && args[0] === "exec")) return checkKind(bin === "npx" ? args : args.slice(1));
+  if (args.some((w) => ["--help", "-h", "--version", "--listTests", "--list", "--collect-only"].includes(w))) return null;
+  if (bin === "eslint" && !args.some((w) => ["--fix", "--output-file", "-o"].includes(w.split("=")[0]))) return "lint";
+  if (bin === "tsc" && (!args.length || args.some((w, i) => w === "--noEmit" && args[i + 1] !== "false"))) return "type";
+  if (["playwright", "go", "cargo", "bun", "deno", "dotnet"].includes(bin)) return args[0] === "test" ? "test" : null;
+  if (bin === "node") return args[0] === "--test" ? "test" : null;
+  if (bin === "vitest" && ["list", "init"].includes(args[0])) return null;
+  return TEST_TOOLS.has(bin) ? "test" : null;
+}
+
 // A successful pass visits each && arm. Keep literal assignments on direct test calls for comparison.
 function calls(text, cwd, extra) {
   const tree = parse(text);
@@ -85,6 +96,7 @@ function calls(text, cwd, extra) {
       if (words[0] === "cd") {
         cwd = words.length === 2 && words[1][0] !== "-" && relativeTo(cwd, literalText(c.args[0]));
         if (!cwd) return [];
+        out.push({ cwd, words });
       } else {
         if (["exit", "exec", "return", "source", ".", "eval", "pushd", "popd", "export", "unset"].includes(words[0])) return [];
         out.push({ cwd, words, env: c.prefix.map((a) => a.text), text: text.slice(c.pos, c.end), line: text.slice(0, c.pos).split("\n").length });
@@ -92,9 +104,10 @@ function calls(text, cwd, extra) {
     }
   }
   if (extra.length) {
-    if (out.length !== 1 || text.slice(tree.commands[0].end).trim()) return [];
-    out[0].words.push(...extra);
-    out[0].text += ` ${extra.join(" ")}`;
+    const [target, other] = out.filter((c) => c.words[0] !== "cd");
+    if (!target || other || text.slice(tree.commands[0].end).trim()) return [];
+    target.words.push(...extra);
+    target.text += ` ${extra.join(" ")}`;
   }
   return out;
 }
@@ -154,29 +167,47 @@ async function targets(files, { manager, pkg, selectors, recursive }) {
 export async function checkCommands(files, command, cwd = ".") {
   const out = [], seen = new Set();
   let remaining = 1000;
+  // A build, install or unreadable script can change the inputs of every later test in this command.
+  let checksOnly = true;
   async function visit(text, dir, extra, parent, alone) {
     const commands = calls(text, dir, extra);
+    if (!commands.length) checksOnly = false;
     for (const call of commands) {
+      if (call.words[0] === "cd") {
+        checksOnly = false;
+        continue;
+      }
       if (--remaining < 0) throw new Error("too many calls");
       const single = alone && commands.length === 1;
       let script = scriptCall(call);
       if (call.words[1] === "turbo" && ["pnpm", "yarn"].includes(call.words[0])) {
         if (!Object.hasOwn((await files.manifest(call.cwd))?.scripts ?? {}, "turbo")) script = null;
-        else if (!script) continue;
+        else if (!script) {
+          checksOnly = false;
+          continue;
+        }
       }
       if (!script) {
-        out.push({ ...call, ...parent, single });
+        const kind = checkKind(call.words);
+        out.push({ ...call, ...parent, single, kind, checksOnly });
+        if (!kind) checksOnly = false;
         continue;
       }
       const selected = await targets(files, script);
+      if (!selected.length) checksOnly = false;
       for (const { dir, pkg } of selected) {
         const key = JSON.stringify([dir, script.name]);
         const body = pkg?.scripts?.[script.name];
-        if (seen.has(key) || typeof body !== "string") continue;
+        if (seen.has(key) || typeof body !== "string") {
+          checksOnly = false;
+          continue;
+        }
         seen.add(key);
         const source = { line: parent?.line ?? call.line, script: path.join(dir, "package.json"), entry: script.name };
-        const hooks = pkg.scripts[`pre${script.name}`] || pkg.scripts[`post${script.name}`];
-        await visit(body, dir, script.extra, source, single && selected.length === 1 && !hooks);
+        const pre = pkg.scripts[`pre${script.name}`], post = pkg.scripts[`post${script.name}`];
+        if (pre) checksOnly = false;
+        await visit(body, dir, script.extra, source, single && selected.length === 1 && !pre && !post);
+        if (post) checksOnly = false;
         seen.delete(key);
       }
     }

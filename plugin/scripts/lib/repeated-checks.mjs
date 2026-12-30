@@ -3,19 +3,8 @@ import { posix as path } from "node:path";
 import canonicalize from "../../vendor/canonicalize/lib/canonicalize.js";
 import { checkCommands, checkFiles, relativeTo } from "./check-commands.mjs";
 import { commandText, localRoute, settingList, validationRun } from "./inputs.mjs";
-import { TEST_TOOLS } from "./shell.mjs";
 import { parseYaml, workflowEvents } from "./yaml.mjs";
 import { configuredChecks } from "./shared-source.mjs";
-
-function testRun({ words }) {
-  const [bin, ...args] = words;
-  if (args.some((w) => ["--help", "-h", "--version", "--listTests", "--list", "--collect-only"].includes(w))) return false;
-  if (["playwright", "go", "cargo", "bun", "deno", "dotnet"].includes(bin)) return args[0] === "test";
-  if (bin === "node") return args[0] === "--test";
-  if (bin === "vitest" && ["list", "init"].includes(args[0])) return false;
-  if (bin === "npx" || (bin === "pnpm" && args[0] === "exec")) return testRun({ words: bin === "npx" ? args : args.slice(1) });
-  return TEST_TOOLS.has(bin);
-}
 
 // Compare the literal selection only. A flag can take a file as its value or change which tests run.
 function selection({ words: [bin, ...args] }) {
@@ -25,7 +14,7 @@ function selection({ words: [bin, ...args] }) {
 }
 
 function suiteRun(call) {
-  if (!testRun(call)) return false;
+  if (call.kind !== "test") return false;
   const { words } = call;
   const [bin, ...args] = words.slice(words[0] === "npx" ? 1 : words[0] === "pnpm" ? 2 : 0);
   if (args[0] === "test" || (bin === "vitest" && args[0] === "run")) args.shift();
@@ -39,7 +28,8 @@ function covers(all, part) {
 }
 
 async function repeatedTests(files, commands) {
-  const groups = Map.groupBy(commands.filter(testRun), (c) => JSON.stringify([c.cwd, c.env, c.words[0]]));
+  const tests = commands.filter((c) => c.checksOnly && c.kind === "test");
+  const groups = Map.groupBy(tests, (c) => JSON.stringify([c.cwd, c.env, c.words[0]]));
   const warnings = [];
   for (const calls of groups.values()) {
     const runs = calls.map((c) => ({ ...c, key: JSON.stringify(c.words), files: selection(c) }));
@@ -122,7 +112,7 @@ async function scheduledTests(files) {
     const sites = calls.map(({ events, location }) => `${events.join(", ")} (${location.file}:${location.line})`);
     const test = calls[0].text;
     const detail = `\`${test}\` runs on ${sites.join(" and ")}`;
-    const fix = "compare coverage and consider running slow tests only on the schedule";
+    const fix = "compare coverage, and keep the full suite where merges wait for it";
     warnings.push({ repeat: "scheduled", name: "scheduled tests", events, locations, test, detail, fix });
   }
   return warnings;
