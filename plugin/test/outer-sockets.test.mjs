@@ -64,7 +64,7 @@ test("#1215 in srt the outer harness sandbox refuses AF_VSOCK and io_uring, and 
 });
 
 // #1951: Codex runs no command where its daemon's folder has a mount inside, is open to others, or is missing.
-test("beside a running Codex daemon, a Codex stage gets an empty folder of its own and the other harnesses' hide the socket", { skip: noSrt }, async (t) => {
+test("beside a running Codex daemon, a Codex stage gets an empty folder of its own and the other harnesses' hide the socket", { skip: process.platform !== "linux" }, async (t) => {
   // Under a user id of the test's own, so the folder is no real daemon's.
   const uid = 2_000_000_000 + process.pid;
   t.mock.method(process, "getuid", () => uid);
@@ -81,7 +81,8 @@ test("beside a running Codex daemon, a Codex stage gets an empty folder of its o
       ensureHarnessHomes(harness, {}, home);
       return harnessOuterSettings({ harness, domains: [], writable: [clone], clone, home, env: {}, credentials: [], bwrapPath: writeOuterBwrap(harness, join(root, harness)) });
     };
-    assert.deepEqual(["claude", "copilot"].map((h) => settings(h).filesystem.denyRead.includes(sock)), [true, true]);
+    assert.deepEqual(["claude", "copilot", "codex"].map((h) => settings(h).filesystem.denyRead.includes(sock)), [true, true, false]);
+    if (noSrt) return;
     const file = join(root, "outer.json");
     writeFileSync(file, JSON.stringify(settings("codex")));
     const probe = `import json, os, stat, sys
