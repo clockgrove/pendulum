@@ -2203,7 +2203,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, deferConflict = false, onConflict = null, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, checkKind = "full", usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, deferConflict = false, onConflict = null, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2315,8 +2315,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       return null;
     });
     if (!h) return null;
+    // Remember the exact change before a fix pass can edit it or hit a cap without running again.
+    const failed = (red) => {
+      handoverLeg.record(h.text, { head: red.head, failed: red.failed.plain ?? red.failed.command }, h.patch);
+      return red;
+    };
     // A `uses:` reference of its that does not resolve (#1580): no command could tell, so it is red before any runs.
-    if (h.faults?.length) return referencesRed(h.faults, await checkoutHead());
+    if (h.faults?.length) return failed(referencesRed(h.faults, await checkoutHead()));
     // No command to run it on: the repository's validation is its required checks (never run on a hand-over, which
     // Pendulum never pushes), its regeneration check (which reads the branch's own generated files), or both. A
     // hand-over that may set the first validation commands in the workflow file (#1369) goes on to its run, which
@@ -2333,7 +2338,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
     // Hand-over runs have no individual command rows on the card.
     if (onPhase) for (const f of r.red?.failures ?? []) if (f.hungMs) await onPhase(`${f.command} ${commandEnd(f)}`);
-    return r.red ?? null;
+    return r.red ? failed(r.red) : null;
   };
   // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
@@ -2341,7 +2346,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
   const runCommands = async (part = commands, before = null, signal = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, checkKind, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
   // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
@@ -3312,7 +3317,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   const left = timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs;
   // Without the hand-over, with what its run ran (#1369): the files are all that differ. A setup or install it took that
   // fails without it leaves nothing to compare: the red stands as its own.
-  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install: r.ran.install, tools: r.ran.tools, setup: r.ran.setup, media, env, timeoutMs: left });
+  const plain = await scratchRun(checkout, { sha: r.base, checkKind: "control", commands: r.failures.map((f) => f.plain), install: r.ran.install, tools: r.ran.tools, setup: r.ran.setup, media, env, timeoutMs: left });
   if (plain.step && r.taken.length) {
     log(`${label}: the ${plain.step} it takes from the hand-over fails on ${r.base.slice(0, 7)} without it, so nothing can be compared: its red stands`);
     return red(r.failures);
@@ -3441,7 +3446,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
+      const own = r.handover ? { checks: null, handoverAlone: true } : { checkKind: "path", commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;

@@ -1,9 +1,8 @@
 // The finish card's reads and writes (finish-card.mjs finishCardSteps, postFinishCard's steps), driven by steps.mjs
 // drive with GitHub's data as plain values. Nothing answers an HTTP request: the card's own reads, stops and writes run
 // as they do on GitHub, and each step it takes is kept, in order, for the test to read.
-import { finishCardSteps } from "../../scripts/lib/finish-card.mjs";
+import { postFinishCard } from "../../scripts/lib/finish-card.mjs";
 import { repoOf } from "../../scripts/lib/github.mjs";
-import { drive } from "../../scripts/lib/steps.mjs";
 
 /** GitHub's refusal of a read or write, as its client throws it. */
 export const refusal = (status, more = {}) => Object.assign(new Error(`HTTP ${status}`), { status, ...more });
@@ -23,7 +22,7 @@ export const refusal = (status, more = {}) => Object.assign(new Error(`HTTP ${st
 export async function cardSteps(issue, w, o = {}) {
   const steps = [];
   let reads = 0;
-  const result = await drive(finishCardSteps(repoOf("acme/app"), issue, o), (s) => {
+  const result = await postFinishCard(repoOf("acme/app"), issue, {}, o, (s) => {
     steps.push(s);
     const fail = w.fail?.[s.read ?? s.write];
     if (fail) throw fail;

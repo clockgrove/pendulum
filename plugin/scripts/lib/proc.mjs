@@ -569,7 +569,7 @@ export async function exec(cmd, args, opts = {}) {
     }
     try {
       // A second launch (launchMarked) gets what is left of the time cap; a stream `input` is read once, so it gets none.
-      return await launchMarked(args, (a, again) => execOnce(cmd, a, { ...opts, timeoutMs: again && opts.timeoutMs > 0 ? Math.max(1, opts.timeoutMs - (Date.now() - startedAt)) : timeoutMs }), { replayable: typeof opts.input?.pipe !== "function" });
+      return await launchMarked(args, (a, again) => execOnce(cmd, a, { ...opts, timeoutMs: again && opts.timeoutMs > 0 ? Math.max(1, opts.timeoutMs - (Date.now() - startedAt)) : timeoutMs }), { replayable: typeof opts.input?.pipe !== "function", measure: opts.measure });
     } catch (e) {
       const env = opts.env ?? process.env;
       if (cmd !== "srt" || e?.code !== "ENOENT" || !SRT_GONE.wait || whichSync("srt", env)) throw e;
@@ -593,7 +593,7 @@ export const onCommandActivity = (fn) => {
  * `again` true, when its input can be given again (`replayable`: none, or a string or buffer, never a stream the first
  * launch took its head of).
  */
-export async function launchMarked(args, launch, { replayable = true } = {}) {
+export async function launchMarked(args, launch, { replayable = true, measure = null } = {}) {
   const tag = args?.[SANDBOX_START] ?? null;
   for (let relaunched = false; ; relaunched = true) {
     const mark = tag ? startFifo(tag.dir) : null;
@@ -602,11 +602,11 @@ export async function launchMarked(args, launch, { replayable = true } = {}) {
     commands += 1;
     if (commands === 1) activity?.(true);
     try {
-      r = await launch(mark ? markedArgs(args, mark.path) : args, relaunched);
+      r = await launch(mark ? markedArgs(args, mark.path, measure) : args, relaunched);
     } finally {
       commands -= 1;
       if (!commands) activity?.(false);
-      if (mark) started = mark.started();
+      if (mark) started = mark.started(measure);
     }
     if (relaunchUnstarted({ ...r, started, relaunched, replayable })) {
       log("a sandbox did not start its command; building it again and launching once more");
@@ -627,15 +627,15 @@ export async function launchMarked(args, launch, { replayable = true } = {}) {
 export const SANDBOX_START = Symbol("sandbox start mark");
 
 /**
- * The mark's script: one byte to the FIFO (`$0`), then the command in its place. Opened read-write, which never blocks
- * on Linux: a launch whose reader is gone (Pendulum died) still runs rather than hanging on the open.
+ * The mark's script writes one byte to the FIFO (`$0`), then execs the command or reaps it for its CPU reading.
+ * Opening read-write never blocks on Linux, even if the reader is gone.
  */
-const START_SCRIPT = 'printf 1 1<>"$0" && exec "$@"';
+const START_SCRIPT = 'printf 1 1<>"$0" || exit 1';
 
 /** `args` with the start mark's script before the command it runs (SANDBOX_START `at`), writing to `fifo`. */
-export const markedArgs = (args, fifo) => {
+export const markedArgs = (args, fifo, measure = null) => {
   const at = args[SANDBOX_START].at;
-  return [...args.slice(0, at), "sh", "-c", START_SCRIPT, fifo, ...args.slice(at)];
+  return [...args.slice(0, at), "sh", "-c", START_SCRIPT + "; " + (measure?.script ?? 'exec "$@"'), fifo, ...args.slice(at)];
 };
 
 /**
@@ -654,7 +654,7 @@ export const relaunchUnstarted = ({ code, timedOut = false, stopped = false, sta
 
 /**
  * A start mark in `dir` (SANDBOX_START): a fresh FIFO held open for reading, or null when none can be made (no mkfifo).
- * `started()`, after the launch ended: whether a byte came, never throwing; the FIFO is then gone. No sandbox can move
+ * `started(measure)`, after the launch ended: whether a byte came, never throwing; the FIFO is then gone. No sandbox can move
  * or replace the FIFO; what the byte proves is in relaunchUnstarted.
  */
 export function startFifo(dir) {
@@ -671,9 +671,17 @@ export function startFifo(dir) {
   }
   return {
     path,
-    started: () => {
+    started: (measure) => {
       try {
-        return readSync(fd, Buffer.alloc(1), 0, 1, null) === 1;
+        const started = readSync(fd, Buffer.alloc(1), 0, 1, null) === 1;
+        if (started && measure) {
+          try {
+            measure.ended(readFileSync(fd, "utf8"));
+          } catch {
+            // A missing reading cannot change the start mark or cause a relaunch.
+          }
+        }
+        return started;
       } catch {
         // EAGAIN: a writer still has it open and sent nothing
         return false;
@@ -714,7 +722,7 @@ function launchGroup(group, env, command) {
   return { tag, detached: !!group || command, reap: group?.reap ?? group, env: tag && !group.tag ? { ...env, PENDULUM_RUN_TAG: tag } : env };
 }
 
-function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, encoding = "utf8", maxBytes = 512 * 1024 * 1024, killPastMax = false, onLine = null, dropLine = null, idleMs = 0, openItems = null, answerStreams = false, harnessHome = null, agentExtra = [], group = false, record = null, signal = null, fileStdio: toFiles = false } = {}) {
+function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, encoding = "utf8", maxBytes = 512 * 1024 * 1024, killPastMax = false, onLine = null, dropLine = null, idleMs = 0, openItems = null, answerStreams = false, harnessHome = null, agentExtra = [], group = false, record = null, signal = null, fileStdio: toFiles = false, measure = null } = {}) {
   // In the agent's home, as the agent (with its own env), whoever asked; the directory is entered as the agent.
   if (inAgentHome(cwd)) {
     if (!isSudo(cmd)) [cmd, args, env] = asAgent(cmd, args, env ?? process.env, agentExtra, cwd);
@@ -747,9 +755,9 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
       throw e;
     }
     files?.spawned();
+    if (child.pid) measure?.watch(child);
     if (launch.detached && child.pid) trackGroup(child.pid, launch.tag, record);
-    const out = [];
-    const err = [];
+    const out = [], err = [];
     let outBytes = 0;
     let timedOut = false;
     let idle = false;

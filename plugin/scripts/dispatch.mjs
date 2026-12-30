@@ -990,7 +990,7 @@ export function relaunchAfter({ record, flight }, since, now, { stage, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : stage === "work" ? "launch-grace" : "review-grace", at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, checkDir = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = labelScope(repoOf(inputs.repo));
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -2893,7 +2893,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             case "book":
               return bookClosingMerge(repo, number, opts);
             case "card":
-              return postFinishCard(repo, issue, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, removing: s.removing, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+              return postFinishCard(repo, issue, opts, { checkDir, label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, removing: s.removing, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
               return recordDone(repo, number, { closed: issue?.closed_at ?? null, labels }, opts);
             case "open-lines": {

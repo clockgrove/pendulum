@@ -87,7 +87,7 @@ pendulum token set                                # save the token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
-- `pendulum handover --push`, once read, pushes the diff shown onto the Objective's open PR, else its own PR ([USAGE.md](USAGE.md#changes-to-protected-paths); exits and `--json`: `--help`).
+- `handover` trusts `--app`, `PENDULUM_LOCAL_APP_ID`, then repository or shared organization `PENDULUM_APP_ID`. [Read the diff](USAGE.md#changes-to-protected-paths) before `--push`. See `--help` for exits and `--json`.
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.
@@ -425,7 +425,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`** overrides validation locally. GitHub still runs all required checks.
-- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths separated by commas or newlines. Cache only results keyed by **all inputs**. New clones get private copies. `serve` validates each default head once in a sandbox. Refreshes yield to waiting starts across loops. After two clones encounter the same copy or none, only P0s go first. Completed failures count. LFS heads are skipped.
+- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths separated by commas or newlines. Cache only results keyed by **all inputs**. New clones get private copies. `serve` validates each default head once in a sandbox. Refreshes yield to waiting starts across loops. After two clones see the same copy or none, a refresh that fits alone gets the next slot after P0s. Completed failures count. LFS heads are skipped.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
@@ -457,7 +457,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - Commands run concurrently in separate sandboxes. `serial:` runs alone in order. `named:` runs individual reply tests also covered by validation or required checks. Quote YAML values like `PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`.
 - Stage logs and Blocks name the failed command's full log, `validation-<command>.log`. Failure lines lead each tail.
 - Red commands run once on the default head (`.pendulum/base-runs.json`), except in Git LFS repositories or for failures in the Objective's change or goal. Matching failures wait for a new head. Flaky commands passing there retry once.
-- `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.
+- Deleting `.pendulum/regenerated/` reruns green regeneration checks. `.pendulum/check-costs.json` caches merged comparisons.
 
 ## Accounts
 

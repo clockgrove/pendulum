@@ -166,6 +166,15 @@ test("review passes the checkout and its guards on and reads the latest PR at a 
   assert.deepEqual(calls, [9, "drop", calls[2], ["delivered", calls[2].reason]]);
 });
 
+test("#1925: review hands over a declined conflict before sending the PR back", async () => {
+  const { job, st, on, calls } = stage();
+  const { conflictEnd } = await reviewBranch(job, st, on);
+  st.postHandover = async ({ validation }) => calls.push(validation);
+  await conflictEnd();
+  assert.equal(calls[0]?.conflict, true);
+  assert.equal(calls[2].exit, "delivered");
+});
+
 test("a review LFS failure drops and blocks before installing the plugin", async () => {
   const { job, st, tree, on, calls } = stage();
   const failed = { used: true, ok: false, reason: "lfs", warning: "" };

@@ -22,7 +22,7 @@ import { basename, dirname, join } from "node:path";
 import { writeNew } from "./fsafe.mjs";
 import { SPENT_GUESS_MS } from "./holds.mjs";
 import { GUESS_MAX_HOURS, guessHoursValid } from "./inputs.mjs";
-import { bootId, processRecord, processStopped, sameProcess, startTime } from "./proc.mjs";
+import { bootId, processRecord, processStopped, sameProcess, startTime, statFields } from "./proc.mjs";
 
 const GB = 2 ** 30;
 
@@ -544,10 +544,10 @@ const psiAvg10 = (file, line) => {
   }
 };
 
-/** This process's own cgroup v2 group, its path under the cgroup tree, from `root`'s self/cgroup (its entry is hierarchy 0: `0::<path>`); null without one. */
-function ownGroup(root) {
+/** The process's cgroup v2 path (hierarchy 0, `0::<path>`), null without one. */
+function ownGroup(root, pid = "self") {
   try {
-    const entry = readFileSync(join(root, "self", "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
+    const entry = readFileSync(join(root, String(pid), "cgroup"), "utf8").split("\n").map((l) => l.split(":")).find(([id]) => id === "0");
     return entry ? entry.slice(2).join(":") : null;
   } catch {
     return null;
@@ -744,6 +744,80 @@ const USE_DAY_MS = 24 * 3600_000;
 /** Bound the file read at every take, keeping at least enough stages to estimate a full budget. */
 const useCount = (budget) => Math.max(1000, budget);
 
+// User and system ticks, including reaped children (utime through cstime).
+const processTicks = (f) => Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]);
+function memory(dir) {
+  try {
+    const line = readFileSync(join(dir, "status"), "utf8").split("\n").find((l) => l.startsWith(MEMORY_FIELD + ":"));
+    return line ? parseInt(line.split(":")[1], 10) * 1024 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// A shared group's lifetime peak belongs to no one command. Check the whole membership, including subgroups.
+function commandPeak(root, cgroups, host, members) {
+  const group = ownGroup(root, host);
+  if (!group || group === "/" || group.split("/").includes("..") || group === ownGroup(root)) return null;
+  try {
+    const dir = join(cgroups, group);
+    const pids = new Set();
+    for (const dirs = [dir]; dirs.length; ) {
+      const here = dirs.pop();
+      for (const pid of readFileSync(join(here, "cgroup.procs"), "utf8").trim().split(/\s+/).filter(Boolean)) {
+        if (!members.has(Number(pid))) return null;
+        pids.add(Number(pid));
+      }
+      for (const entry of readdirSync(here, { withFileTypes: true })) if (entry.isDirectory()) dirs.push(join(here, entry.name));
+    }
+    if (pids.size !== members.size) return null;
+    const bytes = Number(readFileSync(join(dir, "memory.peak"), "utf8"));
+    return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+// Each thread has its own children file, even though stat and status count the whole process.
+function addChildren(tasks, tids, members) {
+  for (const tid of tids) {
+    try {
+      for (const child of readFileSync(join(tasks, tid, "children"), "utf8").trim().split(/\s+/)) {
+        if (Number(child) > 0) members.add(Number(child));
+      }
+    } catch {
+      // The thread ended.
+    }
+  }
+}
+
+/** Walk only a command's process tree. A process may have ended since its parent was read. */
+export function commandUse(host, { root = "/proc", cgroups = "/sys/fs/cgroup" } = {}) {
+  const members = new Set([host]);
+  let ticks = 0;
+  let bytes = 0;
+  for (const pid of members) {
+    const dir = join(root, String(pid));
+    let fields;
+    try {
+      fields = statFields(readFileSync(join(dir, "stat"), "utf8"));
+      ticks += processTicks(fields);
+    } catch {
+      if (pid === host) return null;
+      continue;
+    }
+    bytes += memory(dir);
+    try {
+      const tasks = join(dir, "task");
+      // Field 20 (num_threads) saves a directory read for each single-threaded process.
+      addChildren(tasks, fields[17] === "1" ? [String(pid)] : readdirSync(tasks), members);
+    } catch {
+      // The process ended.
+    }
+  }
+  return { ticks, bytes, peakBytes: commandPeak(root, cgroups, host, members) };
+}
+
 /**
  * What the stages of `hosts` took so far, each with every process below it. A stage has its host pid,
  * a refresh the list of its concurrent command pids. Read from `root`
@@ -765,23 +839,14 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
   }
   for (const d of pids) {
     try {
-      const line = readFileSync(join(root, d, "stat"), "utf8");
-      // After the command's closing bracket, whatever it holds: the state, the parent, then utime, stime, cutime and cstime as fields 14 to 17.
-      const f = line.slice(line.lastIndexOf(")") + 2).split(" ").map(Number);
-      ticks.set(Number(d), f[11] + f[12] + f[13] + f[14]);
-      below.set(f[1], [...(below.get(f[1]) ?? []), Number(d)]);
+      const f = statFields(readFileSync(join(root, d, "stat"), "utf8"));
+      ticks.set(Number(d), processTicks(f));
+      const parent = Number(f[1]);
+      below.set(parent, [...(below.get(parent) ?? []), Number(d)]);
     } catch {
       // ended meanwhile
     }
   }
-  const memory = (pid) => {
-    try {
-      const line = readFileSync(join(root, String(pid), "status"), "utf8").split("\n").find((l) => l.split(":")[0] === MEMORY_FIELD);
-      return line ? parseInt(line.split(":")[1], 10) * 1024 : 0;
-    } catch {
-      return 0;
-    }
-  };
   const out = new Map();
   for (const host of hosts) {
     const roots = Array.isArray(host) ? host : [host];
@@ -791,7 +856,7 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
     while (next.length) {
       const pid = next.pop();
       sum.ticks += ticks.get(pid);
-      sum.bytes += memory(pid);
+      sum.bytes += memory(join(root, String(pid)));
       next.push(...(below.get(pid) ?? []));
     }
     out.set(host, sum);

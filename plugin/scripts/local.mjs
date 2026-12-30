@@ -62,7 +62,7 @@ import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, i
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, splitValidation, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, splitValidation, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -526,7 +526,7 @@ export function startVariablesStep({ attempt, error, serve = false, source, base
   } else if (attempt === 0) line = serve ? "serve starts no stage until it reads the repository's variables, or GitHub says the token may not" : "trying again before anything starts";
   return { waitMs: Math.min((baseMs ?? START_VARIABLES_MS) * 2 ** attempt, 5 * 60_000), line };
 }
-/** How long serve's start waits on the gh login's read of Pendulum's App id (keepAppId): no rate-limit wait, then on. */
+/** How long a local command waits on a read of Pendulum's App id, with no rate-limit wait. */
 export const APP_ID_READ_MS = 15_000;
 /** How many times backfillMark tries to write the mark of a pendulum:local label this process put on. */
 const MARK_TRIES = 5;
@@ -4468,7 +4468,7 @@ export class Local {
 
   /** serve's dispatch, or a test's own. */
   dispatchTick(inputs, given) {
-    return dispatch(inputs, given);
+    return dispatch(inputs, { ...given, checkDir: join(this.dev, ".pendulum") });
   }
 
   /** Whether an Objective this loop holds paused on an outage (`off`) is due to resume at `now` (outageDue). */
@@ -5810,23 +5810,30 @@ export class Local {
     if (own && this.cacheSlot.pids) own.use = { ...own.use, host: this.cacheSlot.pids };
     if (win && stage) holders = holdingNow(holders, { root: proc });
     const cache = this.cacheSlot && holders.find((h) => h.file === this.cacheSlot.file);
-    const next = { repo: this.repoFull, stage, cmd: this.solo };
-    // Price a yield against this same reading. Only the refresh's place and resident memory come back.
-    const read = (without = false) => {
-      const slots = without ? holders.filter((h) => h !== cache) : holders;
+    // Only one writer can claim a refresh. Even an earlier notice must leave no turn while it runs.
+    const writer = holders.some((h) => h.stage === "refresh");
+    // Return the departing holders' places and resident memory, only our own under this loop's limit.
+    const read = (without) => {
+      const empty = without === "all";
+      const slots = empty ? [] : without ? holders.filter((h) => h !== cache) : holders;
+      const gone = empty ? holders : without && cache ? [cache] : [];
       const extra = this.cacheSlot && !without ? 1 : 0;
-      const freed = without ? cache?.use?.bytes ?? 0 : 0;
-      const available = pressure.memAvailable === null ? null : pressure.memAvailable + freed;
-      const mine = left === null ? null : { running: running + extra, left: left + freed, files };
+      const active = empty ? 0 : running + extra;
+      const freed = (list) => list.reduce((sum, h) => sum + (h.use?.bytes ?? 0), 0);
+      const available = pressure.memAvailable === null ? null : pressure.memAvailable + freed(gone);
+      const mine = left === null ? null : { running: active, left: left + freed(gone.filter((h) => files.has(h.file))), files };
+      const next = { repo: this.repoFull, stage: empty ? "refresh" : stage, cmd: this.solo };
       const cpu = win && stage ? cpuRoom(win.cpu, slots.length, takenSince(slots, win.cpu.from), { use, next, cpus: pressure.cpus, holders: slots, memory: { available, keep: limits.pressure.memAvailable }, mine }) : null;
       // A refresh counts for an empty loop's exception, but never against its Objective cap.
-      const room = machineRoom({ running: running + extra, cap: cap + extra, budget: budget.stages, held: slots.length, pressure: { ...pressure, memAvailable: available }, limits: limits.pressure, cpu, urgent, stage });
-      return { ...room, refreshing: slots.find((h) => h.stage === "refresh" && h.earned)?.repo, waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }) };
+      const room = machineRoom({ running: active, cap: cap + extra, budget: budget.stages, held: slots.length, pressure: { ...pressure, memAvailable: available }, limits: limits.pressure, cpu, urgent, stage: next.stage });
+      if (empty) return room;
+      const waiting = urgentElsewhere({ dir, repo: this.repoFull, cpu });
+      return { ...room, waiting: writer ? waiting.filter((w) => w.stage !== "refresh") : waiting };
     };
     const room = read();
     const { cpu } = room;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
-    return { ...room, stage, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), withoutCache: () => read(true), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
+    return { ...room, stage, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), withoutCache: () => read("cache"), emptyRefresh: writer ? null : () => read("all"), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
   }
 
   /** The last dispatch's rank, raised by the Objective's current priority. */
@@ -5867,11 +5874,11 @@ export class Local {
     const able = this.stopping ? [] : stageOrder(this.ableStarts(stages));
     const urgent = urgentOf(able);
     // Announce the refresh at its own price, even at the Objective cap.
-    const refresh = slots && !urgent.length && this.cacheTurn();
-    const stage = refresh ? "refresh" : startKind(able[0]);
-    const box = refresh || able.length ? slots.look(stage) : null;
+    const ordinary = able.length ? slots.look(startKind(able[0])) : null;
+    const refresh = !urgent.length && slots?.turn?.(ordinary);
+    const box = refresh || ordinary;
     const ready = refresh ? 1 : Math.min(able.length, box?.capLeft ?? able.length);
-    const kinds = refresh ? [stage] : able.slice(0, ready).map(startKind);
+    const kinds = refresh ? ["refresh"] : able.slice(0, ready).map(startKind);
     this.writeUrgent({ stages: kinds, issues: urgent.slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
     return able;
   }
@@ -5970,8 +5977,20 @@ export class Local {
     };
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
-    // A waiting turn lives in the loop's notice until the running refresh takes its slot.
-    const refreshAhead = (room) => room.refreshing ?? room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (this.cacheTurn() ? this.repoFull : null);
+    // Price the empty machine once per tick from the same reading as the start or notice.
+    let empty;
+    const turn = (room) => {
+      const plan = this.cachePlan();
+      if (!this.cacheTurn(plan)) return null;
+      const read = room ?? look("refresh");
+      if (!read.emptyRefresh) return null;
+      empty ??= read.emptyRefresh();
+      if (empty.room) return empty;
+      if (!plan.said) log(`validation cache: refresh of ${plan.sha} cannot fit even with no stages running (${empty.why})`);
+      plan.said = true;
+      return null;
+    };
+    const refreshAhead = (room) => room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (turn(room) ? this.repoFull : null);
     const available = (stage, urgent) => {
       const room = look(stage, !!urgent);
       const refresh = !urgent && refreshAhead(room);
@@ -6079,7 +6098,7 @@ export class Local {
     };
     const opens = (order = []) => this.machineBox(busy(), order.length ? startKind(order[0]) : now.stage, held, !!urgentOf(order).length).opens;
     const notes = (picks) => [...estimates, ...picks.flatMap((n, i) => held[i]?.besideCpu ? [besideCpu(n)] : [])];
-    return { take, reserve, picks, left, look, box: () => now, start, spare, reclaim, opens, notes };
+    return { take, reserve, picks, left, look, turn, box: () => now, start, spare, reclaim, opens, notes };
   }
 
   /** Share one sampler. A refresh has no Objective to pause, resume or hand off. */
@@ -6332,7 +6351,7 @@ export class Local {
       this.cacheOrdinary = earned && uses.id === id;
       if (earned && !this.cacheOrdinary) this.cacheUses = null;
       if (busy && !this.cacheOrdinary) return false;
-      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh", earned: this.cacheOrdinary } });
+      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh" } });
       if (!slot) return false;
       this.cacheSlot = { ...slot, stage: "refresh", pids };
       // Recheck beside the actual claim, before recording an attempt or delaying a waiting start.
@@ -7547,7 +7566,7 @@ async function deliverOn(issue, flags, card) {
       const t = await read();
       return typeof t === "string" && t ? t : null;
     }, undefined, referenceReader(repo, opts));
-    // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
+    // A session validates a new hand-over with its change applied before publishing it (#1105): the
     // repository's validation commands in a scratch clone of this clone's HEAD with it laid over (checkout.mjs
     // scratchRun). A red of its own is the session's to fix, as a plan fault is: nothing else is delivered.
     async function checked() {
@@ -7688,17 +7707,17 @@ export function handoverPrBody({ issue, url = "", defaultBranch = "", base = "",
 /**
  * The hand-over `pendulum handover` may apply, or a refusal (an Error whose message says why; nothing is changed then).
  * The label must have been applied. A person must have applied it themselves. Trusted are only:
- *  - the Pendulum App this person names (`appId`: --app or PENDULUM_LOCAL_APP_ID; it is the repository's
- *    PENDULUM_APP_ID), known by GitHub's own `performed_via_github_app` on the comment (that id, and the author being
+ *  - the Pendulum App named by --app, PENDULUM_LOCAL_APP_ID or the repository or shared organization variable
+ *    PENDULUM_APP_ID, known by GitHub's own `performed_via_github_app` on the comment (that id, and the author being
  *    that App's `<slug>[bot]`). An App's comment is never trusted without the id, and the comment's own App id is never
  *    offered as the value to pass;
  *  - a person (an author whose `type` is not Bot) whose repository permission, read from GitHub now, is write, maintain or admin; local
  *    mode's operator, who posts Pendulum's comments, is one.
  * `github-actions[bot]` (the job token, which any workflow can post as) is refused outright, and so is a permission
  * that cannot be read: there is no fallback. The newest trusted comment wins; with none, the newest one's refusal is
- * given. Returns {patch, who, url}.
+ * given. Returns {patch, who, url, at, app?}.
  */
-export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
+export async function trustedHandover(repo, issue, opts, { appId, localAppId } = {}) {
   let events;
   try {
     events = (await rest(`repos/${repo.full}/issues/${issue}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
@@ -7709,8 +7728,14 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
   // Candidate by candidate: a person's permission is read, now, only when the verdict reaches their comment (an Error
   // when it could not be read).
   const permissions = new Map();
+  const settings = { appId, localAppId };
   for (;;) {
-    const v = handoverVerdict({ issue, repoFull: repo.full, events, comments, permissions, appId });
+    const v = handoverVerdict({ issue, repoFull: repo.full, events, comments, permissions, ...settings });
+    if (v.read) {
+      const listed = await repositoryVariables(repo, { ...opts, organization: v.read === "organization", noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) }).catch(() => null);
+      settings[v.read] = listed?.vars ?? null;
+      continue;
+    }
     if (!v.need) return v;
     permissions.set(v.need, await collaboratorPermission(repo, v.need, opts).catch((e) => (e instanceof Error ? e : new Error(String(e)))));
   }
@@ -7718,31 +7743,48 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
 
 const handoverRefusal = (why) => Object.assign(new Error(why), { refusal: true });
 const labelersOf = (events) => new Set(events.filter((e) => e.event === "labeled" && e.label?.name === HANDOVER_LABEL).map((e) => e.actor?.login).filter(Boolean));
-/** The App or a labeler's hand-over comments, newest first. */
-const handoverCandidates = (issue, labelers, comments, appId) =>
-  comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`) && (labelers.has(c.user?.login) || isPendulumApp(c, appId))).reverse();
+const appSource = (source) => source === "repository" || source === "organization" ? `the ${source} variable ${APP_ID_VARIABLE}` : source;
 
 /**
- * trustedHandover's verdict on what GitHub gave it: the issue's timeline (`events`) and comments, and the permissions
- * read so far (`permissions`, login to permission, falsy for none, an Error for one that could not be read). Candidates
- * are judged newest first: returns {patch, who, url} for the first trusted one, {need: login} when it reaches a person
- * whose permission is not read yet, or throws the refusal.
+ * Only an absent variable in a successful repository list lets an organization variable decide. A 404 reading
+ * one variable by name could also mean that the token cannot read it. Never infer the id from a comment.
  */
-export function handoverVerdict({ issue, repoFull, events, comments, permissions, appId = "" }) {
-  const id = String(appId ?? "").trim();
+function handoverApp({ appId, localAppId, repository, organization }) {
+  const named = (value, source) => {
+    const id = appIdOf(value);
+    return id ? { id, source } : { problem: "invalid", why: `${appSource(source)} does not name a valid App id` };
+  };
+  if (appId != null && appId !== "") return named(appId, "--app");
+  if (localAppId) return named(localAppId, "PENDULUM_LOCAL_APP_ID");
+  for (const [source, vars] of Object.entries({ repository, organization })) {
+    if (vars === undefined) return { read: source };
+    if (!vars) return { problem: "unreadable", why: `could not read the ${source} variable ${APP_ID_VARIABLE}` };
+    if (Object.hasOwn(vars, APP_ID_VARIABLE)) return named(vars[APP_ID_VARIABLE], source);
+  }
+  return { problem: "unset", why: `neither the repository nor its organization sets ${APP_ID_VARIABLE} for this repository` };
+}
+
+/**
+ * Judge the marked comments newest first. Ask for a variable list only for an App comment, and for a person's
+ * current permission only when their comment is reached. A missing App id never vouches for a bot.
+ */
+export function handoverVerdict({ issue, repoFull, events, comments, permissions, ...settings }) {
   const labelers = labelersOf(events);
   if (!labelers.size) throw handoverRefusal(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
-  const candidates = handoverCandidates(issue, labelers, comments, appIdOf(id));
-  if (!candidates.length) throw handoverRefusal(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}${id ? "" : "; if your Pendulum App posted it, name the App's id with --app ID (or PENDULUM_LOCAL_APP_ID)"}`);
+  const marked = comments.filter((c) => (c.body || "").startsWith(`${handoverMarker(issue)}\n`));
+  const trusted = marked.some((c) => c.performed_via_github_app) ? handoverApp(settings) : {};
+  if (trusted.read) return trusted;
+  const { id = null } = trusted;
+  const candidates = marked.filter((c) => labelers.has(c.user?.login) || isPendulumApp(c, id)).reverse();
   const verdict = (c) => {
     const login = c.user?.login ?? "";
     const app = c.performed_via_github_app;
     if (login === JOB_TOKEN_LOGIN || app?.slug === "github-actions") return { why: `the hand-over comment is ${JOB_TOKEN_LOGIN}'s, which any workflow can post as; it never hands a change over` };
     if (app) {
-      if (!id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not verified: name your Pendulum App's id with --app ID (or PENDULUM_LOCAL_APP_ID); it is the repository's PENDULUM_APP_ID, shown on the App's settings page` };
-      if (String(app.id) !== id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not your Pendulum App (id ${id})` };
-      if (!isPendulumApp(c, appIdOf(id))) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
-      return { who: `the Pendulum App ${login} (id ${id})` };
+      if (!id) return { why: "the hand-over comment is from an unverified GitHub App" };
+      if (app.id !== id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not your Pendulum App (id ${id})` };
+      if (!isPendulumApp(c, id)) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
+      return { who: `the Pendulum App ${login} (id ${id})`, app: trusted };
     }
     if (c.user?.type === "Bot") return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
     if (!permissions.has(login)) return { need: login };
@@ -7761,9 +7803,11 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
     }
     const patch = handoverOf(c.body.slice(handoverMarker(issue).length + 1));
     if (!patch) throw handoverRefusal(`${c.user.login}'s hand-over comment on #${issue} carries no patch`);
-    return { patch, who: v.who, url: c.html_url ?? "", at: c.updated_at ?? c.created_at ?? null };
+    return { patch, ...v, url: c.html_url ?? "", at: c.updated_at ?? c.created_at ?? null };
   }
-  throw handoverRefusal(first);
+  const why = first ?? `#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}`;
+  if (trusted.problem) throw Object.assign(handoverRefusal(`${why}. ${trusted.why}. Name your Pendulum App with --app ID`), { appProblem: trusted.problem });
+  throw handoverRefusal(why);
 }
 
 /**
@@ -7983,6 +8027,11 @@ export function handoverRequest(issue, flags) {
   }
 }
 
+function handoverAuthor(issue, { who, url, app }) {
+  const link = url ? ` (${url})` : "";
+  return `#${issue}: the hand-over is ${who}'s comment${link}${app ? `. Trusted App id from ${appSource(app.source)}.` : ""}`;
+}
+
 async function handoverForPerson(issue, flags) {
   const { dir, repo, opts, emit, fail, exit } = handoverRequest(issue, flags);
   if (exit) return exit;
@@ -7996,12 +8045,12 @@ async function handoverForPerson(issue, flags) {
   if ((await exec("git", ["check-ref-format", "--branch", String(defaultBranch)], { env })).code !== 0) return fail(`GitHub's default branch name ${JSON.stringify(defaultBranch)} is no branch name git takes`);
   let trusted;
   try {
-    trusted = await trustedHandover(repo, issue, opts, { appId: flags.app ?? process.env.PENDULUM_LOCAL_APP_ID ?? "" });
+    trusted = await trustedHandover(repo, issue, opts, { appId: flags.app, localAppId: process.env.PENDULUM_LOCAL_APP_ID });
   } catch (e) {
     if (!e.refusal) throw e;
     return fail(`${e.message}; nothing was changed here`);
   }
-  log(`#${issue}: the hand-over is ${trusted.who}'s comment${trusted.url ? ` (${trusted.url})` : ""}`);
+  log(handoverAuthor(issue, trusted));
   const branch = handoverBranch(issue);
   // --push follows the hand-over's PR to its merge (land.mjs) as the gh login, which pushed it: the local token lacks the
   // Workflows permission a workflow change needs. Only a head that carries exactly the diff shown merges.

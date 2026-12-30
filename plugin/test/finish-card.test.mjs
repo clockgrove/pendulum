@@ -1,10 +1,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { stepsMarker, stepsRecord } from "../scripts/lib/objective-time.mjs";
 import { join } from "node:path";
 import { doneLines, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
-import { doneWrite, FINISH_RETRY_MS, centsOf, finishCardBody, changesByBranch, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { doneWrite, FINISH_RETRY_MS, centsOf, finishCardBody, changesByBranch, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, summaryMarker, SUMMARY_MAX, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
 import { localPendulumActions } from "../../bench/lib/objective.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
@@ -335,6 +337,26 @@ const asSelf = async (fn) => {
 };
 const card3 = (w, o) => asSelf(() => cardSteps(closedIssue(3), w, o));
 
+test("a posted merge supplies the next finish card's local check comparison", async () => {
+  const checkDir = mkdtempSync(join(tmpdir(), "checks-"));
+  const post = async (number, seconds) => {
+    const start = Date.parse(pr70.created_at) + number * 60_000;
+    const end = start + seconds * 1000;
+    const pr = { ...pr70, merged_at: new Date(end).toISOString() };
+    const machine = { system: "linux", arch: "x64", threads: 4 };
+    const steps = stepsMarker(stepsRecord([], [{ command: "verify", kind: "full", machine, start, end, ok: true, cpuSeconds: 2 * seconds, peak: "exact", peakBytes: 8 * seconds * 1024 ** 2 }]));
+    const comments = [comment(number, new Date(start).toISOString(), `<!-- pendulum:${number}:progress:work:1 -->\n${steps}`, pr.merged_at)];
+    const w = { branch: [pr], pulls: { 70: whole(pr) }, comments };
+    return written((await asSelf(() => cardSteps(closedIssue(number), w, { checkDir, prBody: false }))).steps);
+  };
+  await post(7, 1);
+  const body = await post(8, 4);
+  const line = body.split("\n").find((s) => s.startsWith("- `verify` "));
+  assert.deepEqual(line?.match(/[+-]?\d+/g)?.map(Number), [4, 3, 8, 6, 32, 24, 7]);
+  const { runs } = JSON.parse(readFileSync(join(checkDir, "check-costs.json"), "utf8"));
+  assert.deepEqual(runs.map((r) => [r.issue, r.wallMs]), [[8, 4000]]);
+});
+
 test("finish card: the Done pass's card for each closed Objective Pendulum ran, merged or not (#589): the PR body first, then the card; a later write posts none", async () => {
   const three = await card3(world3());
   assert.equal(three.result, "posted");
@@ -442,6 +464,15 @@ test("finish card (#607): a read-only member's forged stage comment changes noth
   } finally {
     setWriters("acme/other", []);
   }
+});
+
+test("an oversized summary sheds checks before per-pass figures", () => {
+  const d = withSelf(() => data());
+  const machine = { system: "linux", arch: "x64", threads: 4 };
+  d.stages[0].ledger = [{ label: "work", usd: 0 }];
+  d.stages[0].steps = { commands: [{ command: "x".repeat(SUMMARY_MAX), kind: "full", machine, ok: true, ms: [1000, 4000] }] };
+  const summary = readClockSummary(`${finishMarker(d.issue)}\n${summaryMarker(d)}`, d.issue);
+  assert.deepEqual([summary?.stages[0].checks, summary?.stages[0].passes?.[0].passes], [undefined, 1]);
 });
 
 test("finish card (#544): the summary marker carries the card's own figures, from the same finishData, and reads back as written", async () => {

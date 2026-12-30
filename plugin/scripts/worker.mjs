@@ -29,6 +29,7 @@ import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { drive } from "./lib/steps.mjs";
 import { stageFailed, stageSetup, stagePush } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -57,7 +58,7 @@ import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } fro
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -138,6 +139,13 @@ export async function answerGuard({ repo, issue, check, decisions, label, appId 
   }
   await finish("question", answer.open, { whole: answer.whole === true });
   return true;
+}
+
+/** A stop before the worker commits to its exit leaves the hand-over untouched. */
+export function* workExitSteps(st, pending) {
+  yield { await: holdIfStopped() };
+  yield { await: beforeExit?.(true) };
+  yield* pending.post(st);
 }
 
 /** A Block always carries the stage's latest open PR, even when a gate supplies none. Questions choose their own. */
@@ -811,6 +819,19 @@ export function workResolution(rebase, outbox, head) {
   return { from: rebase.start, to: head };
 }
 
+/** The stage's hand-over: its checker, and what posts it at the end. Merge and install Blocks can apply the exit themselves, even before the first work pass. */
+function openWorkHandover({ repo, issue, token }, st, { io, outbox, branch, defaultBranch }) {
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
+  const splitOnPr = () => !String(st.pr?.body || "").includes(prFooter(issue, false));
+  const prepareHandover = (end, splitPart) => finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart, end: { ...end, failed: end.failed || st.publishRefused } });
+  st.postHandover = async (pending) => {
+    st.postHandover = null;
+    pending ??= await prepareHandover({ validation: st.validation ?? { mergeStopped: true } }, splitOnPr());
+    await drive(workExitSteps(st, pending), handoverStep(repo, token));
+  };
+  return { handover, splitOnPr, prepareHandover };
+}
+
 export function mergeInstallers({ inputs, deadlineAt }, st, { install, installTree, childBase, afterMerge }, on) {
   let installed;
   const run = async () => {
@@ -868,14 +889,12 @@ async function main() {
   const set = await stageSetup(inputs, args, jobStartMs);
   const { repo, sealKey, deadlineAt, local, reads, protectedList } = set;
   // What the stage's end reads, whichever path ends it (its finish, a stop, a cancelled job): every variable the stage sets as it goes.
-  const st = { checkout: set.checkout };
+  const st = { checkout: set.checkout, pr: null, passes: 0 };
   const issue = inputs.issue;
   const usageDir = resolve(args.usage_dir || process.env.PENDULUM_USAGE_DIR || join(st.checkout, "..", `pendulum-usage-${issue}`));
   mkdirSync(usageDir, { recursive: true });
   const eventsFile = join(usageDir, "events.jsonl");
   const records = [];
-  st.passes = 0;
-  st.pr = null;
   st.credentialBasis = "none";
   // What the stage's dollars are (usage.mjs BILLING), from its credential (credentialEnv): null until one is read.
   st.credentialBilling = null;
@@ -937,7 +956,8 @@ async function main() {
   const token = { token: keeper.getter, notice: st.access.notice, cache: reads };
   async function applyWork(fields) {
     await settleExit();
-    const exit = workExit({ issue, pr: st.pr, inputs }, fields);
+    await st.postHandover?.();
+    const exit = workExit({ issue, pr: st.pr, inputs }, handoverExit(st, fields));
     // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
     const result = await applyExitNow(repo, { ...exit, card: false, rebase: rebasing }, token);
     lastApplied = appliedExit(exit, result);
@@ -976,7 +996,7 @@ async function main() {
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     st.watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
+    return finishNow(exit, handoverExit(st, { reason }).reason, outage, usageLimit, wait, delivers, whole);
   };
   const ends = { finish, block: applyWork, gateExit };
   const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
@@ -1091,6 +1111,8 @@ async function main() {
   try {
     await run();
   } catch (e) {
+    // An interrupted pass can still leave a checked patch for a Block, never a new skip or withdrawal.
+    st.validation = { aborted: true };
     if (await stageFailed(e, { st, stage: "work", issue, local, records, deadlineAt, goOn: st.limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish })) throw e;
   }
 
@@ -1526,6 +1548,7 @@ async function main() {
   // then its one more pass or a regeneration fix pass): a conflict left unresolved after it was cut off is the provider's stop
   // (logic.mjs decideExit `conflictPass`).
   let conflictPass = null;
+  const { handover, splitOnPr, prepareHandover } = openWorkHandover(job, st, { io, outbox, branch, defaultBranch });
   const installs = mergeInstallers(job, st, { install, installTree, childBase, afterMerge: setup.afterMerge }, { ...ends, installDeps });
   const { mergeInstall, blockedOnMerge } = installs;
   const installOnMerge = async () => (!rebase.scripts.behind || await rebase.scripts.recheck()) && installs.installOnMerge();
@@ -1623,13 +1646,16 @@ async function main() {
     // What the conflict pass recorded under the PR's Assumptions (its pr.md) is on the PR before the work pass's render
     // reads the PR; the PR's closing line stays as it is, and the stage's own publish follows the work pass.
     if (!firstUnresolved && openPr && typeof io.files()["pr.md"] === "string") {
-      await publishPr(repo, { outbox, branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], splitPart: !String(openPr.body || "").includes(prFooter(issue, false)), pr: openPr }, token).catch((e) => log(`PR could not be updated with the conflict pass's assumptions: ${String(e?.message || e).slice(0, 200)}`));
+      await publishPr(repo, { outbox, branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], splitPart: splitOnPr(), pr: openPr }, token).catch((e) => {
+        if (e.code === "closing-refs") st.publishRefused = e.message;
+        log(`PR could not be updated with the conflict pass's assumptions: ${String(e?.message || e).slice(0, 200)}`);
+      });
     }
     // What its checks spent after the pass (regeneration fix passes) counts too: a work pass
     // with no budget left never starts, since a harness reads a cap of 0 as none.
     if (rec && passCap() > 0 && budgetLeft() <= 0) rec.budgetExceeded = true;
     const capped = rec?.timedOut ? "its time cap" : rec?.budgetExceeded ? "its dollar cap" : rec?.refusal ? "a provider's refusal" : died >= 2 ? "a second death" : "";
-    firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
+    firstStopWhy = st.publishRefused || firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
     firstStop = !!firstStopWhy;
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
     if (!firstStop && !(await installOnMerge())) return;
@@ -1907,16 +1933,10 @@ async function main() {
   // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (st.pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
-  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
-  // only once validated with its change applied (#1105): every publish holds back one not yet validated.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const handoverNow = () => handover.now({ hold: true });
-  // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
-  let publishRefused = "";
   const publish = async (current) =>
-    publishPr(repo, { outbox, branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
+    publishPr(repo, { outbox, branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current }, token).catch((e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
-      if (e.code === "closing-refs") publishRefused = e.message;
+      if (e.code === "closing-refs") st.publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block
       // for the missing PR.
       if (!(e.pr || current) && outageMet(e)) throw e;
@@ -1953,6 +1973,11 @@ async function main() {
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: st.pr ? { exists: true, draft: st.pr.draft, body: st.pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, ...pushFields(outbox, unresolved), conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   // A Block or a conflict pass's Question (logic.mjs questionAsked) ends the stage here: nothing is validated.
+  refusedExit(st, early);
+  const recordValidation = (v) => {
+    records.push(...v.usage);
+    st.passes += v.passes;
+  };
   if (early.exit !== "blocked" && early.exit !== "question" && !planHeld && !firstStop) {
     const { cross, paths } = workChecks(job, st, { branch, outbox, regenerateAt });
     const toReview = await handsToReview({ ok: rec.ok, pr: st.pr, rebase: rebase.mode, cross: cross?.skip() ? null : cross, keeps: keepsReview });
@@ -1971,10 +1996,7 @@ async function main() {
       effort: efforts.fix,
       model: inputs.model,
       budget: () => ({ maxUsd: passCap(), spentUsd: sumSpend(records).usd }),
-      onValidated: (v) => {
-        records.push(...v.usage);
-        st.passes += v.passes;
-      },
+      onValidated: recordValidation,
       onConflict: (draft) => workConflict(job, st, { ...tree, ...update, stacked }, { ...installs, installOnMerge, stopped, resolve: resolveDraft, recordSourceAttempt, recordOnPr }, draft),
       readPr: st.pr ? () => getPr(repo, st.pr.number, token) : null,
       session,
@@ -2006,29 +2028,43 @@ async function main() {
     if (validation.finished) return;
     if (validation.mergeStopped) unresolved = validation.unresolved;
     if (validation.died) death(validation.harness);
-    // A hand-over validated here goes out now with its record, fix passes or not.
-    const handoverNews = await handover.news();
     takenAfter = outbox.taken.length;
     if (validation.usage.length && !validation.mergeStopped) await outbox.push();
     const changed = validation.usage.length || beforeValidation !== outbox.expected();
     if (changed) ({ pr: st.pr, delta } = await observe(repo, outbox, { branch, prNumber: st.pr?.number }, token));
-    if ((changed || handoverNews) && (st.pr || delta.count > 0)) st.pr = await publish(st.pr);
+    if (changed && (st.pr || delta.count > 0)) st.pr = await publish(st.pr);
   }
   // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
   // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
-  let handoverRed = "";
-  if (!outbox.failed && !firstStop && !st.pr && !delta.count && !planHeld && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+  const validateOnly = async () => {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
     const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(st.checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
-    const v = await validationLoop({ usageDir, onPhase: st.progress, progress: st.progress, outbox, checkout: st.checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true });
-    records.push(...v.usage);
-    st.passes += v.passes;
+    const v = await validationLoop({ usageDir, onPhase: st.progress, progress: st.progress, outbox, checkout: st.checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true, onValidated: recordValidation });
+    const changed = v.usage.length && (await headOf()) !== before;
     if (v.died) death(v.harness);
-    if (!v.green) handoverRed = `the hand-over fails the repository's validation with its change applied${v.command ? ` (${v.command})` : ""}${v.stalled ? `: ${v.stalled}` : v.stuck ? `: ${v.stuck.reason}` : ""}`;
+    validation = v;
+    if (!v.green && !v.question && !v.harness?.budgetExceeded && !v.harness?.timedOut) return `the hand-over fails the repository's validation with its change applied${v.command ? ` (${v.command})` : ""}${v.stalled ? `: ${v.stalled}` : v.stuck ? `: ${v.stuck.reason}` : ""}`;
     // The whole change is the hand-over: a fix pass that committed to the branch made it something else, unvalidated.
-    else if (v.usage.length && (await headOf()) !== before) handoverRed = "a fix pass of the hand-over's validation changed the branch's files, though the whole change is the hand-over; nothing was pushed";
-  }
+    if (changed) return "a fix pass of the hand-over's validation changed the branch's files, though the whole change is the hand-over; nothing was pushed";
+    return "";
+  };
+  const handoverRed = !outbox.failed && !firstStop && !st.pr && !delta.count && !planHeld && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null)) ? await validateOnly() : "";
+
+  // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure, a pass its provider
+  // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
+  // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death
+  // that leaves its red standing (exitValidation); a deadline or budget reached during it is that cap.
+  const evidenceOk = !!st.pr && validationOutweighs(validation, splitValidation(inputs.validation).whole.length);
+  const movedAfter = takenAfter !== null && outbox.taken.length > takenAfter;
+  // Capture what was checked before the exit-record and plan asks. Only a later edit can have missed a green run.
+  const workHandover = (previous = null, changed = false) => {
+    const failed = changed || !pushed || (!st.pr && delta.count > 0) || handoverRed;
+    const late = !!previous && !previous.refused && (validation?.green || validation?.handedOff);
+    const end = { harness: { ...rec, ok: rec.ok || evidenceOk }, validation: movedAfter ? { ...validation, moved: outbox.expected() } : validation, planHeld, question: !!planNeeds, late, failed };
+    return prepareHandover(end, splitNow());
+  };
+  let pending = await workHandover();
 
   // 8. The exit. The harness's own verdict is its exit record (JSON it wrote, or answered with); a send-back's update is
   // Pendulum's own (#1206: its conflict pass is briefed on its files alone), delivered by construction, and its checks,
@@ -2046,17 +2082,10 @@ async function main() {
   }
   // The path checks the validation ended green with, named in the PR body (#1106); a later publish keeps the line.
   if (validation?.green && !outbox.failed) st.pr = await pathChecksOnPr(repo, st.pr, { issue, line: validation.pathChecks }, token);
-  // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure, a pass its provider
-  // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
-  // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death
-  // that leaves its red standing (exitValidation); a deadline or budget reached during it is that cap.
-  const evidenceOk = !!st.pr && validationOutweighs(validation, splitValidation(inputs.validation).whole.length);
   // A PR that started conflicting during validation is not red: every other gate still decides, and a delivered exit
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;
-  // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
-  // One an open hand-over PR carries (handoverChecker `carried`, #1181) is no less the whole change: the Block names that PR.
-  const handoverLeft = !outbox.failed && !st.pr && !delta.count ? await handoverNow() : undefined;
+  if (asked.usage.length) pending = await workHandover(pending);
   // A Question about a red that waits for the hand-over carries Pendulum's way on; none standing, its Block (#1455).
   const decision = awaitedExit(validation, (v) => decideExit({
     harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
@@ -2073,13 +2102,13 @@ async function main() {
     sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
     ciChecks: inputs.ciChecks,
     answered: decided.map((d) => d.entry),
-    handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
-    handoverOnly: !st.pr && !delta.count && (!!handoverLeft || !!handover.carried()),
-    handoverCarried: handover.carried()?.number ?? null,
+    handoverRefused: handoverRed || pending.refused,
+    handoverOnly: !st.pr && !delta.count && (!!pending.handover || !!pending.carried),
+    handoverCarried: pending.carried,
     parent: kids.total > 0 && !kids.open,
   }));
   if (firstStop && !firstUnresolved && outbox.failed) decision.reason = firstStopWhy;
-  if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+  refusedExit(st, decision);
   if (partsHold) {
     for (const k of ["fix", "next", "question", "deniedHosts", "missingSecrets", "unprovenEntries", "ownBlock"]) delete decision[k];
     Object.assign(decision, { exit: "blocked", reason: partsHold.reason, cause: "work" });
@@ -2160,19 +2189,16 @@ async function main() {
       }
       // A Block for another cause still writes the ledger; only the late Question leaves it to the next plan.
       if (end && !changed && !lateAsked) planEnd = { ...end, exits };
+      if (asker?.usage.length) {
+        pending = await workHandover(pending, changed);
+        if (pending.refused) Object.assign(decision, { exit: "blocked", reason: pending.refused, cause: "work" });
+      }
     }
   }
-  // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no ready
-  // mark, no review label); the stop's end stands.
-  await holdIfStopped();
-  // The exit begins here (stop.mjs confirmRunning `commit`): a stop after this read ends nothing, and the dispatcher's
-  // stopped pass tidies the ready mark and review label this exit may leave.
-  await beforeExit?.(true);
+  await st.postHandover(pending);
+  refusedExit(st, decision);
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, withFirstNote(io.files()["note.md"], decision.exit === "blocked" ? firstNote : ""), token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
-  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it. One an open
-  // hand-over PR carries (handoverLeft undefined) leaves the comment as it is.
-  if ((decision.handoverOnly && handoverLeft) || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch, written: handover.written() }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).
   let delivers = null;
   const writeNow = async () => {
@@ -2223,10 +2249,10 @@ async function main() {
       // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
       // postHandedOff, read back by review.mjs).
       if (at !== outbox.expected()) log(`the PR moved to ${at.slice(0, 7)} after validation, so the review stage validates it`);
-      else if (validation?.handedOff) await postHandedOff(repo, st.pr.number, issue, at, token);
       // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
       // review stage validates it before its review.
-      else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${at.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
+      else if (movedAfter) log(`no validated marker on ${at.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
+      else if (validation?.handedOff) await postHandedOff(repo, st.pr.number, issue, at, token);
       else await postValidated(repo, st.pr.number, issue, at, token);
       return at;
     });
