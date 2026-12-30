@@ -111,7 +111,7 @@ test("the CPU room: a reading starts from the newest snapshot a whole window old
   assert.deepEqual([win.cpu.busy, win.cpu.idle, win.cpu.from, win.shots.map((s) => s.at)], [12, 12, now - 70_000, [now - 70_000, now - 30_000, now]]);
 });
 
-test("#1623: one stage starts per CPU reading, whatever the stages running were read to use; none beside one started since, and none on a full CPU", () => {
+test("#1623: without a thread estimate one stage starts per CPU reading, whatever the running stages used, and none on a full CPU", () => {
   // Six slots held all through a reading of 24 threads, and a loop holding them whose stages used `used` threads each.
   const homeDir = home(24);
   const dir = slotsDir(homeDir);
@@ -150,7 +150,7 @@ test("#1685: a start taken after a long dispatch is judged by the machine then, 
   other.assign({ since: new Date(began + CPU_WINDOW_MS).toISOString() });
   keep([shot, { ...shot, at: began + 2 * CPU_WINDOW_MS, busy: 5100, idle: 9700 }]);
   assert.equal(slots.take(7), 1);
-  assert.equal(slots.take(7), 0, "still one start per reading");
+  assert.equal(slots.take(7), 0, "one start without a thread estimate");
   slots.spare();
   other.release();
 });
@@ -559,9 +559,9 @@ test("the thread estimate still includes the running stages and reads each repos
   const next = { repo: "o/r", stage: "refresh" };
   const use = { threads: { mean: 1, variance: 0 }, byStage: new Map([["o/r:refresh", { threads: { mean: 2, variance: 0 } }]]) };
   const room = cpuRoom({ busy: 2, idle: 6, from: 0, at: CPU_WINDOW_MS }, 1, 0, {
-    use, next, cpus: 8, holders: [{ ...next, use: { threads: 2, at: 0 } }],
+    use, next, cpus: 8, holders: [{ ...next, use: { threads: 2, at: 0 } }], memory: { available: 32 * GB, keep: 4 * GB, limit: 6 * GB },
   });
-  assert.deepEqual([room.byThreads, room.starts, room.after([next])], [3, 1, 0]);
+  assert.deepEqual([room.byThreads, room.starts, room.after([next])], [3, 3, 2]);
 });
 
 test("#1927 a refresh holds a machine place but leaves the Objective cap to a returning review", () => {
@@ -587,7 +587,7 @@ function plan(available, holders, { limit = sharedLimit, stage = "work", newer =
   const read = (use) => cpuRoom(cpu, holders.length, newer, { use, next: { stage }, cpus: 24, holders, memory: { available, keep: 4 * GB, limit } });
   const measured = read({ threads: { mean: 1, variance: 0 } });
   const fresh = read(null);
-  assert.deepEqual([fresh.starts, fresh.full], [measured.starts, measured.full]);
+  assert.deepEqual([fresh.starts, fresh.full], [newer ? 0 : Math.min(1, measured.starts), measured.full]);
   return measured;
 }
 
@@ -617,14 +617,21 @@ test("a large command costs only the memory already absent from the reading", ()
   assert.equal(plan(10.5 * GB, holding(5, 5, 5, 5, 5)).starts, 0);
 });
 
-test("an empty machine admits one start per reading, with the first place reserved for an Objective when memory is short", () => {
+test("#1947: two loops share the whole stage limits that fit above the floor in one reading", () => {
   const free = 39.4 * GB;
   const empty = plan(free, []);
-  assert.equal(empty.starts, 1);
-  const held = [{ since: new Date(1).toISOString() }];
-  assert.equal(cpuFits(empty, 0)(held), false);
-  assert.equal(plan(free, held, { newer: 1 }).starts, 0);
-  assert.equal(plan(free, held).starts, 1);
+  assert.equal(empty.starts, 3);
+  const dir = slotsDir(home());
+  const take = (room, afterCount) => takeSlot({ dir, budget: calm.cpus, fits: cpuFits(room, 0), afterCount });
+  assert.ok(take(empty));
+  assert.ok(take(empty));
+  const held = slotHolders(dir);
+  const last = plan(free, held, { newer: held.length });
+  assert.equal(last.starts, 1);
+  // Both loops see one place. The other takes it between this loop's count and claim.
+  assert.equal(take(last, () => take(empty)), null);
+  assert.equal(slotHolders(dir).length, 3);
+  assert.equal(plan(free, held).starts, 3);
   assert.equal(plan(5 * GB, []).starts, 1);
   assert.equal(plan(5 * GB, [], { stage: "refresh" }).starts, 0);
 });

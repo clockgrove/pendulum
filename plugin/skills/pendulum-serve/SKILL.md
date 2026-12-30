@@ -5,7 +5,7 @@ description: "Start and watch Pendulum's local loop (pendulum serve), which work
 
 # Run the local loop
 
-Within machine capacity and `PENDULUM_LOCAL_MAX_CONCURRENT`, `serve` checks every 30 seconds and when stages end. It starts one per CPU reading, prioritizing P0, earned refreshes, pauses, rebases and reviews over new work.
+`serve` checks every 30 seconds and when stages end. It starts as many stages as memory, idle threads and `PENDULUM_LOCAL_MAX_CONCURRENT` allow, prioritizing P0, earned refreshes, pauses, rebases and reviews over new work.
 
 Pressure pauses work. A command stopped twice at its stage's memory limit Blocks it. Show the command and figures. Before resuming, reduce workers or raise `pressure.stage_gb` in `~/.cache/pendulum/machine.json`.
 

@@ -5783,7 +5783,7 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its pace of starts (cpuRoom), one per CPU reading, is from the snapshots every loop here leaves (cpuWindow); `fits`
+   * Its pace of starts (cpuRoom) uses the snapshots every loop here leaves (cpuWindow) and the memory above the floor. `fits`
    * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
    * next admits a start (paceOpens), else null. `waiting`: the starts other loops have no place for (urgentElsewhere).
    */
