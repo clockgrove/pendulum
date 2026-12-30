@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
@@ -94,4 +94,37 @@ test("#1913 checkout settings and hand-off files share commands before work and 
   stage.r.run(stage.r.other, "push", "-q", "origin", "HEAD:pendulum/1");
   await check(true, review);
   assert.equal(statSync(config, { bigint: true }).mtimeNs, unchanged);
+});
+
+test("#1913 a new checkout keeps lockable files writable, and a Git LFS that cannot set up is the stage's reason", async (t) => {
+  if (!(await lfsVersion())) return t.skip("no git-lfs here");
+  const r = repos();
+  r.put(r.other, ".gitattributes", "*.bin filter=lfs\n*.scene lockable\n");
+  r.put(r.other, "a.scene", "one");
+  r.run(r.other, "commit", "-qm", "scene");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.put(r.other, "a.scene", "two");
+  r.run(r.other, "commit", "-qm", "change");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const ready = async (env) => {
+    const outbox = await open(r, { agentEnv: env });
+    const { known } = await configureGit(r.work, { login: "bot", protectedList: [], outbox, env });
+    await outbox.putOn("refs/remotes/origin/pendulum/1", { feed: {}, known });
+    try {
+      return await outbox.lfsSetup(outbox.expected());
+    } finally {
+      outbox.close();
+    }
+  };
+  const env = { ...process.env, ...quiet };
+  assert.equal((await ready(env)).ok, true);
+  assert.equal(readFileSync(join(r.work, "a.scene"), "utf8"), "two");
+  assert.equal(statSync(join(r.work, "a.scene")).mode & 0o200, 0o200);
+  const bin = join(r.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git-lfs"), "#!/bin/sh\necho no-toolchain >&2\nexit 2\n", { mode: 0o755 });
+  const failed = await ready({ ...env, PATH: `${bin}:${env.PATH}` });
+  assert.equal(failed.ok, false);
+  // eslint-disable-next-line tests/no-wording-assert -- the words are the stand-in git-lfs's own, carried through
+  assert.ok(failed.reason.includes("no-toolchain"));
 });

@@ -737,7 +737,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       fi
       git -C "$1" rebase --quit >/dev/null 2>&1
       git -C "$1" cherry-pick --quit >/dev/null 2>&1
-      exec git -C "$1" checkout -q -f -B "$2" "$ref" >&2
+      # No hook: the post-checkout one of Git LFS takes the write bit off the lockable files the branch changes.
+      exec git -C "$1" -c core.hooksPath=/dev/null checkout -q -f -B "$2" "$ref" >&2
     `;
     const inner = ["sh", "-c", script, "sh", checkout, branch, ref, keptRef || ""];
     const r = feed ? await box.feed(feed, { known, move: noSmudge(inner) }) : await agentMove(inner);
@@ -1386,9 +1387,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     const used = (await routedAt(head)) || (head !== base && await routedAt(base));
     const lfs = used && !!(await lfsVersion());
     const ref = `refs/remotes/origin/${defaultBranch}`;
-    const { known, gitDir } = await checkoutSettings(checkout, agentEnv, { settings: lfs ? { ...settings, ...lfsSettings(remote) } : settings, files, lfs, ref });
+    const { known, gitDir, lfsFailed } = await checkoutSettings(checkout, agentEnv, { settings: lfs ? { ...settings, ...lfsSettings(remote) } : settings, files, lfs, ref });
     if (isAbsolute(gitDir)) checkoutObjects = join(gitDir, "lfs", "objects");
-    Object.assign(stageGit, { lfs, used });
+    Object.assign(stageGit, { lfs, used, failed: lfsFailed });
     return known;
   };
 
@@ -1397,6 +1398,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!stageGit.used) return { used: false, ok: true, reason: "", warning: "" };
     stageGit.lfsHead = head;
     if (!stageGit.lfs) return { used: true, ok: false, reason: "this repository's .gitattributes uses Git LFS and git-lfs is not installed here (install git-lfs on the runner or machine)", warning: "" };
+    if (stageGit.failed) return { used: true, ok: false, reason: commandFailed("git lfs install failed in the checkout", stageGit.failed).message, warning: "" };
     return { used: true, ok: true, reason: "", warning: await handOver(await workingSet(head), { timeoutMs, onProgress }) };
   };
 

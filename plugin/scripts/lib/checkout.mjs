@@ -59,7 +59,8 @@ const git = (what, args, { optional, cwd = dir, env } = {}) => {
   const r = cp.spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", maxBuffer: Infinity });
   if (r.status === 0) return r.stdout;
   if (optional && r.status === 1 && !r.stderr.trim()) return "";
-  throw new Error("git " + what + " failed\n" + (r.stderr || r.error || ""));
+  const stderr = String(r.stderr || r.error || "");
+  throw Object.assign(new Error("git " + what + " failed\n" + stderr), { code: r.status, stderr });
 };
 const commit = (ref) => git("rev-parse " + ref, ["rev-parse", "--verify", "-q", ref + "^{commit}"], { optional: true }).trim();
 ${PUT_FILE}
@@ -112,7 +113,10 @@ function lfsDefaults() {
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 }
 if (op === "read") {
-  if (lfs) lfsDefaults();
+  let lfsFailed;
+  try {
+    if (lfs) lfsDefaults();
+  } catch (e) { lfsFailed = { code: e.code, stderr: e.stderr ?? e.message }; }
   const current = config();
   for (const [k, values] of Object.entries(settings)) {
     if (require("util").isDeepStrictEqual(values, current.get(k) || [])) delete settings[k];
@@ -124,7 +128,7 @@ if (op === "read") {
   }
   const gitDir = git("rev-parse --absolute-git-dir", ["rev-parse", "--absolute-git-dir"]).trimEnd();
   const known = ref && commit(ref);
-  process.stdout.write(JSON.stringify({ settings, files, gitDir, known }));
+  process.stdout.write(JSON.stringify({ settings, files, gitDir, known, lfsFailed }));
 } else {
   for (const [key, values] of Object.entries(settings)) {
     const set = (...args) => git("config " + key, ["config", "--local", ...args]);
@@ -140,9 +144,9 @@ if (op === "read") {
 
 export async function checkoutSettings(checkout, env, { settings, files, lfs = false, ref = null }) {
   const run = (op, data) => checkoutIo(checkout, env, SETTINGS, { op, ...data }, `git config ${op}`);
-  const { gitDir, known, ...changes } = await run("read", { settings, files, lfs, ref });
+  const { gitDir, known, lfsFailed, ...changes } = await run("read", { settings, files, lfs, ref });
   if (Object.keys(changes.settings).length || Object.keys(changes.files).length) await run("write", changes);
-  return { gitDir, known };
+  return { gitDir, known, lfsFailed };
 }
 
 /** Where each harness reads skills and agents from, relative to the checkout. */
