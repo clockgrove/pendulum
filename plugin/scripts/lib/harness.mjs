@@ -1906,14 +1906,13 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   };
   const watchSettle = (e) => {
     if (e?.parent_tool_use_id) return;
-    // Once Claude Code accepts the answer, only its usage is outstanding. Stop on the result or at the
-    // existing grace bound if it withholds that event. Background work can no longer reopen the pass.
+    // Acceptance starts the grace period even with background work. Claude Code still needs to write
+    // the transcript's cost-state after its result so the next resume carries the session total forward.
     if (schema) {
       if (!accepted) {
         accepted = claudeAnswer(e, answers);
         if (accepted) settle();
       }
-      if (accepted && e.type === "result") subStop.abort();
       return;
     }
     if (e?.type === "system") {
@@ -1952,8 +1951,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   };
   // What lives as the agent while it runs is started (proc.mjs onAgentRun: the request watcher, which a reap kills).
   agentRunStarts();
-  // Use the same process group as local mode for a direct schema pass with no agent sandbox to reap its commands.
-  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local" || (!!schema && !agentUid), record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => {
+  // Local mode: the harness leads its own process group, named in the usage directory while it runs (proc.mjs exec `record`).
+  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => {
     answerFile?.drop();
     agentRunEnded();
   });
@@ -1968,7 +1967,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // stage's saved transcript use this copy, never what the agent's home holds by then.
   const ran = runner || harness === "codex" ? parseUsage(harness, r.stdout, model || null, r.code ?? 1, {}) : null;
   const ranSession = ran?.sessionId ?? null;
-  if (runner && ranSession) await captureSession(runner, ranSession, scrubbedEnv(env));
+  const captured = runner && ranSession ? await captureSession(runner, ranSession, scrubbedEnv(env)) : null;
   // A Codex run's rate-limit snapshots and request sizes are in its rollout only, from the copy just captured on a runner:
   // every pass's quota reading (usage.mjs quotaReading), its long-context share (usage.mjs rolloutLong), and a failed
   // run's usage limit when the stream names no refusal of its own (usage.mjs providerRefusal).
@@ -1985,11 +1984,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   }
   // The rollout also prices a Codex run past the long-context threshold, request by request (usage.mjs rolloutLong).
   const reported = parseUsage(harness, r.stdout, model || null, r.code ?? 1, { accepted: !!accepted, usageFile: usagePath, creditUsd, rollout: !ran?.ok && !ran?.refusal ? rollout : null, requests: rollout, since: started, at: ended });
+  // A transcript matched to this pass already gives its share, even on resume.
+  const share = accepted && reported.usd === null && !runningTokens(reported.tokens) ? await claudePassUsage(reported, r.stdout, runner, captured, runner ? scrubbedEnv(env) : childEnv) : prior ? sinceSession(reported, prior, { at: ended }) : reported;
   // Each sub-agent thread's own share joins the pass's record, so the caps count it from this pass on; the share is its
   // running total less the one already counted (an earlier pass, or the stage that saved a restored thread).
-  const counted = withSubAgents(prior ? sinceSession(reported, prior, { at: ended }) : reported, found.threads, (id) => SESSION_TOTALS.get(id) ?? null, { at: ended });
-  const rec = counted.rec;
-  for (const [id, total] of Object.entries(counted.totals)) SESSION_TOTALS.set(id, total);
+  const { rec, totals } = withSubAgents(share, found.threads, (id) => SESSION_TOTALS.get(id) ?? null, { at: ended });
+  for (const [id, total] of Object.entries(totals)) SESSION_TOTALS.set(id, total);
   // A ChatGPT plan's rate limits in the run's rollout: the positive sign of a subscription (usage.mjs passBilling).
   if (harness === "codex" && codexPlanLimits(rollout, started)) rec.planLimits = true;
   // Threads this run may have spawned that were not read (a rollout absent, too large or unreadable, the read limit),
@@ -2003,7 +2003,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   }
   // Every thread this run's lineage has spawned so far, with its running total: kept with the session's total, so a
   // later stage that resumes the session never counts them again (session.mjs restoreTranscript).
-  const children = Object.assign(Object.create(null), prior?.children ?? {}, counted.totals);
+  const children = Object.assign(Object.create(null), prior?.children ?? {}, totals);
   const withChildren = (t) => ({ ...t, ...(Object.keys(children).length ? { children: { ...children } } : {}) });
   // A pass with no result line (killed, crashed) reports no total, and a resumed Claude Code before 2.1.277 no running
   // one (usage.mjs sinceSession); the session's last good one stays, with every thread counted so far, so a later stage
@@ -2106,6 +2106,38 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   }
   if (eventsFile) appendOwn(eventsFile, `${JSON.stringify({ type: "pendulum.run.end", label, ended, ok: rec.ok, exitCode: r.code, timedOut: r.timedOut, usd: rec.usd })}\n`);
   return rec;
+}
+
+/** Without a result Claude Code's stream has only the output count at each message's start. Its transcript
+ * has the final counts. Match this pass's message ids so even on resume these are already the pass's share. */
+async function claudePassUsage(rec, stdout, runner, captured, env) {
+  const id = rec.sessionId;
+  if (!plainThread(id)) return rec;
+  try {
+    let text;
+    if (runner) {
+      const main = captured?.find((rel) => rel.split("/").at(-1) === `${id}.jsonl`);
+      if (!main) return rec;
+      const t = await exec("tar", ["-xOf", "-", "--", main], { env, input: capturedSession(id).tar, timeoutMs: THREAD_READ_MS });
+      if (t.code !== 0 || t.timedOut || t.truncated) return rec;
+      text = t.stdout;
+    } else {
+      const { sessionRoot, sessionFiles } = await import("./session.mjs");
+      const root = sessionRoot("claude", env);
+      const [main] = sessionFiles("claude", root, id);
+      if (!main || !lstatSync(join(root, main)).isFile()) return rec;
+      text = readFileSync(join(root, main), "utf8");
+    }
+    const { claudeSessions } = await import("./context-report.mjs");
+    const keys = new Set(claudeSessions(stdout).flatMap((s) => s.calls.map((c) => c.key)));
+    const calls = claudeSessions(text).find((s) => s.id === id)?.calls.filter((c) => keys.has(c.key));
+    if (!keys.size || calls?.length !== keys.size) return rec;
+    const sum = (k) => calls.reduce((n, c) => n + c[k], 0);
+    return { ...rec, tokens: { input: sum("ctx"), cached: sum("cached"), written: sum("written"), output: sum("out") } };
+  } catch {
+    // An unreadable transcript leaves the pass's tokens unknown.
+    return rec;
+  }
 }
 
 /**

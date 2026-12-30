@@ -1188,16 +1188,6 @@ export function transcriptTotal(text) {
 
 const CLAUDE_COUNTS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
 
-/** An accepted answer can end the session before its result. Count each assistant message's usage once,
- * even when Claude Code repeats it for several content blocks. Only the result can report dollars. */
-function claudeStreamUsage(lines) {
-  const messages = new Map();
-  for (const e of lines) if (e?.type === "assistant" && e.message?.usage) messages.set(e.message.id ?? e.message, e.message.usage);
-  const usage = {};
-  for (const u of messages.values()) for (const k of CLAUDE_COUNTS) usage[k] = add(usage[k] ?? null, num(u[k]));
-  return usage;
-}
-
 /**
  * Claude Code: `claude -p --output-format json` prints one result object; with
  * stream-json it prints one object per line ending in the same result. Either way the
@@ -1219,7 +1209,8 @@ export function parseClaude(stdout, model, { accepted = false } = {}) {
   let lines = result ? [result] : [];
   if (!result) {
     lines = jsonLines(stdout);
-    result = lines.findLast((l) => l?.type === "result") ?? (accepted ? { usage: claudeStreamUsage(lines) } : lines.at(-1));
+    // An accepted answer without a result has no reported totals. runPass reads its tokens from the transcript.
+    result = lines.findLast((l) => l?.type === "result") ?? (accepted ? {} : lines.at(-1));
     init = lines.find((l) => l && l.type === "system" && l.session_id) ?? null;
     first = claudeFirstRequest(lines);
   }
