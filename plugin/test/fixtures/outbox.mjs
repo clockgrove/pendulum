@@ -5,6 +5,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openOutbox } from "../../scripts/lib/outbox.mjs";
+import { RETRY } from "../../scripts/lib/github.mjs";
+
+// A git command the remote refuses is tried again at once: the waits between tries are retry.test.mjs's to prove.
+RETRY.sleep = async () => {};
 
 export const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
