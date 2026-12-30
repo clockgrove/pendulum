@@ -72,6 +72,13 @@ test("#1962: closing the last sub-issue during a comparison starts no build", ()
   assert.deepEqual(shown, { phase: "comparing", status: "" });
 });
 
+test("#1962: a parent with an open PR waits again for a sub-issue filed for its Question", () => {
+  const phaseIn = (state, was, over = {}) => phaseOf(waitingWrites({ number: 7, state, blockedBy: [], children: { open: 1, total: 2 }, openPr: pull.number, comments: [{ id: 1, body: waitingNoteBody(7, { phase: was, blockers: [] }) }], own: () => true, ...over }).note.body);
+  assert.equal(phaseIn("Waiting", "started"), "waiting");
+  assert.equal(phaseIn("Waiting", "waiting"), "waiting");
+  assert.equal(phaseIn("Running", "waiting", { lease: null, compares: true }), "comparing");
+});
+
 test("#1962: adding a sub-issue while the parent's PR is open leaves it started between stages", () => {
   const shown = parentShows({ total: 2, completed: 1, pr: pull });
   assert.equal(shown.phase, "started");

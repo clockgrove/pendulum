@@ -78,7 +78,7 @@ const rephased = (body, phase) => {
  * closed, which takes every after-label off and ends the comment. `blockedBy` its relations as read
  * (each {number, repo, state, title, labels, closedAt, stateReason}), `total` its listing's `total_blocked_by`,
  * `children` its counted sub-issues. Only a new pick says `compares`. A running stage's `lease` says what it does,
- * even as sub-issues change. A build or an `openPr` is already started. `own(c)` says whether a comment is Pendulum's.
+ * even as sub-issues change. A build or an `openPr` is already started, unless its state waits. `own(c)` says whether a comment is Pendulum's.
  * Unread relations leave a live Objective's comment alone.
  */
 export function waitingWrites({ number, here, state, blockedBy, total = null, children = null, compares, lease, openPr, comments = [], own, objectiveLabel, zone }) {
@@ -98,8 +98,8 @@ export function waitingWrites({ number, here, state, blockedBy, total = null, ch
   let note = null;
   if (children.open > 0 || waiting || existing) {
     let phase;
-    if (running === "compare" || (!running && state === "Running" && compares && !openPr)) phase = "comparing";
-    else if (running || state === "Running" || state === "In review" || (openPr && children.open > 0)) phase = "started";
+    if (running === "compare" || (!running && state === "Running" && compares)) phase = "comparing";
+    else if (running || state === "Running" || state === "In review" || (openPr && children.open > 0 && state !== "Waiting" && state !== "Queued")) phase = "started";
     else if (children.open > 0) phase = "waiting";
     else if (was === "started") phase = "started";
     else phase = waiting ? "waiting" : "cleared";

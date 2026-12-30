@@ -724,7 +724,7 @@ function waitingBlockers(issue, here) {
  * state this tick; `started`: the ones this tick picked, Running from now; `kept`: the kept reads (keptOf), which lose
  * one whose comment this edits, so the next tick sees the edit and does not write it again. Returns whether any label was taken off.
  */
-async function tendWaitingNotes(repo, { wanted, recon, statuses, started, openPrs, objectiveLabel, tends, kept }, opts) {
+async function tendWaitingNotes(repo, { wanted, recon, statuses, started, sentBack, openPrs, objectiveLabel, tends, kept }, opts) {
   const zone = repositoryZone();
   let removed = false;
   for (const issue of wanted) {
@@ -736,7 +736,7 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, openPr
     const state = picked ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
     const blockedBy = waitingBlockers(issue, repo.full);
     const children = issue.childrenUnread ? null : r.facts.issue.children;
-    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children, lease: picked ? null : r.facts.lease, compares: picked ? !!issue.compares : undefined, openPr: openPrs[issue.number], comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
+    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children, lease: picked ? null : r.facts.lease, compares: picked ? !!issue.compares && !sentBack.includes(issue.number) : undefined, openPr: openPrs[issue.number], comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     removed = (await applyWaitingWrites(repo, issue, w, opts)) || removed;
     if (w.note) kept.delete(issue.number);
   }
@@ -2841,7 +2841,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // Labels taken off this tick: the after-labels nothing carries are deleted once the tidies below are done.
-  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, openPrs, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
+  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, sentBack, openPrs, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends, kept: keptReadsOf }, opts));
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).
