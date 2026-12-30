@@ -13,6 +13,7 @@
 import { commandEnd, commandInterrupted } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
+import { commitWorkflows } from "./workflows.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { sameRepo, filesDiff, trustedAuthor } from "./logic.mjs";
 import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, fileLines, isAggregate, logRead, namedFiles, needsOf, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
@@ -374,12 +375,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     if (after.conclusion === "skipped") return no(r, `its run on ${branch}@${short(head)} was skipped`);
     return keepProbe(probe.probed, { name: r.name, head }, { run: after, sha: head, how: "probe" });
   };
-  // A check suite's workflow file at its run's head (workflowAt), read once; "" when it cannot be read.
-  const suiteText = new Map();
-  const suiteWorkflow = (suite) => {
-    if (!suiteText.has(suite)) suiteText.set(suite, workflowAt(repo, suite, opts, actions).catch(() => ""));
-    return suiteText.get(suite);
-  };
+  const suiteWorkflow = suiteWorkflows(repo, actions, commitWorkflows(repo, token, cache));
   const jobs = [];
   // Each job's base reads and its own side, for the probe after the steady rule (#727).
   const kept = new Map();
@@ -633,12 +629,19 @@ export function flakyRerun(read, { head, rerun = new Set() } = {}) {
   return read.jobs.every((j) => j.passes && flaky.has(j.name)) ? read.jobs.map((j) => j.name) : null;
 }
 
-/** The workflow file a check suite's run came from, at that run's head: "" when GitHub names none (not an Actions suite). */
-async function workflowAt(repo, suite, opts, actions) {
-  const run = await suiteRun(repo, suite, actions);
-  const path = String(run?.path || "").replace(/@.*$/, "");
-  if (!path || !/^[0-9a-f]{40,64}$/.test(run?.head_sha || "")) return "";
-  return String(await rest(`repos/${repo.full}/contents/${path}?ref=${run.head_sha}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }));
+/** One run lookup per suite and one workflow tree per head. An unreadable workflow gives no text. */
+function suiteWorkflows(repo, actions, workflow) {
+  const suites = new Map();
+  const read = async (suite) => {
+    const run = await suiteRun(repo, suite, actions);
+    const path = String(run?.path || "").replace(/@.*$/, "");
+    if (!path || !/^[0-9a-f]{40,64}$/.test(run?.head_sha || "")) return "";
+    return workflow(run.head_sha, path);
+  };
+  return (suite) => {
+    if (!suites.has(suite)) suites.set(suite, read(suite).catch(() => ""));
+    return suites.get(suite);
+  };
 }
 
 /** The check suites of a red's failing `jobs` (redDetail's) whose workflow file is read to place them: each with a required job and a job not required. */

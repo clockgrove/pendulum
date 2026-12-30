@@ -44,6 +44,7 @@ import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { jobCheckName } from "./lib/triage.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
+import { workflowFiles } from "./lib/workflows.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
 
@@ -209,20 +210,7 @@ const ciRun = (r) => !/(^|\/)pendulum\.ya?ml$/.test(r?.path || "") && !/^dynamic
  * workflow, a name from an expression). Each is `{name, workflow, marks}`, `marks` naming why it may not suit: its
  * workflow has no merge_group trigger while a merge queue is in play (`queue`), or a paths: filter on pull_request.
  */
-export async function ciCheckCandidates(repo, opts, { queue = false } = {}) {
-  const docs = new Map();
-  const docOf = async (path) => {
-    if (!docs.has(path)) {
-      let doc = null;
-      try {
-        doc = parseYaml(String(await rest(`repos/${repo.full}/contents/${path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
-      } catch {
-        // marked below as unread
-      }
-      docs.set(path, doc);
-    }
-    return docs.get(path);
-  };
+export async function ciCheckCandidates(repo, opts, { queue = false, workflows = workflowFiles(repo, opts) } = {}) {
   const marks = (doc) => {
     if (!doc) return ["its workflow file could not be read on the default branch"];
     const out = [];
@@ -242,7 +230,7 @@ export async function ciCheckCandidates(repo, opts, { queue = false } = {}) {
       const jobs = (await rest(`repos/${repo.full}/actions/runs/${r.id}/jobs?per_page=100`, { ...opts, paginate: true }).catch(() => [])) || [];
       const passed = jobs.filter((j) => j?.name && j.conclusion === "success");
       if (passed.length) {
-        const m = marks(await docOf(r.path));
+        const m = marks((await workflows.file(r.path)).doc);
         for (const j of passed) out.push({ name: j.name, workflow: r.name, marks: m });
       }
     }
@@ -253,7 +241,7 @@ export async function ciCheckCandidates(repo, opts, { queue = false } = {}) {
     const list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, paginate: true }).catch(() => [])) || [];
     for (const w of list) {
       if (!ciRun(w) || w.state !== "active") continue;
-      const doc = await docOf(w.path);
+      const { doc } = await workflows.file(w.path);
       if (!doc || !workflowEvents(doc).includes("pull_request")) continue;
       const m = marks(doc);
       for (const [id, j] of Object.entries(doc.jobs && typeof doc.jobs === "object" ? doc.jobs : {})) {
@@ -959,9 +947,9 @@ export async function protectSetup(inputs, checkout) {
  * (else the one on pull_request), read as doctor reads them (the required checks, not PENDULUM_CI_CHECKS), and told
  * apart from `ci` by path.
  */
-export async function doctorRunnerNote({ repo, opts, ci, runsOn, hints, ciChecks = [] }) {
+export async function doctorRunnerNote({ repo, opts, workflows, ci, runsOn, hints, ciChecks = [] }) {
   const required = await requiredChecks(repo, opts).catch(() => []);
-  const pr = await ciWorkflowTriggers(repo, opts, { checks: required }).catch(() => ({}));
+  const pr = await ciWorkflowTriggers(repo, opts, { checks: required, workflows }).catch(() => ({}));
   const paths = pr.paths ?? (pr.path ? [pr.path] : []);
   if (!pr.found || (paths.length === 1 && paths[0] === ci.path)) return "";
   const theirs = ciRunner(pr, { ...hints, checks: [...required, ...ciChecks] });
@@ -969,7 +957,7 @@ export async function doctorRunnerNote({ repo, opts, ci, runsOn, hints, ciChecks
   return `; doctor compares against ${pr.name} (${required.length ? "the workflows on pull_request that make the required checks" : "the workflow on pull_request"}), which runs on ${theirs.runner}, so it will warn`;
 }
 
-async function applyWorkflow({ inputs, args, explicit, before, template, checkout, latest, repo, opts }) {
+async function applyWorkflow({ inputs, args, explicit, before, template, checkout, latest, repo, opts, workflows }) {
   const notify = keptNotify(before, explicit) || (await pinnedLogin(inputs.notify));
   const sandbox = String(args.sandbox || "").trim().toLowerCase();
   if (sandbox && !Object.hasOwn(ADAPTERS, sandbox)) throw new Error(`--sandbox ${sandbox}: no such adapter (have: ${Object.keys(ADAPTERS).join(", ")})`);
@@ -977,13 +965,13 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
   // routes): CI on Actions is named in workflow_run's filter. The runner jobs take the CI workflow's runner unless
   // --runs-on picks one.
   const readCi = !args.ci_workflow || (!sandbox && !args.runs_on);
-  const ci = readCi ? await ciWorkflowTriggers(repo, opts, { name: args.ci_workflow || "" }).catch(() => ({})) : {};
+  const ci = readCi ? await ciWorkflowTriggers(repo, opts, { name: args.ci_workflow || "", workflows }).catch(() => ({})) : {};
   const ciWorkflow = args.ci_workflow || ci.name || "CI";
   // The same hints doctor's runner check uses: the setup, validation and budget commands, and the required checks.
   const hints = { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: sandbox || inputs.ciChecks.length || !ci.found ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []) };
   const runner = sandbox ? null : pickRunner(args.runs_on, ci, hints, explicit.runs_on === undefined && args.runs_on ? "kept from the existing file" : "--runs-on");
   // Doctor compares against another workflow than --ci-workflow may name: say so when they disagree.
-  if (runner && args.ci_workflow && ci.found) runner.note += await doctorRunnerNote({ repo, opts, ci, runsOn: runner.runsOn, hints, ciChecks: inputs.ciChecks });
+  if (runner && args.ci_workflow && ci.found) runner.note += await doctorRunnerNote({ repo, opts, workflows, ci, runsOn: runner.runsOn, hints, ciChecks: inputs.ciChecks });
   const { scripts, unresolved, adding, protectedList } = await protectSetup(inputs, checkout);
   const defaultBranch = sandbox ? (await getRepo(repo, opts)).default_branch : "";
   const out = resolve(args.out || join(checkout, ".github", "workflows", "pendulum.yml"));
@@ -1163,7 +1151,7 @@ export function defaultTokenStateOf(perms, files) {
 }
 
 /** The repository's default workflow token and the workflows it reaches (defaultTokenStateOf), read. */
-export async function defaultTokenState(repo, opts) {
+export async function defaultTokenState(repo, opts, workflows = workflowFiles(repo, opts)) {
   let perms;
   try {
     perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, opts);
@@ -1171,17 +1159,7 @@ export async function defaultTokenState(repo, opts) {
     throw tokenSettingError(e, repo, "could not read the default workflow token");
   }
   const list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, paginate: true })) || [];
-  const files = new Map();
-  for (const w of list) {
-    // GitHub's dynamic workflows (code scanning's default setup) are no file in the repository.
-    if (/^dynamic\//.test(w.path)) continue;
-    try {
-      files.set(w.path, { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }))) });
-    } catch (e) {
-      files.set(w.path, { error: e });
-    }
-  }
-  return defaultTokenStateOf(perms, files);
+  return defaultTokenStateOf(perms, await workflows.listed(list));
 }
 
 /** The default-token step's change: the setting to send, keeping the approval setting as read; null when it is read-only already. */
@@ -1203,8 +1181,8 @@ export const defaultTokenReach = ({ relies, own, reusable = [], offBranch = [], 
     .join("; ");
 
 /** setup's default-token step: the repository's default GITHUB_TOKEN made read-only (doctor's "default workflow token" row); workflow files are never changed. */
-export async function applyDefaultToken(repo, opts) {
-  const state = await defaultTokenState(repo, opts);
+export async function applyDefaultToken(repo, opts, workflows) {
+  const state = await defaultTokenState(repo, opts, workflows);
   const body = defaultTokenBody(state);
   if (!body) return "the default workflow token is already read-only; nothing changed";
   try {
@@ -1216,10 +1194,10 @@ export async function applyDefaultToken(repo, opts) {
 }
 
 /** The default-token step's dry-run line, after reading what it would change. */
-export async function defaultTokenPlan(repo, opts) {
+export async function defaultTokenPlan(repo, opts, workflows) {
   let state;
   try {
-    state = await defaultTokenState(repo, opts);
+    state = await defaultTokenState(repo, opts, workflows);
   } catch (e) {
     return `set the repository's default workflow token to read-only; ${e.message}`;
   }
@@ -1374,6 +1352,13 @@ export function probeAfter(argv, { firstWorkflow = false } = {}) {
   return !names.length || names.includes("all") || firstWorkflow;
 }
 
+async function protectionCandidates(repo, args, workflows) {
+  const opts = { token: null };
+  const repoInfo = await getRepo(repo, opts).catch(() => null);
+  const queue = args.merge_queue !== "false" && !noQueueReason(repoInfo);
+  return candidatesText(await ciCheckCandidates(repo, opts, { queue, workflows }));
+}
+
 async function main() {
   // A preset's settings count as flags given: a re-render takes them over the file's, and a flag beside it wins.
   const explicit = withPreset(parseArgs(process.argv.slice(2)));
@@ -1437,12 +1422,9 @@ async function main() {
   const readRequired = steps.includes("protection") && explicit.ci_checks === undefined && !inputs.ciChecks.length;
   const required = readRequired ? await requiredChecks(repo, { token: null }).catch(() => []) : [];
   const { checks: protectionChecks, from: checksFrom } = protectionChecksOf({ explicit, inputs, required });
-  let candidates = "";
-  if (readRequired && !required.length) {
-    const repoInfo = await getRepo(repo, { token: null }).catch(() => null);
-    const queue = args.merge_queue !== "false" && !noQueueReason(repoInfo);
-    candidates = candidatesText(await ciCheckCandidates(repo, { token: null }, { queue }));
-  }
+  const preview = readRequired && !required.length;
+  const workflows = workflowFiles(repo, preview || steps.includes(DEFAULT_TOKEN_STEP) ? { token: null } : opts);
+  const candidates = preview ? await protectionCandidates(repo, args, workflows) : "";
   const checksText = protectionChecks.length ? `${protectionChecks.join(", ")} (from ${checksFrom})` : `none${checksFrom ? ` (${checksFrom})` : ""}${candidates}`;
   const presetNote = args.preset && steps.includes("workflow") ? await presetOverrides(repo, args.preset, { token: null }) : "";
   // An accounts option is checked before anything is applied, and the dry run names the accounts and their secrets.
@@ -1461,7 +1443,7 @@ async function main() {
   };
   if (!yes) {
     // The default token's line reads which workflows the change reaches, as the user's own gh login (it needs admin).
-    if (steps.includes(DEFAULT_TOKEN_STEP)) plan["default-token"] = await defaultTokenPlan(repo, { token: null });
+    if (steps.includes(DEFAULT_TOKEN_STEP)) plan["default-token"] = await defaultTokenPlan(repo, { token: null }, workflows);
     process.stdout.write(`Dry run for ${repo.full}. Pass --yes to apply:\n`);
     for (const s of steps) process.stdout.write(`  ${s}: ${plan[s] || "unknown step"}\n`);
     return;
@@ -1473,8 +1455,8 @@ async function main() {
     else if (s === "project") note = await projectStep({ repo, opts, args, explicit, steps, outPath, checkout });
     else if (s === "protection") note = `${await applyProtection(repo, { ciChecks: protectionChecks, queue: args.merge_queue !== "false" }, { token: null })}${protectionChecks.length ? ` (checks from ${checksFrom})` : checksFrom ? ` (${checksFrom})` : candidates}`;
     // Repository Actions settings need administration, which the App does not have: the user's own gh login.
-    else if (s === DEFAULT_TOKEN_STEP) note = await applyDefaultToken(repo, { token: null });
-    else if (s === "workflow") note = `${await applyWorkflow({ inputs, args, explicit, before, template, checkout, latest: await latestRelease(), repo, opts })}${presetNote}`;
+    else if (s === DEFAULT_TOKEN_STEP) note = await applyDefaultToken(repo, { token: null }, workflows);
+    else if (s === "workflow") note = `${await applyWorkflow({ inputs, args, explicit, before, template, checkout, latest: await latestRelease(), repo, opts, workflows })}${presetNote}`;
     else throw new Error(`unknown step ${s}`);
     process.stdout.write(`${s}: ${note}\n`);
   }

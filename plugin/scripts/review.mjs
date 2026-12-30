@@ -1666,7 +1666,10 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
 }
 
 /** What a review stage starts from on its PR, off one list of its comments (moment.mjs): the maintainers' word (session.mjs unreadNow) and Pendulum's `answers`, null when they could not be read. */
-const foundAtStart = (repo, at, token) => sameMoment(async () => ({ ...(await unreadNow(repo, at, token)), answers: await readAnswers(repo, at.prNumber, token).catch(() => null) }));
+const foundAtStart = (repo, at, token) => sameMoment(async () => {
+  const [decisions, answers] = await Promise.all([unreadNow(repo, at, token), readAnswers(repo, at.prNumber, token).catch(() => null)]);
+  return { ...decisions, answers };
+});
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -1966,9 +1969,8 @@ export async function reviewBranch({ repo, issue, token, inputs, progress, branc
     return null;
   }
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
-  const [preparing, identity] = await Promise.all([on.checkoutStep(progress), on.gitIdentity(app, keeper.getter)]);
+  const [preparing, identity, aheadNotes] = await Promise.all([on.checkoutStep(progress), on.gitIdentity(app, keeper.getter), on.listComments(repo, issue, token)]);
   // #1729: what the branch may be built ahead on, for the outbox to read its history against (reconcile.mjs aheadRefs).
-  const aheadNotes = await on.listComments(repo, issue, token);
   const built = aheadRefs(aheadNotes, issue, { writersKnown });
   const outbox = await on.openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).

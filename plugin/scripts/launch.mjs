@@ -355,8 +355,11 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   let head = headSha;
   let checksDone = false;
   if (ev.kind === "swept" && record?.waiting === "checks" && record.head) {
-    head = await rest(`repos/${repo.full}/git/ref/heads/pendulum/${n}`, opts).then((r) => r?.object?.sha ?? null, () => null);
-    const names = inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
+    const [current, names] = await Promise.all([
+      rest(`repos/${repo.full}/git/ref/heads/pendulum/${n}`, opts).then((r) => r?.object?.sha ?? null, () => null),
+      inputs.ciChecks.length ? inputs.ciChecks : requiredChecks(repo, opts).catch(() => []),
+    ]);
+    head = current;
     checksDone = head === record.head && names.length > 0 && !!(await checksOn(repo, head, names, opts).catch(() => null))?.done;
   }
   return { labels, project, state, question: facts.exits.findLast((x) => x.kind === "question"), closed: !!(cause || hold), issueClosed: issueData.state !== "open", record, runningSince: due ? stintOf(facts.lease) : null, review, headSha: head, checksDone, eventAt: at, comments };

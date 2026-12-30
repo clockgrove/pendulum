@@ -27,6 +27,7 @@ import { closedMark, lineKey } from "../../plugin/scripts/lib/project.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
+import { workflowFiles } from "../../plugin/scripts/lib/workflows.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { ghLoginToken, queueChecks, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
@@ -2020,14 +2021,15 @@ export const SCENARIOS = [
     objectives: ([fn]) => [mathObjective(fn, "the alternating sum of an integer's decimal digits (from the most significant digit, added and subtracted in turn)", `\`${fn}(0)\` returns 0, \`${fn}(5)\` returns 5, \`${fn}(1234)\` returns -2 and \`${fn}(-918)\` returns 16 (the sign is ignored)`)],
     async needs(c) {
       const missing = [];
-      const doc = parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`));
+      const workflows = workflowFiles(repoOf(c.repo), { token: ghLoginToken() });
+      const doc = parseYaml(await workflows.text(`.github/workflows/${WORKFLOW}`));
       const env = doc?.env ?? {};
       if (!String(env.PENDULUM_SANDBOX ?? "").trim()) missing.push("PENDULUM_SANDBOX is not set in pendulum.yml (setup --sandbox vercel)");
       const workflow = String(env.PENDULUM_CROSS_OS_WORKFLOW ?? "").trim().replace(/^\.github\/workflows\//, "");
       const checks = String(env.PENDULUM_CROSS_OS_CHECKS ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       if (!workflow || !checks.length) missing.push("PENDULUM_CROSS_OS_WORKFLOW and PENDULUM_CROSS_OS_CHECKS are not both set in pendulum.yml's env block");
       else {
-        const wf = await c.raw(`.github/workflows/${workflow}`).catch(() => null);
+        const wf = await workflows.text(`.github/workflows/${workflow}`).catch(() => null);
         if (wf === null) missing.push(`no .github/workflows/${workflow} on main`);
         else if (!workflowEvents(parseYaml(wf)).includes("workflow_dispatch")) missing.push(`${workflow} has no workflow_dispatch trigger`);
       }

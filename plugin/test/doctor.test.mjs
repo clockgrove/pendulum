@@ -6,10 +6,11 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
+import { actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, githubChecks, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
+import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
-import { log, logTo } from "../scripts/lib/inputs.mjs";
+import { log, logTo, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const repo = { full: "o/r", owner: "o", name: "r" };
@@ -33,14 +34,46 @@ test("#1871: doctor warns with a fix for fixed globs and recursive scripts and a
 });
 
 test("doctor: the workflow is read from the default branch on GitHub; a clone's copy behind it is no check, so no stage tells a person to pull serve's checkout (#1487)", async () => {
-  const asked = [];
-  const read = async (path, ref) => {
-    asked.push([path, ref]);
-    return wf("v0.7.98");
-  };
-  const r = await workflowText({ repo, branch: "main", env: {}, root: clone(wf("v0.7.83")), read });
-  assert.deepEqual(asked, [[".github/workflows/pendulum.yml", "main"]]);
+  const entries = [{ name: "pendulum.yml", object: { text: wf("v0.7.98") } }];
+  const workflows = workflowReader(() => ({ repository: { object: { entries } } }));
+  const r = await workflowText({ env: {}, root: clone(wf("v0.7.83")), read: workflows.text });
   assert.deepEqual(r, { text: wf("v0.7.98"), checks: [] });
+});
+
+test("#1914: the independent checks start before any answer and keep row order when the board read fails", async () => {
+  const gate = Promise.withResolvers();
+  const started = new Set();
+  const hold = (value) => () => {
+    started.add(value);
+    return gate.promise.then(() => value);
+  };
+  const data = { default_branch: "main" };
+  const tree = { repository: { object: { entries: [] } } };
+  const tokens = [{ status: "PASS" }];
+  const merge = [{ status: "WARN" }];
+  const labels = [waitingLabelRow(null)];
+  const dependencies = dependenciesVerdict({});
+  const board = Promise.withResolvers();
+  const read = {
+    getRepo: hold(data),
+    workflowTokenChecks: hold(tokens),
+    mergeChecks: hold(merge),
+    labelChecks: hold(labels),
+    dependenciesCheck: hold(dependencies),
+    findProject: () => {
+      started.add(board);
+      return board.promise;
+    },
+  };
+  const inputs = resolveInputs({ env: {} });
+  const result = githubChecks({ inputs, repo, token: "token", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(hold(tree)), job: true }, read);
+  assert.deepEqual(started, new Set([data, tree, tokens, merge, labels, dependencies, board]));
+  board.reject(new Error());
+  gate.resolve();
+  const rows = await result;
+  const expected = [...tokens, ...merge, ...labels, dependencies];
+  assert.deepEqual(rows.filter((r) => expected.includes(r)), expected);
+  assert.equal(rows[rows.indexOf(dependencies) + 1].status, "FAIL");
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {
