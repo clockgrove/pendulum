@@ -649,6 +649,12 @@ test("#1933 an update required for validation reports why it cannot replace a ke
   assert.ok(up?.refused);
 });
 
+test("#1933 a tree that cannot be read counts every path as a file, so the setup check stays closed", async () => {
+  const { box, head } = await movedMain();
+  const isFile = async (rev, path) => (await box.treeIo(rev)).isFile(path);
+  assert.deepEqual([await isFile(head, "app.txt"), await isFile(head, "none"), await isFile("0".repeat(40), "none")], [true, false, true]);
+});
+
 test("#1933 a required update says why a second merge of the same base cannot help", async () => {
   const box = { expected: () => "pushed", passRefs: async () => ({ head: "pushed" }), refresh: async () => "base", updateOwed: async () => true };
   assert.ok((await conflictUpdate(box, { last: "base", required: true }))?.refused);
