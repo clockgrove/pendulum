@@ -17,7 +17,7 @@ import { githubNow, labelRequest, labelsNow, listComments, ownHeadPrs, primeWrit
 import { labelNames } from "./issue-meta.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { log } from "./inputs.mjs";
-import { PR_STATUS, STATE_LABELS, exitsOf, holds, inTurn, issueStatus, leaseOf, stageRuns, stageStatus, stateSteps } from "./reconcile.mjs";
+import { PR_STATUS, STATE_LABELS, exitsOf, holds, inTurn, issueStatus, leaseOf, runningKind, stageRuns, stageStatus, stateSteps } from "./reconcile.mjs";
 import { drive } from "./steps.mjs";
 
 export const ACTIVE_LABEL = "pendulum:active";
@@ -81,20 +81,20 @@ export function* tickSteps({ issue, labels = null, pr = null, want, ran = false,
   const places = [];
   if (labels) places.push({ number: issue, shown: labels, own: issueStatus, want: STATE_LABELS.includes(want) ? "" : want });
   if (pr) places.push({ number: pr.number, shown: pr.labels, own: pullStatus, want });
-  // The status of the stage that runs now, "" for none, null when unread.
+  // A comparison clears the build status (""). No stage is undefined, an unknown kind is null.
   const running = function* () {
     const { lease, exits } = yield { read: "stage", issue };
-    return lease?.unread ? null : stageRuns(lease) ? stageStatus(lease.action, exits, pr?.number ?? null) : "";
+    return stageStatus(runningKind(lease), exits, pr?.number ?? null);
   };
   if (places.some((p) => p.want !== null && p.own(p.shown).join() !== p.want)) {
     let now = yield* running();
-    if (now !== null && (now || !ran)) {
+    if (now !== null && (now !== undefined || !ran)) {
       for (const p of places) {
-        const put = now || p.want;
+        const put = now ?? p.want;
         let { labels: there, removed } = yield* statusSteps(p.number, p.shown, put, p);
         if (removed.some((l) => !p.shown.includes(l))) {
-          now = (yield* running()) || now;
-          if (now) ({ labels: there } = yield* statusSteps(p.number, there, now, p));
+          now = (yield* running()) ?? now;
+          if (now !== undefined) ({ labels: there } = yield* statusSteps(p.number, there, now, p));
         }
         if (p.number === issue) labels = there;
       }
@@ -184,11 +184,11 @@ export function activeStage(issue, holder, perform, note = failed(issue), first 
 
 // The stage this process runs, from its lease to its end.
 let stage = null;
-/** This process's `action` stage of an Objective with `facts` began under `holder`'s lease. Waits for nothing. */
-export function beginActive(repo, issue, action, { pr, exits, labels }, holder, opts) {
+/** This process's `kind` stage of an Objective with `facts` began under `holder`'s lease. Waits for nothing. */
+export function beginActive(repo, issue, kind, { pr, exits, labels }, holder, opts) {
   const open = pr?.state === "open";
-  const status = stageStatus(action, exits, open ? pr.number : null);
-  const state = action === "review" ? "In review" : "Running";
+  const status = stageStatus(kind, exits, open ? pr.number : null);
+  const state = kind === "review" ? "In review" : "Running";
   stage = activeStage(issue, holder, io(repo, opts), undefined, { status, shown: labels, own: issueStatus, state }, repo);
   // The board draw that follows sees the state added with the status and active label.
   const { started } = stage;

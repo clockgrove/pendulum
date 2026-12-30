@@ -30,7 +30,7 @@ import { constants as osConstants, cpus, homedir, hostname, platform, tmpdir } f
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
-import { RELATION_READS, commentHold, dispatch } from "./dispatch.mjs";
+import { RELATION_READS, commentHold, dispatch, picksText } from "./dispatch.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { defaultClone, layResults, refreshResults, refreshSource, resultCache, resultHead } from "./lib/result-cache.mjs";
@@ -61,7 +61,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, isObjective, labelsGiven, untrackedClash, waitingClash, waitingLabel, waitingProblem, parentGiven, parentNote, unlinkedNote, fileIssueSteps } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
-import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
+import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptLease, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
 import { APP_ID_VARIABLE, MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, splitValidation, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -451,10 +451,13 @@ export const PIN_RETRY_MS = 10 * 60_000;
 const takingPin = (r) => r?.state === "fetching" || r?.state === "ready";
 /**
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
- * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
+ * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`). The lease read on each tick
+ * identifies a comparison even when this loop took up a stage that was already running.
  */
-export function flightName(h) {
-  const name = (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
+export function flightName(h, ranks) {
+  let name = `${h.stage === "resume" ? "resumed" : h.stage} stage`;
+  if (h.stage === "work" && ranks?.get(h.issue)?.running === "compare") name = "comparison";
+  else if (h.kind === "rebase") name = `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}`;
   return h.wait ? `${name}, ${h.wait}` : name;
 }
 
@@ -479,7 +482,7 @@ export function switchStep({ ready, running = [], inStage = new Set(), busy = fa
   return !busy && [...running].every((n) => inStage.has(n)) ? "switch" : "wait";
 }
 /** The stages in flight here that hold serve's switch (switchStep's "wait"), named for the log: being set up or wound up. */
-const holdersText = (held) => held.map((h) => `#${h.issue}'s ${flightName(h)}${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
+const holdersText = (held, ranks) => held.map((h) => `#${h.issue}'s ${flightName(h, ranks)}${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
 /**
  * The env name a serve that starts again on a new release (restartOn) hands its loop's lease holder on in: the same
  * loop in the same process, so the leases its stages run under, and their processes, stay its own (inheritedHolder).
@@ -3549,7 +3552,7 @@ export class Local {
    */
   async renewHere(issue, who, opts, wroteAt) {
     const kept = (this.kept ??= new Map()).get(issue);
-    const known = kept && kept.checked > wroteAt;
+    const known = keptLease(kept, issue, wroteAt);
     const comments = known ? await verifyAuthors(this.repo, kept.comments, opts) : null;
     const r = await renewLease(this.repo, issue, who, opts, { comments });
     const next = r.ok && known && this.kept.get(issue) === kept ? keptAfterEdit(kept, r.comment) : null;
@@ -5761,7 +5764,7 @@ export class Local {
     // Ready, and a stage here is being set up or wound up, or serve's own work runs: it holds serve's own process, and
     // the picks, resumes and reviews that would start meanwhile.
     const held = running.filter((n) => !this.inStage?.has(n)).map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
-    const now = [...(held.length ? [holdersText(held)] : []), ...own].join("; ");
+    const now = [...(held.length ? [holdersText(held, this.ranks)] : []), ...own].join("; ");
     this.pinWait = `serve runs ${name} and has fetched ${pinned}. No stage starts or resumes until serve can switch after setup, cleanup and probes finish (now ${now})`;
     this.switchWaits = true;
     return true;
@@ -6110,7 +6113,7 @@ export class Local {
       // does nothing; the slot taken for it goes to the next take.
       if (running.has(n)) {
         if (held.length > unclaimed) unclaimed += 1;
-        log(`#${n}: its ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"} runs here; no ${stage} start beside it`);
+        log(`#${n}: its ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n), this.ranks) : "stage"} runs here; no ${stage} start beside it`);
         return;
       }
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
@@ -6783,7 +6786,7 @@ export class Local {
       for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
       // Nothing changed since the last whole tick, or this one is put off for the login's requests: the interval again.
       const turn = was ? await this.tickOwed(was, { running, slots, intervalMs }) : "tick";
-      const inFlight = () => `${running.size} in flight here${running.size ? ` (${[...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ")})` : ""}`;
+      const inFlight = () => `${running.size} in flight here${running.size ? ` (${[...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n), this.ranks) : "stage"}`).join(", ")})` : ""}`;
       if (turn !== "tick" && !this.stopping) {
         // As after a whole tick: a start only the CPU's pace holds comes when that admits one, if sooner.
         const opens = was.forRoom ? slots.opens(stageOrder(was.ready ?? [])) : null;
@@ -6964,7 +6967,7 @@ export class Local {
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const memoryLine = [...slots.notes(picks), this.memoryLine()].filter(Boolean).join("; ");
       const longest = longestSteps({ ...steps.ms, ...result.ms });
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${inFlight()}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s${longest ? ` (${longest})` : ""}`);
+      log(`tick: ${picks.length ? picksText(picks, result.ranks, "starting ") : held.length ? "nothing started" : "nothing ready"}${held.map((h) => `; holding ${h.issues.map((n) => `#${n}`).join(", ")} (${h.why})`).join("")}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${waits.map((w) => `; the review of ${w.issues.map((n) => `PR #${n}`).join(", ")} waits for ${w.why}`).join("")}${result.reason && !held.some((h) => h.why === result.reason) ? ` (${result.reason})` : ""}${waitLine && !said.includes(waitLine) ? `; ${waitLine}` : ""}${pinLine}${hold}${memoryLine ? `; ${memoryLine}` : ""}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${inFlight()}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today; the tick took ${Math.round((Date.now() - began) / 1000)} s${longest ? ` (${longest})` : ""}`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));

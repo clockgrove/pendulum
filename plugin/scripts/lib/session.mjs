@@ -1606,7 +1606,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
     const commit = commitNow();
-    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, pending: kindPending, commit, held, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
+    // A parent's comparison keeps its work marker. A send-back still names itself a rebase.
+    const cardOf = (opts) => progressCard({ stage: progress.compares && !rebasing ? "compare" : stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, pending: kindPending, commit, held, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
     const size = (b) => key.length + 1 + b.length;
     // Near GitHub's limit (past PROGRESS_LEDGER_ROOM), in order: no timeline chart, shorter Step cells, no explanatory
     // sentences, then the ledger line's cut form (logic.mjs ledgerCut: the final spend line is never lost to it), and

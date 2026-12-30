@@ -9,7 +9,7 @@ import { draftedOf } from "./attention.mjs";
 import { isChoiceLabel } from "./choice.mjs";
 import { log } from "./inputs.mjs";
 import { applyStop, dropDropped, heldText } from "./stop.mjs";
-import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, startStage, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, drawn, exitReadBack, exitsOf, holds, later, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, runningKind, self, startStage, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { recordOnPr, applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT, evaluateChecks } from "./logic.mjs";
@@ -59,8 +59,8 @@ const LEASE_WAIT_MS = 60_000;
  * `{skip, quiet}` (why the stage does nothing; `quiet`, it writes nothing on the Objective: startVerdict). `read`: what
  * the stage has read already (readFacts).
  */
-export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow, left = () => Infinity } = {}) {
-  const who = self();
+export async function beginStage(repo, issue, stage, opts, { read = {}, compares, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow, left = () => Infinity } = {}) {
+  const who = { ...self(), compares };
   let seen = null;
   let given = read;
   for (;;) {
@@ -74,7 +74,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     if (verdict === "go") {
       const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
       if (took.ok) {
-        beginActive(repo, issue, stage, facts, who.holder, opts);
+        beginActive(repo, issue, runningKind(took.lease), facts, who.holder, opts);
         // Beside the stage's next reads: a later drawing and the facts wait for it (reconcile.mjs project), as the stage's end does (endLease).
         void project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
         return { ok: true, facts, decision, who };

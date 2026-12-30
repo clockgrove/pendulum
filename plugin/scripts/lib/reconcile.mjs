@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
-import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
+import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, openChildrenOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { drive } from "./steps.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
@@ -61,8 +61,13 @@ export function shownState(decision, issue, labels = names(issue)) {
 
 export { PR_STATUS };
 
-/** The status while a `stage` runs: a worker's first delivery of PR `n` (null before it opens one), its later change, or a review. `exits`: the Objective's records. */
-export const stageStatus = (stage, exits, n) => (stage === "review" ? "pendulum:reviewing" : exits.some((x) => x.kind === "delivered" && x.pr === n) ? "pendulum:fixing" : "pendulum:building");
+/** A parent's comparison is active but builds nothing. Only a first delivery carries the building label. */
+export function stageStatus(stage, exits, n) {
+  if (stage == null) return stage;
+  if (stage === "compare") return "";
+  if (stage === "review") return "pendulum:reviewing";
+  return exits.some((x) => x.kind === "delivered" && x.pr === n) ? "pendulum:fixing" : "pendulum:building";
+}
 
 /** What a wait of an Objective in review shows, by its event; any other is a review that starts by itself. Null: a passing wait, which leaves what is shown. */
 const WAIT_STATUS = {
@@ -83,10 +88,12 @@ const WAIT_STATUS = {
 export function prStatus(f, d, done = null) {
   if (!f.issue.open || f.issue.restart || done?.how === "merged") return null;
   const open = f.pr?.state === "open";
-  if (stageRuns(f.lease)) return stageStatus(f.lease.action, f.exits, open ? f.pr.number : null);
+  const running = runningKind(f.lease);
+  if (running !== undefined) return stageStatus(running, f.exits, open ? f.pr.number : null);
   const state = done?.state ?? d.state;
   if (state === "Blocked") return "pendulum:blocked";
   if (state === "Question") return "pendulum:question";
+  if (!open && f.issue.children?.open > 0) return "";
   // Its stage is paused and goes on by itself, unless a stop or a blocker holds the Objective by then.
   if (stagePaused(f.lease) && !d.stops && !holdingBlockers(f).length) {
     if (f.lease.action === "work") return open ? "pendulum:fix-queued" : "pendulum:queued";
@@ -231,6 +238,13 @@ export const leaseMarker = (issue) => marker(issue, "lease");
 const STAGE_ACTIONS = new Set(["work", "review"]);
 /** Whether `lease` is a stage's that runs now: live, not paused, and neither a pick whose stage has not begun nor a pass's brief act. */
 export const stageRuns = (lease) => !!lease?.live && !lease.paused && STAGE_ACTIONS.has(lease.action);
+/** The stage the worker took the lease for. Null while unknown, undefined when no stage runs. */
+export function runningKind(lease) {
+  if (lease?.unread) return null;
+  if (!stageRuns(lease)) return undefined;
+  if (lease.action === "review") return "review";
+  return typeof lease.compares === "boolean" ? (lease.compares ? "compare" : "work") : null;
+}
 /** Whether `lease` is the live one a local loop keeps for a stage it paused: it holds the Objective as a running stage's does. */
 const stagePaused = (lease) => !!lease?.live && lease.paused && STAGE_ACTIONS.has(lease.action);
 /** The state a live lease shows: its stage's, or none for a pass's brief act (the records decide then). */
@@ -242,10 +256,11 @@ const leaseState = (action) => (action === "work" || action === "start work" ? "
  * githubNow). The stamp is what a renewal changes, so a renewal is never an edit to the same text, and the lease's
  * expiry is read from it, not from what GitHub does with a comment's `updated_at`. `paused`: the stage it is for is
  * paused, and its loop keeps the lease (local.mjs beatPaused); in the record only then, so every take and every renewal
- * of a running stage's lease writes it without. Only what is shown reads it (stageRuns, prStatus).
+ * of a running stage's lease writes it without. The worker records `compares` once at its start, before the
+ * count of open sub-issues can change under it. Only what is shown reads these fields.
  */
-export function leaseBody(issue, { holder, route, action, since, renewed, paused = false }) {
-  const record = { holder, route, action, since, renewed: new Date(renewed).toISOString(), ...(paused ? { paused } : {}) };
+export function leaseBody(issue, { holder, route, action, since, renewed, paused = false, compares }) {
+  const record = { holder, route, action, since, renewed: new Date(renewed).toISOString(), compares, ...(paused ? { paused } : {}) };
   return `${leaseMarker(issue)}\n<!-- pendulum:lease ${JSON.stringify(record)} -->\nPendulum holds this Objective for \`${action}\` (${route}: ${holder}). Renewed while it runs; released when it ends.`;
 }
 
@@ -253,7 +268,7 @@ export function leaseBody(issue, { holder, route, action, since, renewed, paused
  * The lease among issue `issue`'s `comments` at `now` (ms, GitHub's clock): the oldest one still unexpired (`live`),
  * else the newest expired one (a holder that went away without releasing it), else null. `{unread: true}` when a marked
  * comment's author cannot be checked: who holds the Objective is then unknown, and nothing rests on it.
- * Returns `{holder, route, action, since, renewed, paused, expires, live, commentId}`.
+ * Returns `{holder, route, action, since, renewed, paused, compares, expires, live, commentId}`.
  */
 export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(comments, leaseMarker(issue), { writersKnown });
@@ -263,7 +278,7 @@ export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
       const v = jsonLine(c.body, "lease");
       const renewed = Date.parse(v?.renewed);
       if (!v || typeof v.holder !== "string" || !Number.isFinite(renewed)) return null;
-      return { holder: v.holder, route: v.route ?? null, action: v.action ?? null, since: v.since ?? c.created_at, renewed, paused: v.paused === true, expires: renewed + LEASE_MS, live: now - renewed < LEASE_MS, commentId: c.id, created: Date.parse(c.created_at) || Date.parse(v.since) || renewed };
+      return { holder: v.holder, route: v.route ?? null, action: v.action ?? null, since: v.since ?? c.created_at, renewed, paused: v.paused === true, compares: v.compares, expires: renewed + LEASE_MS, live: now - renewed < LEASE_MS, commentId: c.id, created: Date.parse(c.created_at) || Date.parse(v.since) || renewed };
     })
     .filter(Boolean)
     .sort((a, b) => a.created - b.created || a.commentId - b.commentId);
@@ -314,7 +329,9 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
   const adopted = !!held && held.holder !== who.holder && !!adopt(held);
   const own = (held?.live && held.holder === who.holder) || adopted;
   const since = own || (recover && held?.holder === who.holder) ? held.since : (heir?.since ?? new Date(stamp).toISOString());
-  return { drop: drop.map((l) => l.commentId), held, own, adopted, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
+  // A loop that switches releases takes up its still-running stage under the same holder.
+  const compares = who.compares ?? (own && !held.paused && held.action === who.action ? held.compares : undefined);
+  return { drop: drop.map((l) => l.commentId), held, own, adopted, compares, body: leaseBody(issue, { ...who, compares, since, renewed: stamp }) };
 }
 
 /** Only a caller willing to wait takes the lease anew after a content hold. */
@@ -344,7 +361,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   const { held, own, body } = take;
   if (own) {
     await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "PATCH", body: { body }, holdWait: false });
-    return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, paused: false, expires: stamp + LEASE_MS, live: true } };
+    return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, compares: take.compares, renewed: stamp, paused: false, expires: stamp + LEASE_MS, live: true } };
   }
   if (held?.live) return { ok: false, other: held };
   const path = `repos/${repo.full}/issues/${issue}/comments`;
@@ -374,7 +391,8 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
 export function leaseRenewal(lease, who) {
   if (lease?.unread) return { ok: false, unread: true };
   if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.holder ?? null };
-  const next = { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, paused: who.paused };
+  const action = who.action ?? lease.action;
+  const next = { holder: lease.holder, route: who.route ?? lease.route, action, compares: action === lease.action ? lease.compares : undefined, paused: who.paused };
   return { next, edit: lease.live || who.paused ? lease.commentId : null };
 }
 
@@ -959,9 +977,12 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
   const labels = names(issue);
   const exits = exitsOf(comments, issue.number, { writersKnown });
   const lease = leaseOf(comments, issue.number, now, { writersKnown });
+  // No summary means no sub-issues. An unread count in a summary cannot clear a wait.
+  const summary = issue.sub_issues_summary;
+  const children = summary === undefined || (Number.isInteger(summary?.total) && Number.isInteger(summary.completed)) ? openChildrenOf(issue) : null;
   return {
     now,
-    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked.names, blockersUnread: blocked.unseen },
+    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked.names, blockersUnread: blocked.unseen, children },
     lease: exits.unread && !lease?.why ? exits : lease,
     exits: exits.records ?? [],
     ledger: ledgerOf(comments, issue.number, { writersKnown }),
@@ -1104,6 +1125,13 @@ export const labelsKey = (issue) => {
   return all.filter((l) => !shown.includes(l)).sort().join("\n");
 };
 
+/** The loop takes a work lease before the worker names its kind. Never reuse that first read over the worker's edit. */
+export function keptLease(kept, issue, since, now = githubNow()) {
+  if (!(kept?.checked > since)) return false;
+  const lease = leaseOf(kept.comments, issue, now);
+  return lease?.live && runningKind(lease) !== null;
+}
+
 /**
  * The kept reads (keptOf) still current for `issue` as a listing gives it now, as readFacts takes them (`{comments,
  * events}`), else null. GitHub moves an issue's `updated_at` for every comment written, edited or deleted, label, close
@@ -1117,7 +1145,7 @@ export const labelsKey = (issue) => {
  */
 export function keptReads(kept, issue, { since = null, now = githubNow() } = {}) {
   if (!kept?.at || kept.count !== issue?.comments || kept.labels !== labelsKey(issue)) return null;
-  const own = since !== null && kept.checked > since && leaseOf(kept.comments, issue.number, now)?.live === true;
+  const own = since !== null && keptLease(kept, issue.number, since, now);
   if (kept.at !== issue.updated_at && !own) return null;
   return { comments: kept.comments, ...(kept.events ? { events: kept.events } : {}) };
 }

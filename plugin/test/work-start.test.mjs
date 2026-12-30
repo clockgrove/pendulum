@@ -71,12 +71,22 @@ test("a built-ahead hold skips with the lease and PR already set and never start
 });
 
 test("work starts renewing its lease and returns the facts it began on", async () => {
-  const st = {};
+  const st = { progress: {} };
   const begun = { ok: true, who };
   const stop = async () => {};
   const result = await workBegin(job, st, {}, { beginStage: async () => begun, keepLease: () => stop });
   assert.equal(result.begun, begun);
   assert.equal(st.stopLease, stop);
+});
+
+test("#1962: the worker names its comparison when taking the lease before checkout", async () => {
+  const issueData = { sub_issues_summary: { total: 2, completed: 1 } };
+  const st = { progress: {} };
+  await workBegin(job, st, { issueData }, {
+    beginStage: async (_repo, _issue, _stage, _token, { compares }) => ({ ok: true, who: { ...who, compares } }),
+    keepLease: () => {},
+  });
+  assert.equal(st.leased.compares, true);
 });
 
 async function ready({ hold = null, noTools = null, agentError = null }) {

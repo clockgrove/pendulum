@@ -6,8 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LIVE_EVERY_MS, checkoutStep, endStep, progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { lastRecord, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
+import { lastRecord, marker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { lfsWords, progressCard, progressData } from "../scripts/lib/progress-card.mjs";
+import { progressNowOf } from "../scripts/lib/status.mjs";
 
 const MB = 1048576;
 const START = Date.parse("2026-12-12T06:15:00Z");
@@ -69,6 +70,16 @@ test("#1072: the card is posted before the checkout is prepared; its download an
   t.mock.timers.tick(3 * LIVE_EVERY_MS);
   await settle();
   assert.equal(calls.length, 4);
+});
+
+test("#1962: a parent's work stage reports its comparison from checkout onward", async (t) => {
+  const { p, calls } = stage(t);
+  p.compares = true;
+  const preparing = await checkoutStep(p);
+  await p.settled();
+  preparing.end();
+  const body = `${marker(1013, "progress", `work:${p.runId}`)}\n${calls[0].body}`;
+  assert.equal(progressNowOf([{ body }], 1013, () => true).kind, "compare");
 });
 
 test("#1072: a stage that Blocks while its checkout is prepared ends the same card Blocked", async (t) => {
