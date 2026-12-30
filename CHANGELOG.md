@@ -4,6 +4,21 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.17](https://github.com/clockgrove/pendulum/releases/tag/v1.6.17) · 2026-12-30
+
+- **Work starts when memory is free** ([#1946](https://github.com/clockgrove/pendulum/issues/1946)). A machine that runs several stages used to set aside each one's highest expected memory for its whole life, so new work waited while memory stood free. A stage now starts when there is room for one more at that moment.
+- **A runaway command is stopped inside its own stage** ([#1946](https://github.com/clockgrove/pendulum/issues/1946)). On Linux each stage on your machine has a memory limit of its own. A command that goes over it is stopped, the agent and the other stages carry on, and the agent is told to retry with fewer workers or in parts. If the same command is stopped again, the Objective Blocks and names it. Set the limit with `"pressure": {"stage_gb": N}` in `~/.cache/pendulum/machine.json`, and see it with `pendulum doctor --local`.
+- **Codex works beside its own background service** ([#1951](https://github.com/clockgrove/pendulum/issues/1951)). While that service ran anywhere on the machine, every Codex stage Blocked at its first command.
+- **A closed Objective's transcripts stay for two weeks** ([#1954](https://github.com/clockgrove/pendulum/issues/1954)). They move to `~/.config/pendulum/transcripts/`, which no stage can read, so a slow build can still be looked into after it merged.
+- **Several stages start at once when there is room** ([#1947](https://github.com/clockgrove/pendulum/issues/1947)). Before, an almost empty machine started one stage about every minute. Now as many start as the free memory and threads can take, across every loop on the machine.
+- **The finish card shows time spent back in Draft** ([#1955](https://github.com/clockgrove/pendulum/issues/1955)). It was counted as waiting to start, or as a Block. An Objective filed as a draft now starts its clock when Draft comes off.
+- **A review ends once it has answered** ([#1953](https://github.com/clockgrove/pendulum/issues/1953)). A Claude session that left something running in the background could stay open ten more minutes. It now ends about 15 seconds after its answer, with its tokens and dollars kept.
+- **Reviewers run only what settles a doubt** ([#1949](https://github.com/clockgrove/pendulum/issues/1949)). They no longer run whole groups of tests that validation runs anyway. A slow real review went from 22 minutes to between 4 and 6, with its main faults still found.
+- **Builders check their finished change once** ([#1948](https://github.com/clockgrove/pendulum/issues/1948)). They run your validation commands before they stop, so fewer red checks should need a second session. After a fix they run only what was red.
+- **An Objective is split only when a part has to wait** ([#1956](https://github.com/clockgrove/pendulum/issues/1956)). Touching several packages is no longer a reason for a second pull request.
+- **A project's comparison is shown as one** ([#1962](https://github.com/clockgrove/pendulum/issues/1962)). A parent with open sub-issues runs early only to compare its list with its goal. The log, notice, headline and labels used to say it had started, as if it no longer waited.
+- **An Objective no longer stops on work its project wants but its own issue never asked for** ([#1964](https://github.com/clockgrove/pendulum/issues/1964)). It merges on its own acceptance, and the rest goes back to the project. Once the project's other work has closed, its own run is told what was left, by which issue, and builds it. A defect in the change still holds the Objective.
+
 ### [1.6.16](https://github.com/clockgrove/pendulum/releases/tag/v1.6.16) · 2026-12-30
 
 - **A refused push of a merged workflow file says what to do** ([#1911](https://github.com/clockgrove/pendulum/issues/1911)). When the branch and the default branch both changed a workflow file, GitHub takes that merge only from a person. The Blocked reason now names the files and gives the commands, in local mode too.
