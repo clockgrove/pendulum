@@ -1,0 +1,70 @@
+diff --git a/src/commands/tags.mjs b/src/commands/tags.mjs
+new file mode 100644
+index 0000000..f272ac5
+--- /dev/null
++++ b/src/commands/tags.mjs
+@@ -0,0 +1,13 @@
++// `notes tags`: every tag in use and how many notes carry it, by name.
++import { parseArgs } from "node:util";
++import { tags } from "../notes.mjs";
++
++/** One line per tag, `<tag> <count>`; BAD_ARGS for any option, before any query. */
++export async function run(client, args) {
++  try {
++    parseArgs({ args, options: {} });
++  } catch (e) {
++    throw Object.assign(new Error(e.message), { code: "BAD_ARGS" });
++  }
++  return (await tags(client)).map((r) => `${r.tag} ${r.count}`).join("\n");
++}
+diff --git a/src/notes.mjs b/src/notes.mjs
+index 7df31e0..b9e9f05 100644
+--- a/src/notes.mjs
++++ b/src/notes.mjs
+@@ -26,3 +26,8 @@ export async function similar(client, embedding, k) {
+   const sql = "SELECT id, title, embedding <-> $1::vector AS distance FROM notes WHERE embedding IS NOT NULL ORDER BY distance, id LIMIT $2";
+   return (await client.query(sql, [vectorText(embedding), k])).rows;
+ }
++
++/** Every tag in use as `{ tag, count }`, `count` the notes that carry it, by name. */
++export async function tags(client) {
++  return (await client.query("SELECT tag, count(DISTINCT id)::int AS count FROM notes, unnest(tags) AS tag GROUP BY tag ORDER BY tag")).rows;
++}
+diff --git a/test/db/notes.db.test.mjs b/test/db/notes.db.test.mjs
+index 35fd703..20be678 100644
+--- a/test/db/notes.db.test.mjs
++++ b/test/db/notes.db.test.mjs
+@@ -3,6 +3,7 @@ import { test } from "node:test";
+ import { run as listCommand } from "../../src/commands/list.mjs";
+ import { run as removeCommand } from "../../src/commands/remove.mjs";
+ import { run as similarCommand } from "../../src/commands/similar.mjs";
++import { run as tagsCommand } from "../../src/commands/tags.mjs";
+ import { add, list } from "../../src/notes.mjs";
+ import { freshSchema } from "./helpers.mjs";
+ 
+@@ -44,3 +45,11 @@ test("notes similar: nearest first, ties by id, notes without an embedding left
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0", "--k", "2"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)`);
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)\n#${far.id} far (5.000)`);
+ });
++
++test("notes tags: each tag in use with its notes, by name", async (t) => {
++  const client = await freshSchema(t);
++  await add(client, { title: "one", tags: ["b", "a"] });
++  await add(client, { title: "two", tags: ["b"] });
++  await add(client, { title: "three" });
++  assert.equal(await tagsCommand(client, []), "a 1\nb 2");
++});
+diff --git a/test/tags.command.test.mjs b/test/tags.command.test.mjs
+new file mode 100644
+index 0000000..1f7229d
+--- /dev/null
++++ b/test/tags.command.test.mjs
+@@ -0,0 +1,8 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { run } from "../src/commands/tags.mjs";
++
++// No database: the case throws before any query, so the client is null.
++test("notes tags: BAD_ARGS for an option", async () => {
++  await assert.rejects(run(null, ["--all"]), { code: "BAD_ARGS" });
++});

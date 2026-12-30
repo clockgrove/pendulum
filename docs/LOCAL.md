@@ -338,23 +338,23 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every loop on a machine shares one stage budget: one slot per working stage, none for a review waiting for checks.
-- **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-  Default: one per thread.
-- **Order:** `P0`, then paused stages, rebases and reviews, then new work.
-  A `P0` held only by the machine's room gets its next place, unless a review back from its checks takes it.
-- **Pace** uses the past day's stages (`~/.cache/pendulum/stage-use.jsonl`), reaching further back only to fill the budget. Threads, memory and the loop's limit decide how many start together. Beyond that, or with fewer samples than the budget, one starts per CPU reading (at least a minute). Among ready loops of equal priority, the longest since a start goes first.
-- **Limits,** optional in machine.json:
+Each working stage takes one slot. `serve` reserves the larger work or review peak until review takes over. Reviews awaiting checks use none.
+- **Budget** defaults to one slot per thread. Set `{"stages": N}` in `~/.cache/pendulum/machine.json`.
+- **Order** favors `P0` across loops, then paused stages, rebases and reviews, then new work.
+  The loop waiting longest since its last start wins ties. Waiting loops renew their turn each tick.
+- **Pace** estimates threads and peak memory per repository and stage from the past day in `~/.cache/pendulum/stage-use.jsonl`, reaching back to fill the budget. With fewer samples, all stages count.
+  If memory allows, one more starts per CPU reading (at least a minute).
+- **Optional limits** in machine.json
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 of 24; niced work counts idle);
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). Another loop's wait at its own limit (`MemoryMax=`) does not count.
-  Saturation holds starts and resumes unless the machine has no working stage.
-- An idle loop can exceed the budget or load limit if memory and the pace allow.
+  Saturation holds starts and resumes. A full CPU alone admits one `P0` per reading.
+- An idle loop can exceed the budget or load limit if memory and pace allow. `run` and `review` take a slot immediately.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
 - **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full`) for 30 s, `serve` pauses its newest stage, never its only one.
   Its work resumes once the stages beside it ended and a slot is free.
-- The tick line says what holds each start and pause; `pendulum doctor`, starts.
+- The tick and `pendulum doctor` show the estimate and what holds starts. Ticks also explain pauses.
 
 ### Settings and repins while `serve` runs
 
