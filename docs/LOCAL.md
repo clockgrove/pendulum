@@ -341,8 +341,8 @@ A stage or cache refresh takes one slot. Reviews awaiting checks release theirs.
 Set `{"stages": N}` in `~/.cache/pendulum/machine.json` (default one per thread).
 
 - **Order** across loops is `P0`, earned refreshes, paused stages, rebases and reviews, then new work. Longest since last start wins ties.
-- **Pace.** All loops share each CPU reading (at least a minute). Each start reserves estimated threads (`stage-use.jsonl`) and one stage limit above the memory floor.
-  Without both measurements, one starts. Only the first Objective on an empty machine can start short.
+- **Pace.** Loops share each CPU reading (at least a minute). Each start reserves estimated threads (`stage-use.jsonl`) and one stage limit above the floor.
+  Without both measurements, one starts. Only the first Objective on an empty machine can start short of memory.
 - **Memory.** The limit is (RAM − floor) / √stages. Override it in machine.json with `"pressure": {"stage_gb": 6}`.
   Linux user scopes enforce it per stage without swap. `pendulum doctor --local` reports the limit or explains why only admission applies.
   A command over it is stopped and the agent told to retry with fewer workers or in parts. The same command stopped again Blocks the Objective. Reduce its memory use or raise `stage_gb`, then `pendulum resume <issue>`.

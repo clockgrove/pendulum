@@ -362,24 +362,25 @@ export function urgentElsewhere({ dir, repo }) {
 
 /**
  * Leave one of the machine's free places per longer-waiting peer, including when a stage just freed its memory.
- * Equal times can race for the slot. P0s elsewhere also go before ordinary work here, whatever their last start.
+ * Equal times can race for the slot. P0s and one cache writer go before ordinary work, whatever their last start.
  */
 export function placesBeside(box, urgent, last, unclaimed) {
   const { room, places = room, waiting = [], saturated } = box;
   const available = room + unclaimed;
   if (!available || !waiting.length) return { open: available };
   const ready = waiting.filter((x) => !saturated || !box.held || (box.cpuOnly && x.issue !== null));
-  const p0 = ready.filter((x) => x.issue !== null);
+  const refresh = !urgent && ready.find((x) => x.stage === "refresh");
+  const ahead = ready.filter((x) => x.issue !== null || x === refresh);
   const after = (peers) => {
     const free = box.cpu && places ? Math.min(box.budget - box.held - peers.length, box.cpu.after(peers)) : places - peers.length;
     return unclaimed + Math.max(0, free);
   };
-  const open = p0.length ? Math.min(available, Math.max(urgent, after(p0))) : available;
-  const peers = urgent || p0.length ? p0 : ready;
+  const open = ahead.length ? Math.min(available, Math.max(urgent, after(ahead))) : available;
+  const peers = urgent || ahead.length ? ahead : ready;
   const before = peers.filter((x) => (x.last ?? -Infinity) < (last ?? -Infinity));
   const left = after(before);
   if (before.length && left < open) return { open: left, leaves: before };
-  return { open, leaves: open < available ? p0 : null };
+  return { open, leaves: open < available ? ahead : null };
 }
 
 /** A dot file beside slot file `file` to write it whole in: readers skip dot files. */
@@ -964,9 +965,10 @@ export function carries(room, { mean, variance }, running = { mean: 0, variance:
 /**
  * How many of `holders` (slotHolders) took their slot after `from`: stages a CPU reading from then has not wholly
  * seen. A slot taken in the first sample's own millisecond counts until a whole window covers it.
- * A holder whose time does not read counts as one too.
+ * A pick without an issue is still reserved during dispatch, however old its slot. An unreadable time counts too.
  */
 export const takenSince = (holders, from, ms = CPU_WINDOW_MS) => holders.filter((h) => {
+  if (h.repo && h.stage && h.stage !== "refresh" && h.issue == null) return true;
   const since = Date.parse(h.since);
   return !(since < from || (since === from && ms >= CPU_WINDOW_MS));
 }).length;
@@ -1020,13 +1022,11 @@ export function cpuRoom(cpu, held, newer, { use = null, next = {}, cpus = 0, hol
 export const cpuFits = (room, from) => (holders) => !room || room.fits(holders, takenSince(holders, from, room.ms));
 
 /**
- * When the pace (cpuRoom) next admits a start beside `holders`, in ms: once the first of `shots` (cpuWindow's) left since
- * the last of them took its slot is a whole window old, as a reading then begins there (windowBase). Later than now
- * whenever the pace holds a start now. Null with none left since, or with a holder whose time does not read.
+ * When the first snapshot that covers enough starts is a whole window old (windowBase), assuming the same load.
+ * Null if no snapshot yet leaves a place.
  */
-export function paceOpens(shots, holders) {
-  const last = Math.max(...holders.map((h) => Date.parse(h.since)));
-  const from = Math.min(...shots.filter((s) => s.at >= last).map((s) => s.at));
+export function paceOpens(shots, holders, room) {
+  const from = Math.min(...shots.filter((s) => room.fits(holders, takenSince(holders, s.at))).map((s) => s.at));
   return Number.isFinite(from) ? from + CPU_WINDOW_MS : null;
 }
 

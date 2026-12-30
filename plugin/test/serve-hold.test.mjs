@@ -724,8 +724,9 @@ const reads = async (loop, ms = 2_000) => {
 
 /**
  * Loops (`loops`, each what it overrides) serving side by side for `forS` seconds of a mocked clock, on one machine under
- * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes its loop's `readMs` (default 2 s) and wants two
- * starts. Stages last `stageMs` (default forever). With `use`, the machine has measured a budget's worth of stages.
+ * `load` (fakeProc's) and at an interval of `everyS`. Each dispatch takes its loop's `readMs` (default 2 s), asks for two
+ * starts and takes `afterTakeMs` more if it got a place. Stages last `stageMs` (default forever). With `use`, the machine
+ * has measured a budget's worth of stages.
  * Each loop's `ticks` and `starts`, by the second they came, and its `lines`' ticks' own seconds (`took`).
  */
 async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, stageMs, use }) {
@@ -771,6 +772,7 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, st
         await reads(this, more.readMs);
         const picks = [next++, next++].map((issue) => ({ issue, kind: "work", priority: 2 }));
         const { got } = localTake(picks, new Map());
+        if (got && more.afterTakeMs) await reads(this, more.afterTakeMs);
         return { ready: picks.slice(0, got).map((p) => p.issue), noRoom: picks.slice(got), spentToday: 0 };
       },
       ...more,
@@ -810,6 +812,15 @@ test("serve: a start only the CPU's pace holds comes when a reading next admits 
   assert.deepEqual([a.starts, b.starts], [[2, 126], [64, 188]]);
   assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
   assert.deepEqual(took, Array(8).fill(2));
+});
+
+test("#1947: a pick reserves memory throughout a long dispatch and for a whole reading after launch", async (t) => {
+  // Three limits fit. The other loop looks both before and after the first loop launches its pick.
+  const slow = { repoFull: "o/a", wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" }, readMs: 1000, afterTakeMs: 1.5 * MIN };
+  const { loops: [a, b] } = await served(t, [slow, { repoFull: "o/b" }], {
+    forS: 120, everyS: 10, load: { availGb: 10 }, use: tally(null, { threads: 0.1 }),
+  });
+  assert.deepEqual([a.starts.length, b.starts.length], [1, 2]);
 });
 
 test("#1917: a waiting start keeps its turn through a slower tick", async (t) => {

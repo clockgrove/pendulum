@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuLine, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineLimits, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saturation, saveCpu, slotHolders, slotsDir, stageLimit, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuLine, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineLimits, machineRoom, noteUrgent, paceOpens, placeTaken, readCpu, readPressure, saturation, saveCpu, slotHolders, slotsDir, stageLimit, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId, processRecord, processStopped } from "../scripts/lib/proc.mjs";
@@ -636,6 +636,12 @@ test("#1947: two loops share the whole stage limits that fit above the floor in 
   assert.equal(plan(5 * GB, [], { stage: "refresh" }).starts, 0);
 });
 
+test("#1947: with two limits free, a place opens once the reading covers the earlier start", () => {
+  const held = [{ since: new Date(0).toISOString() }, { since: new Date(45_000).toISOString() }];
+  const room = plan(4 * GB + 2 * sharedLimit, held, { newer: held.length });
+  assert.equal(paceOpens([{ at: 0 }, { at: 50_000 }], held, room), CPU_WINDOW_MS);
+});
+
 test("the memory hold reports slots, their latest samples, free memory, floor and limit in GB", () => {
   const room = plan(12 * GB, twelve);
   assert.deepEqual(cpuLine(room, 24).match(/\d+(?:\.\d+)?/g).map(Number), [12, 15.9, 8, 4, 9.9]);
@@ -722,6 +728,12 @@ function fullCpu(t, load) {
   stat(1, 0, root);
   return { a, b };
 }
+
+test("#1947: a waiting refresh in another loop reserves one of three places", () => {
+  const { a, b } = twoLoops(3, { "o/a": 0, "o/b": 0 });
+  a.loop.writeUrgent({ stages: ["refresh"], issues: [], ready: 1 });
+  assert.equal(b.slots.take(6), 2);
+});
 
 test("#1927 an empty loop gets no refresh start beside a full CPU", (t) => {
   const { b } = fullCpu(t);
