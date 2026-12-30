@@ -32,6 +32,7 @@ What doctor reads, by area, when the user asks what a check covers. Each fix doc
 
 ### Repository
 
+- Doctor checks `named:` runners for single-test selection along with other commands. A list containing only `named:` entries fails because validation would run nothing.
 - `setup` and validation parse, their first command exists (else a warning), an `npm|pnpm run` script exists; `--run-setup` runs `setup`; a lockfile is recognised (or `install` is set); the protected paths exist and cover every repository file the `setup` command names, each literally (no variable or glob; a `Makefile` those read is not followed: protect it yourself); repository skills under `.agents/skills/` parse (frontmatter `name` and `description`) and fit one page; with Git LFS, `git-lfs` is installed and a large default fetch warns (`.lfsconfig`). Fix: named per failure.
 
 ### Runner

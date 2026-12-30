@@ -25,6 +25,14 @@ function render(explicit, { text = null, notify = null, defaultBranch = "main", 
   return { text: out, before, after: workflowSettings(out), report: settingsReport(before, workflowSettings(out), explicit) };
 }
 
+test("setup and re-render keep the single-test runner out of the validation pass", () => {
+  const validation = "pnpm check, named: pnpm test";
+  const { text } = render({ validation });
+  const inputs = resolveInputs({ env: render({}, { text }).after.env });
+  assert.deepEqual(inputs.validation, ["pnpm check", "named: pnpm test"]);
+  assert.deepEqual(inputs.validationRun, ["pnpm check"]);
+});
+
 const CUSTOM = {
   harness: "codex",
   credential: "plan",

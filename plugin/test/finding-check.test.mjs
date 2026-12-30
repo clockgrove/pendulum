@@ -829,7 +829,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   });
   // The review stage runs it in its own validation path: the stage's checkout, validation commands, env and wall clock;
   // and offers `test` to the answer pass only when there are validation commands.
-  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n(\s+[^\n]*\n)?\s+return \{ head, handover: handoverText, args: \{[^\n]*check: findingCheck, runTest,/);
+  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, focused: openFocusedTestCheck\(\{ inputs, stage: decisionStage \}\), timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n(\s+[^\n]*\n)?\s+return \{ head, handover: handoverText, args: \{[^\n]*check: findingCheck, runTest,/);
   assert.equal((reviewSrc.match(/namedTests: inputs\.validation\.length > 0/g) || []).length, 2);
   const comments = [{ id: 1, path: "a", line: 1, body: "b" }];
   assert.match(answerPrompt({ taskCard: "", prNumber: 12, comments, namedTests: true }), /when a test fails without the fix and passes with it, "test": \{"command"/);
@@ -1075,6 +1075,22 @@ test("#1871: a fixed glob skips both findings before the first run", () => skipp
 test("#1871: a build before a fixed glob still skips both findings before the first run", () => skippedCommand('tsc && node --test "test/*.test.ts"'));
 
 test("#1871: a recursive workspace script skips both findings before the first run", () => skippedCommand("pnpm -r run test"));
+
+test("green validation cannot vouch for a named runner on either commit", async () => {
+  const { dir, env, head, before } = CHECKOUT;
+  const run = namedTestRunner({ checkout: dir, env, head, commands: ["npm run lint", "named: node scripts/test.mjs"], knownGreen: greenAt(head, before) });
+  const red = await run(fixedWith(100, "test/store.test.mjs").test, { before });
+  const green = await run(fixedWith(100, "test/guard.test.mjs").test, { before });
+  assert.deepEqual([red.failed, !!green.unchecked], [true, true]);
+});
+
+test("a single-test runner's red on a before not known green is no evidence of the fix", async () => {
+  const { dir, env, head, before } = CHECKOUT;
+  const command = "node scripts/test.mjs";
+  const run = (...green) => namedTestRunner({ checkout: dir, env, head, commands: ["npm run lint", `named: ${command}`], knownGreen: greenAt(...green), focused: async () => true })(fixedWith(100, "test/guard.test.mjs").test, { before });
+  const [red, green] = [await run(head), await run(head, before)];
+  assert.deepEqual([!!red.unchecked, red.fixed, green.fixed], [true, undefined, true]);
+});
 
 test("#1871: a named file with several tests settles the finding and runs once per commit", async () => {
   const file = `import { test } from "node:test";

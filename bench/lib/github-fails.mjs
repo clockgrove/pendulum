@@ -153,11 +153,18 @@ export async function runGithubFails(c, { sha, check }) {
         ["it ends finished, with no state label", (await lastExit(n)) === "finished" && none(await stateLabels(n))],
       ];
     },
-    // A stage that ended on its network writes its outage Block before its lease goes; the dispatcher then starts it again.
+    // The push check gets the network back before the heartbeat. The stage later Blocks under the recovered lease.
     "an outage Block under a live lease": async () => {
       const n = await objective("A note whose stage loses its network");
       const holder = "actions:bench:stage";
-      await c.write("the stage's lease", () => p.records.takeLease(repo, n, { holder, route: "actions", action: "work" }, opts));
+      const who = { holder, route: "actions", action: "work" };
+      const { githubNow, listComments } = await p.load("lib/github.mjs");
+      const { stagePush } = await p.load("lib/stage.mjs");
+      // A heartbeat past expiry keeps GitHub's whole-second Date headers away from the boundary.
+      const expired = githubNow() - p.records.LEASE_MS - p.records.LEASE_RENEW_MS;
+      const first = await c.write("the stage's lease", () => p.records.takeLease(repo, n, who, opts, { now: () => expired }));
+      const beforePush = stagePush({ repo, issue: n, token: opts, stage: who.action, progress: { lost() {} } }, { leased: who }, listComments);
+      await c.write("recover the lease before pushing", beforePush);
       await c.write("the stage's Block", () => p.applyExit(repo, { issue: n, pr: null, exit: "blocked", reason: "the network went away", cause: "outage", stage: "outage", maxParts: inputs.maxParts }, { ...opts, holder }));
       const during = await tick();
       const lease = p.records.leaseOf(await c.issueComments(n), n, Date.now());
@@ -166,7 +173,7 @@ export async function runGithubFails(c, { sha, check }) {
       const again = await tick();
       return [
         ["no second stage starts under the lease", !during.started.includes(n)],
-        ["the stage keeps its lease", lease?.live === true && lease.holder === holder],
+        ["the stage took a fresh lease for the same stint", lease?.live === true && lease.holder === holder && lease.commentId !== first.lease.commentId && lease.since === first.lease.since],
         ["once it is released, its work starts again, once", after.started.includes(n) && !again.started.includes(n)],
       ];
     },

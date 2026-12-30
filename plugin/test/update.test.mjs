@@ -15,6 +15,7 @@ import { configureGit, mergesSince, reviewScope, sinceReview } from "../scripts/
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { QUESTION_CAUSE, decideExit, pushRefusal, setupPaths, unpushedRef, workflowScopeReason } from "../scripts/lib/logic.mjs";
 import { logName } from "../scripts/lib/inputs.mjs";
+import { RETRY } from "../scripts/lib/github.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
 import { adviceSaid, conflictUpdate, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
 import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
@@ -804,13 +805,13 @@ fi
   assert.deepEqual(moves, []);
 });
 
-test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {
+test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async (t) => {
   const { r, box, head, main, merge } = await movedMain();
   assert.equal(await box.behind(), 0, "the mirror's default branch is the one fetched at the stage's start");
   // No merge GitHub keeps (a PR that conflicts): nothing owed, read once, no retry.
-  const from = Date.now();
+  const waits = t.mock.method(RETRY, "sleep", async () => {});
   assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: head }), {});
-  assert.ok(Date.now() - from < 5000, "a missing merge ref is no outage");
+  assert.equal(waits.mock.callCount(), 0, "a missing merge ref is no outage");
   // GitHub's merge of another head says nothing of this red.
   merge([main, r.run(r.other, "rev-parse", `${main}^`)]);
   assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: head }), {});
