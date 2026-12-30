@@ -183,13 +183,13 @@ Each work stage records its wall time in parts, `time`, from its harness stream 
 
 ## Where an Objective's time went
 
-The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-time.mjs`), each moment in the first covering it, adding up to `wallMs`:
+The finish card's `parts` sum to `wallMs`. Each moment goes to the first applicable part.
 
 1. A harness pass by ledger label: `build` (work), `conflict`, `review`, `answer`, `fix`.
 2. In a stage: `validation` (a command running), `checks` (waiting on GitHub's checks), else `stage`.
-3. The card's waits include `blocked`, `onHold` (paused, a Question), `blockedBy` and `draft` (back in Draft after activation), followed by `mergeQueue`.
+3. `draft` takes precedence over `blocked`, `onHold`, `blockedBy` and `mergeQueue`. Consecutive Draft toggles by one actor within a Block or Question count as a resume.
 4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (after a review), `queued` (after work).
-5. `starting` covers the remaining time before the first stage, `between` the rest.
+5. `starting` covers remaining time before the first stage, `between` the rest.
 
 The `<!-- pendulum:steps {...} -->` marker records `commands` (command, span, outcome and local measurements), `waits` (spans) and `fixes` (time and check). Oldest entries drop past 8,000 characters (`more`). The roll-up groups overlapping commands by kind and text, with `fixes`, `rounds` per PR and `unsplit` stages missing steps.
 
