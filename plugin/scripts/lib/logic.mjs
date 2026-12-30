@@ -3160,9 +3160,11 @@ export function rebaseBlockReason(why, { record = null, defaultBranch = "main", 
 /**
  * Whether the PR conflicts with its base at `sha`, the head this stage pushed. GitHub builds no merge ref for a
  * conflicting PR, so no `pull_request` run starts and its required checks never report. Only a read of that head
- * counts: right after a push GitHub may still answer for the one before it.
+ * counts: right after a push GitHub may still answer for the one before it. A merge already checked in the
+ * mirror takes precedence for that exact head and base.
  */
-export function conflictsAt(pr, sha) {
+export function conflictsAt(pr, sha, checked) {
+  if (checked?.head === sha && checked?.base && checked.base === pr?.base?.sha) return false;
   return !!pr && !!sha && pr.head?.sha === sha && pr.mergeable_state === "dirty";
 }
 

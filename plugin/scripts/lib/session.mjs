@@ -106,7 +106,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan, objectiveNode } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
-import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
+import { redOnUpdate, sameFailedChecks, updateToTested, validationConflict } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent, readerFromParent } from "./app-token.mjs";
@@ -2153,32 +2153,30 @@ export async function validationLoop(args, run = validationPasses) {
   let passes = 0;
   for (;;) {
     const kept = { paths: [] };
-    let r = await run({ ...args, ...args.budget?.(), kept });
+    const r = await run({ ...args, ...args.budget?.(), kept });
     args.onValidated?.(r);
     // A sibling can merge while the commands run, after the early check and before hand-off.
-    if (args.readPr && !args.returnAfterFix && (r.handedOff || (!args.checks && r.green))) {
-      const sha = r.handedOff || args.outbox.expected();
-      if (conflictsAt(await args.readPr(), sha)) r = { ...r, green: false, handedOff: null, conflict: true, commandsGreen: true };
-    }
+    const check = args.readPr && !args.returnAfterFix && (r.handedOff || (!args.checks && r.green));
+    const late = check && conflictsAt(await args.readPr(), r.handedOff || args.outbox.expected(), args.outbox?.checkedMerge);
     passes += r.passes;
     usage.push(...r.usage);
     given.push(...(r.given ?? []));
     const out = { ...r, passes, usage, ...(given.length ? { given } : {}) };
     // Review may still have a reader on the checkout. It handles the draft once that reader ends.
-    if (!r.conflict || args.deferConflict) return validationEnd(args, out, kept);
+    if ((!r.conflict && !late) || args.deferConflict) return validationEnd(args, out, kept);
     // Required checks already pushed the fix. Commands alone can leave this loop's fix or a previous round's
     // (`handed`) only in the checkout. The merge starts from the pushed head.
     if (args.onConflict && !args.checks && (r.usage.length || args.handed) && !(await args.outbox.push())) {
       return { green: false, passes, usage, given, command: "push", pushRefused: args.outbox.error };
     }
-    const result = await args.onConflict?.(r.draft);
+    const result = await validationConflict(out, args.onConflict);
     if (!result) {
-      log(`${args.label || "validation"} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
+      if (out.conflict) log(`${args.label || "validation"} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
       return validationEnd(args, out, kept);
     }
-    if (!result.resolved) return { green: false, passes, usage, ...result };
+    if (!result.resolved && !result.retry) return { green: false, passes, usage, ...result };
     // A path or cross-OS round must start over with the primary checks on the new head.
-    if (args.returnAfterFix) return { green: false, fixed: true, passes, usage, given, handed: null };
+    if (args.returnAfterFix && result.resolved) return { green: false, fixed: true, passes, usage, given, handed: null };
     args = { ...args, handed: null, recurOnFirst: false, spentUsd: (args.spentUsd || 0) + sumSpend(r.usage).usd };
   }
 }
@@ -2462,7 +2460,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       // Not where the commands' own result is needed: a hand-over still to validate, or a harness that erred, whose
       // error only they outweigh (`stopOnConflict`).
       const owed = stopOnConflict && checks.prNumber ? await Promise.resolve(handoverLeg?.toValidate()).catch(() => true) : true;
-      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
+      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha, outbox?.checkedMerge) && stop.abort(), () => {});
       const local = await afterRegeneration(stop.signal);
       over.done = true;
       if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
@@ -2492,7 +2490,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const conflicted = async () => {
       const now = await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags });
       if (checks.endOnMove) moved.to = await drive(headPastSteps(now.head, sha), (s) => branchState(checks.repo, s.branch, { token: checks.token }));
-      return !!moved.to || conflictsAt(now, sha);
+      return !!moved.to || conflictsAt(now, sha, outbox?.checkedMerge);
     };
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
     // then (endedSteps, classified as below); otherwise the not-started bound (idleMs) ends the wait.

@@ -356,7 +356,7 @@ export async function updateToTested({ outbox, prNumber, red, resolveConflicts =
   if (!up.sha || (resolveConflicts && up.draft?.stages.size)) return { conflict: up.draft, onto: tested.onto };
   // An untracked file the checkout holds at a path the update adds (a pass's own, the files #1353 is about) would be
   // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
-  const clash = await untrackedAdded(outbox, up.sha);
+  const clash = await outbox.untrackedAdded(up.sha);
   if (clash.length) return { dirty: `the checkout holds untracked ${clash.length > 1 ? "files" : "a file"} at ${conflictFiles(clash)}, which the default branch adds`, onto: tested.onto };
   return pushUpdate(outbox, up, tested.onto);
 }
@@ -410,42 +410,41 @@ export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, 
   }
 }
 
-/** An update of a pushed head. Before an answer a clean merge can wait if moving the checkout would discard work.
- * A required update cannot wait for the dispatcher. Return the merge's refusal to the stage instead. */
-export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false, required = false }) {
+/**
+ * A clean update can wait for the next push (skipped). A base the branch already holds needs no update
+ * (current). Remember either finding for this head and base so a stale PR read cannot keep interrupting checks.
+ * A required update cannot wait for the dispatcher. Return its refusal to the stage.
+ */
+export async function conflictUpdate(outbox, { draft, last, beforePass = false, required = false }) {
   const decline = (why) => required ? { refused: `Cannot merge ${outbox.defaultBranch} because ${why}` } : null;
-  if ((await outbox.passRefs()).head !== outbox.expected()) return decline("the checkout is not on the pushed head");
+  const head = outbox.expected();
+  const changed = (await outbox.passRefs()).head !== head;
+  if (draft && draft.from !== head) draft = null;
+  if (changed && required) return decline("the checkout is not on the pushed head");
+  if (beforePass && changed && !draft) return { skipped: true };
   const base = draft?.onto ?? await outbox.refresh();
-  if (base === last || !(await outbox.updateOwed())) return decline("the branch is already up to date");
+  if (base === last || !(await outbox.updateOwed())) {
+    outbox.checkedMerge = { head, base };
+    return required ? decline("the branch is already up to date") : { current: true };
+  }
   if (await outbox.carried()) return decline("the branch still holds another pull request's commits");
   const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
   const target = up.sha || up.draft.sha;
-  const dirty = await trackedChanges(outbox);
-  const clash = !dirty && target ? await untrackedAdded(outbox, target) : [];
-  if (dirty || clash.length) return beforeAnswer && !up.draft.stages.size ? { skipped: true } : decline(dirty || `it would overwrite untracked files at ${conflictFiles(clash)}`);
+  const dirty = changed || await trackedChanges(outbox);
+  const clash = !dirty && target ? await outbox.untrackedAdded(target) : [];
+  if (dirty || clash.length) {
+    if (required || up.draft.stages.size) return decline(dirty || `it would overwrite untracked files at ${conflictFiles(clash)}`);
+    outbox.checkedMerge = { head, base };
+    return { skipped: true };
+  }
   return up;
 }
 
-/**
- * #1353: the untracked files in the checkout (ignored ones included) at paths `sha`, Pendulum's update in its mirror,
- * adds to the branch as pushed: what putting the checkout on it would overwrite. Listed in batches of paths, git's
- * argument list being bounded by the system's.
- */
-async function untrackedAdded(outbox, sha) {
-  const from = outbox.expected();
-  if (!from) return [];
-  const diff = await outbox.git(["diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", from, sha, "--"]);
-  if (diff.code !== 0) throw commandFailed("git diff in Pendulum's mirror failed", diff);
-  const added = String(diff.stdout).split("\0").filter(Boolean);
-  const found = [];
-  for (let i = 0; i < added.length; i += ARGS_BATCH) {
-    const r = await outbox.agentGit(["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...added.slice(i, i + ARGS_BATCH)]);
-    if (r.code !== 0) throw commandFailed("git ls-files in the checkout failed", r);
-    found.push(...String(r.stdout).split("\0").filter(Boolean));
-  }
-  return found;
+/** Keep a completed validation on an unchanged head. An interrupted one still owes its checks. */
+export async function validationConflict(validation, onConflict) {
+  const result = await onConflict?.(validation.draft);
+  const completed = validation.green || validation.handedOff;
+  if (result?.current || result?.skipped) return completed ? null : { retry: true };
+  if (!result && completed) Object.assign(validation, { green: false, handedOff: null, conflict: true, commandsGreen: true });
+  return result;
 }
-
-// Paths per git command in untrackedAdded: well under the system's argument list bound (ARG_MAX, 128 KiB at least)
-// for paths of usual length.
-const ARGS_BATCH = 500;

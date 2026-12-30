@@ -61,7 +61,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/hunks.mjs";
-import { EXIT_FILE, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
+import { EXIT_FILE, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed, validationConflict } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
 import { askReview, mayHaveReview, relabelSteps } from "./lib/labels.mjs";
@@ -687,11 +687,11 @@ export async function judgeBesideValidation({ validate, judge, now, owed = {}, r
   let round = judge ? await waitAndJudge({ validate, judge, now }) : { validation: await validate({}, owed), judged: null };
   for (;;) {
     const v = round.validation;
-    await recordValidation?.(v);
-    if (!v.conflict || v.moved || v.pushRefused) return round;
-    const end = await onConflict?.(v.draft);
+    const late = await recordValidation?.(v);
+    if ((!v.conflict && !late) || v.moved || v.pushRefused) return round;
+    const end = await validationConflict(v, onConflict);
     if (!end) return round;
-    if (!end.resolved) return { validation: end, judged: null };
+    if (!end.resolved && !end.retry) return { validation: end, judged: null };
     round = { validation: await validate({}, {}), judged: null };
   }
 }
@@ -2031,7 +2031,7 @@ export async function reviewBranch({ repo, issue, token, inputs, progress, branc
     await on.finish("blocked", branchSet.block.reason);
     return null;
   }
-  rebase.scripts = await stageScripts(inputs, outbox, on);
+  rebase.scripts = await stageScripts(inputs, outbox, on, st.checkout);
   if (!rebase.scripts) {
     preparing.end();
     return null;
@@ -2039,7 +2039,7 @@ export async function reviewBranch({ repo, issue, token, inputs, progress, branc
   return { childBase, conflictEnd, preparing, identity, built, outbox, rebase };
 }
 
-export async function reviewInstall({ repo, issue, token, inputs, progress, branch, access, tmp, pendulumTree, protectedList, deadlineAt }, st, { childBase, preparing, identity, outbox, split }, on) {
+export async function reviewInstall({ repo, issue, token, inputs, progress, branch, access, tmp, pendulumTree, protectedList, deadlineAt }, st, { childBase, preparing, identity, outbox, rebase, split }, on) {
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
@@ -2065,7 +2065,7 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
   await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
   // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
   if (split) await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
-  if (inputs.setup) {
+  const setup = async () => {
     const setupStep = { step: "setup", span: true };
     await progress("setup", setupStep);
     // On Actions setup may need sudo: it runs as the runner on a clean tree of the default branch, never on branch code.
@@ -2073,15 +2073,21 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
     const tree = access.agent ? await outbox.defaultTree() : st.checkout;
     const s = await on.runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed before review:" });
     setupStep.end = Date.now();
+    if (!s.ok) return s;
+    const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
+    Object.assign(childBase, wrote);
+    on.allowAgentEnv(Object.keys(wrote));
+    return s;
+  };
+  let afterMerge = inputs.setup && !access.agent && rebase?.scripts.setup;
+  if (inputs.setup && !afterMerge) {
+    const s = await setup();
     if (!s.ok) {
       await on.drop();
       await on.applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
       await on.finish("blocked", s.reason);
       return null;
     }
-    const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
-    Object.assign(childBase, wrote);
-    on.allowAgentEnv(Object.keys(wrote));
   }
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : st.checkout;
@@ -2101,6 +2107,11 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
   // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
   const installed = (st.stopInstall = lazyInstall(
     async (signal) => {
+      if (afterMerge) {
+        const s = await setup();
+        if (!s.ok) return s;
+        afterMerge = false;
+      }
       if (!install) return { ok: true };
       const installStep = { step: "setup", span: true };
       await progress("install", installStep);
@@ -2108,7 +2119,7 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
       endInstall(installStep, install, i, progress);
       return i;
     },
-    { beside: !!backend().sandbox.apart },
+    { beside: !!backend().sandbox.apart && !rebase?.scripts.behind },
   ));
   return { botWho, lfs, install, scratch, installed };
 }
@@ -2162,6 +2173,16 @@ function reviewMerge(job, st, { outbox, installed, io, decisions, passEnv, event
   return { resolve: resolveDraft, stopped, pass: () => last };
 }
 
+/** Before reading validation markers, take any scripts the head lacks even on a mergeable PR. */
+export async function reviewUpdates(st, { outbox, rebase }, readConflict, updateOrEnd) {
+  while (rebase.scripts.behind || conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge) || (await readConflict())) {
+    const result = await updateOrEnd();
+    if (result.finished) return false;
+    if (!result.resolved) break;
+  }
+  return true;
+}
+
 /** A clean update before an answer can wait for the answer's push. Validation needs its new head now. */
 async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } = {}) {
   const { defaultBranch, branch } = job;
@@ -2175,14 +2196,13 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
   };
   const required = rebase.scripts.behind;
   const stopped = () => required ? end(decideExit({ harness: merge.stopped() })) : null;
-  if (merge.stopped()) return stopped();
-  if (draft && draft.from !== outbox.expected()) return null;
+  if (required && merge.stopped()) return stopped();
   const taken = outbox.taken.length;
   await installed.pending();
-  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer, required });
-  if (!up || merge.stopped()) return stopped();
+  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforePass: beforeAnswer, required });
+  if (!up || up.skipped || up.current) return up;
+  if (merge.stopped()) return stopped();
   if (up.refused) return end({ exit: "blocked", reason: up.refused, cause: "work", fix: manualMergeFix(defaultBranch, branch) });
-  if (up.skipped) return up;
   const manual = (unresolved) => reviewConflictExit({ unresolved, unresolvedCause: outbox.errorCause, pass: merge.stopped() ?? merge.pass(), fix: manualMergeFix(defaultBranch, branch) });
   const protectedConflict = async (d) => {
     const why = await manualUpdate(job, d, handoverRebase);
@@ -2775,12 +2795,13 @@ async function main() {
   const update = (args) => reviewUpdate(job, st, { ...tree, installed, io, decisions, passEnv, eventsFile, session, taskCard, regeneration, drift, stageProgress }, { ...ends, movedEnd, publish, passCap, mark, over }, args);
   const readConflict = async () => {
     st.pr = await getPr(repo, st.pr.number, token);
-    return conflictsAt(st.pr, outbox.expected());
+    return conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge);
   };
   const updateOrEnd = async (args) => {
     const result = await update(args);
-    if (!result) await conflictEnd();
-    return result?.resolved || result?.skipped;
+    if (result) return result;
+    await conflictEnd();
+    return { finished: true };
   };
   const recordValidation = async (pre) => {
     records.push(...pre.usage);
@@ -2792,23 +2813,24 @@ async function main() {
     if (pre.usage.length && !(await outbox.push())) pre.pushRefused = outbox.error;
     if (!outbox.failed && outbox.taken.length > taken) pre.moved = outbox.expected();
     if (pre.usage.length || handoverNews) st.pr = await publish(st.pr);
-    if (pre.green && !pre.moved && !outbox.failed && (await readConflict())) {
-      Object.assign(pre, { green: false, conflict: true, commandsGreen: true });
-    }
+    return pre.green && !pre.moved && !outbox.failed && readConflict();
   };
   let restart;
   const preSettled = async (pre) => {
-    await recordValidation(pre);
+    const late = await recordValidation(pre);
     if (pre.moved) return void (await movedEnd(pre.moved));
-    if (pre.conflict && !outbox.failed) {
+    if ((pre.conflict || late) && !outbox.failed) {
       await st.baseProofs?.end();
-      if (!(await updateOrEnd({ draft: pre.draft }))) return false;
-      restart = true;
-      preOverlap = null;
-      heldRed = owedRounds = null;
-      carry.reviews = await listReviews(repo, st.pr.number, token);
-      covered = reviewsCover(carry.reviews, issue);
-      return true;
+      const result = await validationConflict(pre, (draft) => updateOrEnd({ draft }));
+      if (result?.finished) return false;
+      if (result) {
+        restart = true;
+        preOverlap = null;
+        heldRed = owedRounds = null;
+        carry.reviews = await listReviews(repo, st.pr.number, token);
+        covered = reviewsCover(carry.reviews, issue);
+        return true;
+      }
     }
     // A red that stands Blocks; a red held for the answer pass (pre.held) goes on to it. A refused push Blocks with its
     // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
@@ -2879,9 +2901,7 @@ async function main() {
   const passAt = Date.now();
   const passUsd = sumSpend(records).usd;
   restart = false;
-  while (tree.rebase.scripts.behind || conflictsAt(st.pr, outbox.expected()) || (await readConflict())) {
-    if (!(await updateOrEnd())) return;
-  }
+  if (!(await reviewUpdates(st, tree, readConflict, updateOrEnd))) return;
   const startHead = outbox.expected() || st.pr.head.sha;
   const marks = await headMarks(repo, st.pr.number, issue, startHead, token);
   // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own
@@ -3813,7 +3833,7 @@ async function main() {
     if (answering && (besideEnd?.conflict || (await outbox.behind()) > 0)) {
       await endBeside();
       if (besideError) throw besideError;
-      if (!(await updateOrEnd({ beforeAnswer: true, draft: besideEnd?.draft }))) return;
+      if ((await updateOrEnd({ beforeAnswer: true, draft: besideEnd?.draft })).finished) return;
     }
     // Count only the pass's own commits (#350), between the update and any merge or person's push the outbox takes.
     const answerFrom = outbox.passHead() || st.pr.head.sha;

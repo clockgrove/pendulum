@@ -649,6 +649,11 @@ test("#1933 an update required for validation reports why it cannot replace a ke
   assert.ok(up?.refused);
 });
 
+test("an answer keeps a checkout whose head differs from the pushed head", async () => {
+  const box = { expected: () => "pushed", passRefs: async () => ({ head: "local" }) };
+  assert.deepEqual(await conflictUpdate(box, { beforePass: true }), { skipped: true });
+});
+
 test("a clean update before an answer skips the move when the install changed a tracked file", async () => {
   const box = {
     expected: () => "head", passRefs: async () => ({ head: "head" }),
@@ -656,7 +661,28 @@ test("a clean update before an answer skips the move when the install changed a 
     update: async () => ({ sha: "merge", draft: { stages: new Map() } }),
     agentGit: async () => ({ code: 0, stdout: " M lockfile" }),
   };
-  assert.equal((await conflictUpdate(box, { beforeAnswer: true }))?.skipped, true);
+  assert.equal((await conflictUpdate(box, { beforePass: true }))?.skipped, true);
+});
+
+test("an ignored file in the way of a new directory skips the update before an answer", async () => {
+  const { r, box } = await movedMain({ main: { "notes/a.txt": "new" } });
+  writeFileSync(join(r.work, ".git/info/exclude"), "notes\n");
+  writeFileSync(join(r.work, "notes"), "local");
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
+});
+
+test("an untracked file under a directory replaced by a file skips the update before an answer", async () => {
+  const { r, box } = await movedMain({ main: { notes: "new" } });
+  mkdirSync(join(r.work, "notes"));
+  writeFileSync(join(r.work, "notes/a.txt"), "local");
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
+});
+
+test("a file inside an untracked repository skips an update that would overwrite it", async () => {
+  const { r, box } = await movedMain({ main: { "notes/a.txt": "new" } });
+  r.run(r.work, "init", "-q", "notes");
+  writeFileSync(join(r.work, "notes/a.txt"), "local");
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
 });
 
 test("a conflict that now merges cleanly keeps the pushed branch as its first parent", async () => {

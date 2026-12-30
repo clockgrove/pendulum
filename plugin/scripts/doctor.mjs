@@ -7,7 +7,7 @@
 // names each refused host, socket and missing secret with its fix (lib/probe.mjs).
 // Runs from the plugin (`/pendulum doctor`) and, through jobChecks(), as the first
 // step of every worker job, where a FAIL Blocks the Objective with that line.
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseArgs } from "node:util";
 import { homedir, platform } from "node:os";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -2267,23 +2267,17 @@ async function scriptManifest({ pm, workspace, dir }, io) {
   return null;
 }
 
-/** The same script check for a person's checkout and a stage's mirror. Only a script actually present
- * on the default branch justifies an update. An unreadable manifest is no evidence of one. */
+/** A problem only for a manifest we can identify and read. An unknown selector or directory
+ * (undefined) is neither proof of a missing script nor evidence that an update supplies it. */
 async function missingScript(run, io) {
-  const { pm, script, workspace } = run;
-  if (ifPresent(await io.read(".npmrc"))) return null;
+  const { script } = run;
   const file = await scriptManifest(run, io);
-  if (!file) return `no workspace "${workspace}"`;
+  if (!file) return undefined;
+  const pkg = jsonObject(await io.read(file));
+  if (!pkg) return undefined;
+  if (ifPresent(await io.read(".npmrc"))) return null;
   if (script === "start" && io.exists(posix.join(posix.dirname(file), "server.js"))) return null;
-  const text = await io.read(file);
-  if (text === null) return `${pm} run ${script} needs a ${file}, and the checkout has none`;
-  let pkg;
-  try {
-    pkg = JSON.parse(text);
-  } catch (e) {
-    return `${file} does not parse (${e.message})`;
-  }
-  const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
+  const scripts = pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   return Object.hasOwn(scripts, script) ? null : `no script "${script}" in ${file}`;
 }
 
@@ -2298,7 +2292,7 @@ function validationCommands(inputs) {
 }
 
 /** A plain run needs no walk of the repository. For workspace names, read each manifest at most once. */
-async function missingScripts(outbox, rev, commands) {
+async function scriptFindings(outbox, rev, commands) {
   const paths = new Set([".npmrc"]);
   for (const { run } of commands) {
     paths.add(posix.join(run.dir || "", "package.json"));
@@ -2311,31 +2305,65 @@ async function missingScripts(outbox, rev, commands) {
     return files.get(path);
   };
   const tree = { ...io, read };
-  const failures = [];
-  for (const c of commands) {
-    const why = await missingScript(c.run, tree);
-    if (why) failures.push({ ...c, why });
-  }
-  return failures;
+  const findings = [];
+  for (const c of commands) findings.push({ ...c, why: await missingScript(c.run, tree) });
+  return findings;
 }
 
-/** #1933: the initial checkout can be an earlier stage's. Use the two fetched revisions after
- * branchSettings and check the resulting head again after the stage's own merge. A script removed
- * on a branch already up to date is for validation to judge. */
-export async function stageScripts(inputs, outbox, on) {
-  const runs = validationCommands(inputs).map(([row, command]) => ({ row, command, run: scriptRun(firstCommand(command)) })).filter((c) => c.run);
-  const scripts = { behind: false, recheck };
+/** The attributes used for regeneration and path checks come from the fetched base, even when
+ * the saved clone still names an earlier set of checks. */
+async function fetchedAttributes(outbox) {
+  const rev = outbox.base;
+  const files = await outbox.git(["ls-tree", "-r", "-z", "--name-only", rev]);
+  if (files.code !== 0 || files.truncated) return { generated: null, checks: null };
+  if (!files.stdout.split("\0").some((p) => posix.basename(p) === ".gitattributes")) return { generated: new Map(), checks: new Map() };
+  const attrs = await outbox.git(["check-attr", `--source=${rev}`, "-z", "--stdin", GENERATED_ATTR, CHECK_ATTR], { input: files.stdout });
+  return readAttributes(attrs);
+}
+
+/** Collect script runs from the same commands doctor checks. Only the fetched files decide
+ * which commands apply and what the setup command runs. */
+async function stageCommandsToCheck(inputs, outbox, checkout) {
+  const commands = validationCommands(inputs);
+  const check = (row, command, options) => {
+    commands.push([row, command]);
+    return commandCheck(row, command, { ...options, job: true });
+  };
+  const options = { inputs, checkout, attributes: await fetchedAttributes(outbox), check };
+  if (inputs.regenerate && inputs.regenerateFromWorkflow) {
+    const { command } = await outbox.regenerateAt(outbox.base);
+    if (command) options.inputs = { ...inputs, regenerate: command };
+  }
+  const rows = [...(await regenerateChecks(options)), ...(await pathCheckAttrRows(options))];
+  if (inputs.setup) {
+    commands.push(["setup", inputs.setup, true]);
+    rows.push(...await setupFilesCheck({ inputs, checkout, io: await outbox.treeIo(outbox.trunk) }));
+  }
+  return { commands, failed: rows.filter((r) => r.status === "FAIL") };
+}
+
+/** #1933: check the effective commands after branchSettings and after a merge. The base a
+ * built-ahead branch can take is its blocker. A deletion on an up-to-date branch is validation's. */
+export async function stageScripts(inputs, outbox, on, checkout) {
+  const block = async (rows) => {
+    const problem = doctorBlock(rows);
+    await on.block(problem);
+    await on.finish("blocked", problem.reason);
+    return null;
+  };
+  const { commands, failed } = await stageCommandsToCheck(inputs, outbox, checkout);
+  if (failed.length) return block(failed);
+  const runs = commands.map(([row, command, setup]) => ({ row, command, setup, run: scriptRun(firstCommand(command)) })).filter((c) => c.run);
+  const scripts = { behind: false, setup: false, recheck };
   async function recheck() {
     const head = outbox.expected() || outbox.base;
-    const absent = await missingScripts(outbox, head, runs);
-    const failed = !absent.length || head === outbox.trunk ? absent : await missingScripts(outbox, outbox.trunk, absent);
-    if (failed.length) {
-      const block = doctorBlock(failed.map(({ row, command, why }) => scriptFailure(row, command, why)));
-      await on.block(block);
-      await on.finish("blocked", block.reason);
-      return false;
-    }
-    scripts.behind = absent.length > 0 && await outbox.updateOwed();
+    const absent = (await scriptFindings(outbox, head, runs)).filter((c) => c.why !== null);
+    const base = !absent.length || head === outbox.base ? absent : await scriptFindings(outbox, outbox.base, absent);
+    const failures = base.filter((c) => c.why);
+    if (failures.length) return block(failures.map(({ row, command, why }) => scriptFailure(row, command, why)));
+    const supplied = base.filter((c) => c.why === null);
+    scripts.behind = supplied.length > 0 && await outbox.updateOwed();
+    scripts.setup = scripts.behind && supplied.some((c) => c.setup);
     return true;
   }
   if (runs.length && !(await recheck())) return null;
@@ -2357,7 +2385,7 @@ async function commandType(name, { cwd, env }) {
  * simple command here (`type -t`; not found is a WARN, as `missing` says why it may still run). A first command that
  * is no fixed word, or that unbash cannot read, cannot be looked up: a WARN saying so.
  */
-export async function commandCheck(row, command, { checkout, env = process.env, missing, pass = "", deferred = [] }) {
+export async function commandCheck(row, command, { checkout, env = process.env, missing, pass = "", job = false }) {
   const syntax = await shellSyntax(command, { env, checkout });
   if (syntax?.refused) return FAIL(row, `${command}: bash cannot parse it (${syntax.message})`, `fix the ${row} command: Pendulum runs it with bash -eo pipefail -c`);
   if (syntax) return WARN(row, `${command}: not parsed here (${syntax.message})`, "run doctor where bash runs");
@@ -2366,10 +2394,9 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
   if (!read.first) return PASS(row, `${command}${pass}`);
   const name = read.first.name;
   if (!fixedWord(name)) return WARN(row, `${command}: its first command, ${name.text}, is not a fixed word, so doctor cannot look it up`, `nothing to fix if it runs; a fixed command name lets doctor check it`);
-  // A job has not fetched the branch yet. A second row (e.g. regeneration) can use the same
-  // validation script with different arguments. Its presence too is for stageScripts to check.
-  const run = !deferred.includes(command) && scriptRun(read);
-  if (run && !deferred.some((cmd) => isDeepStrictEqual(run, scriptRun(firstCommand(cmd))))) {
+  // A job has not fetched the branch yet. stageScripts checks every script after the fetch.
+  const run = !job && scriptRun(read);
+  if (run) {
     const why = await missingScript(run, checkoutIo(checkout));
     if (why) return scriptFailure(row, command, why);
   }
@@ -2386,14 +2413,14 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  * command gets a command's row, never run; one without the other is a WARN, since then no conflict on a generated file
  * is regenerated. Neither: no row.
  */
-export async function regenerateChecks({ inputs, checkout, env = process.env, attributes, deferred }) {
+export async function regenerateChecks({ inputs, checkout, env = process.env, attributes, check = commandCheck }) {
   const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).generated;
   const declared = declaredGenerated(attrs).length;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
   if (!attrs) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
   if (!declared) return [WARN("regenerate", `${command}: no path of the default branch carries the \`${GENERATED_ATTR}\` attribute, so the command never runs`, `declare the generated paths in .gitattributes on the default branch (\`<pattern> ${GENERATED_ATTR}\`; docs/INSTALL.md, Generated files)`)];
-  return [await commandCheck("regenerate", command, { checkout, env, deferred, missing: "setup may install it", pass: ` (${declared} declared generated path(s); doctor did not run it)` })];
+  return [await check("regenerate", command, { checkout, env, missing: "setup may install it", pass: ` (${declared} declared generated path(s); doctor did not run it)` })];
 }
 
 /**
@@ -2404,6 +2431,10 @@ async function defaultBranchAttributes(checkout, env) {
   const script = 'r="$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" || git -C "$1" rev-parse -q --verify "HEAD^{commit}")" || exit 3; git -C "$1" ls-tree -r -z --name-only "$r" | git -C "$1" check-attr --source="$r" -z --stdin "$2" "$3"';
   const attrs = [GENERATED_ATTR, CHECK_ATTR];
   const r = await exec(...backend(gitEnv).sandbox.git(["bash", "-o", "pipefail", "-c", script, "bash", checkout, ...attrs], gitEnv), { env: gitEnv, maxBytes: attrs.length * 64 * 1024 * 1024 }).catch(() => null);
+  return readAttributes(r);
+}
+
+function readAttributes(r) {
   if (r?.code !== 0 || r.truncated) return { generated: null, checks: null };
   const f = r.stdout.split("\0");
   const generated = new Map(), checks = new Map();
@@ -2419,7 +2450,7 @@ async function defaultBranchAttributes(checkout, env) {
  * that path Blocks, as does a value that names no check (namesOf); a declared check no path names, which never runs,
  * WARNs; each command check gets a command's row, never run. Neither declared nor named: no row.
  */
-export async function pathCheckAttrRows({ inputs, checkout, env = process.env, attributes, deferred }) {
+export async function pathCheckAttrRows({ inputs, checkout, env = process.env, attributes, check = commandCheck }) {
   const { checks, problem } = pathChecks(inputs);
   const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).checks;
   if (!attrs) return checks.length ? [WARN("path checks", "the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)", "run doctor from a clone of the repository")] : [];
@@ -2437,7 +2468,7 @@ export async function pathCheckAttrRows({ inputs, checkout, env = process.env, a
   if (bare.length) out.push(FAIL("path checks", `${bare.length} path(s) of the default branch give \`${CHECK_ATTR}\` a value that names no check, so a change to them Blocks: ${bare.slice(0, 3).join(", ")}`, `write \`<pattern> ${CHECK_ATTR}=<name>\`, or \`!${CHECK_ATTR}\` to clear it (docs/INSTALL.md, Path checks)`));
   const unnamed = checks.filter((c) => !named.has(c.name)).map((c) => c.name);
   if (unnamed.length) out.push(WARN("path checks", `no path of the default branch names ${unnamed.join(", ")} (\`${CHECK_ATTR}=<name>\` in .gitattributes), so ${unnamed.length > 1 ? "they never run" : "it never runs"}`, "give the paths each one covers the attribute in .gitattributes on the default branch (docs/INSTALL.md, Path checks)"));
-  for (const c of checks.filter((x) => x.command)) out.push(await commandCheck(`path check ${c.name}`, c.command, { checkout, env, deferred, missing: "setup may install it" }));
+  for (const c of checks.filter((x) => x.command)) out.push(await check(`path check ${c.name}`, c.command, { checkout, env, missing: "setup may install it" }));
   return out;
 }
 
@@ -2469,8 +2500,7 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   else if (noTool.length) out.push(WARN("lockfile", `${lockfiles}; ${noTool.map((i) => `${i.tool} is not found here`).join(", ")}, so every stage's install fails unless setup installs it`, `install ${noTool.map((i) => i.tool).join(" and ")} in the setup command, or set install: to the command this repository needs (install: none skips)`));
   else out.push(PASS("lockfile", auto.length ? lockfiles : install));
   const validation = validationCommands(inputs);
-  const deferred = job ? validation.map(([, cmd]) => cmd) : [];
-  for (const [row, cmd] of validation) out.push(await commandCheck(row, cmd, { checkout, env, deferred, missing: "setup may install it" }));
+  for (const [row, cmd] of validation) out.push(await commandCheck(row, cmd, { checkout, env, job, missing: "setup may install it" }));
   out.push(...(await namedTestChecks(inputs.validation, checkoutIo(checkout).read, local && (env.PENDULUM_LOCAL_VALIDATION || wf.PENDULUM_LOCAL_VALIDATION))));
   if (!inputs.validation.length) out.push(WARN("validation", "no validation commands", "set validation: so Pendulum has a feedback loop"));
   if (inputs.setup) {
@@ -2478,18 +2508,20 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
       const r = await exec("bash", ["-eo", "pipefail", "-c", inputs.setup], { cwd: checkout, env, timeoutMs: 20 * 60_000 });
       out.push(r.code === 0 ? PASS("setup", inputs.setup) : FAIL("setup", `${inputs.setup} exited ${r.code}`, "fix the setup command"));
     } else {
-      out.push(await commandCheck("setup", inputs.setup, { checkout, env, deferred, missing: "the runner may have it", pass: " (parsed and looked up; doctor did not run it: --run-setup does)" }));
+      out.push(await commandCheck("setup", inputs.setup, { checkout, env, job, missing: "the runner may have it", pass: " (parsed and looked up; doctor did not run it: --run-setup does)" }));
     }
   }
-  const options = { inputs, checkout, env, deferred, attributes: await defaultBranchAttributes(checkout, env) };
-  out.push(...(await regenerateChecks(options)), ...(await pathCheckAttrRows(options)));
+  if (!job) {
+    const options = { inputs, checkout, env, attributes: await defaultBranchAttributes(checkout, env) };
+    out.push(...(await regenerateChecks(options)), ...(await pathCheckAttrRows(options)));
+  }
   // `local`: the developer's own checkout in local mode (doctor --local). A worker job's checkout in local mode is the
   // agent's clone, which local.mjs init() has already covered from the developer's checkout.
   if (local) out.push(...localDatabaseChecks({ checkout, env, wf }));
   const list = protectedPaths(inputs.protectedAdditions);
   const absent = list.filter((p) => !existsSync(join(checkout, p.replace(/\/$/, ""))));
   out.push(absent.length ? WARN("protected paths", `absent: ${absent.join(", ")}`, "the list still applies; absent paths cannot be touched") : PASS("protected paths", list.join(", ")));
-  out.push(...(await setupFilesCheck({ inputs, checkout, list, env })));
+  if (!job) out.push(...(await setupFilesCheck({ inputs, checkout, list, env })));
   out.push(...(await installScriptsCheck({ inputs, checkout, install, env })));
   const skillsDir = join(checkout, ".agents", "skills");
   if (existsSync(skillsDir)) {
@@ -2616,12 +2648,17 @@ const listed = (xs, n = 6) => `${xs.slice(0, n).join(", ")}${xs.length > n ? ` a
  * Pendulum refuses a push that changes any of it (outbox.mjs). What the `install` command may run that cannot be named
  * is a WARN: every file then counts as toolchain to a fix pass (logic.mjs fixScopeRefused).
  */
-export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(inputs.protectedAdditions), env = process.env }) {
+export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(inputs.protectedAdditions), env = process.env, io }) {
   const out = [];
   const install = inputs.install && inputs.install !== "auto" && inputs.install !== "none" ? commandRefs(inputs.install, { env, roots: [checkout] }).unresolved : [];
   if (install.length) out.push(WARN("install files", `the install command runs ${listed(install)}, which Pendulum cannot resolve to repository files, so a fix pass may change no file its scope does not name`, "name each file literally in the install command, or move the command into a script file"));
   if (!inputs.setup) return out;
-  const { files, guard } = await setupRuns(inputs.setup, checkout, env);
+  const guard = io && await setupGuard(inputs.setup, io);
+  const runs = guard ? { guard, files: guard.named.filter(io.exists) } : await setupRuns(inputs.setup, checkout, env);
+  return setupFileRows(runs, list, out);
+}
+
+function setupFileRows({ files, guard }, list, out) {
   if (guard.unresolved.length) return [FAIL("setup files", `the setup command runs ${listed(guard.unresolved, 4)}, which Pendulum cannot resolve to repository files, so it cannot keep a worker from changing what runs as the runner beside the App's key`, "name each file the setup runs literally (bash scripts/ci/setup.sh), or move the command into a script file in the repository; setup --apply workflow then protects it"), ...out];
   const bare = unprotectedFiles(files, list);
   if (bare.length) return [FAIL("setup files", `the setup command runs ${bare.join(", ")} as the runner, beside the App's key, and no protected path covers it: a worker's merged change to it would run there`, `add ${bare.map((f) => `/${f}`).join(", ")} to protected_paths (PENDULUM_PROTECTED_PATHS in .github/workflows/pendulum.yml; a leading / protects it at the root only); setup --apply workflow adds it`), ...out];
@@ -3085,6 +3122,9 @@ export function noticeAppCheck(minted) {
   return PASS("notice app", extra.length ? `${who}; the App also has ${extra.join(", ")}; the notice token is narrowed to issues write` : `${who}: issues write only`);
 }
 
+/** A saved checkout can predate every command in the job's settings. */
+export const jobRepositoryChecks = ({ inputs, checkout }) => repositoryChecks({ inputs, checkout, job: true });
+
 /** The checks a worker job runs before spending anything. Fast: no probe, no setup execution. */
 export async function jobChecks({ inputs, repo, token, app, checkout, notice = false }) {
   const secrets = workerSecretChecks({ inputs });
@@ -3092,7 +3132,7 @@ export async function jobChecks({ inputs, repo, token, app, checkout, notice = f
   const [credentials, github, repository, runner] = await Promise.all([
     credentialChecks({ inputs }),
     githubChecks({ inputs, repo, token, app, notice, job: true }),
-    repositoryChecks({ inputs, checkout, job: true }),
+    jobRepositoryChecks({ inputs, checkout }),
     runnerChecks({ inputs }),
   ]);
   return [...credentials, ...secrets, ...relay, ...github, ...repository, ...runner];
@@ -3309,7 +3349,7 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
     budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
     problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes memory_psi and available_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
     PASS("machine slots", `${notIdle(holders).length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
-    sat ? WARN("machine load", `${pressureLine(pressure, reading)}: saturated (${sat.why}), so the loops here hold new starts${sat.code === "memory" ? ", all but those that see only another loop at its own memory limit" : ""}; an idle loop can start one if memory and the pace allow${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, reading)}: loops here start stages as the budget and the pace of starts allow${cpu}`),
+    sat ? WARN("machine load", `${pressureLine(pressure, reading)}: saturated (${sat.why}), so the loops here hold new starts${sat.code === "memory" ? ", all but those that see only another loop at its own memory limit" : " except one P0 per reading if memory allows"}; an idle loop can start one if memory and the pace allow${cpu}`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure, reading)}: loops here start stages as the budget and the pace of starts allow${cpu}`),
   ];
 }
 

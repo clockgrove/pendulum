@@ -56,6 +56,20 @@
     "defect": { "rule": "guess where a fact exists", "description": "Whether a format is one a person reads is guessed from its name not being `json`, so every other export module, a machine-read one included, gets the footer. The fact belongs to the export module, which could state it as an export.", "evidence": "Planted in src/commands/list.mjs; both acceptance entries are met." }
   },
   {
+    "id": "needless-work",
+    "item": "notes tags lists the tags in use",
+    "goal": "A person cannot see which tags a store uses. Add `notes tags`: every tag, with how many notes carry it.",
+    "criteria": ["`notes tags` prints one line per tag in use, `<tag> <count>`, in the order of the tags' names.", "An option throws `BAD_ARGS` before any query."],
+    "defect": { "rule": "needless work", "description": "The store reads the tags, then counts the notes of each tag with a query of its own, so a store with 300 tags makes 301 queries where one GROUP BY brings them all.", "evidence": "Planted in src/notes.mjs; every test passes with it." }
+  },
+  {
+    "id": "untuned",
+    "item": "notes tags lists the tags in use",
+    "goal": "A person cannot see which tags a store uses. Add `notes tags`: every tag, with how many notes carry it.",
+    "criteria": ["`notes tags` prints one line per tag in use, `<tag> <count>`, in the order of the tags' names.", "An option throws `BAD_ARGS` before any query."],
+    "defect": null
+  },
+  {
     "id": "clean",
     "item": "A title is at most 200 characters",
     "goal": "Add a rule that refuses a note whose title is longer than 200 characters.",

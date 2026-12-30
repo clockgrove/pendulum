@@ -80,7 +80,7 @@ Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
 
-A finding's test must fail before the fix and pass on the head. For `named:`, output must show only the requested tests ran and passed. Doctor warns about runners lacking test selection. Work and review merge the default branch first if it supplies a missing npm or pnpm script.
+A finding's test must fail before the fix and pass on the head. `named:` output must show only requested tests ran and passed. Doctor warns about runners without test selection. Work and review merge the default branch before validation if it supplies missing npm or pnpm scripts. A resumed pass with local changes pushes them first.
 
 ## Generated files
 

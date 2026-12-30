@@ -334,6 +334,12 @@ test("#1525: the finding check judges beside the wait for the required checks; a
   }
 });
 
+test("a stale conflict that interrupted checks still owes their result", async () => {
+  const checks = [{ conflict: true }, { green: true }];
+  const { validation } = await judgeBesideValidation({ validate: () => checks.shift(), onConflict: () => ({ current: true }) });
+  assert.equal(validation.green, true);
+});
+
 test("a conflict after an answer waits for the finding check, then validates the resolution and discards the old verdict", async () => {
   const draft = { from: "answer", onto: "base" };
   let head = draft.from;
