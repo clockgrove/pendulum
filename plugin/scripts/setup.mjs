@@ -687,7 +687,7 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     runs_on: runsOnValue(runsOn),
     setup: inputs.setup,
     install: inputs.install,
-    // `serial: ` marks would make a plain YAML value a mapping: renderWorkflow's yamlScalar quotes it, once.
+    // Keep both `serial:` and `named:` marks. renderWorkflow's yamlScalar quotes the whole list.
     validation: inputs.validation.join(", "),
     budget_command: inputs.budgetCommand,
     regenerate: inputs.regenerate,

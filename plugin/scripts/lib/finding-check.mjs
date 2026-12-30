@@ -503,7 +503,7 @@ const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key
  * the checkout itself, first on the PR's head (`head`), then on the tree of `before` (the commit the finding was raised
  * on) with the head's copy of each argument that names a path there put back; then the checkout goes back to the head
  * (`git reset --hard`), and HEAD and a clean tracked tree are checked. Its git runs in the agent's sandbox too.
- * - `command` must be one of the validation commands (`commands`, the `serial:` mark off) exactly, and one simple
+ * - `command` must be one of the validation commands (`commands`, without `serial:` or `named:`) exactly, and one simple
  *   command (shell.mjs simpleCommand); `args`, each shell-quoted, follow it, and at least one is no option (a test, not
  *   a flag).
  * - Each run gets the stage's time left (`timeoutMs()`) less `reserveMs`, and none starts with under `minMs` of it.

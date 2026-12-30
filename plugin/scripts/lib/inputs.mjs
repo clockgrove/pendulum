@@ -780,28 +780,44 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
 /** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
 export const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
 
+/** Only a leading validation mark has meaning. Other colons belong to the command (e.g. npm run test:unit). */
+export function validationEntry(command) {
+  const raw = String(command);
+  const colon = raw.indexOf(":");
+  const mark = colon < 0 ? "" : raw.slice(0, colon);
+  const serial = mark === "serial";
+  const named = mark === "named";
+  return { serial, named, text: serial || named ? raw.slice(colon + 1).trimStart() : raw };
+}
+
+/** The command a finding can name, without its validation mark. */
+export const commandText = (command) => validationEntry(command).text;
+
+/** Keep `serial:` on whole commands for grouping. A `named:` runner takes a single test and has no place in a pass. */
+export function splitValidation(validation) {
+  const whole = [], named = [];
+  for (const command of validation || []) {
+    const entry = validationEntry(command);
+    if (entry.named) named.push(entry.text);
+    else whole.push(command);
+  }
+  return { whole, named };
+}
+
+/** Compare validation commands without their marks and with inner whitespace collapsed. */
+export const sameCommand = (c) => commandText(String(c || "").trim()).replace(/\s+/g, " ").trim();
+
 /**
- * Validation commands run at the same time by default (#907). An adopter marks a command `serial:` when it must run
- * alone: after every command before it, and before every command after it.
- */
-const SERIAL = /^serial:\s*/;
-
-/** A validation command as it runs, without its `serial:` mark. */
-export const commandText = (command) => String(command).replace(SERIAL, "");
-
-/** A validation command as two are compared: its `serial:` mark off, inner whitespace collapsed. */
-const sameCommand = (c) => commandText(String(c || "").trim()).replace(/\s+/g, " ").trim();
-
-/**
- * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
+ * Pendulum's validation runs the whole commands, then the budget command when one is set and not
  * already among them (compared as sameCommand), as one more command whose red is like any other's (#701).
  * It is marked `serial:`, so it runs after the validation commands, which run at once (logic.mjs validationGroups).
  * The repository's `regenerate` command listed among them is no command of the run: it places the regeneration check
  * (regenerateAfter, #1177).
  */
 export function validationRun(validation = [], budgetCommand = "", regenerate = "") {
+  const { whole } = splitValidation(validation);
   const regen = sameCommand(regenerate);
-  const listed = regen ? validation.filter((c) => sameCommand(c) !== regen) : validation;
+  const listed = regen ? whole.filter((c) => sameCommand(c) !== regen) : whole;
   const budget = String(budgetCommand || "").trim();
   return budget && !listed.some((c) => sameCommand(c) === sameCommand(budget)) ? [...listed, `serial: ${budget}`] : listed;
 }
@@ -813,7 +829,7 @@ export function validationRun(validation = [], budgetCommand = "", regenerate = 
  */
 export function regenerateAfter(validation = [], regenerate = "") {
   const regen = sameCommand(regenerate);
-  return regen ? Math.max(0, validation.findIndex((c) => sameCommand(c) === regen)) : 0;
+  return regen ? Math.max(0, splitValidation(validation).whole.findIndex((c) => sameCommand(c) === regen)) : 0;
 }
 
 /** Every input at once, typed where it matters. */

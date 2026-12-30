@@ -451,9 +451,8 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.**
-- With required checks, the work stage pushes, runs the commands while CI runs, and hands off once they pass. The review stage awaits the checks; `PENDULUM_REVIEW_VALIDATION: local` runs the commands too, each round.
-- Commands run together, each in its own sandbox; a `serial:` prefix runs one alone, in its place in the order.
-  Quote the whole YAML value (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks it.
+- With required checks, the work stage pushes, runs commands alongside CI and hands off when they pass. Review awaits the checks. `PENDULUM_REVIEW_VALIDATION: local` also runs commands each round.
+- Commands run together in separate sandboxes. `serial:` runs one alone in order. `named:` reserves a runner for single tests in finding replies. Keep a whole command and quote the YAML value (`PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`).
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; failure lines lead each tail.
 - A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves, and flaky ones passing there rerun once. It skips Git LFS repositories and reds in the Objective's change or goal.
 - `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.

@@ -1,7 +1,7 @@
 // Pure logic shared by the Pendulum scripts: no I/O, no GitHub, no harness.
 // Everything here is covered by test/ with `node --test`.
 
-import { commandText } from "./inputs.mjs";
+import { commandText, splitValidation, validationEntry } from "./inputs.mjs";
 import { codeFence } from "./unwrap.mjs";
 import { parseToml } from "./toml.mjs";
 import { commandRefs as shellRefs, commandWords } from "./shell.mjs";
@@ -17,12 +17,12 @@ export { commandText, refusalCause };
 
 // ---------------------------------------------------------------- validation commands
 
-/** The commands in run order as groups: each run of consecutive unmarked commands is one group, each `serial:` command its own. */
+/** Group consecutive unmarked commands together and each `serial:` command alone, ignoring single-test runners. */
 export function validationGroups(commands) {
   const groups = [];
   for (const command of commands || []) {
-    const text = commandText(command);
-    const serial = text !== command;
+    const { text, serial, named } = validationEntry(command);
+    if (named) continue;
     if (!serial && groups.at(-1) && !groups.at(-1).serial) groups.at(-1).commands.push(text);
     else groups.push({ serial, commands: [text] });
   }
@@ -30,6 +30,12 @@ export function validationGroups(commands) {
 }
 
 // ---------------------------------------------------------------- task card
+
+/** The task card and review list commands exactly as a finding's test can name them. */
+export function validationLists(commands) {
+  const { whole, named } = splitValidation(commands);
+  return { validation: whole.map(commandText).join("; ") || "none", named_tests: named.join("; ") || "none" };
+}
 
 /** Render a `{{key}}` template. Every placeholder must be supplied; none may be left. */
 export function renderTaskCard(template, values) {
@@ -113,7 +119,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     usd: String(maxUsd),
     hours: String(hours),
     max_parts: String(maxParts),
-    validation: (validation || []).length ? validation.map(commandText).join("; ") : "none",
+    ...validationLists(validation),
     command_completion: commandCompletion[harness] ?? commandCompletion.other,
     validation_note: checks.length
       ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
@@ -1811,7 +1817,7 @@ const deathOf = (rec) => cutOffStop(rec)?.reason ?? `the harness died (${rec?.er
 
 /**
  * Whether Pendulum's own validation outweighs a harness error (max turns, a late tool failure, a pass its provider cut
- * off), where the repository has validation commands (`commands`, their count): the stage's validation (session.mjs
+ * off), where the repository lists commands to run whole (`commands`, their count): the stage's validation (session.mjs
  * validationLoop's end) is green, or its commands passed on the head whose checks the PR's conflict with the default
  * branch then ended (`conflict` with `commandsGreen`). That stage ends for the dispatcher's send-back, and the rebased
  * head is validated again.
