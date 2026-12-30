@@ -4468,7 +4468,7 @@ export class Local {
 
   /** serve's dispatch, or a test's own. */
   dispatchTick(inputs, given) {
-    return dispatch(inputs, given);
+    return dispatch(inputs, { ...given, checkDir: join(this.dev, ".pendulum") });
   }
 
   /** Whether an Objective this loop holds paused on an outage (`off`) is due to resume at `now` (outageDue). */

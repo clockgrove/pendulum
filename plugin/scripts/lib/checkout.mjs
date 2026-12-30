@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { FILE_CAP, PUT_FILE } from "./handoff.mjs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentUser, exec, handed, runTag } from "./proc.mjs";
@@ -19,6 +19,7 @@ import { parseYaml } from "./yaml.mjs";
 import { CLAUDE_EFFORTS, commandFailed, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
+import { measureCheck } from "./check-use.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { LINUX_ARG_BYTES, WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
@@ -583,7 +584,7 @@ export async function stageChanges(checkout, start, env = process.env) {
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
  * nothing marks it. A name in `extraEnv` that the agent's environment would leave out is an error (proc.mjs handed).
  */
-export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false, background = false } = {}) {
+export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false, background = false, measure = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
@@ -596,7 +597,7 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   // at once, and nothing of it outlives the stage. Linux only, where srt's process namespace ends with the command anyway.
   const local = !asRunner && process.platform === "linux" && backend(childEnv).name === "local";
   const ends = local ? AbortSignal.any([stageStopSignal(), ...(signal ? [signal] : [])]) : signal;
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, idleMs: HARNESS_IDLE_MS, echo, signal: ends, group: tag ? { tag, reap: group || local } : group || local });
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, idleMs: HARNESS_IDLE_MS, echo, signal: ends, measure, group: tag ? { tag, reap: group || local } : group || local });
   if (r.stopped) await holdIfStopped();
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return commandResult(r);
@@ -616,12 +617,17 @@ export const commandEnd = (r) => (r.hungMs ? `hung for ${minutesText(r.hungMs)} 
 
 /**
  * A validation command's run (sh), noted with its start and end for the stage's steps line (objective-time.mjs
- * noteCommandRun); one whose sandbox never started it is no run.
+ * noteCommandRun). Leave out commands the sandbox never started or the caller stopped.
  */
 async function timedSh(checkout, command, opts) {
-  const start = Date.now();
-  const r = await sh(checkout, command, opts);
-  if (r.started !== false && !(opts.signal?.aborted && !r.ok)) noteCommandRun(command, start, Date.now(), r.ok);
+  const local = backend(opts.env).name === "local";
+  const measure = local && process.platform === "linux" ? measureCheck(opts.sampling) : null;
+  const now = opts.now ?? Date.now;
+  const start = now();
+  const r = await sh(checkout, command, { ...opts, measure });
+  if (opts.signal?.aborted) r.stopped = true;
+  const machine = local && { system: process.platform, arch: process.arch, threads: availableParallelism() };
+  noteCommandRun(command, start, now(), r, local ? { kind: opts.checkKind ?? "full", machine, ...measure?.reading() } : null);
   return r;
 }
 
@@ -720,7 +726,6 @@ export async function runValidation(checkout, commands, opts = {}) {
       group.map(async (command) => {
         const ended = await opts.onCommand?.(command);
         const r = await timedSh(checkout, command, { ...shOpts, onCommand: undefined, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false });
-        if (opts.signal?.aborted) r.stopped = true;
         ended?.(r);
         return r;
       }),
@@ -986,7 +991,7 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * changes the commands on a route that runs them without a sandbox, or no command is left to run (`none`: why the stage
  * has none).
  */
-export async function scratchRun(checkout, { sha = null, commands, handover = null, lay = null, install = null, tools = [], setup = null, follow = null, none = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true, onCommand = null, signal = null } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, checkKind = "base", handover = null, lay = null, install = null, tools = [], setup = null, follow = null, none = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true, onCommand = null, signal = null } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
   const gitEnv = scrubbedEnv(env);
@@ -1062,7 +1067,7 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
       if (!i.ok && took.install !== null) return own(ran.install, { ...i, output: `${i.reason}\n${i.output || ""}` });
       if (!i.ok) return { skipped: i.hungMs ? i.reason : `the install failed on ${head.slice(0, 7)}`, step: "install" };
     }
-    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir, onCommand, signal, group: !!signal });
+    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir, onCommand, signal, group: !!signal, checkKind: handover ? "handover" : lay ? "proof" : checkKind });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run (#1133).
     if (r.sandboxStart.length) return { skipped: `the sandbox did not start ${r.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${head.slice(0, 7)}`, sandboxStart: r.sandboxStart };
     if (!handover) return { ...r, base: sha, head };
@@ -1381,7 +1386,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const before = await snapshot();
   if (!before) return red(null, "regeneration: Pendulum could not read the checkout's tree before the command");
   // A validation command's environment (runValidation): the HEAD under test, and a throwaway database where one is set up.
-  const r = await timedSh(checkout, command, { ...opts, extraEnv: { ...(opts.extraEnv || {}), ...(start ? { GITHUB_SHA: start } : {}), PENDULUM_DB_WRAP: "1" } });
+  const r = await timedSh(checkout, command, { ...opts, checkKind: "regeneration", extraEnv: { ...(opts.extraEnv || {}), ...(start ? { GITHUB_SHA: start } : {}), PENDULUM_DB_WRAP: "1" } });
   const after = await snapshot();
   // A path of `paths` the command left unwritten goes back as HEAD has it, whatever the command's end.
   const unwritten = after ? names((await read(diff("HEAD", after, "--diff-filter=D")))[0]) : null;

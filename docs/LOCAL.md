@@ -457,7 +457,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - Commands run concurrently in separate sandboxes. `serial:` runs alone in order. `named:` runs individual reply tests also covered by validation or required checks. Quote YAML values like `PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`.
 - Stage logs and Blocks name the failed command's full log, `validation-<command>.log`. Failure lines lead each tail.
 - Red commands run once on the default head (`.pendulum/base-runs.json`), except in Git LFS repositories or for failures in the Objective's change or goal. Matching failures wait for a new head. Flaky commands passing there retry once.
-- `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.
+- Deleting `.pendulum/regenerated/` reruns green regeneration checks. `.pendulum/check-costs.json` caches merged comparisons.
 
 ## Accounts
 

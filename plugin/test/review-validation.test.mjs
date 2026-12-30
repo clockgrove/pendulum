@@ -2,12 +2,14 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { progressData } from "../scripts/lib/progress-card.mjs";
-import { validationLoop } from "../scripts/lib/session.mjs";
+import { runValidation } from "../scripts/lib/checkout.mjs";
+import { stageCommandRuns, stepsRecord } from "../scripts/lib/objective-time.mjs";
+import { validationLoop, workValidation } from "../scripts/lib/session.mjs";
 import { reviewValidationSetting } from "../scripts/lib/inputs.mjs";
 import { reviewChecksProof } from "../scripts/review.mjs";
 import { quiet } from "./fixtures/outbox.mjs";
@@ -34,6 +36,39 @@ function checkout() {
 
 const loopArgs = (dir, env, more) => ({ checkout: dir, harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, label: "pre-review-validation", ...more });
 const required = { names: ["quality"], prNumber: 1, repo: { full: "o/r" }, token: "t" };
+
+test("runValidation samples a local named command each second and records its own measurements", { skip: process.platform !== "linux" }, async () => {
+  const c = checkout();
+  const before = stageCommandRuns().length;
+  let now = 0;
+  const sampling = {
+    read: (_, sample) => () => sample({ bytes: now ? 8192 : 1024, cpuSeconds: 2 }),
+    every: (take, ms) => {
+      now += ms;
+      take();
+    },
+  };
+  try {
+    await runValidation(c.dir, ["true"], { env: c.local, checkKind: "named", now: () => now, sampling });
+    const { commands } = stepsRecord([], stageCommandRuns().slice(before));
+    const machine = { system: process.platform, arch: process.arch, threads: availableParallelism() };
+    assert.deepEqual(commands, [{ command: "true", kind: "named", ok: true, ms: [0, 1000], machine, cpuSeconds: 2, peakBytes: 8192, peak: "sampled" }]);
+  } finally {
+    c.done();
+  }
+});
+
+test("whole validation after a fix counts as full and the path check stays separate", async () => {
+  const c = checkout();
+  const before = stageCommandRuns().length;
+  const paths = { rounds: async () => ({ run: [], idle: [], rounds: [{ commands: ["true"] }] }) };
+  try {
+    await workValidation(loopArgs(c.dir, c.local, { commands: ["true"], handed: {} }), { paths });
+    assert.deepEqual(stageCommandRuns().slice(before).map((r) => r.kind), ["full", "path"]);
+  } finally {
+    c.done();
+  }
+});
 
 test("#1222: a head whose required checks are already green runs no validation command and no regeneration on the machine", async () => {
   const c = checkout();

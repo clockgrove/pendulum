@@ -579,7 +579,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
   const run = async (line) => {
     const cap = timeoutMs() - reserveMs;
     if (cap < minMs) return { unchecked: "too little of the stage's time is left to run it" };
-    const r = await runValidation(checkout, [line], { timeoutMs: cap, env }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
+    const r = await runValidation(checkout, [line], { timeoutMs: cap, env, checkKind: "named" }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
     return namedTestResult(line, r);
   };
   const withFix = async (line, test, runsWhole) => {

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { WRITE_PERMISSIONS } from "../scripts/lib/github.mjs";
 import { blockMarker, decisionSpendMarker, findingLine, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, reviewBody, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors, acceptanceEntries } from "../scripts/lib/logic.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
+import { stepsMarker, stepsRecord } from "../scripts/lib/objective-time.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { summaryOf } from "./fixtures/review-steps.mjs";
 import { costOf, loadPrices } from "../scripts/lib/cost-join.mjs";
@@ -135,6 +136,27 @@ const planned = (x) => {
 
 const usd = (o) => o.cost.usd;
 const byIssue = (r, n) => r.objectives.find((o) => o.issue === n);
+
+test("report separates machine types in local check trends and the table from stage comments", async () => {
+  const run = (threads, seconds) => ({
+    command: "verify", kind: "full", ok: true, machine: { system: "linux", arch: "x64", threads },
+    start: NOW - 60_000, end: NOW - 60_000 + seconds * 1000, cpuSeconds: seconds, peakBytes: seconds * 1024 ** 2, peak: "exact",
+  });
+  const stage = (n, runs) => comment(n, `<!-- pendulum:${n}:progress:work:local-a -->${progressTail({ spend: 0, steps: stepsMarker(stepsRecord([], runs)) })}`, { user: ME });
+  const issues = [{ number: 1 }, { number: 2 }];
+  const comments = [stage(1, [run(4, 2), run(8, 1)]), stage(2, [run(4, 3)])];
+  const { json } = await report({ issues, comments, pulls: [] }, { issue: [1, 2] });
+  assert.deepEqual(json.checkCosts.map(({ command, machine, runs }) => [command, machine.threads, runs.map((r) => [r.issue, r.wallMs, r.cpuSeconds, r.peakBytes])]), [
+    ["verify", 4, [[1, 2000, 2, 2097152], [2, 3000, 3, 3145728]]],
+    ["verify", 8, [[1, 1000, 1, 1048576]]],
+  ]);
+  const rows = renderReport(json).split("\n").filter((line) => line.startsWith("| `verify` ")).map((line) => line.split("|").map((c) => c.trim()));
+  assert.deepEqual(rows.map((r) => [r[2], r[4], r[5]]), [
+    ["`linux x64 · 4 threads`", "#1", "2s"],
+    ["`linux x64 · 4 threads`", "#2", "3s"],
+    ["`linux x64 · 8 threads`", "#1", "1s"],
+  ]);
+});
 
 test("report: totals split by billing kind, never blended; a mix stays apart per Objective; every figure precomputed", async () => {
   const x = await report(world(), { since: "2026-11-17" });
@@ -279,7 +301,7 @@ const shape = (v, at = "") => (Array.isArray(v) ? (v.length ? shape(v[0], `${at}
 test("report: --json keeps its schema: every field the documented shape names, of its type", async () => {
   const { json: r } = await report(world(), { since: "2026-11-17", by: "account" });
   const keys = (o) => Object.keys(o).sort();
-  assert.deepEqual(keys(r), ["breakdowns", "comparison", "faults", "findings", "generatedAt", "hotSpots", "objectives", "pendulum", "rates", "repository", "schema", "scope", "source", "totals", "unknown", "words"]);
+  assert.deepEqual(keys(r), ["breakdowns", "checkCosts", "comparison", "faults", "findings", "generatedAt", "hotSpots", "objectives", "pendulum", "rates", "repository", "schema", "scope", "source", "totals", "unknown", "words"]);
   assert.deepEqual(keys(r.findings), ["byReviewer", "byStage", "list", "outcomes", "totals"]);
   assert.deepEqual(keys(r.findings.totals), ["cost", "findings", "outcomes", "reviewStages", "unnamed"]);
   assert.deepEqual(keys(r.scope), ["by", "compare", "defaultPeriod", "issues", "label", "parent", "since", "until"]);
