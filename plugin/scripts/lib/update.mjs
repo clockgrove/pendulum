@@ -386,7 +386,7 @@ export async function checkoutDraft(outbox, defaultBranch, draft) {
 export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, on, up) {
   if (await protectedConflict(up.draft)) return { finished: true };
   on.reset();
-  rebase.validating = true;
+  rebase.validating = up.draft.stages.size > 0;
   try {
     if (!up.draft.stages.size) {
       rebase.base = up.draft.onto;
@@ -424,24 +424,29 @@ export async function conflictNow(pr, sha, outbox) {
 /**
  * A clean update can wait for the next push (skipped). A base the branch already holds needs no update
  * (current). Remember either finding for this head and base so a stale PR read cannot keep interrupting checks.
- * Only a conflict the stage cannot take returns null.
+ * A required update cannot wait for the dispatcher. Return its refusal to the stage.
  */
-export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false }) {
+export async function conflictUpdate(outbox, { draft, last, beforePass = false, required = false }) {
+  const decline = (why) => required ? { refused: `Cannot merge ${outbox.defaultBranch} because ${why}` } : null;
   const head = outbox.expected();
   const changed = (await outbox.passRefs()).head !== head;
   if (draft && draft.from !== head) draft = null;
-  if (beforeAnswer && changed && !draft) return { skipped: true };
+  if (changed && required) return decline("the checkout is not on the pushed head");
+  if (beforePass && changed && !draft) return { skipped: true };
   const base = draft?.onto ?? await outbox.refresh();
   if (!(await outbox.updateOwed())) {
     outbox.checkedMerge = { head, base };
-    return { current: true };
+    return required ? decline("the branch is already up to date") : { current: true };
   }
   // Another push can replace the merge this stage made of the same base: a second pass on it cannot make progress.
-  if (base === last || await outbox.carried()) return null;
+  if (base === last) return decline("the branch was pushed again without the merge this stage made");
+  if (await outbox.carried()) return decline("the branch still holds another pull request's commits");
   const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
   const target = up.sha || up.draft.sha;
-  if (changed || await trackedChanges(outbox) || (target && (await outbox.untrackedAdded(target)).length)) {
-    if (up.draft.stages.size) return null;
+  const dirty = changed || await trackedChanges(outbox);
+  const clash = !dirty && target ? await outbox.untrackedAdded(target) : [];
+  if (dirty || clash.length) {
+    if (required || up.draft.stages.size) return decline(dirty || `it would overwrite untracked files at ${conflictFiles(clash)}`);
     outbox.checkedMerge = { head, base };
     return { skipped: true };
   }

@@ -643,9 +643,26 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   return { r, box, head, main: tip, merge };
 }
 
+test("#1933 an update required for validation reports why it cannot replace a kept head", async () => {
+  const box = { expected: () => "published", passRefs: async () => ({ head: "private" }) };
+  const up = await conflictUpdate(box, { required: true });
+  assert.ok(up?.refused);
+});
+
+test("#1933 a tree that cannot be read counts every path as a file, so the setup check stays closed", async () => {
+  const { box, head } = await movedMain();
+  const isFile = async (rev, path) => (await box.treeIo(rev)).isFile(path);
+  assert.deepEqual([await isFile(head, "app.txt"), await isFile(head, "none"), await isFile("0".repeat(40), "none")], [true, false, true]);
+});
+
+test("#1933 a required update says why a second merge of the same base cannot help", async () => {
+  const box = { expected: () => "pushed", passRefs: async () => ({ head: "pushed" }), refresh: async () => "base", updateOwed: async () => true };
+  assert.ok((await conflictUpdate(box, { last: "base", required: true }))?.refused);
+});
+
 test("an answer keeps a checkout whose head differs from the pushed head", async () => {
   const box = { expected: () => "pushed", passRefs: async () => ({ head: "local" }) };
-  assert.deepEqual(await conflictUpdate(box, { beforeAnswer: true }), { skipped: true });
+  assert.deepEqual(await conflictUpdate(box, { beforePass: true }), { skipped: true });
 });
 
 test("a clean update before an answer skips the move when the install changed a tracked file", async () => {
@@ -655,28 +672,28 @@ test("a clean update before an answer skips the move when the install changed a 
     update: async () => ({ sha: "merge", draft: { stages: new Map() } }),
     agentGit: async () => ({ code: 0, stdout: " M lockfile" }),
   };
-  assert.equal((await conflictUpdate(box, { beforeAnswer: true }))?.skipped, true);
+  assert.equal((await conflictUpdate(box, { beforePass: true }))?.skipped, true);
 });
 
 test("an ignored file in the way of a new directory skips the update before an answer", async () => {
   const { r, box } = await movedMain({ main: { "notes/a.txt": "new" } });
   writeFileSync(join(r.work, ".git/info/exclude"), "notes\n");
   writeFileSync(join(r.work, "notes"), "local");
-  assert.equal((await conflictUpdate(box, { beforeAnswer: true })).skipped, true);
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
 });
 
 test("an untracked file under a directory replaced by a file skips the update before an answer", async () => {
   const { r, box } = await movedMain({ main: { notes: "new" } });
   mkdirSync(join(r.work, "notes"));
   writeFileSync(join(r.work, "notes/a.txt"), "local");
-  assert.equal((await conflictUpdate(box, { beforeAnswer: true })).skipped, true);
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
 });
 
 test("a file inside an untracked repository skips an update that would overwrite it", async () => {
   const { r, box } = await movedMain({ main: { "notes/a.txt": "new" } });
   r.run(r.work, "init", "-q", "notes");
   writeFileSync(join(r.work, "notes/a.txt"), "local");
-  assert.equal((await conflictUpdate(box, { beforeAnswer: true })).skipped, true);
+  assert.equal((await conflictUpdate(box, { beforePass: true })).skipped, true);
 });
 
 test("a conflict that now merges cleanly keeps the pushed branch as its first parent", async () => {
