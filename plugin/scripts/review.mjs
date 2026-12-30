@@ -61,7 +61,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/hunks.mjs";
-import { EXIT_FILE, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed } from "./lib/update.mjs";
+import { EXIT_FILE, conflictUpdate, manualMergeFix, manualUpdate, mergeUpdate, pushFields, pushUpdate, resolveMerge, testedBaseOwed, validationConflict } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { drive } from "./lib/steps.mjs";
 import { askReview, mayHaveReview, relabelSteps } from "./lib/labels.mjs";
@@ -687,11 +687,11 @@ export async function judgeBesideValidation({ validate, judge, now, owed = {}, r
   let round = judge ? await waitAndJudge({ validate, judge, now }) : { validation: await validate({}, owed), judged: null };
   for (;;) {
     const v = round.validation;
-    await recordValidation?.(v);
-    if (!v.conflict || v.moved || v.pushRefused) return round;
-    const end = await onConflict?.(v.draft);
+    const late = await recordValidation?.(v);
+    if ((!v.conflict && !late) || v.moved || v.pushRefused) return round;
+    const end = await validationConflict(v, onConflict);
     if (!end) return round;
-    if (!end.resolved) return { validation: end, judged: null };
+    if (!end.resolved && !end.retry) return { validation: end, judged: null };
     round = { validation: await validate({}, {}), judged: null };
   }
 }
@@ -2162,12 +2162,11 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
   const { defaultBranch, branch } = job;
   const { outbox, rebase, installed } = tree;
   const merge = reviewMerge(job, st, tree, on);
-  if (merge.stopped() || (draft && draft.from !== outbox.expected())) return null;
   const taken = outbox.taken.length;
   await installed.pending();
   const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer });
-  if (!up || merge.stopped()) return null;
-  if (up.skipped) return up;
+  if (!up || up.skipped || up.current) return up;
+  if (merge.stopped()) return null;
   const end = async (decision) => {
     log(decision.reason);
     await on.block(decision);
@@ -2765,12 +2764,13 @@ async function main() {
   const update = (args) => reviewUpdate(job, st, { ...tree, installed, io, decisions, passEnv, eventsFile, session, taskCard, regeneration, drift, stageProgress }, { ...ends, movedEnd, publish, passCap, mark, over }, args);
   const readConflict = async () => {
     st.pr = await getPr(repo, st.pr.number, token);
-    return conflictsAt(st.pr, outbox.expected());
+    return conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge);
   };
   const updateOrEnd = async (args) => {
     const result = await update(args);
-    if (!result) await conflictEnd();
-    return result?.resolved || result?.skipped;
+    if (result) return result;
+    await conflictEnd();
+    return { finished: true };
   };
   const recordValidation = async (pre) => {
     records.push(...pre.usage);
@@ -2782,23 +2782,24 @@ async function main() {
     if (pre.usage.length && !(await outbox.push())) pre.pushRefused = outbox.error;
     if (!outbox.failed && outbox.taken.length > taken) pre.moved = outbox.expected();
     if (pre.usage.length || handoverNews) st.pr = await publish(st.pr);
-    if (pre.green && !pre.moved && !outbox.failed && (await readConflict())) {
-      Object.assign(pre, { green: false, conflict: true, commandsGreen: true });
-    }
+    return pre.green && !pre.moved && !outbox.failed && readConflict();
   };
   let restart;
   const preSettled = async (pre) => {
-    await recordValidation(pre);
+    const late = await recordValidation(pre);
     if (pre.moved) return void (await movedEnd(pre.moved));
-    if (pre.conflict && !outbox.failed) {
+    if ((pre.conflict || late) && !outbox.failed) {
       await st.baseProofs?.end();
-      if (!(await updateOrEnd({ draft: pre.draft }))) return false;
-      restart = true;
-      preOverlap = null;
-      heldRed = owedRounds = null;
-      carry.reviews = await listReviews(repo, st.pr.number, token);
-      covered = reviewsCover(carry.reviews, issue);
-      return true;
+      const result = await validationConflict(pre, (draft) => updateOrEnd({ draft }));
+      if (result?.finished) return false;
+      if (result) {
+        restart = true;
+        preOverlap = null;
+        heldRed = owedRounds = null;
+        carry.reviews = await listReviews(repo, st.pr.number, token);
+        covered = reviewsCover(carry.reviews, issue);
+        return true;
+      }
     }
     // A red that stands Blocks; a red held for the answer pass (pre.held) goes on to it. A refused push Blocks with its
     // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
@@ -2869,8 +2870,10 @@ async function main() {
   const passAt = Date.now();
   const passUsd = sumSpend(records).usd;
   restart = false;
-  while (conflictsAt(st.pr, outbox.expected()) || (await readConflict())) {
-    if (!(await updateOrEnd())) return;
+  while (conflictsAt(st.pr, outbox.expected(), outbox.checkedMerge) || (await readConflict())) {
+    const result = await updateOrEnd();
+    if (result.finished) return;
+    if (!result.resolved) break;
   }
   const startHead = outbox.expected() || st.pr.head.sha;
   const marks = await headMarks(repo, st.pr.number, issue, startHead, token);
@@ -3803,7 +3806,7 @@ async function main() {
     if (answering && (besideEnd?.conflict || (await outbox.behind()) > 0)) {
       await endBeside();
       if (besideError) throw besideError;
-      if (!(await updateOrEnd({ beforeAnswer: true, draft: besideEnd?.draft }))) return;
+      if ((await updateOrEnd({ beforeAnswer: true, draft: besideEnd?.draft })).finished) return;
     }
     // Count only the pass's own commits (#350), between the update and any merge or person's push the outbox takes.
     const answerFrom = outbox.passHead() || st.pr.head.sha;

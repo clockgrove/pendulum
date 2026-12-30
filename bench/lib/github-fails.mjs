@@ -168,12 +168,14 @@ export async function runGithubFails(c, { sha, check }) {
       await c.write("the stage's Block", () => p.applyExit(repo, { issue: n, pr: null, exit: "blocked", reason: "the network went away", cause: "outage", stage: "outage", maxParts: inputs.maxParts }, { ...opts, holder }));
       const during = await tick();
       const lease = p.records.leaseOf(await c.issueComments(n), n, Date.now());
+      const beat = await c.write("the paused holder's next beat", () => p.records.renewLease(repo, n, { ...who, paused: true }, opts, { now: () => lease.expires }));
       await c.write("the lease's release", () => p.records.releaseLease(repo, n, holder, opts));
       const after = await tick();
       const again = await tick();
       return [
         ["no second stage starts under the lease", !during.started.includes(n)],
         ["the stage took a fresh lease for the same stint", lease?.live === true && lease.holder === holder && lease.commentId !== first.lease.commentId && lease.since === first.lease.since],
+        ["the paused holder edited that same comment after expiry", beat.comment?.id === lease.commentId],
         ["once it is released, its work starts again, once", after.started.includes(n) && !again.started.includes(n)],
       ];
     },

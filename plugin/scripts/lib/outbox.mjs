@@ -9,7 +9,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, posix } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
@@ -369,6 +369,38 @@ async function takesMore(git, { base, from, to }) {
   if (!from) return false;
   const [before, after] = await Promise.all([from, to].map((c) => git(["merge-base", base, c])));
   return before.stdout.trim() !== after.stdout.trim();
+}
+
+/** The checkout's untracked files, read as the agent. An update must also protect ignored files. */
+async function untracked(box, { ignored = false } = {}) {
+  const r = await box.agentGit(["ls-files", "--others", ...(ignored ? [] : ["--exclude-standard"]), "-z"]);
+  if (r.code !== 0 || r.truncated || r.readError) throw commandFailed("git ls-files in the checkout failed", r);
+  return r.stdout.split("\0").filter(Boolean);
+}
+
+/**
+ * Read the mirror's tree into a temporary index inside the checkout's sandbox. Git lists both the paths it
+ * would write and the files it would remove to switch between a file and a directory in either direction.
+ */
+async function untrackedAdded(box, sha, { boxed, checkout, agentEnv }) {
+  const files = await untracked(box, { ignored: true });
+  if (!files.length) return [];
+  const tree = await box.git(["ls-tree", "-rz", sha], { encoding: "buffer" });
+  if (tree.code !== 0 || tree.truncated || tree.readError) throw commandFailed("git ls-tree in the mirror failed", tree);
+  const script = `
+    set -e
+    d=$(mktemp -d)
+    trap 'rm -f "$d/index" "$d/index.lock"; rmdir "$d"' EXIT
+    export GIT_INDEX_FILE="$d/index"
+    git -C "$1" update-index -z --index-info
+    git -C "$1" ls-files --cached --killed -z
+  `;
+  const r = await exec(...boxed(["sh", "-c", script, "sh", checkout]), { env: agentEnv, input: tree.stdout });
+  if (r.code !== 0 || r.truncated || r.readError) throw commandFailed("git could not check the checkout for files in the way", r);
+  const paths = r.stdout.split("\0");
+  const replaced = new Set(paths);
+  // Git reports an untracked repository as its root alone, even if the checkout would write inside it.
+  return files.filter((p) => replaced.has(p) || (p.endsWith(posix.sep) && paths.some((path) => path.startsWith(p))));
 }
 
 /**
@@ -1196,12 +1228,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   let landing = "";
   // The untracked files the checkout held when it was put on a draft (putOnFromMirror): what a pass found, not what it left.
   let strayBefore = new Set();
-  /** The checkout's untracked files that git does not ignore, read as the agent. */
-  const untracked = async () => {
-    const r = await box.agentGit(["ls-files", "--others", "--exclude-standard", "-z"]);
-    if (r.code !== 0) throw new Error(gitError(r.stderr) || `git ls-files exited ${r.code}`);
-    return r.stdout.split("\0").filter(Boolean);
-  };
+  box.untrackedAdded = (sha) => untrackedAdded(box, sha, { boxed, checkout, agentEnv });
   box.result = async (draft) => {
     // A fix pass's fence ends at the pushed head. The merge has its own checks.
     if (draft.from === expected) fence = null;
@@ -1257,7 +1284,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         const staged = await box.agentGit(["--literal-pathspecs", "add", ...(only ? [] : ["-u"]), "--pathspec-from-file=-", "--pathspec-file-nul"], { input: paths.map((p) => `${p}\0`).join("") });
         if (staged.code !== 0) throw new Error(gitError(staged.stderr) || `git add exited ${staged.code}`);
       }
-      if (!only) unstaged = (await untracked()).filter((p) => !strayBefore.has(p)).sort();
+      if (!only) unstaged = (await untracked(box)).filter((p) => !strayBefore.has(p)).sort();
     } catch (e) {
       return { problem: `Pendulum could not read what the pass changed in the checkout: ${String(e?.message || e).slice(0, 200)}` };
     }
@@ -1898,7 +1925,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     const on = await box.putOn(`refs/pendulum/${name}`, { feed: { [name]: sha, ...extra } });
     if (on.code !== 0) return { ...on, warning: "" };
     // What a conflict pass finds untracked in the checkout is not what it leaves (box.result `unstaged`).
-    if (name === DRAFT_REF) strayBefore = new Set(await untracked().catch(() => []));
+    if (name === DRAFT_REF) strayBefore = new Set(await untracked(box).catch(() => []));
     return { ...on, warning: (await box.lfsHandOver(sha, opts)).warning };
   };
 

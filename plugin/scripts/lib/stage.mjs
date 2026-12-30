@@ -13,6 +13,7 @@ import { SRT_GONE, onCommandActivity } from "./proc.mjs";
 import { leaseOf, leaseVerdict, takeLease } from "./reconcile.mjs";
 import { stageSealKey } from "./seal.mjs";
 import { deadline, outageExit, usageLimitExit } from "./session.mjs";
+import { drive } from "./steps.mjs";
 
 /** The oldest request still waiting, only while no command or harness runs. */
 export function stageWaits(show) {
@@ -91,22 +92,27 @@ export async function stageSetup(inputs, args, startedAt) {
 
 class LeaseLost extends Error {}
 
+/** Only this stage's expired lease can be retaken. Even the stop check can outlast a live lease. */
+export function* pushLeaseSteps(lease, who, now = githubNow) {
+  for (;;) {
+    const verdict = leaseVerdict(lease, who.holder);
+    if (verdict !== "mine" && verdict !== "renew") return { lost: lease };
+    yield { running: true };
+    if (verdict === "mine" && now() < lease.expires) return { ok: true };
+    const took = yield { take: who, recover: true };
+    lease = took.lease ?? took.other;
+  }
+}
+
 /** The outbox calls this before every send, retries included. */
 export function stagePush({ repo, issue, token, progress, stage }, st, listComments, running) {
   return async () => {
     const comments = await listComments(repo, issue, { ...token, fresh: true });
-    let lease = leaseOf(comments, issue, githubNow());
-    for (;;) {
-      const verdict = leaseVerdict(lease, st.leased.holder);
-      if (verdict !== "mine" && verdict !== "renew") {
-        progress.lost(lease);
-        throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
-      }
-      // The push can beat the first heartbeat after an outage. Even the stop check can outlast a live lease.
-      await running?.();
-      if (verdict === "mine" && githubNow() < lease.expires) return;
-      const took = await takeLease(repo, issue, { ...st.leased, action: stage }, token, { recover: true });
-      lease = took.lease ?? took.other;
+    const steps = pushLeaseSteps(leaseOf(comments, issue, githubNow()), { ...st.leased, action: stage });
+    const result = await drive(steps, (s) => s.running ? running?.() : takeLease(repo, issue, s.take, token, { recover: s.recover }));
+    if (!result.ok) {
+      progress.lost(result.lost);
+      throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
     }
   };
 }

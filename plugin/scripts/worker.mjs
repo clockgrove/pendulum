@@ -772,7 +772,8 @@ export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st,
 export async function workConflict(job, st, { outbox, defaultBranch, stacked, rebase, protectedConflict, takeRebase }, on, draft) {
   if (stacked || !st.pr || on.stopped()) return null;
   const up = await conflictUpdate(outbox, { draft, last: rebase.base });
-  if (!up || on.stopped()) return null;
+  if (!up || up.current || up.skipped) return up;
+  if (on.stopped()) return null;
   if (st.rebaseStage) st.rebaseStage.conflict = true;
   const beforeDraft = () => {
     if (job.local && job.inputs.harness === "codex") on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});

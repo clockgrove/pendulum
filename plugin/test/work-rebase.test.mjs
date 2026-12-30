@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { prNotes, setSelf } from "../scripts/lib/logic.mjs";
+import { conflictsAt, prNotes, setSelf } from "../scripts/lib/logic.mjs";
 import { rebaseNotice, validationLoop } from "../scripts/lib/session.mjs";
 import { pushUpdate } from "../scripts/lib/update.mjs";
 import { mergeInstallers, workConflict, workRebase, workResolution, workResume, workSendBack } from "../scripts/worker.mjs";
@@ -131,11 +131,19 @@ async function validating() {
   return { st, outbox, update, onConflict, notes, installs };
 }
 
-test("validation leaves a repeated conflict on the same base to the dispatcher", async () => {
-  const { onConflict, notes } = await validating();
-  const validate = () => ({ conflict: notes.length <= 1, passes: 1, usage: [] });
-  const v = await validationLoop({ onConflict }, validate);
-  assert.deepEqual([v.conflict, v.passes, notes.map((n) => n.key)], [true, 2, ["abc:def"]]);
+test("a stale conflict on the base just merged keeps the validated hand-off", async () => {
+  const { onConflict, outbox, notes } = await validating();
+  const readPr = () => ({ ...openPr, head: { sha: outbox.expected() }, base: { sha: draft.onto } });
+  const validate = () => ({ handedOff: outbox.expected(), passes: 1, usage: [] });
+  const v = await validationLoop({ onConflict, outbox, readPr }, validate);
+  assert.deepEqual([v.handedOff, v.passes, notes.length], [outbox.expected(), 2, 1]);
+});
+
+test("a checked merge suppresses a stale conflict only until the base moves", () => {
+  const checked = { head: draft.from, base: draft.onto };
+  const dirty = (sha) => conflictsAt({ ...openPr, base: { sha } }, checked.head, checked);
+  assert.equal(dirty(checked.base), false);
+  assert.equal(dirty("fed"), true);
 });
 
 test("each resolution installs once and regenerates against its own base", async () => {
