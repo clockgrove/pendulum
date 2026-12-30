@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, blockedByRelations, checkRuns, commitStatuses, permissionRefused, requiredChecks, statusChecks, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, listRulesets, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, activeBranchRulesets, blockedByRelations, commitChecks, permissionRefused, requiredChecks, rulesOn, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -35,6 +35,7 @@ import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
 import { LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, repoCheckout, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, hasLocalLabel, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { workflowFiles } from "./lib/workflows.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -612,15 +613,14 @@ export async function wakeSecretsCheck({ repo }) {
 
 /** The secret names the repository's workflows can read: its own and the organization's visible to it. */
 async function secretNames(repo) {
-  const names = new Set();
-  for (const s of (await rest(`repos/${repo.full}/actions/secrets?per_page=100`, {}))?.secrets || []) names.add(s.name);
   // A repository a user owns has no organization: GitHub answers this list with 422, which means none, not unreadable.
-  const org = await rest(`repos/${repo.full}/actions/organization-secrets?per_page=100`, {}).catch((e) => {
+  const own = rest(`repos/${repo.full}/actions/secrets?per_page=100`, {});
+  const shared = rest(`repos/${repo.full}/actions/organization-secrets?per_page=100`, {}).catch((e) => {
     if (e?.status === 422) return { secrets: [] };
     throw e;
   });
-  for (const s of org?.secrets || []) names.add(s.name);
-  return names;
+  const lists = await Promise.all([own, shared]);
+  return new Set(lists.flatMap((r) => r?.secrets || []).map((s) => s.name));
 }
 
 export async function secretChecks({ inputs, repo, accounts = "" }) {
@@ -774,12 +774,8 @@ export async function probeActionsRead({ repo, token }) {
  */
 export async function probeChecksRead({ inputs, repo, token }) {
   try {
-    const names = inputs.ciChecks?.length ? inputs.ciChecks : await requiredChecks(repo, { token });
-    const branch = (await getRepo(repo, { token })).default_branch;
-    // As a stage's own look back (session.mjs history): the newest commits, the head first.
-    const [head, ...older] = ((await rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(branch)}&per_page=3`, { token })) || []).map((c) => c.sha);
+    const [names, { head, older, runs }] = await Promise.all([inputs.ciChecks?.length ? inputs.ciChecks : requiredChecks(repo, { token }), headChecks(repo, token)]);
     if (!head) return { lacks: { checks: false, statuses: false }, unseen: [] };
-    const runs = [...(await checkRuns(repo, head, { token })), ...statusChecks({ statuses: await commitStatuses(repo, head, { token }) })];
     const lacks = tokenLacks(repo, token);
     if (!lacks.checks && !lacks.statuses) return { lacks, unseen: [] };
     const read = await checkSources({ repo, sha: head, names, checkRuns: runs, token, history: async () => older });
@@ -789,6 +785,13 @@ export async function probeChecksRead({ inputs, repo, token }) {
   } catch (error) {
     return { error };
   }
+}
+
+async function headChecks(repo, token) {
+  const branch = (await getRepo(repo, { token })).default_branch;
+  // As a stage's own look back (session.mjs history): the newest commits, the head first.
+  const [head, ...older] = ((await rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(branch)}&per_page=3`, { token })) || []).map((c) => c.sha);
+  return { head, older, runs: head ? await commitChecks(repo, head, { token }) : [] };
 }
 
 /** Whether local mode's token sees the repository's checks, from probeChecksRead's answer: FAIL on a required check it can't see, WARN where one may come it could not. */
@@ -854,12 +857,12 @@ export async function localTokenChecks({ inputs, env, repo, token, probeRerun = 
   const answer = token && fineGrainedToken(token) ? await probeIssuesWrite({ repo, token }) : null;
   const row = localTokenRow(repo.full, token, answer);
   if (row.status === "FAIL") return [row];
-  const out = [row];
-  if (deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
-  out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
-  out.push(checksReadCheck(await probeChecksRead({ inputs, repo, token })));
-  out.push(issuesWriteCheck(answer, repo.full));
-  return out;
+  const [rerun, actions, checks] = await Promise.all([
+    deciderKind({ inputs, env }).name !== "off" ? probeRerun({ repo, token }) : null,
+    probeActionsRead({ repo, token }),
+    probeChecksRead({ inputs, repo, token }),
+  ]);
+  return [row, rerun, actionsReadCheck(actions), checksReadCheck(checks), issuesWriteCheck(answer, repo.full)].filter(Boolean);
 }
 
 /**
@@ -983,12 +986,12 @@ export async function openrouterLimitChecks({ inputs, env = process.env, home = 
     return openrouterLimitRow(row, what, await read(key), opts);
   };
   const own = deciderKeyState({ inputs, env, home });
-  if (own.key && own.provider === OPENROUTER) out.push(await checked("openrouter key", "Pendulum's OpenRouter key (decision calls)", own.key));
   // The worker's key as serve would hand it: never a SOURCE machine.json's `secrets` bars (`allowed`, secretLookup).
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: secretLookup({ inputs, env, allowed }).lookup, pendulumKey: "" });
   const name = RELAY_PROVIDERS[OPENROUTER.kind].names.find((n) => ws.env[n]);
-  if (name) out.push(await checked("openrouter worker key", `the worker's relayed ${name}`, ws.env[name], { worker: true }));
-  return out;
+  if (own.key && own.provider === OPENROUTER) out.push(checked("openrouter key", "Pendulum's OpenRouter key (decision calls)", own.key));
+  if (name) out.push(checked("openrouter worker key", `the worker's relayed ${name}`, ws.env[name], { worker: true }));
+  return Promise.all(out);
 }
 
 /**
@@ -1144,33 +1147,47 @@ export async function dependenciesCheck({ repo, token }) {
   return dependenciesVerdict(await blockedByRelations(repo, n, { token }).then(() => ({}), (error) => ({ error })));
 }
 
-export async function githubChecks({ inputs, repo, token, ownToken = null, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS }) {
-  const out = [];
-  // The workflow listing and files its checks share: each read once in this call (readOnce, #1021).
-  const workflowReads = new Map();
-  if (!token && env.GITHUB_ACTIONS) {
-    out.push(FAIL("app token", "no installation token", "set PENDULUM_APP_ID and PENDULUM_APP_PRIVATE_KEY secrets and pass them as app_id / app_private_key"));
-    return out;
-  }
+export async function githubChecks(
+  { inputs, repo, token, workflows = workflowFiles(repo, { token }), ownToken = null, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS },
+  read = { getRepo, workflowTokenChecks, mergeChecks, labelChecks, dependenciesCheck, findProject },
+) {
+  if (!token && env.GITHUB_ACTIONS) return [FAIL("app token", "no installation token", "set PENDULUM_APP_ID and PENDULUM_APP_PRIVATE_KEY secrets and pass them as app_id / app_private_key")];
+
+  const decision = job || local ? [deciderCheck({ inputs, env })] : [];
+  const allowed = local ? machineEnv().secrets : null;
+  const appRows = appChecks({ inputs, repo, token, accounts, app });
+  const repository = read.getRepo(repo, { token });
+  const workflow = workflowText({ env, read: workflows.text, repository });
+  const actions = { token: inputs.githubToken || token };
+  const project = read.findProject(repo, { token, project: inputs.project }).catch(() => null);
+  const groups = await Promise.all([
+    appRows,
+    local && !job && ownToken !== null ? localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun }) : [],
+    decision,
+    job || local ? openrouterLimitChecks({ inputs, env, allowed }) : [],
+    workflowRows({ inputs, repo, repository, workflow, local, job, env }),
+    read.workflowTokenChecks({ repo, ...actions, workflows }),
+    redRows({ inputs, repo, token, workflow, job, local }),
+    read.mergeChecks({ inputs, repo, token, actions, repository, workflow, workflows, local }),
+    read.labelChecks(repo, token, inputs.objectiveLabel),
+    read.dependenciesCheck({ repo, token }),
+    Promise.all([project, repository]).then(([p, data]) => projectCheck(p, data)),
+    peopleChecks({ inputs, repo, token, notice }),
+  ]);
+  return groups.flat();
+}
+
+function appChecks({ inputs, repo, token, accounts, app }) {
   // A developer's run: the job mints the App token, so here the secrets are checked by name (the repository's and the
   // organization's visible to it), and GitHub is read with the developer's own gh login.
-  if (!token) out.push(...(await secretChecks({ inputs, repo, accounts })));
-  else if (app?.appSlug) {
-    out.push(...appPermissionChecks(app));
-  } else if (token) out.push(PASS("app token", backend().name === "local" ? "local mode's token for this repository; permissions not verified" : "PENDULUM_APP_TOKEN supplied; permissions not verified"));
-  // Local mode's token (`ownToken`, "" for none; null when it was not read, its FAIL already a row), outside a stage.
-  if (local && !job && ownToken !== null) out.push(...(await localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun })));
-  // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
-  if (job || local) out.push(deciderCheck({ inputs, env }));
-  // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.
-  if (job || local) out.push(...(await openrouterLimitChecks({ inputs, env, allowed: local ? machineEnv().secrets : null })));
+  if (!token) return secretChecks({ inputs, repo, accounts });
+  if (app?.appSlug) return appPermissionChecks(app);
+  return [PASS("app token", backend().name === "local" ? "local mode's token for this repository; permissions not verified" : "PENDULUM_APP_TOKEN supplied; permissions not verified")];
+}
 
-  // The workflow as the default branch on GitHub has it (what the next run uses), not a local copy that may be behind.
-  const repoData = await getRepo(repo, { token });
-  const branch = repoData.default_branch;
-  const wfRead = await workflowText({ repo, branch, token, env });
-  out.push(...wfRead.checks);
-  const text = wfRead.text;
+async function workflowRows({ inputs, repo, repository, workflow, local, job, env }) {
+  const { text, checks } = await workflow;
+  const out = [...checks];
   // The job token: read-only on code. Visible only inside Actions, through the workflow file.
   if (text !== null) {
     out.push(jobTokenCheck(text));
@@ -1186,32 +1203,43 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
     if (owned) out.push(owned);
     out.push(...workflowSecretChecks(text));
     if (local && !job && localRoute(workflowValue(text, "PENDULUM_ROUTE"))) out.push(await wakeSecretsCheck({ repo }));
-    const waits = longWaitCheck(repoData);
-    if (waits) out.push(waits);
   }
+  const repoData = await repository;
+  const waits = text !== null && longWaitCheck(repoData);
+  if (waits) out.push(waits);
   // Local mode uploads no usage artifact; every other route does. In a job its own setting, else the workflow file's.
   if (!local) out.push(transcriptCheck(repoData, job ? inputs.publishTranscripts : publishOn(workflowValue(text, "PENDULUM_PUBLISH_TRANSCRIPTS"))));
   const sealRow = local ? null : sealKeyCheck({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
   if (sealRow) out.push(sealRow);
-  out.push(...(await workflowTokenChecks({ repo, token: inputs.githubToken || token, memo: workflowReads })));
-  // The red labels (#1242): in a job or local mode the run's own setting, else the workflow file's; and the open issues
-  // that carry one, each holding every merge whose PR does not reference it.
-  const redLabels = job || local ? inputs.redLabels : resolveInputs({ env: { PENDULUM_RED_LABELS: workflowValue(text, "PENDULUM_RED_LABELS") } }).redLabels;
-  const red = redLabels.length ? await openRedIssues(repo, redLabels, { token }).then((list) => ({ list }), (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" })) : { list: [] };
-  out.push(redLabelsVerdict({ labels: redLabels, red: red.list, error: red.error }));
-  const redFixLabels = job || local ? inputs.redFixLabels : resolveInputs({ env: { PENDULUM_RED_FIX_LABELS: workflowValue(text, "PENDULUM_RED_FIX_LABELS") } }).redFixLabels;
-  const alerts = redFixLabels.length ? await readAlerts(repo, { fixLabels: redFixLabels, objectiveLabel: inputs.objectiveLabel }, { token }).then((list) => ({ list }), (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" })) : { list: [] };
-  out.push(redFixVerdict({ labels: redFixLabels, alerts: alerts.list, error: alerts.error }));
+  return out;
+}
 
-  const rulesets = await listRulesets(repo, { token });
+async function redRows({ inputs, repo, token, workflow, job, local }) {
+  let { redLabels, redFixLabels } = inputs;
+  if (!job && !local) {
+    const { text } = await workflow;
+    ({ redLabels, redFixLabels } = resolveInputs({ env: { PENDULUM_RED_LABELS: workflowValue(text, "PENDULUM_RED_LABELS"), PENDULUM_RED_FIX_LABELS: workflowValue(text, "PENDULUM_RED_FIX_LABELS") } }));
+  }
+  const failed = (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" });
+  const [red, alerts] = await Promise.all([
+    redLabels.length ? openRedIssues(repo, redLabels, { token }).then((list) => ({ list }), failed) : {},
+    redFixLabels.length ? readAlerts(repo, { fixLabels: redFixLabels, objectiveLabel: inputs.objectiveLabel }, { token }).then((list) => ({ list }), failed) : {},
+  ]);
+  return [redLabelsVerdict({ labels: redLabels, red: red.list, error: red.error }), redFixVerdict({ labels: redFixLabels, alerts: alerts.list, error: alerts.error })];
+}
+
+async function activeRulesets(repo, token) {
+  const ids = await activeBranchRulesets(repo, { token });
+  return Promise.all(ids.map((id) => rest(`repos/${repo.full}/rulesets/${id}`, { token }).catch(() => null)));
+}
+
+async function protection(repo, token, repository) {
+  const [repoData, rulesets] = await Promise.all([repository, activeRulesets(repo, token)]);
+  const branch = repoData.default_branch;
   let queue = false;
-  let checks = [];
-  for (const r of rulesets) {
-    if (r.target !== "branch" || r.enforcement !== "active") continue;
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, { token }).catch(() => null);
-    const inc = full?.conditions?.ref_name?.include || [];
-    if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
-    for (const rule of full.rules || []) {
+  const checks = [];
+  for (const full of rulesets) {
+    for (const rule of rulesOn(full, branch)) {
       if (rule.type === "merge_queue") queue = true;
       if (rule.type === "required_status_checks") checks.push(...(rule.parameters?.required_status_checks || []).map((c) => c.context));
     }
@@ -1220,30 +1248,43 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
     const bp = await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection`, { token }).catch(() => null);
     if (bp?.required_status_checks?.contexts?.length) checks.push(...bp.required_status_checks.contexts);
   }
-  checks = [...new Set(checks)];
+  return { repoData, branch, queue, checks: [...new Set(checks)] };
+}
+
+async function mergeChecks({ inputs, repo, token, actions, repository, workflow, workflows, local }) {
+  const memo = new Map();
+  const listing = readOnce(memo, `repos/${repo.full}/actions/workflows?per_page=100`, actions).then((r) => r?.workflows || [], () => null);
+  const rules = protection(repo, token, repository);
+  const cross = crossOsRows({ inputs, workflows, local });
+  const paths = pathCheckRows({ inputs, workflows, local });
+  const approval = Promise.all([rules, workflow]).then(([{ queue }, { text }]) => {
+    if (!queue || localRoute(workflowValue(text, "PENDULUM_ROUTE"))) return [];
+    return rest(`repos/${repo.full}/actions/permissions/fork-pr-contributor-approval`, actions).catch((e) => ({ error: e.status || "error" })).then(approvalPolicyCheck);
+  });
+  const [{ repoData, branch, queue, checks }, { text }, policy, list, crossRows, pathRows] = await Promise.all([rules, workflow, approval, listing, cross, paths]);
+  const ci = await ciWorkflowTriggers(repo, actions, { checks, memo, workflows });
+  const out = [];
   // Without the queue a single Objective still merges once its required checks are green; what is lost is the integrated
   // re-run that catches a conflict after a sibling merges, so concurrent Objectives need it.
   out.push(queue ? PASS("merge queue", `on for ${branch}`) : checks.length ? WARN("merge queue", `no merge_queue rule on ${branch}; required checks gate merges, but concurrent Objectives are not re-tested on the integrated head`, repoData.owner?.type === "User" ? "GitHub offers no merge queue on a repository a user owns; keep max_concurrent low, or move it to an organization" : "node scripts/setup.mjs --apply protection (or Settings > Rules)") : FAIL("merge queue", `no merge_queue rule on ${branch}`, "node scripts/setup.mjs --apply protection (or Settings > Rules)"));
-  // Only a merge queue drops PRs: without one, the dequeued run never fires and the policy is not read; nor on the local
-  // route, whose workflow GitHub starts on no event (serve's own ticks watch the queue).
-  if (queue && !localRoute(workflowValue(text, "PENDULUM_ROUTE"))) out.push(...approvalPolicyCheck(await rest(`repos/${repo.full}/actions/permissions/fork-pr-contributor-approval`, { token: inputs.githubToken || token }).catch((e) => ({ error: e.status || "error" }))));
+  out.push(...policy);
   out.push(checks.length ? PASS("required checks", checks.join(", ")) : FAIL("required checks", `none required on ${branch}`, "require the CI workflow's checks: setup --apply protection --ci-checks <names>"));
   // The merge queue squashes with the repository's defaults: the branch's commit messages would land on the default
   // branch, where a closing keyword in one closes that issue. Pendulum's own merge sets its message itself.
   const squash = [repoData.squash_merge_commit_title, repoData.squash_merge_commit_message];
   if (queue && ((squash[0] && squash[0] !== "PR_TITLE") || (squash[1] && !["PR_BODY", "BLANK"].includes(squash[1])))) out.push(FAIL("squash message", `squash commits default to ${squash.join(" and ")}`, "setup --apply protection sets them to the PR's title and body (Settings > General > Pull Requests > Allow squash merging: Default to pull request title and description)"));
-  // Listing workflows needs `actions: read`: the job token's (workflow-template.yml), never the App's.
-  // The CI workflow is the one whose jobs make the required checks; with none required, the one on pull_request.
-  const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks, memo: workflowReads });
   out.push(ciWorkflowCheck(ci, { queue }));
   const split = ciSplitCheck(ci, { queue });
   if (split) out.push(split);
   const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
-  // Cross-OS CI (lib/cross-os.mjs): its workflow's dispatch trigger, the route's token, and the runner minutes' cost.
-  out.push(...(await crossOsRows({ inputs, repo, branch, token, local })));
-  // Path checks (lib/path-checks.mjs): the setting, and each workflow a check runs as the default branch has it.
-  out.push(...(await pathCheckRows({ inputs, repo, branch, token, local })));
+  out.push(...crossRows, ...pathRows, ...workflowNameRows(text, list));
+  if (ci.pendulumParses === false) out.push(FAIL("workflow file", "GitHub cannot parse .github/workflows/pendulum.yml (it lists the file by its path, not its name) and runs none of it", "fix its YAML; quote a value that holds \": \", such as validation commands marked serial:"));
+  return out;
+}
+
+function workflowNameRows(text, list) {
+  const out = [];
   // Sandbox mode resumes a stage on workflow_run, which filters by workflow name: a name no workflow has never fires.
   const wanted = (() => {
     try {
@@ -1254,40 +1295,38 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
     }
   })();
   if (wanted.length) {
-    const names = await readOnce(workflowReads, `repos/${repo.full}/actions/workflows?per_page=100`, { token: inputs.githubToken || token }).then((r) => (r?.workflows || []).map((w) => w.name), () => null);
+    const names = list?.map((w) => w.name);
     const missing = names ? wanted.filter((n) => !names.includes(n)) : [];
     if (!names) out.push(WARN("ci workflow name", "could not list workflows to check the workflow_run filter", "give the job token actions: read"));
     else out.push(missing.length ? FAIL("ci workflow name", `workflow_run waits for ${missing.join(", ")}, which no workflow is named`, "re-run setup --apply workflow --sandbox <vendor> --ci-workflow <your CI workflow's name>") : PASS("ci workflow name", `workflow_run waits for ${wanted.join(", ")}`));
   }
-  if (ci.pendulumParses === false) out.push(FAIL("workflow file", "GitHub cannot parse .github/workflows/pendulum.yml (it lists the file by its path, not its name) and runs none of it", "fix its YAML; quote a value that holds \": \", such as validation commands marked serial:"));
+  return out;
+}
 
-  const label = await rest(`repos/${repo.full}/labels/${encodeURIComponent(inputs.objectiveLabel)}`, { token }).catch(() => null);
-  out.push(label ? PASS("label", inputs.objectiveLabel) : FAIL("label", `${inputs.objectiveLabel} missing`, "setup --apply labels"));
-  out.push(waitingLabelRow(await rest(`repos/${repo.full}/labels/${encodeURIComponent(PROJECTION.Waiting.label)}`, { token }).catch(() => null)));
-  out.push(await dependenciesCheck({ repo, token }));
-  const project = await findProject(repo, { token, project: inputs.project }).catch(() => null);
-  // A local loop's token is scoped to the one repository and usually cannot see an organisation's projects: the
-  // board is then out of view, card moves are skipped, and the labels carry the state, as the dispatcher already does.
-  // A local token is scoped to one repository: an organisation's board may be out of its sight with or without an error
-  // (an empty list), and labels carry the state either way.
-  // A personal account's board is out of every GitHub App's reach (Projects is an organization permission): no board,
-  // labels carry the state (#199).
-  if (!project && repoData.owner?.type === "User") out.push(WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board"));
-  else if (!project && backend().name === "local") out.push(WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards"));
-  else if (!project) out.push(FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project"));
-  else out.push(boardRow(project));
+async function labelChecks(repo, token, objectiveLabel) {
+  const read = (name) => rest(`repos/${repo.full}/labels/${encodeURIComponent(name)}`, { token }).catch(() => null);
+  const [label, waiting] = await Promise.all([read(objectiveLabel), read(PROJECTION.Waiting.label)]);
+  return [label ? PASS("label", objectiveLabel) : FAIL("label", `${objectiveLabel} missing`, "setup --apply labels"), waitingLabelRow(waiting)];
+}
+
+function projectCheck(project, repoData) {
+  if (!project && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
+  if (!project && backend().name === "local") return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
+  if (!project) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
+  return boardRow(project);
+}
+
+async function peopleChecks({ inputs, repo, token, notice }) {
+  const out = [];
   // Maintainers are trusted by numeric id (logic.mjs setMaintainers): a bare login is trusted for nothing.
   const unpinned = inputs.maintainers.map(parseMaintainer).filter((m) => m && !m.id);
+  const users = unpinned.map((m) => rest(`users/${encodeURIComponent(m.login)}`, { token }).catch(() => null));
+  const [accounts, perm] = await Promise.all([Promise.all(users), inputs.notify ? collaboratorPermission(repo, inputs.notify, { token }) : null]);
   if (unpinned.length) {
-    const pins = [];
-    for (const m of unpinned) {
-      const u = await rest(`users/${encodeURIComponent(m.login)}`, { token }).catch(() => null);
-      pins.push(u?.id ? `${u.login}#${u.id}` : `${m.login}#<id>`);
-    }
+    const pins = accounts.map((u, i) => u?.id ? `${u.login}#${u.id}` : `${unpinned[i].login}#<id>`);
     out.push(WARN("maintainers", `named without a user id, so not trusted: ${unpinned.map((m) => m.login).join(", ")}`, `write each as login#id in PENDULUM_NOTIFY and PENDULUM_MAINTAINERS: ${pins.join(", ")} (an id outlives a rename; a login renamed away could be registered by anyone)`));
   }
   if (inputs.notify) {
-    const perm = await collaboratorPermission(repo, inputs.notify, { token });
     out.push(perm && perm !== "none" ? PASS("notify", `@${inputs.notify} has ${perm}`) : FAIL("notify", `@${inputs.notify} has no access to the repository`, "set notify to a collaborator's handle"));
   } else out.push(WARN("notify", "empty", "set notify so Blocked and Question reach a phone"));
   out.push(...noticeChecks({ inputs, notice }));
@@ -1313,25 +1352,18 @@ export function crossOsRow(inputs, { doc = null, readError = "", route = "action
   return PASS("cross-OS CI", `on: the work stage runs ${setting.workflow} on each head it validates (with ${token}) and waits up to ${Math.round(setting.waitMs / 60_000)} min per head for ${setting.checks.join("; ")}; macOS and Windows runner minutes bill at a higher rate than Linux minutes`);
 }
 
-/**
- * crossOsRow for this repository: the named workflow read from the default branch (`branch`) with `token`, and the route
- * (local mode, a cloud sandbox from `inputs.sandbox`, else Actions). Nothing when the setting is off.
- */
-export async function crossOsRows({ inputs, repo, branch, token, local = backend().name === "local" }) {
+/** A dispatched workflow on the default branch. An empty file lacks the trigger, an unreadable one warns. */
+async function dispatchDoc(workflows, name) {
+  const { doc, error } = await workflows.file(`.github/workflows/${name}`);
+  return error ? { doc: null, readError: workflowError(error) } : { doc: doc ?? {} };
+}
+
+export async function crossOsRows({ inputs, workflows, local = backend().name === "local" }) {
   const { setting } = crossOs(inputs);
   const route = local ? "local" : inputs.sandbox ? "sandbox" : "actions";
-  if (!setting) {
-    const row = crossOsRow(inputs, { route });
-    return row ? [row] : [];
-  }
-  let doc = null;
-  let readError = "";
-  try {
-    doc = parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(setting.workflow)}?ref=${encodeURIComponent(branch)}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) ?? {};
-  } catch (e) {
-    readError = e.status ? `HTTP ${e.status}` : String(e.message || e).slice(0, 80);
-  }
-  return [crossOsRow(inputs, { doc, readError, route })];
+  const file = setting ? await dispatchDoc(workflows, setting.workflow) : {};
+  const row = crossOsRow(inputs, { ...file, route });
+  return row ? [row] : [];
 }
 
 /**
@@ -1358,19 +1390,24 @@ export function pathCheckRow(inputs, { docs = {}, route = "actions" } = {}) {
   return [PASS("path checks", `${checks.map((c) => (c.workflow ? `${c.name}: ${c.workflow} (${c.checks.join("; ")})` : `${c.name}: ${c.command}`)).join(", ")}${workflows.length ? `; a workflow is dispatched with ${token}` : ""}`)];
 }
 
-/** pathCheckRow for this repository: each workflow a check runs read from the default branch (`branch`) with `token`. */
-export async function pathCheckRows({ inputs, repo, branch, token, local = backend().name === "local" }) {
+export async function pathCheckRows({ inputs, workflows, local = backend().name === "local" }) {
   const route = local ? "local" : inputs.sandbox ? "sandbox" : "actions";
   const docs = {};
   for (const w of new Set(pathChecks(inputs).checks.filter((c) => c.workflow).map((c) => c.workflow))) {
-    try {
-      docs[w] = { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(w)}?ref=${encodeURIComponent(branch)}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) ?? {} };
-    } catch (e) {
-      docs[w] = { doc: null, readError: e.status ? `HTTP ${e.status}` : String(e.message || e).slice(0, 80) };
-    }
+    docs[w] = await dispatchDoc(workflows, w);
   }
   return pathCheckRow(inputs, { docs, route });
 }
+
+const workflowError = (e) => e.status ? `HTTP ${e.status}` : String(e.message || e).slice(0, 80);
+
+/** The Actions listing, once per token and pagination mode in githubChecks. */
+export const readOnce = (memo, path, opts, read = rest) => {
+  if (!memo) return read(path, opts);
+  const key = JSON.stringify([path, opts?.token ?? null, opts?.raw ?? null, !!opts?.paginate]);
+  if (!memo.has(key)) memo.set(key, read(path, opts));
+  return memo.get(key);
+};
 
 /**
  * Branch code runs in CI, so CI's own token must not write: the repository's default workflow token is read-only, and no
@@ -1380,40 +1417,16 @@ export async function pathCheckRows({ inputs, repo, branch, token, local = backe
  * the default cannot be read with this token, every such workflow must set read-only permissions itself. Pendulum's own
  * workflow is the exception: it runs branch code only as the agent uid, which cannot read the job's env.
  */
-/**
- * A read through `memo` (a Map one githubChecks call keeps): each path once per token, however many of its checks read
- * it (#1021). A stage runs these checks at its start, and its workflow listing and files were each read up to three
- * times. Without `memo`, a plain read.
- */
-export const readOnce = (memo, path, opts, read = rest) => {
-  if (!memo) return read(path, opts);
-  const key = JSON.stringify([path, opts?.token ?? null, opts?.raw ?? null, !!opts?.paginate]);
-  if (!memo.has(key)) memo.set(key, read(path, opts));
-  return memo.get(key);
-};
-
-export async function workflowTokenChecks({ repo, token, memo = null }) {
-  const perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, { token }).catch((e) => ({ error: e.status || e.message }));
-  const out = [defaultTokenRow(perms)];
+export async function workflowTokenChecks({ repo, token, workflows = workflowFiles(repo, { token }) }) {
+  const setting = rest(`repos/${repo.full}/actions/permissions/workflow`, { token }).catch((e) => ({ error: e.status || e.message }));
+  const listing = rest(`repos/${repo.full}/actions/workflows?per_page=100`, { token, paginate: true }).then(
+    (list) => workflows.listed((list || []).filter((w) => !/(^|\/)pendulum\.ya?ml$/.test(w.path))),
+    (e) => ({ error: e.status || e.message }),
+  );
+  const [perms, files] = await Promise.all([setting, listing]);
   const defaultRead = perms?.error ? null : perms?.default_workflow_permissions === "read";
-  let list;
-  try {
-    list = (await readOnce(memo, `repos/${repo.full}/actions/workflows?per_page=100`, { token, paginate: true })) || [];
-  } catch (e) {
-    return [...out, FAIL("ci token", `could not list workflows (${e.status || e.message})`, "give the job token actions: read")];
-  }
-  const files = new Map();
-  for (const w of list) {
-    // Pendulum's own workflow; GitHub's dynamic ones (code scanning's default setup), which are no file in the repository.
-    if (/(^|\/)pendulum\.ya?ml$/.test(w.path) || /^dynamic\//.test(w.path)) continue;
-    try {
-      files.set(w.path, { doc: parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) });
-    } catch (e) {
-      files.set(w.path, { error: e });
-    }
-  }
-  out.push(ciTokenRow(files, defaultRead));
-  return out;
+  const ci = "error" in files ? FAIL("ci token", `could not list workflows (${files.error})`, "give the job token actions: read") : ciTokenRow(files, defaultRead);
+  return [defaultTokenRow(perms), ci];
 }
 
 /** doctor's "default workflow token" row from the repository's setting as read (`{error}` when it could not be). */
@@ -1434,7 +1447,7 @@ export function ciTokenRow(files, defaultRead) {
     if (error) {
       // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch, and
       // a branch Pendulum pushes cannot add one (.github/ is a protected path).
-      if (error.status !== 404) bad.push(`${path} (${error.status ? `HTTP ${error.status}` : String(error.message).slice(0, 80)})`);
+      if (error.status !== 404) bad.push(`${path} (${workflowError(error)})`);
       continue;
     }
     if (!workflowEvents(doc).some((e) => ["pull_request", "pull_request_target", "merge_group"].includes(e))) continue;
@@ -1609,14 +1622,14 @@ export function runnerMatchCheck(pendulumText, ci, hints = {}) {
  * workflow's `on:` is read from its parsed YAML (workflowEvents). `jobs`: its jobs (jobsOf).
  * `unread`: the workflows that could not be read or parsed here, whose triggers are unknown (each with its reason).
  */
-export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], memo = null } = {}) {
+export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], memo = null, workflows = workflowFiles(repo, opts) } = {}) {
   let list;
   try {
     list = (await readOnce(memo, `repos/${repo.full}/actions/workflows?per_page=100`, opts))?.workflows || [];
   } catch (e) {
     return { found: false, error: `${e.status || ""} ${e.message.slice(0, 120)}`.trim() };
   }
-  if (checks.length && !name) return checkWorkflows(repo, opts, list, checks, memo);
+  if (checks.length && !name) return checkWorkflows(workflows, list, checks);
   let found = null;
   const unread = [];
   // GitHub lists a workflow file it cannot parse under its path instead of its name, and runs nothing from it.
@@ -1626,13 +1639,10 @@ export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], m
     if (/pendulum\.ya?ml$/.test(w.path) || w.state !== "active") continue;
     const named = Boolean(name) && w.name === name;
     if (name && !named) continue;
-    let doc = null;
-    try {
-      doc = parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
-    } catch (e) {
-      // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch.
-      if (e.status === 404 && !named) continue;
-      unread.push(`${w.path} (${e.status ? `HTTP ${e.status}` : String(e.message).slice(0, 80)})`);
+    const { doc, error } = await workflows.file(w.path);
+    if (error) {
+      if (error.status === 404 && !named) continue;
+      unread.push(`${w.path} (${workflowError(error)})`);
     }
     // GitHub lists a workflow it cannot parse by its path, as it also names one with no `name:`: a file that sets a
     // name and is listed by its path is one GitHub runs nothing from.
@@ -1666,7 +1676,7 @@ const PR_EVENTS = ["pull_request", "pull_request_target"];
  * are the pull_request makers' (ciRunner's). The reading stops once every check has a literal maker on pull_request and one on
  * merge_group: no later workflow can change the row.
  */
-async function checkWorkflows(repo, opts, list, checks, memo = null) {
+async function checkWorkflows(workflows, list, checks) {
   const pendulum = list.find((w) => /(^|\/)pendulum\.ya?ml$/.test(w.path));
   const pendulumParses = pendulum ? pendulum.name !== pendulum.path : null;
   const unread = [];
@@ -1679,12 +1689,9 @@ async function checkWorkflows(repo, opts, list, checks, memo = null) {
   for (const w of list) {
     if (literal.every((c) => c.pr.length && c.mg.length)) break;
     if (/pendulum\.ya?ml$/.test(w.path) || w.state !== "active") continue;
-    let doc;
-    try {
-      doc = parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
-    } catch (e) {
-      // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch.
-      if (e.status !== 404) unread.push(`${w.path} (${e.status ? `HTTP ${e.status}` : String(e.message).slice(0, 80)})`);
+    const { doc, error } = await workflows.file(w.path);
+    if (error) {
+      if (error.status !== 404) unread.push(`${w.path} (${workflowError(error)})`);
       continue;
     }
     // Listed by its path though it sets a name: GitHub could not parse it and runs nothing from it.
@@ -2078,21 +2085,22 @@ function workflowPath(env) {
  * The workflow doctor checks: read from the default branch on GitHub, which is what the next run uses. A local copy
  * (the workspace on Actions, the clone otherwise) is read only when GitHub's cannot be: one that differs from GitHub's
  * is no check, since nothing reads it while GitHub's reads (local mode takes its settings from the default branch as
- * committed, and doctor --local's `workflow source` row names a working tree whose settings differ). `read` fetches a
- * path's text at a ref, for tests. Returns {text (null when there is none), checks}.
+ * committed, and doctor --local's `workflow source` row names a working tree whose settings differ).
+ * Returns {text (null when there is none), checks}.
  */
-export async function workflowText({ repo, branch, token, env = process.env, root = env.GITHUB_WORKSPACE || process.cwd(), read = null }) {
+export async function workflowText({ repository, read, env = process.env, root = env.GITHUB_WORKSPACE || process.cwd() }) {
   const path = workflowPath(env);
   const file = join(root, path);
   const local = existsSync(file) ? readFileSync(file, "utf8") : null;
   let remote = null;
   let status = 0;
   try {
-    remote = String(read ? await read(path, branch) : await rest(`repos/${repo.full}/contents/${path}?ref=${encodeURIComponent(branch)}`, { token, raw: "Accept: application/vnd.github.raw+json" }));
+    remote = await read(path);
   } catch (e) {
     status = e.status || 0;
   }
   if (remote === null) {
+    const branch = (await repository).default_branch;
     if (status === 404) return { text: null, checks: local !== null ? [WARN("workflow file", `${path} is in this copy but not on ${branch} on GitHub`, `merge it to ${branch}; runs use the default branch's workflow`)] : [] };
     return { text: local, checks: [WARN("workflow file", `${path} could not be read from ${branch} on GitHub (${status ? `HTTP ${status}` : "error"})${local !== null ? "; the checks read the local copy" : ""}`, "give the token contents: read, or run doctor with a gh login that can read the repository")] };
   }
@@ -2979,14 +2987,15 @@ export function noticeAppCheck(minted) {
 
 /** The checks a worker job runs before spending anything. Fast: no probe, no setup execution. */
 export async function jobChecks({ inputs, repo, token, app, checkout, notice = false }) {
-  const out = [];
-  out.push(...(await credentialChecks({ inputs })));
-  out.push(...workerSecretChecks({ inputs }));
-  out.push(...gatewayRelayChecks({ inputs }));
-  out.push(...(await githubChecks({ inputs, repo, token, app, notice, job: true })));
-  out.push(...(await repositoryChecks({ inputs, checkout })));
-  out.push(...(await runnerChecks({ inputs })));
-  return out;
+  const secrets = workerSecretChecks({ inputs });
+  const relay = gatewayRelayChecks({ inputs });
+  const [credentials, github, repository, runner] = await Promise.all([
+    credentialChecks({ inputs }),
+    githubChecks({ inputs, repo, token, app, notice, job: true }),
+    repositoryChecks({ inputs, checkout }),
+    runnerChecks({ inputs }),
+  ]);
+  return [...credentials, ...secrets, ...relay, ...github, ...repository, ...runner];
 }
 
 /**
@@ -3351,7 +3360,7 @@ export function localEnvChecks({ env = process.env, local, home = homedir(), sec
  * the repository's variables laid over it (inputs.mjs applyVariables). Off Actions the env block is not: with
  * `--checkout`, or in local mode from a clone, it is read as local mode does, from the default branch's committed
  * workflow (#122), else from the checkout; without either, from the default branch's committed workflow through
- * GitHub's contents API with `token` (else the developer's gh login). Only its settings, as local mode takes them
+ * GitHub (`workflows`). Only its settings, as local mode takes them
  * (#119): any other PENDULUM_* name there is repository content. The repository's variables go over it, listed with
  * `varsToken` (local mode's token in local mode, as serve lists them; a token that may not is a WARN with the fix, and
  * the workflow's values stand); this shell wins over both. GitHub's copy unreadable: the checkout's copy if there is
@@ -3360,11 +3369,11 @@ export function localEnvChecks({ env = process.env, local, home = homedir(), sec
  * variables list as read (github.mjs repositoryVariables), or null; `stage`, the settings a local
  * stage reads (local.mjs baseEnv: this shell's own settings only, inputs.mjs machineSettings, over the repository's).
  */
-export async function doctorSettings({ args, checkout, repo, token, varsToken = token, committed = null, env = process.env, local = false }) {
+export async function doctorSettings({ args, checkout, repo, workflows, varsToken, committed = null, env = process.env, local = false }) {
   return drive(doctorSettingsSteps({ args, checkout, committed, env, local }), (step) => {
     if (step.read === "variables") return repositoryVariables(repo, { token: varsToken });
     if (step.read === "organization variables") return organizationVariableNames(repo, { token: varsToken });
-    return rest(`repos/${repo.full}/contents/${step.path}`, { token, raw: "Accept: application/vnd.github.raw+json" });
+    return workflows.text(step.path);
   });
 }
 
@@ -3475,10 +3484,7 @@ async function main() {
     process.stderr.write(`doctor: ${e.message}`);
     process.exit(64);
   }
-  if (args.help) {
-    process.stdout.write(DOCTOR_USAGE);
-    return;
-  }
+  if (args.help) return process.stdout.write(DOCTOR_USAGE);
   const checkout = resolve(args.checkout || process.env.GITHUB_WORKSPACE || process.cwd());
   const local = !!args.local || backend().name === "local";
   const found = !process.env.GITHUB_ACTIONS && local ? committedWorkflowEnv(checkout) : null;
@@ -3511,7 +3517,8 @@ async function main() {
     }
   }
   const varsToken = ownToken || token;
-  const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, token, varsToken, committed: found, local });
+  const workflows = workflowFiles(repo, { token });
+  const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, workflows, varsToken, committed: found, local });
   const results = [defaultsCheck(inputs), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
@@ -3542,7 +3549,7 @@ async function main() {
   const autoAccount = process.env.GITHUB_ACTIONS ? process.env.PENDULUM_AUTO_ACCOUNT : wf.PENDULUM_AUTO_ACCOUNT;
   if (!local) results.push(...routeAccountChecks(accounts, autoAccount));
   if (!local) results.push(...(await holdsIssueChecks({ repo, opts: token ? { token } : {}, accounts, auto: autoAccount, self: app?.appSlug ? `${app.appSlug}[bot]` : selfLogin() })));
-  results.push(...(await githubChecks({ inputs, repo, token, ownToken: linked ? null : ownToken, app, local, accounts })));
+  results.push(...(await githubChecks({ inputs, repo, token, workflows, ownToken: linked ? null : ownToken, app, local, accounts })));
   results.push(...(await objectiveHostChecks({ inputs, repo, token })));
   if (local && !process.env.GITHUB_ACTIONS) {
     const { repoServe } = await import("./local.mjs");

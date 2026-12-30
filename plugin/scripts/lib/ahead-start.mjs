@@ -2,7 +2,7 @@
 // code, and whether that code is finished. The rule is facts only: the blocker's own record says its work stage
 // delivered the PR, GitHub says the PR is open and ready and its checks are done with none failed, and the plan ledger
 // says the PR is the whole Objective. One blocker only: an Objective with two open ones has no one head to start on.
-import { checkRuns, commitStatuses, requiredChecks, rest, statusChecks } from "./github.mjs";
+import { commitChecks, requiredChecks, rest } from "./github.mjs";
 import { blockerHere, evaluateChecks, openBlockersOf, protectedTouched } from "./logic.mjs";
 import { closesWith } from "./reconcile.mjs";
 
@@ -73,8 +73,11 @@ export async function aheadStart(repo, { on, r, ciChecks, protectedList, dropped
   const unfinished = blockerUnfinished(r, { dropped });
   if (unfinished) return { why: `#${on}: ${unfinished}` };
   const pr = r.facts.pr;
-  const files = ((await rest(`repos/${repo.full}/pulls/${pr.number}/files?per_page=100`, { ...opts, paginate: true })) || []).map((x) => x?.filename);
-  const names = ciChecks.length ? ciChecks : await requiredChecks(repo, opts);
-  const runs = [...(await checkRuns(repo, pr.head, opts)), ...statusChecks({ statuses: await commitStatuses(repo, pr.head, opts) })];
+  const [changes, names, runs] = await Promise.all([
+    rest(`repos/${repo.full}/pulls/${pr.number}/files?per_page=100`, { ...opts, paginate: true }),
+    ciChecks.length ? ciChecks : requiredChecks(repo, opts),
+    commitChecks(repo, pr.head, opts),
+  ]);
+  const files = (changes || []).map((x) => x?.filename);
   return aheadVerdict({ on, pr, files, protectedList, names, runs, now: await rest(`repos/${repo.full}/pulls/${pr.number}`, opts) });
 }

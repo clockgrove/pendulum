@@ -84,8 +84,7 @@ export async function readAlerts(repo, { fixLabels, objectiveLabel, skip = [] },
     if (answer === "unread") throw new Error(`whether ${user.login} can push could not be read`);
     return answer;
   };
-  const out = [];
-  for (const { number } of (await openRedIssues(repo, fixLabels, opts)).filter((r) => !skip.includes(r.number))) {
+  const read = async ({ number }) => {
     const events = [];
     let node = null;
     for (let after = null; ; ) {
@@ -96,11 +95,13 @@ export async function readAlerts(repo, { fixLabels, objectiveLabel, skip = [] },
       if (!got.timelineItems.pageInfo.hasNextPage) break;
       after = got.timelineItems.pageInfo.endCursor;
     }
-    const known = new Map();
-    for (const a of [node.author, node.editor, ...events.flatMap((e) => [e.actor, e.source?.author])]) if (a && !known.has(actorKey(a))) known.set(actorKey(a), await vouchedActor(a, writer));
-    out.push(alertOf(node, events, { fixLabels, objectiveLabel, trusted: (a) => known.get(actorKey(a)) === true }));
-  }
-  return out;
+    const actors = new Map();
+    for (const a of [node.author, node.editor, ...events.flatMap((e) => [e.actor, e.source?.author])]) if (a && !actors.has(actorKey(a))) actors.set(actorKey(a), a);
+    const known = new Map(await Promise.all([...actors].map(async ([key, actor]) => [key, await vouchedActor(actor, writer)])));
+    return alertOf(node, events, { fixLabels, objectiveLabel, trusted: (a) => known.get(actorKey(a)) === true });
+  };
+  const open = await openRedIssues(repo, fixLabels, opts);
+  return Promise.all(open.filter((r) => !skip.includes(r.number)).map(read));
 }
 
 /** The newest of `runs` (GitHub's, newest first) that is the default branch's own: no PR's, whose branch may have its name, and not Pendulum's. */

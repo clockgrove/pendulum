@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ciRunner, ciTokenRow, defaultTokenRow, doctorFooter, jobsOf } from "../scripts/doctor.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
+import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { DEFAULT_TOKEN_STEP, asksWrite, defaultTokenBody, defaultTokenJobs, defaultTokenReach, defaultTokenStateOf, keptArgs, pickRunner, protectionChecksOf, setupSteps, tokenSettingError, withPreset, workflowSettings, workflowText } from "../scripts/setup.mjs";
 
@@ -66,6 +67,39 @@ test("required checks: a candidate from a passed pull request is never applied o
   assert.deepEqual(protectionChecksOf({ explicit: { ci_checks: "" }, inputs: none, required: ["test"] }), { checks: [], from: "--ci-checks= clears them" });
   // A first render never writes inferred names: PENDULUM_CI_CHECKS stays empty, so the runtime reads the live ruleset.
   assert.equal(rendered({}).PENDULUM_CI_CHECKS, "");
+});
+
+test("#1914: the token checks read all listed workflow files with one tree request", async () => {
+  const entries = [
+    { name: "ci.yml", object: { text: CI } },
+    { name: "deploy.yml", object: { text: DEPLOY } },
+    { name: "release.yml", object: { text: RELEASE } },
+    { name: "broken.yml", object: { text: "on: [" } },
+    { name: "cut.yml", object: { text: CI, isTruncated: true } },
+    { name: "binary.yml", object: { text: null } },
+  ];
+  let reads = 0;
+  const workflows = workflowReader(() => {
+    reads++;
+    return { repository: { object: { entries } } };
+  });
+  const path = (name) => `.github/workflows/${name}`;
+  assert.equal((await workflows.listed([])).size, 0);
+  assert.equal((await workflows.listed([{ path: "dynamic/scan" }])).size, 0);
+  assert.equal(reads, 0);
+  const listed = entries.map((e) => ({ path: path(e.name) }));
+  const [files, ci] = await Promise.all([workflows.listed([...listed, { path: path("gone.yml") }]), workflows.file(path("ci.yml"))]);
+  assert.equal(files.get(path("ci.yml")), ci);
+  assert.equal(reads, 1);
+  const state = defaultTokenStateOf({}, files);
+  assert.deepEqual(state.offBranch, [path("gone.yml")]);
+  assert.deepEqual(state.unread, [path("broken.yml"), path("cut.yml"), path("binary.yml")]);
+  assert.equal(state.relies[0].jobs.find((j) => j.calls)?.writes, true);
+  assert.equal(ciTokenRow(files, true).status, "FAIL");
+  const refused = workflowReader(() => Promise.reject(Object.assign(new Error(), { status: 404 })));
+  const failed = await refused.listed(listed);
+  assert.deepEqual(defaultTokenStateOf({}, failed).unread, listed.map((w) => w.path));
+  assert.equal(ciTokenRow(failed, true).status, "FAIL");
 });
 
 test("#556: doctor's ci token row FAILs a pull_request or merge_group workflow that grants any scope write, or write-all, at the top or on a job, naming each grant; read, none, read-all and {} pass", () => {
