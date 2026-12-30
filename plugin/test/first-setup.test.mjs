@@ -100,6 +100,9 @@ test("#1914: the token checks read all listed workflow files with one tree reque
   const failed = await refused.listed(listed);
   assert.deepEqual(defaultTokenStateOf({}, failed).unread, listed.map((w) => w.path));
   assert.equal(ciTokenRow(failed, true).status, "FAIL");
+  // A head GitHub does not show is no repository without workflows.
+  const unseen = await workflowReader(() => ({ repository: { isEmpty: false, head: null, object: null } })).listed(listed);
+  assert.equal(ciTokenRow(unseen, true).status, "FAIL");
 });
 
 test("#556: doctor's ci token row FAILs a pull_request or merge_group workflow that grants any scope write, or write-all, at the top or on a job, naming each grant; read, none, read-all and {} pass", () => {
