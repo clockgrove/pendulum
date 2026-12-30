@@ -31,7 +31,7 @@ import { postReply, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
-import { commandEnd, commandInterrupted, runValidation } from "./checkout.mjs";
+import { checkoutState, commandEnd, commandInterrupted, runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { agentGitCommand } from "./lfs.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -460,12 +460,9 @@ function checkoutGit(cwd, env) {
  * changed, resets the checkout hard to `before.head` and removes the untracked paths that were not there before
  * (ignored files are left as they were), returning what changed (and, when it could not be put back, that too), else null.
  */
-export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env)) {
-  const read = async () => {
-    const h = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
-    const st = h.code === 0 ? await git(["status", "--porcelain", "-z"]) : null;
-    return h.code === 0 && st?.code === 0 ? { head: h.stdout.trim(), status: st.stdout } : null;
-  };
+function checkoutGuard(cwd, env = process.env) {
+  const git = checkoutGit(cwd, env);
+  const read = () => checkoutState(cwd, scrubbedEnv(env));
   const untracked = (status) => status.split("\0").filter((e) => e.startsWith("?? ")).map((e) => e.slice(3));
   const restore = async (before) => {
     const now = await read();

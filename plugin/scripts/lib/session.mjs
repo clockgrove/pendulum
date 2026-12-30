@@ -12,7 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { carriesWorkflow, commandEnd, commandInterrupted, installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { carriesWorkflow, checkoutSettings, commandEnd, commandInterrupted, installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
@@ -81,7 +81,7 @@ import {
 } from "./github.mjs";
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
 import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
-import { input, log, postedError, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
+import { input, log, postedError, redactSecrets, secretForms, setOutput } from "./inputs.mjs";
 import { resumeHow } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
 import { clockText, lineClock, logTime, timeZone, whenText } from "./clock.mjs";
@@ -711,30 +711,17 @@ export const GITHUB_HELPER_SCOPE = "https://github.com";
 export const remainingMs = (deadlineAt) => Math.max(0, deadlineAt - Date.now());
 
 /** Git in the agent's checkout, in its sandbox: Pendulum's identity, the read-only credential helper (Actions) or none, and the hook. */
-export async function configureGit(checkout, { appSlug, botId, login, id, protectedList, credentialHelper, env = process.env }) {
+export async function configureGit(checkout, { appSlug, botId, login, id, protectedList, credentialHelper, outbox = null, env = process.env }) {
   const name = appSlug ? `${appSlug}[bot]` : login || "pendulum[bot]";
   const email = botId && appSlug ? `${botId}+${appSlug}[bot]@users.noreply.github.com` : login ? `${id ? `${id}+` : ""}${login}@users.noreply.github.com` : "pendulum[bot]@users.noreply.github.com";
-  // In the agent's sandbox (backend.mjs sandbox.git): Pendulum runs no git on the host in the agent's checkout.
-  // `ok`: the exit codes that are an answer, not a failure (5: `--unset-all` of a key the checkout does not have).
-  const sandboxGit = async (_, args, { ok = [0] } = {}) => {
-    const r = await exec(...backend(env).sandbox.git(["git", "-C", checkout, ...args], env), { env });
-    // Its arguments can name a path on this machine (a hooks folder, the credential helper): the log has them.
-    if (!ok.includes(r.code)) {
-      log(`git ${args.join(" ")} in the checkout failed`);
-      throw commandFailed(`git ${args[0]} in the checkout failed`, r);
-    }
-    return r;
+  // Reset every inherited helper. Only the scoped one may give GitHub the runner's read-only token.
+  const settings = {
+    "user.name": [name],
+    "user.email": [email],
+    "credential.helper": [""],
+    [`credential.${GITHUB_HELPER_SCOPE}.helper`]: credentialHelper ? ["", credentialHelper] : [""],
+    [`http.${GITHUB_HELPER_SCOPE}/.extraheader`]: [],
   };
-  await sandboxGit(checkout, ["config", "user.name", name]);
-  await sandboxGit(checkout, ["config", "user.email", email]);
-  // `credential.helper` is multi-valued: the generic empty entry clears every inherited helper, for any host, then ours
-  // is added for https://github.com only. Git LFS's storage host (its upload URLs carry their own signed auth) and any
-  // host a planted .lfsconfig names get no token. A rerun in the same checkout already has these, so replace-all.
-  await sandboxGit(checkout, ["config", "--replace-all", "credential.helper", ""]);
-  await sandboxGit(checkout, ["config", "--replace-all", `credential.${GITHUB_HELPER_SCOPE}.helper`, ""]);
-  // On Actions the agent's read-only helper; locally none (Pendulum's own git gets the token by env config, openAccess).
-  if (credentialHelper) await sandboxGit(checkout, ["config", "--add", `credential.${GITHUB_HELPER_SCOPE}.helper`, credentialHelper]);
-  await sandboxGit(checkout, ["config", "--unset-all", "http.https://github.com/.extraheader"], { ok: [0, 5] }).catch(() => {});
   // The job refuses a commit on a protected path; Pendulum's push refuses it again (outbox.mjs).
   // A rule keeps a leading `/` (root-anchored, logic.mjs protectedCovers); `./` is dropped.
   const rules = protectedList.map((p) => p.replace(/^\.\//, "")).filter((p) => p.replace(/^\/+/, ""));
@@ -767,7 +754,9 @@ ${lfsHook()}`;
 echo "pendulum: refusing the rebase: Pendulum alone brings this branch up to date with the default branch (its own merge, and a conflict pass when they conflict), and its push refuses a branch whose history was rewritten; work on the branch as it is: never rebase, amend or reset past a commit" >&2
 exit 1
 `;
-  await putFiles(checkout, { ".git/hooks/pre-commit": { text: script, mode: 0o755, replace: true }, ".git/hooks/pre-rebase": { text: noRebase, mode: 0o755, replace: true } }, env);
+  const files = { ".git/hooks/pre-commit": { text: script, mode: 0o755, replace: true }, ".git/hooks/pre-rebase": { text: noRebase, mode: 0o755, replace: true } };
+  if (outbox) return { name, email, known: await outbox.configure(settings, files) };
+  await checkoutSettings(checkout, env, { settings, files });
   return { name, email };
 }
 
@@ -5003,13 +4992,6 @@ export const PLAN_LEDGER_FAILED = "the plan ledger could not be read or written"
  * a harness start refused) ends the stage on that (worker.mjs), never as the ledger's Block.
  */
 export const planCheckAtExit = (decision, check, entries, ask) => planExitAsked(() => exitStep(decision, PLAN_LEDGER_FAILED, check), entries, ask);
-
-/** The checkout as a plan-fix pass found and left it: its HEAD and `git status --porcelain`, or null when unreadable. */
-export async function checkoutState(agentGit) {
-  const head = await agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
-  const status = await agentGit(["status", "--porcelain", "-z", "--untracked-files=all"]).catch(() => null);
-  return head?.code === 0 && status?.code === 0 ? { head: String(head.stdout).trim(), status: String(status.stdout) } : null;
-}
 
 /**
  * Why a plan-fix pass's checkout cannot stand (#858), or "": the pass may change only $PENDULUM_OUT's plan.json and

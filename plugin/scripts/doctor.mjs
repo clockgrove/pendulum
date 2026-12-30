@@ -2289,8 +2289,8 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  * command gets a command's row, never run; one without the other is a WARN, since then no conflict on a generated file
  * is regenerated. Neither: no row.
  */
-export async function regenerateChecks({ inputs, checkout, env = process.env }) {
-  const attrs = await defaultBranchAttributes(checkout, GENERATED_ATTR, env);
+export async function regenerateChecks({ inputs, checkout, env = process.env, attributes }) {
+  const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).generated;
   const declared = declaredGenerated(attrs).length;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
@@ -2300,20 +2300,20 @@ export async function regenerateChecks({ inputs, checkout, env = process.env }) 
 }
 
 /**
- * Every path of the default branch's commit as the checkout has it (`origin/HEAD`, else HEAD) that gives attribute
- * `attr`, with its value (`set` for a bare one, `unset` for `-<attr>`), its tree listed and its attributes read by git (`git ls-tree`, `git
- * check-attr --source`) in the agent's sandbox with no secret, as Pendulum's other git on a checkout runs (checkout.mjs
- * runValidation): a Map, or null when git could not read them.
+ * One tree and check-attr pass for both declarations, from origin/HEAD or HEAD.
  */
-async function defaultBranchAttributes(checkout, attr, env = process.env) {
+async function defaultBranchAttributes(checkout, env) {
   const gitEnv = scrubbedEnv(env);
-  const script = 'r="$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" || git -C "$1" rev-parse -q --verify "HEAD^{commit}")" || exit 3; git -C "$1" ls-tree -r -z --name-only "$r" | git -C "$1" check-attr --source="$r" -z --stdin "$2"';
-  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, attr], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
-  if (r.code !== 0) return null;
-  const f = String(r.stdout || "").split("\0");
-  const out = new Map();
-  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified") out.set(f[i], f[i + 2]);
-  return out;
+  const script = 'r="$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" || git -C "$1" rev-parse -q --verify "HEAD^{commit}")" || exit 3; git -C "$1" ls-tree -r -z --name-only "$r" | git -C "$1" check-attr --source="$r" -z --stdin "$2" "$3"';
+  const attrs = [GENERATED_ATTR, CHECK_ATTR];
+  const r = await exec(...backend(gitEnv).sandbox.git(["bash", "-o", "pipefail", "-c", script, "bash", checkout, ...attrs], gitEnv), { env: gitEnv, maxBytes: attrs.length * 64 * 1024 * 1024 }).catch(() => null);
+  if (r?.code !== 0 || r.truncated) return { generated: null, checks: null };
+  const f = r.stdout.split("\0");
+  const generated = new Map(), checks = new Map();
+  for (let i = 0; i + 2 < f.length; i += 3) {
+    if (f[i + 2] !== "unspecified") (f[i + 1] === GENERATED_ATTR ? generated : checks).set(f[i], f[i + 2]);
+  }
+  return { generated, checks };
 }
 
 /**
@@ -2322,9 +2322,9 @@ async function defaultBranchAttributes(checkout, attr, env = process.env) {
  * that path Blocks, as does a value that names no check (namesOf); a declared check no path names, which never runs,
  * WARNs; each command check gets a command's row, never run. Neither declared nor named: no row.
  */
-export async function pathCheckAttrRows({ inputs, checkout, env = process.env }) {
+export async function pathCheckAttrRows({ inputs, checkout, env = process.env, attributes }) {
   const { checks, problem } = pathChecks(inputs);
-  const attrs = await defaultBranchAttributes(checkout, CHECK_ATTR, env);
+  const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).checks;
   if (!attrs) return checks.length ? [WARN("path checks", "the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)", "run doctor from a clone of the repository")] : [];
   const named = new Set();
   const bare = [];
@@ -2381,8 +2381,8 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
       out.push(await commandCheck("setup", inputs.setup, { checkout, env, missing: "the runner may have it", pass: " (parsed and looked up; doctor did not run it: --run-setup does)" }));
     }
   }
-  out.push(...(await regenerateChecks({ inputs, checkout, env })));
-  out.push(...(await pathCheckAttrRows({ inputs, checkout, env })));
+  const attributes = await defaultBranchAttributes(checkout, env);
+  out.push(...(await regenerateChecks({ inputs, checkout, env, attributes })), ...(await pathCheckAttrRows({ inputs, checkout, env, attributes })));
   // `local`: the developer's own checkout in local mode (doctor --local). A worker job's checkout in local mode is the
   // agent's clone, which local.mjs init() has already covered from the developer's checkout.
   if (local) out.push(...localDatabaseChecks({ checkout, env, wf }));

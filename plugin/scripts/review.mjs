@@ -2019,10 +2019,9 @@ export async function reviewInstall({ repo, issue, token, inputs, progress, bran
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
-  await on.configureGit(st.checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
-  await outbox.feed();
+  const { known } = await on.configureGit(st.checkout, { ...identity, protectedList, outbox, credentialHelper: access.readHelper || null, env: childBase });
   // Whatever an earlier stage left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
-  const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
+  const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`, { feed: {}, known });
   if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
   // Git LFS before validation and any fix pass: filters set up in the checkout, the branch's objects handed over.
   const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
