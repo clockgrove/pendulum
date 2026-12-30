@@ -544,6 +544,26 @@ test("#1872: use the past day's comparable peaks, reaching back just far enough 
   assert.equal(stageUse(dir, 2).bytes.mean, 4 * GB);
 });
 
+test("#1916: a light stage fits beside its own work where a heavy stage does not", () => {
+  const dir = home(2);
+  const light = { repo: "o/a", stage: "work" };
+  const heavy = { repo: "o/b", stage: "work" };
+  const review = { ...light, stage: "review" };
+  for (let i = 0; i < 2; i++) {
+    addUse(dir, { ...light, ...tally(null, { threads: 1, bytes: GB }) });
+    addUse(dir, { ...heavy, ...tally(null, { threads: 1, bytes: 8 * GB }) });
+    addUse(dir, { ...review, ...tally(null, { threads: 1, bytes: 5 * GB }) });
+  }
+  const use = stageUse(dir, 2);
+  const cpu = { busy: 1, idle: 3, from: 0, at: CPU_WINDOW_MS };
+  const beside = (next) => cpuRoom(cpu, 1, 0, { use, next, cpus: 4, holders: [light], memory: { available: 2 * GB, keep: 0 } });
+  const room = beside(light);
+  assert.equal(room.starts, 1);
+  assert.equal(beside(heavy).starts, 0);
+  assert.equal(beside(review).peak.mean, 5 * GB);
+  assert.equal(cpuFits(room, cpu.from)([{ ...heavy, since: new Date(0).toISOString() }]), false);
+});
+
 test("#1784: as many stages start as the threads, the memory and the loop's own limit carry; with nothing measured, one per reading", () => {
   // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that never varies is carried 24 times.
   assert.deepEqual([carries(24, { mean: 1, variance: 1 }), carries(24, { mean: 1, variance: 0 }), carries(0, { mean: 1, variance: 1 }), carries(-5, { mean: 1, variance: 1 })], [16, 24, 0, 0]);
@@ -674,6 +694,65 @@ const twoLoops = (stages, runs, load = {}) => {
   return { a, b, dir: slotsDir(homeDir) };
 };
 const P0 = { issue: 5, kind: "work", priority: 0 };
+
+function fullCpu(t, load) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { a, b } = twoLoops(4, { "o/a": 1, "o/b": 0 }, load);
+  const root = a.loop.machine.proc;
+  stat(0, 0, root);
+  a.slots.look();
+  t.mock.timers.tick(CPU_WINDOW_MS);
+  stat(1, 0, root);
+  return { a, b };
+}
+
+test("#1917: a full CPU leaves the reading's one start to the waiting P0 review", (t) => {
+  const { a, b } = fullCpu(t);
+  const review = { ...P0, issue: 6, kind: "review" };
+  assert.equal(a.slots.left([review]), 1);
+  a.loop.sayReady([review], a.slots);
+  assert.equal(b.slots.take(1), 0);
+  b.loop.lastStart = Date.now();
+  assert.equal(b.slots.left([P0]), 0);
+  assert.deepEqual(a.slots.reserve([review, P0]), [review]);
+  assert.equal(b.slots.left([P0]), 0);
+});
+
+test("#1917: a full CPU cannot hide memory pressure from a P0", (t) => {
+  const { a } = fullCpu(t, { mem: 40 });
+  assert.equal(a.slots.take(1, { urgent: [P0] }), 0);
+});
+
+test("#1917: even light stages cannot claim a second slot on a full CPU reading", () => {
+  const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: GB, variance: 0 } };
+  const cpu = { busy: 20, idle: 4, from: 0, at: CPU_WINDOW_MS };
+  const room = cpuRoom(cpu, 0, 0, { use, cpus: calm.cpus });
+  assert.equal(cpuFits(room, cpu.from)([{ since: new Date(cpu.at).toISOString() }]), false);
+});
+
+test("#1917: ordinary work cannot reuse a refused P0 rebase's place on a full CPU", (t) => {
+  const { a } = fullCpu(t);
+  const pick = (stage) => a.slots.picks([stage], new Set(), new Map()).got;
+  assert.equal(pick({ ...P0, kind: "rebase" }), 1);
+  assert.equal(pick({ issue: 6, kind: "work", priority: 1 }), 0);
+});
+
+test("#1917: a chained review waits its turn as a P0 under its existing lease", async (t) => {
+  const { a, b } = fullCpu(t);
+  b.loop.sayReady([P0], b.slots);
+  a.loop.lastStart = Date.now();
+  a.loop.ranks = new Map([[6, { priority: 0 }]]);
+  let waiting;
+  a.loop.pause = () => {
+    waiting = b.slots.look().waiting.map((x) => x.issue);
+    b.loop.sayReady();
+    a.loop.pause = assert.fail;
+  };
+  const slot = await a.loop.holdSlot({ issue: 6, stage: "review", cmd: "serve" });
+  assert.deepEqual(waiting, [6]);
+  assert.deepEqual(b.slots.look().waiting, []);
+  slot.release();
+});
 
 test("#1874: a quick loop leaves the next paced start to a ready loop whose tick spans more than a reading", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
