@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CLAUDE_PROBE_SCRIPT, scrubbedEnv } from "../../plugin/scripts/lib/harness.mjs";
-import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, writeOuterBwrap } from "../../plugin/scripts/lib/local.mjs";
+import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, sandboxOwnReads, srtSettings, stageLogin, startMarkDir, writeOuterBwrap } from "../../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../../plugin/scripts/lib/proc.mjs";
 
 /**
@@ -26,7 +26,12 @@ export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
   // its command really is in.
   const install = [...harnessInstall(bin, realHome), ...(bin ? [bin, dirname(realpathSync(bin))] : [])];
   const sandboxDir = join(root, ".sandbox");
-  mkdirSync(sandboxDir, { recursive: true });
+  // Where each sandbox's launches mark their start, made before the settings that name it (srt leaves out a path that is
+  // not there), and what the sandboxes themselves run (srt's own package): readable in every one, as in a stage's.
+  const srtFile = join(sandboxDir, "srt.json");
+  const starts = startMarkDir(srtFile);
+  mkdirSync(starts, { recursive: true, mode: 0o700 });
+  const sandboxReads = [starts, ...sandboxOwnReads({ home: realHome, credentials })];
   const pin = join(sandboxDir, "git-pin");
   pinGitDir(tree, pin);
   // The stage's usage directory: Pendulum's sandbox probe (harness.mjs claudeLocalCheck) keeps its throwaway config in its
@@ -41,14 +46,14 @@ export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
   const loginFiles = new Set(ownLogin("claude", loginEnv, realHome).map((f) => resolve(f)));
   const loginState = readdirSync(own.dir).map((n) => join(own.dir, n)).filter((f) => !loginFiles.has(resolve(f)));
   outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, "/tmp", "/var/tmp", "/dev/shm"];
-  // Re-opened under the home's read-deny: the job's own directories, the login's folder, and Pendulum's sandbox probe.
-  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT))];
+  // Re-opened under the home's read-deny: the job's own directories, the login's folder, Pendulum's sandbox probe,
+  // and what the sandboxes themselves run (srt's own package).
+  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT)), ...sandboxReads];
   const outerFile = join(sandboxDir, "srt-harness.json");
   writeFileSync(outerFile, JSON.stringify(outer, null, 2));
   const gitFile = join(sandboxDir, "srt-git.json");
-  writeFileSync(gitFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], home: realHome, credentials, readOnly: [] }), null, 2));
-  const srtFile = join(sandboxDir, "srt.json");
-  writeFileSync(srtFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], clone: tree, home: realHome, credentials, readOnly: [] }), null, 2));
+  writeFileSync(gitFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], home: realHome, credentials, readOnly: [], readable: sandboxReads }), null, 2));
+  writeFileSync(srtFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], clone: tree, home: realHome, credentials, readOnly: [], readable: sandboxReads }), null, 2));
   const base = scrubbedEnv(process.env, { CI: "true" });
   for (const k of Object.keys(base)) if (/^(GH_|GITHUB_|SSH_AUTH_SOCK|GPG_)/.test(k)) delete base[k];
   // No version manager's shims: srt is a node script, started outside its own sandbox, and a mise shim there, in a tree
@@ -66,6 +71,6 @@ export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
     PENDULUM_LOCAL_SRT: srtFile,
     PENDULUM_LOCAL_SRT_GIT: gitFile,
     PENDULUM_LOCAL_SRT_HARNESS: outerFile,
-    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: [], domains: [], clone: tree, readOnly: [], credentials, ...(plugin ? { claudeDir: join(usage, "claude") } : {}) }),
+    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: [], readable: sandboxReads, domains: [], clone: tree, readOnly: [], credentials, ...(plugin ? { claudeDir: join(usage, "claude") } : {}) }),
   };
 }
