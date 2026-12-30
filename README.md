@@ -16,7 +16,7 @@
 
 </div>
 
-Tell Claude Code, Codex or Copilot CLI what you want, then walk away. It files a GitHub issue with you, an agent builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
+Tell Claude Code, Codex or Copilot CLI what you want. It files a GitHub issue; say start and walk away. An agent builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
 
 ## Quick start
 
@@ -56,7 +56,7 @@ Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a G
 
 ## How it works
 
-1. **Your agent writes an Objective with you:** an issue with a Goal and Acceptance entries. A fresh agent checks a batch against your code first.
+1. **Your agent writes an Objective with you:** an issue with a Goal and Acceptance entries. Before several start, a fresh agent checks them against your code.
 
    <img src="assets/screenshots/objective-issue.png" width="720" alt="An Objective: Goal, Acceptance, then pendulum:draft removed.">
 

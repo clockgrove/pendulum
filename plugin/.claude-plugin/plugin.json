@@ -2,7 +2,7 @@
   "name": "pendulum",
   "displayName": "Clockgrove Pendulum",
   "version": "1.6.18",
-  "description": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want and walk away: it files a GitHub issue, an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
+  "description": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want: it writes and files a GitHub issue. Say start and walk away: an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
   "author": {
     "name": "Kirk Marple",
     "url": "https://github.com/clockgrove"

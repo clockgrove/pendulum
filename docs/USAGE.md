@@ -23,10 +23,10 @@ How to have an Objective written, follow it, and act on its Blocks and Questions
 
 Your coding agent writes it with you: say "File a Pendulum Objective: ..." (the pendulum-file skill). It files and starts on your yes. Before several start, a fresh agent checks them against the code.
 
-An Objective is one outcome, a feature or a bug, useful alone. Small changes in the same code go together; a trivial fix is better as a direct PR. Its rules:
+An Objective is one outcome, a feature, bug or task, useful alone. Small changes in the same code go together; a trivial fix is better as a direct PR. Its rules:
 
 - **It states the goal and the acceptance entries,** listed under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so out-of-scope notes go elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
-- **It carries `pendulum:objective` and `pendulum:draft`.**
+- **Filed with `pendulum:objective` and `pendulum:draft`.**
 - **Its order after another issue** is a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. It starts once its blockers close, or early on its last open blocker's ready, green PR: its own PR, a draft naming that one, is rebased and reviewed after the blocker closes, and the finish card gives the time run early beside the rebase's cost. One added after the start stops it as Draft does until all close; it then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **It holds your decisions.** Otherwise the worker takes the simplest reading and records it as an assumption.
 - **Whoever wrote it can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
@@ -36,7 +36,7 @@ An Objective is one outcome, a feature or a bug, useful alone. Small changes in 
 ```markdown
 ## Goal
 
-`mytool list` can print its records as JSON, so scripts can use them without parsing the table.
+`mytool list` can print its records as JSON. Scripts can then use them without parsing the table.
 
 ## Acceptance
 
