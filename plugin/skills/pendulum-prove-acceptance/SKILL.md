@@ -12,7 +12,7 @@ Show that each acceptance entry is true, in a way a reviewer can run. The person
 
 - **It goes through the real path:** the component that owns the behaviour, the real database, HTTP or CLI surface, or browser, as the repository's testing guide says. A fake, a mock or an in-memory stand-in does not prove an entry.
 - **It would catch the entry being false.** A test of new behaviour fails without the change; a test of kept behaviour passes both ways. Assert exact values, and one lasting test per claim, where the guide puts that kind of test.
-- **It is as quick as the claim allows,** because it runs again on every later change. Wait for an event or set the clock, never sleep. Start a server, browser or database only for a claim about it, and share one that is already running. A long test goes where the repository runs its long ones (nightly, before a release), when it has such a place.
+- **It is as quick as the claim allows,** because it runs again on every later change. Wait for an event or set the clock, never sleep. Start a server, browser or database only when the entry's real path uses it; tests share the suite's own, each with its own data. A new test the testing guide counts as long goes where the guide puts long ones, once you have run it here and put the result in pr.md. An existing test stays where it is.
 - **You ran it.** When a repository has its own skill or guide for running the project, follow it, look at the result as a user would, and name it in pr.md.
 
 Playwright's installed headless shell is the browser that starts in this sandbox; full Chrome is refused.

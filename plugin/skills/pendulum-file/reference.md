@@ -58,15 +58,15 @@ While a line is open, the review of a sub-issue judges the lines that count on i
 
 Pendulum may say in a comment that Objectives linked by dependencies look like one project, with a drafted parent. Asked to file it: file the draft as an Objective on the user's yes, then add each named Objective as its sub-issue (`gh api repos/OWNER/NAME/issues/<parent>/sub_issues -F sub_issue_id=<that issue's id>`).
 
+A change of mind is an edit of the parent's list: a reworded line counts as a new one. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
+
 ### Speed
 
 Speed matters as much as cost: how long the result takes to use, and how much time, processor and memory it takes to build and check. Tune it once most of the project is built, since before that nobody can measure where the time goes, and what was tuned may still be replaced.
 
-- **Give it a line and a place.** The parent's list says what must be quick, in the user's words where they gave any. One Objective of the set delivers it, blocked by the ones that build the main pieces. It measures the whole, fixes the biggest cause first and gives the numbers before and after.
+- **Give it a line and a place.** The parent's list has one line a reviewer can check: the limit the user gave, else that the whole was measured, its biggest cause fixed, and both numbers given. One Objective of the set delivers that line, blocked by the ones that build the main pieces, and stops there. Its measurement is the one test of the whole that is a sub-issue's (step 4).
 - **File no tuning before that**, unless something is too slow to use or holds up the other Objectives. Then file that one thing, with its measurement.
 - **A limit the user states** (an answer within a second) is an acceptance entry of the Objective it is about, from the start.
-
-A change of mind is an edit of the parent's list: a reworded line counts as a new one. Nothing running stops for it. A list too long for one issue is split by area: each area is a parent under the top one.
 
 ## Proof after the merge
 
