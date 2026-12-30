@@ -4,7 +4,7 @@
 
 <h1 align="center">Clockgrove Pendulum</h1>
 
-<p align="center"><strong>Turn a GitHub issue into a reviewed, merged pull request, with the coding agent you already use.</strong></p>
+<p align="center"><strong>Say what you want, start it, and come back to a reviewed, merged pull request.</strong></p>
 
 <div align="center">
 
