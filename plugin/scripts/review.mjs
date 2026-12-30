@@ -324,6 +324,10 @@ function validationBrief(commands) {
   return `Validation commands: ${validation}. Commands for single tests only: ${named_tests}.`;
 }
 
+// A reviewer that tests a doubt on whole groups of tests, or runs again what validation runs, takes longer than its reading (#1949).
+const RUNS_BRIEF =
+  "Never run a suite, a group of test files or the tests the PR touched to see whether they pass or how long they take: the validation commands and the repository's required checks run on this commit without you, and a red one holds the merge. Run something only to settle a doubt that reading leaves open, and then one test by its name: once on the code as it is and once with the break, with a time limit that fits it, in the background too. To learn whether any test covers a behaviour, search for the tests that reach it and read them; do not run many to see which one fails. Make the break, and any file you add, in a copy of the tree under `$TMPDIR` (`git archive`, with the installed packages linked in), never in this checkout: another pass may be reading it. Packages of the repository that depend on each other must resolve to the copy too, else its tests load this checkout's code and never see the break. A proof the PR body names that neither the validation commands nor the required checks run, you may run once when you doubt it. Measure a figure again only when the diff or the issue gives you a reason to doubt that figure, and say the reason in your comment.";
+
 export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, validation = [], decisions = [], project = null, part = null, handover = null, since = null, scoped = null, conflicts = null, conflictOnly = false, merges = null, earlier = false, policy = "all", generated = null, lfsLeftOut = null, ruleFiles = null, ruleBase = null, ciOpen = false }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
@@ -339,6 +343,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ruleFilesBrief(ruleFiles, ruleBase),
     ...(validation.length ? [validationBrief(validation)] : []),
+    RUNS_BRIEF,
     ...(part ? [splitPartBrief(part)] : []),
     ...(project?.lines.length ? [linesBrief(project.parent, project.lines)] : []),
     ...(since ? [sinceBrief(since, { scoped, conflicts, conflictOnly })] : []),
@@ -396,6 +401,7 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
     '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
     "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the id of the acceptance entry the finding falls under, exactly as the issue's list gives it, else `foundation`.",
     ...(validation.length ? [validationBrief(validation)] : []),
+    RUNS_BRIEF,
     ...(since ? [sinceBrief(since, { judge: false, scoped, conflicts, conflictOnly })] : []),
     ...(earlier ? [earlierBrief('under "Earlier findings" below')] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
@@ -1678,7 +1684,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
       : question
         ? `A maintainer answered PR #${prNumber}'s question and marked it ready. Apply the decisions below to the branch: they are the specification where they differ from your assumptions. Update the Assumptions in \`$PENDULUM_OUT/pr.md\` (start from \`$PENDULUM_IN/pr.md\`) so no answered item starts with QUESTION: any more.${red ? ` ${redAsk}` : ""}`
         : `${redAsk} There are no reviewer comments to answer: write no replies.${recorded ? " Apply the maintainers' decisions below as well." : ""}`;
-  const how = `${ask} Never fetch, pull, rebase or merge: Pendulum keeps the branch up to date. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
+  const how = `${ask} Never fetch, pull, rebase or merge: Pendulum keeps the branch up to date. Run the validation commands once, run again only what was red, commit, write your exit record, and stop: Pendulum pushes the branch.`;
   return [
     taskCard.trimEnd(),
     "",

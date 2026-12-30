@@ -25,7 +25,7 @@ An implementer sees only its brief: give it the item, the files it owns, the con
 - Speed matters as much as cost, but tune it only where an entry asks or a measurement shows it is too slow to use or holds up other work: a cache for a cost nobody has measured is more to maintain. Plain waste is never fine: work done again on input that has not changed, one request per item where one brings them all, independent reads one after another, a fixed wait where there is an event to wait for.
 - Leave out scaffolding: temporary tests, debug output, answered TODOs.
 - Comment code only where it cannot explain itself.
-- Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
+- Run the repository's formatter on the integrated tree, then the tests of what you built.
 - Commit as you go on `pendulum/<issue>`, naming the checklist item.
 
 ## Making something faster

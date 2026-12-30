@@ -121,9 +121,8 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     max_parts: String(maxParts),
     ...validationLists(validation),
     command_completion: commandCompletion[harness] ?? commandCompletion.other,
-    validation_note: checks.length
-      ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
-      : `Before you stop, run the tests your change touches, not the whole suite: Pendulum runs every validation command${budget ? " and the budget command" : ""} on the head it pushes and sends each red back to you.`,
+    // Once by the builder too: a red it would have seen costs a whole fix pass in a new session (#1948).
+    validation_note: `While you work, run the tests of what you just wrote or changed. ${splitValidation(validation).whole.length ? "Once the change is finished, run the validation commands once, fix what they show, and run again only what was red" : "Before you stop, run the tests your change touches, not the whole suite"}. Pendulum's own validation of the head it pushes is what counts: ${checks.length ? `the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}), run by CI in parallel` : `every validation command${budget ? " and the budget command" : ""}, each red sent back to you`}.`,
     budget_command: budget || "none",
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",

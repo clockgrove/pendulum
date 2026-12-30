@@ -6,7 +6,7 @@ user-invocable: false
 
 # Plan the Objective
 
-Decide what will be built and how each acceptance entry will be proved, before any code. The plan is what a person and the reviewer read to see your choices, and what Pendulum checks your delivery against.
+Decide what will be built and how each acceptance entry will be proved, before any code. People read it for your choices, and Pendulum checks your delivery against it.
 
 Read the issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDULUM_IN/decisions.md`), the repository's instructions and any skill of its own that fits the work. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`.
 
@@ -17,13 +17,13 @@ Write `$PENDULUM_OUT/plan.md` and `plan.json` (the task card gives its format), 
 1. **Goal**, in two or three sentences of your own. Where it and the issue differ, the issue wins.
 2. **Checklist.** Items with an id (`i1`), each serving an acceptance entry and listing in plan.json the files it changes.
 3. **Assumptions.** Each default, reading, library or name you chose that the issue leaves open, numbered, so a person can overrule it.
-4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them and list each one you change in its item's `files`, since a missed consumer is the commonest way a correct change breaks something. For each file an item adds an entry to, follow pendulum-shared-files, so parallel work does not collide there. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
+4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them and list each one you change in its item's `files`, since a missed consumer is the commonest way a correct change breaks something. For each file an item adds an entry to, follow pendulum-shared-files. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
 
 A mechanism an entry needs and the repository lacks is part of this Objective: plan it as an item, and never fake it.
 
 ## Parts
 
-One PR is the default. Give an item a later `part` only when its change belongs to another package or adopter, or its proof needs another runner (an engine, device or live service); size and budget are no reason.
+One PR is the default. Give an item a later `part` only when it cannot be built or proved until an earlier part is merged, released or deployed, its proof needs another runner (an engine, device or live service), or a recorded decision asks for it, and say which in its text. Size, budget and several packages are no reason.
 
 ## Choose or ask (the Question rule)
 
@@ -41,6 +41,6 @@ Put each on its own line in plan.md, then why; Pendulum reads these lines. Delet
 - `Needs-Handover: <path>`: a protected file the plan changes.
 - `Needs-Host: <host>`: a host the work reaches (to install, build or test) beyond GitHub and the npm and Yarn registries.
 
-Another repository's change, or a proof you cannot run (`unrun`, or one that needs a host the sandbox denies: try the host first), is a Question to ask now. Write plan.md, plan.json and a `question` exit record, and stop before any code, however small, since work built on it may be thrown away.
+Another repository's change, or a proof you cannot run (`unrun`, or one that needs a host the sandbox denies: try the host first), is a Question to ask now. Write plan.md, plan.json and a `question` exit record, and stop before any code, however small.
 
 Next: pendulum-implement-split.

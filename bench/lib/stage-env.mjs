@@ -12,11 +12,12 @@ import { whichSync } from "../../plugin/scripts/lib/proc.mjs";
  * process in srt (harnessOuterSettings) and its commands in Claude Code's own sandbox (PENDULUM_LOCAL_SANDBOX), on the
  * job's empty home with the login's folder named (CLAUDE_CONFIG_DIR, as an account's), no network but the model's own
  * hosts, every credential store denied, and nothing of the home readable but its tree, its home and temp directory, the
- * login's folder (its projects denied: other jobs' transcripts) and the harness's install. `plugin`: the job loads
- * Pendulum's skills and agent definitions as a stage does, from the copy checkout.mjs installPlugin makes in the usage
- * directory when given this env (claudePlugin), never from the tree's .claude or the developer's installed plugins.
+ * login's folder (its projects denied: other jobs' transcripts) and the harness's install. `plugin`: the folder of the
+ * plugin the job runs, perhaps another checkout's; it loads Pendulum's skills and agent definitions as a stage does,
+ * from the copy checkout.mjs installPlugin makes in the usage directory when given this env (claudePlugin), never from
+ * the tree's .claude or the developer's installed plugins.
  */
-export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
+export function stageEnv({ root, tree, home, tmp }, { plugin = null } = {}) {
   const realHome = homedir();
   const loginEnv = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || join(realHome, ".claude") };
   const own = stageLogin("claude", loginEnv, realHome);
@@ -48,7 +49,7 @@ export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
   outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, "/tmp", "/var/tmp", "/dev/shm"];
   // Re-opened under the home's read-deny: the job's own directories, the login's folder, Pendulum's sandbox probe,
   // and what the sandboxes themselves run (srt's own package).
-  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT)), ...sandboxReads];
+  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT)), ...(plugin ? [plugin] : []), ...sandboxReads];
   const outerFile = join(sandboxDir, "srt-harness.json");
   writeFileSync(outerFile, JSON.stringify(outer, null, 2));
   const gitFile = join(sandboxDir, "srt-git.json");
