@@ -4,10 +4,11 @@
 // chose (its changes to tracked files, the new files it staged) and checks exact facts only (outbox.mjs result). Whether the resolution is right is judged once, where changes
 // are judged: by the repository's checks on the pull request and the review of the resolution (review.mjs
 // resolutionBrief). What the harness does with git is never read.
+import { githubNow } from "./github.mjs";
 import { USAGE_LIMIT, ranNoTurn } from "./harness.mjs";
 import { shellQuote } from "./handover.mjs";
 import { commandFailed, log } from "./inputs.mjs";
-import { QUESTION_CAUSE, conflictFiles, cutOffStop, decisionsSection, standingQuestions } from "./logic.mjs";
+import { QUESTION_CAUSE, conflictFiles, cutOffStop, decisionsSection, ontoRecord, standingQuestions } from "./logic.mjs";
 import { unreachable } from "./network.mjs";
 import { cutOffStands } from "./usage.mjs";
 
@@ -25,6 +26,13 @@ export function manualConflict(draft, defaultBranch, branch, cause = "") {
   if (!draft || draft.problem) return "";
   const where = draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
   return where ? `merging ${defaultBranch} into ${branch}${cause ? ` ${cause}` : ""} conflicts ${where}` : "";
+}
+
+/** Give a protected conflict back to its owner before touching the checkout. */
+export async function manualUpdate({ repo, issue, token, defaultBranch, branch }, draft, notify) {
+  const reason = manualConflict(draft, defaultBranch, branch);
+  if (reason && draft.handover.length) await notify(repo, issue, { paths: draft.handover, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
+  return reason;
 }
 
 export const manualMergeFix = (defaultBranch, branch) => `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving those files, and pushing it.`;
@@ -338,13 +346,13 @@ export async function pushUpdate(outbox, { sha, how }, onto) {
  * met (outbox.mjs push, #1348), which the checkout is on instead, the update not pushed; {conflict: draft, onto} when the
  * update conflicts, handed to the stage like a conflict on the PR; {refused} when the push was refused.
  */
-export async function updateToTested({ outbox, prNumber, red, resolveConflicts = false }) {
+export async function updateToTested({ outbox, prNumber, red, resolveConflicts = false, mergeOnly = false }) {
   const tested = await testedBaseOwed({ outbox, prNumber, red, refresh: false });
   if (!tested) return {};
   const dirty = await trackedChanges(outbox);
   if (dirty) return { dirty, onto: tested.onto };
   if ((await outbox.refresh().then(() => true, (e) => unread(e, "the default branch could not be fetched again"))) === null) return {};
-  const up = await outbox.update(outbox.author);
+  const up = await outbox.update(outbox.author, { mergeOnly });
   if (!up.sha || (resolveConflicts && up.draft?.stages.size)) return { conflict: up.draft, onto: tested.onto };
   // An untracked file the checkout holds at a path the update adds (a pass's own, the files #1353 is about) would be
   // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
@@ -357,6 +365,49 @@ async function trackedChanges(outbox) {
   const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
   if (status.code !== 0) return `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})`;
   return String(status.stdout).trim() ? "the checkout holds uncommitted changes to tracked files" : "";
+}
+
+export async function recordConflict({ repo, issue, token }, number, rebase, defaultBranch, draft, write) {
+  rebase.base = draft.onto;
+  rebase.onto = { from: draft.from, base: draft.onto, files: [...draft.stages.keys()] };
+  rebase.resolutions += 1;
+  log(`resolution ${rebase.resolutions} onto ${defaultBranch}@${draft.onto}`);
+  const line = ontoRecord(issue, { ...rebase.onto, defaultBranch, at: new Date(githubNow()).toISOString() });
+  await write(repo, number, issue, line, token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
+}
+
+export async function checkoutDraft(outbox, defaultBranch, draft) {
+  const on = await outbox.putOnDraft(draft);
+  if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
+  if (on.warning) log(`warning: ${on.warning}`);
+}
+
+/** A stage owns the checkout until this update has stopped or installed the new head. */
+export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, on, up) {
+  if (await protectedConflict(up.draft)) return { finished: true };
+  on.reset();
+  rebase.validating = true;
+  try {
+    if (!up.draft.stages.size) {
+      rebase.base = up.draft.onto;
+      if (!(await takeRebase(up))) return { finished: true };
+    } else {
+      await recordConflict(job, number, rebase, defaultBranch, up.draft, on.recordOnPr);
+      on.beforeDraft?.();
+      await checkoutDraft(outbox, defaultBranch, up.draft);
+      const cap = on.stopped();
+      if (cap) return { mergeStopped: true, harness: cap };
+      const unresolved = await on.resolve(up.draft);
+      if (await on.blockedOnMerge?.()) return { finished: true };
+      if (unresolved || !(await outbox.push())) return { mergeStopped: true, unresolved };
+    }
+    const harness = on.stopped();
+    if (harness) return { mergeStopped: true, harness };
+    if (!(await on.installOnMerge())) return { finished: true };
+    return { resolved: true };
+  } finally {
+    rebase.validating = false;
+  }
 }
 
 /** A conflict found while validating a pushed head. updateToTested may already have fetched and built its draft. */

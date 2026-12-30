@@ -3,13 +3,14 @@ import { join, resolve } from "node:path";
 import { STAGE_WAIT, writeWhole } from "../stage-host.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { backend } from "./backend.mjs";
-import { ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
+import { githubNow, ReadCache, keepStageReads, labelScope, repoOf } from "./github.mjs";
 import { USAGE_LIMIT, srtBack, stageLimits } from "./harness.mjs";
 import { log, postedError } from "./inputs.mjs";
 import { refusalExit, stageReadsFile } from "./local.mjs";
 import { protectedPaths } from "./logic.mjs";
 import { OUTAGE, isGithubOrigin, unreachable, waitOutages } from "./network.mjs";
 import { SRT_GONE, onCommandActivity } from "./proc.mjs";
+import { leaseOf, leaseVerdict } from "./reconcile.mjs";
 import { stageSealKey } from "./seal.mjs";
 import { deadline, outageExit, usageLimitExit } from "./session.mjs";
 
@@ -88,8 +89,29 @@ export async function stageSetup(inputs, args, startedAt) {
   return { repo, checkout, watch, sealKey, deadlineAt, local, reads, protectedList };
 }
 
+class LeaseLost extends Error {}
+
+/** The outbox calls this before every send, retries included. */
+export function stagePush({ repo, issue, token, progress, stage }, st, listComments, running) {
+  return async () => {
+    const comments = await listComments(repo, issue, { ...token, fresh: true });
+    const lease = leaseOf(comments, issue, githubNow());
+    if (leaseVerdict(lease, st.leased.holder) !== "mine") {
+      progress.lost(lease);
+      throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
+    }
+    await running?.();
+  };
+}
+
 /** What a stage does with a failure its run let through. Returns whether to throw it again (a crash). */
-export async function stageFailed(e, { stage, issue, local, records, deadlineAt, goOn, pause = null, notify, block, finish }) {
+export async function stageFailed(e, { st, stage, issue, local, records, deadlineAt, goOn, pause = null, notify, block, finish }) {
+  if (e instanceof LeaseLost) {
+    await st.stopLease();
+    st.leased = null;
+    await finish("skipped", e.message);
+    return false;
+  }
   // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
   const refused = refusalExit(e, { stage, issue });
   if (refused) {

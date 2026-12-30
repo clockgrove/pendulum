@@ -388,7 +388,9 @@ export const mathObjective = (fn, goal, cases, { extra = [], also = [], by } = {
 });
 
 /** A conflict resolved during validation or after a send-back leaves a two-parent commit on the PR's branch. */
-const mergesOn = async (c, pr) => (await ghApi(`repos/${c.repo}/pulls/${pr}/commits?per_page=100`, { paginate: true })).filter((x) => x.parents?.length === 2).map((x) => x.sha);
+const mergesOn = async (c, pr, bases = null) => (await ghApi(`repos/${c.repo}/pulls/${pr}/commits?per_page=100`, { paginate: true }))
+  .filter((x) => x.parents?.length === 2 && (!bases || bases.includes(x.parents.map((p) => p.sha).join(":"))))
+  .map((x) => x.sha);
 
 /** One commit of the operator's adding `path` (`text`) on `parent`, made with GitHub's git data API; no ref moves. */
 const operatorCommit = async (c, { parent, path, text, message }) => {
@@ -2318,14 +2320,14 @@ export const SCENARIOS = [
   },
   {
     name: "protected-rebase",
-    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
-    issues: "#928, #1013, #1206",
+    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs", "plugin/scripts/lib/update.mjs", "plugin/scripts/lib/session.mjs"],
+    issues: "#928, #1013, #1206, #1919",
     minutes: 130,
-    proves: "while main changes a file under .agents/skills/, which the agent's sandbox cannot write and Pendulum's commit hook refuses, the review stage's answer pass starts on Pendulum's update of the branch with it, and a PR sent back for a conflict merges through its conflict pass: Pendulum merges main in, the pass edits only the conflicted file and Pendulum commits the merge; no Block, a merge commit on the PR, and main keeps every change",
-    cost: "one small Objective, its answer pass and rebase stage; the setup and direct PRs' CI and queue runs",
+    proves: "review brings in a protected skill before any send-back. A conflict in the data file resolves in place or on send-back, with a recorded merge, no Block and both changes intact",
+    cost: "one small Objective, an answer and a conflict pass, setup and direct PR checks and queue runs",
     changes: "merges a setup PR writing data/<fn>.json, a direct PR adding .agents/skills/<fn>/SKILL.md, and one changing that line and the skill file; posts a maintainer's comment on the Objective's PR",
     bases: ["isPerfectNumber"],
-    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/, looking for the Objective's PR meanwhile", "not exercised if that PR is already queued or merged; else comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file (not exercised if that one conflicts because the Objective's PR merged first)", "assert the PR's head took the skill file from main before any send-back: the review stage updated it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR with a merge commit on its branch, both changes on main", "take the skill file off main; sweep"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/, looking for the Objective's PR meanwhile", "not exercised if that PR is already queued or merged; else comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file (not exercised if that one conflicts because the Objective's PR merged first)", "assert the PR's head took the skill file from main before any send-back: the review stage updated it", "wait for the Objective to end; assert merged, no Block, a recorded conflict and its merge on the branch, both changes on main", "take the skill file off main; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) and mark it built`,
@@ -2394,19 +2396,19 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
-      const sendBacks = await sendBackMarks();
-      c.evidence.sendBacks = sendBacks;
+      c.evidence.sendBacks = await sendBackMarks();
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
       if (took !== "review") return c.notExercised(`PR #${pr.number}'s review stage never updated it with ${skill} (${took} first)`);
-      if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
+      const bases = prNotes(await c.issueComments(pr.number), n, "onto").map((note) => note.key);
+      if (!bases.length) return c.fail(`PR #${pr.number} has no record of resolving the conflict`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      c.evidence.merges = await mergesOn(c, pr.number);
-      if (!c.evidence.merges.length) return c.fail(`PR #${pr.number} was sent back but holds no merge commit: its update was a rebase`);
+      c.evidence.merges = await mergesOn(c, pr.number, bases);
+      if (!c.evidence.merges.length) return c.fail(`PR #${pr.number} has no merge of the recorded head and base`);
       const line = JSON.parse(await c.raw(data));
       c.evidence.data = line;
       if (line.status !== "built" || line.owner !== "drill") return c.fail(`main's ${data} is ${JSON.stringify(line)}: a change was lost`);
-      if ((await c.raw(skill).catch(() => null)) === null) return c.fail(`${skill} is not on main after PR #${pr.number} merged`);
-      return c.pass(`the answer pass started on Pendulum's update with ${skill}, sent back ${sendBacks} time(s), merged by Pendulum's merge commit after the conflict pass, PR #${pr.number} merged, both changes on main`);
+      if ((await c.raw(skill).catch(() => null)) !== skillText("changes").trim()) return c.fail(`${skill} lost the direct PR's change`);
+      return c.pass(`review took ${skill}, PR #${pr.number} merged after ${c.evidence.sendBacks} send-back(s), both changes on main`);
     },
   },
   {

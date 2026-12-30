@@ -248,7 +248,7 @@ It counts no human actions or added tests.
 
 ## Siblings that touch the same files
 
-When validation finds a conflict, the work or rebase stage merges the default branch, resolves the conflict and validates the new head. Each new base can get another pass. These merges don't count toward `rebase_limit`. Checks and review judge the result. An answer pass restores a lost change. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept. Without a queue, a PR merely behind gets update-branch.
+Work, rebase and review stages resolve conflicts in place and validate the merge. Review includes the resolution, even at stage start. After an answer, the same stage judges open findings on the new head. Each new base can get another pass without counting toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept. Without a queue, a PR merely behind gets update-branch.
 
 An Objective's known files are its open PR's and plan.json items' `files`; before its plan, none. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 

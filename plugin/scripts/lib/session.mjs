@@ -2164,7 +2164,8 @@ export async function validationLoop(args, run = validationPasses) {
     usage.push(...r.usage);
     given.push(...(r.given ?? []));
     const out = { ...r, passes, usage, ...(given.length ? { given } : {}) };
-    if (!r.conflict) return validationEnd(args, out, kept);
+    // Review may still have a reader on the checkout. It handles the draft once that reader ends.
+    if (!r.conflict || args.deferConflict) return validationEnd(args, out, kept);
     const result = await args.onConflict?.(r.draft);
     if (!result) {
       log(`${args.label || "validation"} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
@@ -2199,7 +2200,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, onConflict = null, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, deferConflict = false, onConflict = null, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -3081,7 +3082,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       log(`${label} pass ${passes}: the PR's head moved to ${v.moved.slice(0, 7)}, a push Pendulum did not wait on; ending for a review of it`);
       return { green: false, passes, lastOutput: "", command: v.command, usage, moved: v.moved };
     }
-    if (v.conflict) return { green: false, passes, lastOutput: "", command: v.command, usage, conflict: true, commandsGreen: !!v.ranCommands };
+    if (v.conflict) return { green: false, passes, lastOutput: "", command: v.command, usage, given, conflict: true, commandsGreen: !!v.ranCommands };
     // Required checks with nothing failed and some not finished (GitHub has not started them, or they still run): no
     // red, so no fix pass, and the pass is not counted. The stage Blocks with the reason.
     if (v.stuck) {
@@ -3222,12 +3223,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     let fixFrom = v.sha;
     updatedRed = null;
     if (v.fromChecks && checks.prNumber && !checks.request) {
-      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha, resolveConflicts: !!onConflict });
+      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha, resolveConflicts: !!onConflict || deferConflict, mergeOnly: deferConflict });
       if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
       if (up.conflict) {
         const files = [...up.conflict.stages.keys()];
         log(`${label} pass ${passes}: the update to the base GitHub tested at ${up.onto.slice(0, 7)} conflicts in ${conflictFiles(files)}`);
-        return { green: false, passes, lastOutput: "", command: failed.command, usage, conflict: true, draft: up.conflict };
+        return { green: false, passes, lastOutput: "", command: failed.command, usage, given, conflict: true, draft: up.conflict };
       }
       if (up.dirty) log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, but ${up.dirty}, which moving it would discard: the fix pass runs on the branch as it is`);
       if (up.updated) {

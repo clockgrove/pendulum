@@ -22,14 +22,14 @@ import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, checkoutState, endInstall, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv } from "./lib/harness.mjs";
-import { githubNow, getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady } from "./lib/github.mjs";
+import { getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
+import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
-import { stageFailed, stageSetup } from "./lib/stage.mjs";
+import { stageFailed, stageSetup, stagePush } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -56,7 +56,7 @@ import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
-import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, leaseOf, leaseVerdict, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
@@ -75,7 +75,7 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
-import { EXIT_FILE, conflictBrief, conflictUpdate, draftFiles, droppedBrief, droppedRedoBlock, exitSince, manualConflict, manualMergeFix, pushFields, pushUpdate, resolveMerge, unpushedSaid } from "./lib/update.mjs";
+import { EXIT_FILE, checkoutDraft, conflictBrief, conflictUpdate, draftFiles, droppedBrief, droppedRedoBlock, exitSince, manualConflict, manualMergeFix, manualUpdate, mergeUpdate, recordConflict, pushFields, pushUpdate, resolveMerge, unpushedSaid } from "./lib/update.mjs";
 import { referenceReader } from "./lib/uses.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
@@ -396,8 +396,6 @@ export async function workPlanGate({ repo, issue, token, inputs, records, tmp },
   return { decision, decisionStage, passCap, planned, planText, decisionsNow };
 }
 
-class WorkLeaseLost extends Error {}
-
 export async function workBranch({ repo, issue, token, inputs, tmp, deadlineAt, protectedList, usageDir, pendulumTree, keeper, app }, st, { prNow, stack, built, aheadPhase }, on) {
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git
@@ -416,15 +414,7 @@ export async function workBranch({ repo, issue, token, inputs, tmp, deadlineAt, 
   let outbox;
   try {
     outbox = await on.openOutbox({ branch, defaultBranch, regenerate: inputs.regenerate, stack, ahead: built, checkout: st.checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: st.access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [st.checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [st.checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
-    outbox.beforePush = async () => {
-      const comments = await on.listComments(repo, issue, { ...token, fresh: true });
-      const lease = leaseOf(comments, issue, githubNow());
-      if (leaseVerdict(lease, st.leased.holder) !== "mine") {
-        st.progress.lost(lease);
-        throw new WorkLeaseLost("the work stage could not confirm its lease before pushing");
-      }
-      await beforeExit?.();
-    };
+    outbox.beforePush = stagePush({ repo, issue, token, progress: st.progress, stage: "work" }, st, on.listComments, beforeExit);
   } catch (e) {
     // The head it was to be built on is gone before anything was built on it: the record says so, and its blocker
     // stops the stage as it stops any other (stop.mjs confirmRunning).
@@ -568,9 +558,8 @@ export async function workRebase({ inputs, repo, issue, token }, st, { preparing
   // resolve, never the agent's. The hand-over notice on the issue names the paths, and the stage Blocks. So does a
   // conflict no pass can resolve by editing text (outbox.mjs draft `person`: a binary file, a symlink, a rename).
   const protectedConflict = async (draft) => {
-    const reason = manualConflict(draft, defaultBranch, branch);
+    const reason = await manualUpdate({ repo, issue, token, defaultBranch, branch }, draft, on.handoverRebase);
     if (!reason) return false;
-    if (draft.handover.length) await on.handoverRebase(repo, issue, { paths: draft.handover, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
     await on.block({ reason, fix: manualMergeFix(defaultBranch, branch), cause: "work", stage: "rebase" });
     await on.finish("blocked", reason);
     return true;
@@ -618,15 +607,6 @@ export async function workRebase({ inputs, repo, issue, token }, st, { preparing
     return true;
   };
   return { rebase, regenerateAt, regeneration, prComments, sentBack, protectedConflict, since, takeRebase };
-}
-
-async function recordConflict({ repo, issue, token }, number, rebase, defaultBranch, draft, write) {
-  rebase.base = draft.onto;
-  rebase.onto = { from: draft.from, base: draft.onto, files: [...draft.stages.keys()] };
-  rebase.resolutions += 1;
-  log(`resolution ${rebase.resolutions} onto ${defaultBranch}@${draft.onto}`);
-  const line = ontoRecord(issue, { ...rebase.onto, defaultBranch, at: new Date(githubNow()).toISOString() });
-  await write(repo, number, issue, line, token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
 }
 
 export async function workSendBack(job, st, { defaultBranch, branch, outbox, botWho, continued, openPr, planned, rebase, sentBack, protectedConflict, since, takeRebase }, on) {
@@ -788,42 +768,16 @@ export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st,
   return { installTree, install, scratch, installNote, deferredInstall };
 }
 
-async function checkoutDraft(outbox, defaultBranch, draft) {
-  const on = await outbox.putOnDraft(draft);
-  if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
-  if (on.warning) log(`warning: ${on.warning}`);
-}
-
 /** The work stage still owns the checkout. A declined update leaves the PR to the dispatcher. */
 export async function workConflict(job, st, { outbox, defaultBranch, stacked, rebase, protectedConflict, takeRebase }, on, draft) {
   if (stacked || !st.pr || on.stopped()) return null;
   const up = await conflictUpdate(outbox, { draft, last: rebase.base });
   if (!up || on.stopped()) return null;
   if (st.rebaseStage) st.rebaseStage.conflict = true;
-  if (await protectedConflict(up.draft)) return { finished: true };
-  on.reset();
-  rebase.validating = true;
-  try {
-    if (!up.draft.stages.size) {
-      rebase.base = up.draft.onto;
-      if (!(await takeRebase(up))) return { finished: true };
-    } else {
-      await recordConflict(job, st.pr.number, rebase, defaultBranch, up.draft, on.recordOnPr);
-      if (job.local && job.inputs.harness === "codex") on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});
-      await checkoutDraft(outbox, defaultBranch, up.draft);
-      const cap = on.stopped();
-      if (cap) return { mergeStopped: true, harness: cap };
-      const unresolved = await on.resolve(up.draft);
-      if (await on.blockedOnMerge()) return { finished: true };
-      if (unresolved || !(await outbox.push())) return { mergeStopped: true, unresolved };
-    }
-    const harness = on.stopped();
-    if (harness) return { mergeStopped: true, harness };
-    if (!(await on.installOnMerge())) return { finished: true };
-    return { resolved: true };
-  } finally {
-    rebase.validating = false;
-  }
+  const beforeDraft = () => {
+    if (job.local && job.inputs.harness === "codex") on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});
+  };
+  return mergeUpdate(job, st.pr.number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, { ...on, beforeDraft }, up);
 }
 
 export function workResolution(rebase, outbox, head) {
@@ -863,15 +817,6 @@ function workChecks({ inputs, repo, issue, token }, st, { branch, outbox, regene
     ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => dispatch({ workflow, checks }, kind) })
     : null;
   return { cross, paths };
-}
-
-async function workFailure(e, st, options) {
-  if (e instanceof WorkLeaseLost) {
-    await st.stopLease();
-    st.leased = null;
-    return options.finish("skipped", e.message);
-  }
-  if (await stageFailed(e, options)) throw e;
 }
 
 async function main() {
@@ -1109,7 +1054,7 @@ async function main() {
   try {
     await run();
   } catch (e) {
-    await workFailure(e, st, { stage: "work", issue, local, records, deadlineAt, goOn: st.limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish });
+    if (await stageFailed(e, { st, stage: "work", issue, local, records, deadlineAt, goOn: st.limits?.limit, pause: pauseRead, notify: inputs.notify, block: applyWork, finish })) throw e;
   }
 
   async function run() {

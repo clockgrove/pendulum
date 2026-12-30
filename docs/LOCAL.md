@@ -230,7 +230,7 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 Pendulum checks the bundled branch in `.pendulum/<issue>/.private/`, pushes with a lease on the last head and verifies the result.
 Every git command on the clone runs inside `srt`, isolating the clone's `.git`.
 
-Work and rebase stages keep their slot to resolve conflicts found during validation, reinstall and validate again. A repeated conflict on the same base goes back to the dispatcher.
+Work, rebase and review stages resolve conflicts in place, reinstall and validate. A repeat on the same base returns to the dispatcher.
 
 ### Hand-off
 
