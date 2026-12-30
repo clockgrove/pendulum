@@ -13,7 +13,7 @@ import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { INSTALLS, chooseInstalls, commandEnd, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
+import { INSTALLS, checkoutRefs, checkoutSettings, chooseInstalls, commandEnd, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { borrow, freshGitStore, gitStoreDir } from "./git-store.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
@@ -34,6 +34,16 @@ import { jsonMerge } from "./json-merge.mjs";
 // The name a draft merge is handed to the checkout under (putOnFromMirror), as refs/pendulum/draft.
 const DRAFT_REF = "draft";
 const parentArgs = (draft) => draftPlan(draft).parents.flatMap((p) => ["-p", p]);
+
+// Pin the endpoint above .lfsconfig. A missing download leaves a pointer.
+function lfsSettings(remote) {
+  const endpoint = lfsEndpoint(remote);
+  return {
+    ...(endpoint && { [`lfs.${endpoint}.access`]: ["basic"] }),
+    ...Object.fromEntries((lfsPinConfig(remote) || []).map(([k, v]) => [k, [v]])),
+    "lfs.skipdownloaderrors": ["true"],
+  };
+}
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
 export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key";
@@ -656,26 +666,39 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return head;
   };
 
+  box.passRefs = async (kept) => {
+    const [head, known] = await checkoutRefs(checkout, agentEnv, ["HEAD", `refs/remotes/origin/${defaultBranch}`]);
+    return { head: kept || head || null, known };
+  };
+
   /**
    * Hand the agent's checkout what the mirror has (the default branch, and the Objective's branch as staged or pushed, or
    * `extra` commits Pendulum made) as a bundle on a pipe, fetched into its remote-tracking refs inside its sandbox.
    * Pendulum never fetches into the checkout itself.
    */
-  box.feed = async (extra = {}) => {
+  box.feed = async (extra = {}, { known, move } = {}) => {
     const refs = [`refs/remotes/origin/${defaultBranch}`, ...(expected ? [`refs/remotes/origin/${branch}`] : [])];
     for (const [name, sha] of Object.entries(extra)) {
       await must(["update-ref", `refs/pendulum/${name}`, sha]);
       refs.push(`refs/pendulum/${name}`);
     }
-    const known = (await exec(...agent(["rev-parse", "--verify", "-q", `refs/remotes/origin/${defaultBranch}^{commit}`]), { env: agentEnv })).stdout.trim();
+    if (known == null) [known] = await checkoutRefs(checkout, agentEnv, [refs[0]]);
     const nots = SHA.test(known) && (await git(["cat-file", "-e", `${known}^{commit}`])).code === 0 ? ["--not", known] : [];
     let bundle = await git(["bundle", "create", "-q", "-", ...refs, ...nots], { encoding: "buffer", maxBytes: 4 * 1024 ** 3 });
     // Nothing new since what the checkout has: an empty bundle is refused, so the refs alone go over.
     if (bundle.code !== 0) bundle = await git(["bundle", "create", "-q", "-", ...refs], { encoding: "buffer", maxBytes: 4 * 1024 ** 3 });
     if (bundle.code !== 0) throw new Error(`the mirror could not bundle ${refs.join(", ")}`);
-    const script = 'f="$(mktemp)" && cat > "$f" && git -C "$1" fetch -q --no-tags --update-head-ok "$f" "+refs/remotes/origin/*:refs/remotes/origin/*" "+refs/pendulum/*:refs/pendulum/*"; rc=$?; rm -f "$f"; exit $rc';
-    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout]), { env: agentEnv, input: bundle.stdout });
-    if (r.code !== 0) throw commandFailed("the checkout could not take the default branch", r);
+    // A requested checkout runs only after a successful fetch. Mark that boundary even if the checkout fails.
+    const script = String.raw`
+      f="$(mktemp)" || exit $?
+      cat > "$f" && git -C "$1" fetch -q --no-tags --update-head-ok "$f" "+refs/remotes/origin/*:refs/remotes/origin/*" "+refs/pendulum/*:refs/pendulum/*"
+      rc=$?; rm -f "$f"; [ "$rc" = 0 ] || exit "$rc"
+      shift
+      if [ "$#" -gt 0 ]; then printf '\0'; exec "$@"; fi
+    `;
+    const r = await exec(...boxed(["sh", "-c", script, "sh", checkout, ...(move || [])]), { env: agentEnv, input: bundle.stdout });
+    if (move && r.stdout.includes("\0")) return r;
+    if (r.code !== 0 || move) throw commandFailed(`the checkout could not take ${refs.join(", ")}`, r);
     return base;
   };
 
@@ -704,10 +727,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * Returns {code, error}: error is git's own cause (gitError), "" on success; with `mounts` when its sandbox never
    * started it (proc.mjs launchMarked), for the caller's notice (inputs.mjs commandFailed).
    */
-  box.putOn = async (ref) => {
-    const script = 'git -C "$1" rebase --quit >/dev/null 2>&1; git -C "$1" cherry-pick --quit >/dev/null 2>&1; exec git -C "$1" checkout -q -f -B "$2" "$3"';
-    const r = await agentMove(["sh", "-c", script, "sh", checkout, branch, ref]);
-    return { code: r.code, error: r.code === 0 ? "" : gitError(r.stderr) || `exit ${r.code}`, ...(r.mounts ? { mounts: r.mounts } : {}) };
+  box.putOn = async (ref, { feed, known, keptRef = "" } = {}) => {
+    const script = `
+      ref=$3
+      if [ -n "$4" ]; then
+        if sha=$(git -C "$1" rev-parse --verify -q "$4^{commit}"); then
+          ref=$4; echo "$sha"
+        elif [ "$?" != 1 ]; then echo "error: git rev-parse $4 failed" >&2; exit 1; fi
+      fi
+      git -C "$1" rebase --quit >/dev/null 2>&1
+      git -C "$1" cherry-pick --quit >/dev/null 2>&1
+      exec git -C "$1" checkout -q -f -B "$2" "$ref" >&2
+    `;
+    const inner = ["sh", "-c", script, "sh", checkout, branch, ref, keptRef || ""];
+    const r = feed ? await box.feed(feed, { known, move: noSmudge(inner) }) : await agentMove(inner);
+    const kept = keptRef && r.stdout.trim();
+    return { code: r.code, error: r.code === 0 ? "" : gitError(r.stderr) || `exit ${r.code}`, ...(r.mounts ? { mounts: r.mounts } : {}), ...(keptRef ? { kept: kept || null } : {}) };
   };
 
   /**
@@ -791,7 +826,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   /**
    * #1595: the branch's work `sha`, which is on no branch on GitHub (a new branch whose catch-up conflict stopped the
    * stage), kept in the Objective's clone under `ref` (logic.mjs unpushedRef), as the agent: where a local route's next
-   * work stage starts (box.unpushed). The ref, or null when the clone could not take it.
+   * work stage starts (box.putOn). The ref, or null when the clone could not take it.
    */
   box.keepUnpushed = async (ref, sha) => ((await box.agentGit(["update-ref", ref, sha]).catch(() => null))?.code === 0 ? ref : null);
   /** Forget what is kept for the branch (box.keepUnpushed), whichever restart it is from. */
@@ -799,12 +834,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     const kept = await box.agentGit(["for-each-ref", "--format=%(refname)", `${unpushedRefs(branch)}/`]).catch(() => null);
     for (const ref of String(kept?.stdout ?? "").split("\n").filter(Boolean)) await box.agentGit(["update-ref", "-d", ref]).catch(() => null);
   };
-  /** The commit `ref` (box.keepUnpushed) names in the clone, or null. */
-  box.unpushed = async (ref) => {
-    const r = await box.agentGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => null);
-    return (r?.code === 0 && r.stdout.trim()) || null;
-  };
-
   /** Save only committed source for a fresh validation; all agent reads run inside its sandbox. No push or passing receipt. */
   box.keepInterruptedSource = async (anchor, bundle, inherited = false) => {
     const on = await box.agentGit(["symbolic-ref", "-q", "HEAD"]);
@@ -1346,38 +1375,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * checkout's store, no git there ever needs an LFS download, Pendulum's own or the harness's (#76).
    */
   /** The head the checkout's Git LFS media was last set up from (lfsSetup, lfsHandOver): what lfsOnRequest reads. */
-  let lfsHead = null;
+  const stageGit = {};
   const workingSet = async (head) => {
     const own = expected ? (await git(["rev-list", expected, "--not", base])).stdout.split("\n") : [];
     return [...new Set([head, base, ...own].map((r) => String(r || "").trim()).filter((r) => SHA.test(r)))];
   };
 
-  /** Whether the checkout's git has a Git LFS smudge filter (in its own config or one it inherits). */
-  const hasFilter = async () => {
-    const r = await box.agentGit(["config", "--get-regexp", "^filter\\.lfs\\.(process|smudge)$"]);
-    return r.code === 0 && !!String(r.stdout).trim();
+  // Before the first feed, the mirror already knows both trees. Only the media needs the checkout on its branch.
+  box.configure = async (settings, files, head = expected || base) => {
+    const used = (await routedAt(head)) || (head !== base && await routedAt(base));
+    const lfs = used && !!(await lfsVersion());
+    const ref = `refs/remotes/origin/${defaultBranch}`;
+    const { known, gitDir } = await checkoutSettings(checkout, agentEnv, { settings: lfs ? { ...settings, ...lfsSettings(remote) } : settings, files, lfs, ref });
+    if (isAbsolute(gitDir)) checkoutObjects = join(gitDir, "lfs", "objects");
+    Object.assign(stageGit, { lfs, used });
+    return known;
   };
 
-  /**
-   * Git LFS in the agent's checkout, set up from the mirror: the filters installed and the endpoint's access mode
-   * written in the git sandbox when `head` or the default branch routes files through LFS, then the hand-over of the
-   * stage's working set (workingSet). {used: false} when neither does; only a missing git-lfs is not ok; a failed fetch
-   * is a warning (pointer files stay).
-   */
   box.lfsSetup = async (head, { timeoutMs, onProgress = null } = {}) => {
-    if (!(await routedAt(head)) && !(await routedAt(base))) return { used: false, ok: true, reason: "", warning: "" };
-    lfsHead = head;
-    if (!(await lfsVersion())) return { used: true, ok: false, reason: "this repository's .gitattributes uses Git LFS and git-lfs is not installed here (install git-lfs on the runner or machine)", warning: "" };
-    const endpoint = lfsEndpoint(remote);
-    const setup = await box.agentGit(["lfs", "install", "--local", "--force"]);
-    if (setup.code !== 0) return { used: true, ok: false, reason: commandFailed("git lfs install failed in the checkout", setup).message, warning: "" };
-    if (endpoint) await box.agentGit(["config", `lfs.${endpoint}.access`, "basic"]);
-    // The checkout's own git (the harness's rebase or merge) smudges with the working tree's .lfsconfig, which can
-    // include an object no stage handed over or name another endpoint: pinned to the repository's own endpoint (its
-    // .git/config outranks .lfsconfig, and no sandbox writes it), git-lfs there fails at once for want of a credential
-    // rather than retrying an endpoint that does not answer, and with download errors skipped the file stays a pointer
-    // instead of failing the command. No credential is added.
-    for (const [k, v] of [...(lfsPinConfig(remote) || []), ["lfs.skipdownloaderrors", "true"]]) await box.agentGit(["config", k, v]);
+    if (stageGit.used === undefined) await box.configure({}, {}, head);
+    if (!stageGit.used) return { used: false, ok: true, reason: "", warning: "" };
+    stageGit.lfsHead = head;
+    if (!stageGit.lfs) return { used: true, ok: false, reason: "this repository's .gitattributes uses Git LFS and git-lfs is not installed here (install git-lfs on the runner or machine)", warning: "" };
     return { used: true, ok: true, reason: "", warning: await handOver(await workingSet(head), { timeoutMs, onProgress }) };
   };
 
@@ -1391,10 +1410,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   box.lfsHandOver = async (head, { timeoutMs, onProgress = null } = {}) => {
     if (!(await routedAt(head)) && !(await routedAt(base))) return { used: false, warning: "" };
     const what = `${(head || base).slice(0, 7)} routes files through Git LFS`;
-    if (head) lfsHead = head;
+    if (head) stageGit.lfsHead = head;
     if (!(await lfsVersion())) return { used: true, warning: `${what} and git-lfs is not installed here; they stay pointer files` };
     const revs = await workingSet(head);
-    if (await hasFilter()) return { used: true, warning: await handOver(revs, { timeoutMs, onProgress }) };
+    const filter = await box.agentGit(["config", "--get-regexp", "^filter\\.lfs\\.(process|smudge)$"]);
+    if (filter.code === 0 && String(filter.stdout).trim()) return { used: true, warning: await handOver(revs, { timeoutMs, onProgress }) };
     const failed = await handOver(revs, { timeoutMs, checkout: false, onProgress });
     return { used: true, warning: [`${what}, which this stage's checkout was not set up for: its objects are in the checkout's store and the files stay pointers until the next stage sets Git LFS up`, failed].filter(Boolean).join("; ") };
   };
@@ -1612,10 +1632,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const shipFrom = async (root, list, { ms, over, signal = null }) => {
     // The checkout's store, made as the agent; the objects unpacked into it as the agent by Pendulum's own unpacker
     // (untar.mjs: GNU tar cannot make nested directories in the agent's unit on Ubuntu 26.04, #102).
-    const wrap = boxed;
     const objects = over() ? null : await objectsDir(ms());
-    const dest = objects ? await exec(...wrap(["mkdir", "-p", objects]), { env: agentEnv, timeoutMs: ms() }) : { code: 1 };
-    if (dest.code !== 0 || dest.timedOut || !isAbsolute(objects) || over()) return false;
+    if (!objects || !isAbsolute(objects) || over()) return false;
+    const wrap = (inner) => boxed(["sh", "-c", 'mkdir -p "$1" && shift && exec "$@"', "sh", objects, ...inner]);
     const tar = spawn("tar", ["-C", root, "--null", "-T", "-", "-cf", "-"], { stdio: ["pipe", "pipe", "ignore"] });
     const packed = new Promise((done) => {
       tar.on("error", () => done(1));
@@ -1815,7 +1834,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       // The trees the checkout holds: its head's and the default branch's, each listed once.
       const revs = [];
       const trees = new Set();
-      for (const rev of [lfsHead, base]) {
+      for (const rev of [stageGit.lfsHead, base]) {
         const t = SHA.test(String(rev || "")) ? await git(["rev-parse", "--verify", "-q", `${rev}^{tree}`], { timeoutMs: ms(), signal }) : { code: 1 };
         if (t.code !== 0 || trees.has(t.stdout.trim())) continue;
         trees.add(t.stdout.trim());
@@ -1868,8 +1887,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * (putOn), then the hand-over (lfsHandOver). {code, error, warning}.
    */
   box.putOnFromMirror = async (name, sha, { extra = {}, ...opts } = {}) => {
-    await box.feed({ [name]: sha, ...extra });
-    const on = await box.putOn(`refs/pendulum/${name}`);
+    const on = await box.putOn(`refs/pendulum/${name}`, { feed: { [name]: sha, ...extra } });
     if (on.code !== 0) return { ...on, warning: "" };
     // What a conflict pass finds untracked in the checkout is not what it leaves (box.result `unstaged`).
     if (name === DRAFT_REF) strayBefore = new Set(await untracked().catch(() => []));

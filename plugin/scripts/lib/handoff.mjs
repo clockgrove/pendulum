@@ -340,69 +340,75 @@ export function parseReplies(text, allowed) {
 
 // ---------------------------------------------------------- the agent's side
 
-// The one program that touches the hand-off directories, run in the agent's own sandbox. CommonJS, so `node -e` runs it
-// as is. write: recreate a directory and create each file with O_EXCL (never through an existing path); read: open each
-// named file with O_NOFOLLOW and O_NONBLOCK (no symlink, no FIFO wait), take it only when it is a regular file under the
-// cap, and print them as one JSON object; clear: unlink the named files (a link, never its target).
+// CommonJS shared by the sandbox writers. Publish a whole file, including its mode, with one rename.
+export const PUT_FILE = String.raw`
+process.on("uncaughtException", (e) => { console.error("error: " + e.message); process.exit(1); });
+function named(name, write) {
+  try { return write(); }
+  catch (e) { throw new Error(name + ": " + e.message); }
+}
+function putFile(file, f) {
+  return named(path.basename(file), () => {
+    const there = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (there && (!f.replace || !there.isFile())) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = path.join(path.dirname(file), "." + path.basename(file) + "." + require("crypto").randomUUID() + ".tmp");
+    const c = fs.constants;
+    const fd = fs.openSync(tmp, c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW, f.mode || 0o644);
+    try {
+      try {
+        fs.writeFileSync(fd, f.text);
+        if (f.mode) fs.fchmodSync(fd, f.mode);
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
+    return true;
+  });
+}
+`;
+
+// Hand-off files are read and written as the agent. A fresh tree is filled before it replaces the old one.
 const AGENT_IO = String.raw`
 const fs = require("fs"), path = require("path"), C = fs.constants;
 const [op, dir, ...names] = process.argv.slice(1);
 const CAP = ${FILE_CAP};
 const isDir = (p) => { const s = fs.lstatSync(p, { throwIfNoEntry: false }); return !!s && s.isDirectory(); };
 const out = {};
+${PUT_FILE}
 if (op === "write") {
-  const files = JSON.parse(fs.readFileSync(0, "utf8"));
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { mode: 0o700 });
-  for (const [rel, text] of Object.entries(files)) {
-    const sub = path.dirname(rel);
-    if (sub !== "." && !isDir(path.join(dir, sub))) fs.mkdirSync(path.join(dir, sub), { mode: 0o700 });
-    const fd = fs.openSync(path.join(dir, rel), C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
-    fs.writeSync(fd, String(text));
-    fs.closeSync(fd);
-  }
-} else if (op === "put") {
-  // Files into a tree that already exists (a checkout, the agent's home): parents made as needed, a file that is there
-  // kept unless its entry says replace, never written through a symlink. Each is written whole to a new file beside it
-  // and renamed over it, so a reader (git's credential helper reading the agent's token) sees the old file or the new
-  // one, never a part (#405). Prints the paths written.
-  const files = JSON.parse(fs.readFileSync(0, "utf8"));
-  const wrote = [];
-  for (const [rel, f] of Object.entries(files)) {
-    const file = path.join(dir, rel);
-    const there = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (there && (!f.replace || !there.isFile())) continue;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = path.join(path.dirname(file), "." + path.basename(file) + "." + process.pid + "." + require("crypto").randomBytes(6).toString("hex") + ".tmp");
-    const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, f.mode || 0o644);
+  for (const { root, files } of JSON.parse(fs.readFileSync(0, "utf8"))) {
+    const tmp = fs.mkdtempSync(root + ".");
     try {
-      try {
-        fs.writeSync(fd, String(f.text));
-        if (f.mode) fs.fchmodSync(fd, f.mode);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, file);
+      for (const [rel, f] of Object.entries(files)) named(rel, () => {
+        const file = path.join(tmp, rel);
+        if (!file.startsWith(tmp + path.sep)) throw new Error("invalid path " + rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        const mode = typeof f === "string" ? 0o600 : f.x ? 0o755 : 0o644;
+        const fd = fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, mode);
+        try {
+          fs.writeFileSync(fd, typeof f === "string" ? f : Buffer.from(f.b64, "base64"));
+          fs.fchmodSync(fd, mode);
+        } finally { fs.closeSync(fd); }
+      });
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.renameSync(tmp, root);
     } catch (e) {
-      fs.rmSync(tmp, { force: true });
+      fs.rmSync(tmp, { recursive: true, force: true });
       throw e;
     }
-    wrote.push(rel);
   }
-  out.wrote = wrote;
-} else if (op === "lay") {
-  // The hand-over directory afresh: each file {b64, x} at its path, in new directories, never through a link.
+} else if (op === "put") {
   const files = JSON.parse(fs.readFileSync(0, "utf8"));
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { mode: 0o700 });
-  for (const [rel, f] of Object.entries(files)) {
-    const file = path.join(dir, rel);
-    if (!file.startsWith(dir + path.sep)) continue;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const fd = fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, f.x ? 0o755 : 0o644);
-    try { fs.writeSync(fd, Buffer.from(f.b64, "base64")); fs.fchmodSync(fd, f.x ? 0o755 : 0o644); } finally { fs.closeSync(fd); }
-  }
+  out.wrote = Object.keys(files).filter((rel) => putFile(path.join(dir, rel), files[rel]));
+} else if (op === "helpers") {
+  out.errors = JSON.parse(fs.readFileSync(0, "utf8")).map(({ file, text }) => {
+    try { return putFile(file, { text, mode: 0o755, replace: true }) ? null : file; }
+    catch (e) { return e.message; }
+  });
 } else if (op === "snap") {
   // Everything the hand-over directory holds: each regular file by relative path, its executable bit and either the
   // blob id it was laid with (its bytes hash to it: input {algo, ids}) or its bytes; by name anything else (a link, a
@@ -435,7 +441,7 @@ if (op === "write") {
   out.files = files;
   out.odd = odd;
 } else if (op === "mkdir") {
-  if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
+  for (const d of [dir, ...names]) fs.mkdirSync(d, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
   // The agent's requests (stage-requests.mjs): each regular file named req-<16 hex>, under the cap, read without
   // following a link and removed, at most eight at a time. Any other req- name that is not a directory is removed
@@ -472,31 +478,6 @@ if (op === "write") {
   }
 } else if (op === "clear") {
   for (const n of names) fs.rmSync(path.join(dir, n), { force: true });
-} else if (op === "tree" && isDir(dir)) {
-  // Every regular file under the named subdirectories, by relative path: no symlink is followed (a linked directory
-  // or file is skipped), each file under the cap, at most 1000 files and 8 MB in all.
-  let total = 0, count = 0;
-  const walk = (rel, depth) => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      const r = path.join(rel, e.name);
-      if (e.isDirectory() && depth < 8) walk(r, depth + 1);
-      else if (e.isFile() && count < 1000) {
-        let fd;
-        try { fd = fs.openSync(path.join(dir, r), C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch { continue; }
-        try {
-          const st = fs.fstatSync(fd);
-          if (!st.isFile() || st.size > CAP || total + st.size > 8 * 1024 * 1024) continue;
-          out[r] = fs.readFileSync(fd, "utf8");
-          total += st.size;
-          count += 1;
-        } finally { fs.closeSync(fd); }
-      }
-    }
-  };
-  for (const n of names) {
-    const parts = n.split("/");
-    if (parts.every((_, i) => isDir(path.join(dir, ...parts.slice(0, i + 1))))) walk(n, 0);
-  }
 } else if (op === "read" && isDir(dir)) {
   for (const n of names) {
     let fd;
@@ -546,11 +527,7 @@ export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
   // Made by the agent, in its own temp directory: on Actions only the agent uid can write there.
   const root = join(base, `pendulum-handoff-${randomBytes(8).toString("hex")}`);
   const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs"), ci: join(root, "ci") };
-  await agentIo("mkdir", root, [], env);
-  await agentIo("mkdir", dirs.out, [], env);
-  await agentIo("mkdir", dirs.lfs, [], env);
-  await agentIo("mkdir", dirs.ci, [], env);
-  await agentIo("write", dirs.in, [], env, "{}");
+  await agentIo("mkdir", root, [dirs.out, dirs.lfs, dirs.ci, dirs.in], env);
   return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs, PENDULUM_CI: dirs.ci } };
 }
 
@@ -558,7 +535,8 @@ export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
  * Lay a hand-over directory afresh with `lay.files` (outbox.mjs handoverLay: {path: {mode, bytes}}), as the agent.
  * Anything there before goes.
  */
-export const layHandover = (dir, lay, env) => agentIo("lay", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, { b64: e.bytes.toString("base64"), x: e.mode === "100755" }]))));
+const handoverTree = (root, lay) => ({ root, files: Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, { b64: e.bytes.toString("base64"), x: e.mode === "100755" }])) });
+export const layHandover = (dir, lay, env) => agentIo("write", dir, [], env, JSON.stringify([handoverTree(dir, lay)]));
 
 /**
  * What a hand-over directory laid as `laid` (handoverState) holds, read as the agent: {gone, files: {path: {x, id}
@@ -606,10 +584,11 @@ export const HANDOVER_GONE = "is gone: the directory Pendulum laid at the stage'
  * (the hand-over Pendulum published, or null) laid onto it: handoverState, what handoverIn builds from. `applied`: a
  * person has applied it (handoverApplied), so it is not laid and no conflict of it is pending.
  */
-export async function prepareHandover(outbox, dir, published, env, { applied = false } = {}) {
+export async function prepareHandover(outbox, dir, published, env, { applied = false, input = null } = {}) {
   const lay = await outbox.handoverLay(published, { applied });
   if (lay.problem) throw new Error(`the hand-over directory could not be laid: ${lay.problem}`);
-  await layHandover(dir, lay, env);
+  if (input) await writeIn(input.dirs, input.files(lay), env, lay);
+  else await layHandover(dir, lay, env);
   if (lay.conflict) log(`the published hand-over was not laid in $PENDULUM_HANDOVER: it ${lay.conflict}`);
   return handoverState(lay);
 }
@@ -646,7 +625,7 @@ const handoverConflictText = (conflict) =>
   `The hand-over Pendulum published (\`$PENDULUM_IN/${HANDOVER_FILE}\`) ${conflict}, so it is not in \`$PENDULUM_HANDOVER\`, which holds the branch's files as they are. Redo the change there against them, with that patch as reference: until you do, the stage Blocks. To drop it instead, say so under \`## Undone\` in pr.md, and the Block asks a person to take the ${HANDOVER_LABEL} label off.\n`;
 
 /** Recreate $PENDULUM_IN with `files` ({relative path: text}); a name Pendulum did not choose never reaches a path. */
-export const writeIn = (dirs, files, env) => agentIo("write", dirs.in, [], env, JSON.stringify(files));
+export const writeIn = (dirs, files, env, lay = null) => agentIo("write", dirs.in, [], env, JSON.stringify([...(lay ? [handoverTree(dirs.handover, lay)] : []), { root: dirs.in, files }]));
 
 /**
  * Named files in a directory of the agent's, read as the agent: {files: {name: text}, times: {name: ms}, refused}, `times`
@@ -665,9 +644,6 @@ export async function readAgentFiles(dir, names, env) {
   }
   return { files, times, refused };
 }
-
-/** Every regular file under `subdirs` of `root` ({relative path: text}), read in the git sandbox; no symlink followed. */
-export const readAgentTree = (root, subdirs, env) => agentIo("tree", root, subdirs, env, undefined, "git");
 
 /** The hand-off files the harness left: {name: text} for each regular file under the cap; refusals are logged by the caller. */
 export async function readOut(dirs, env) {
@@ -692,6 +668,10 @@ export async function putFiles(root, files, env = process.env) {
  * sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an answer
  * outlives a render between passes.
  */
+export async function putHelpers(routes, env) {
+  const files = routes.map(({ dir, helper }) => ({ file: join(dir, helper.name), text: helper.text }));
+  return (await agentIo("helpers", routes[0].dir, [], env, JSON.stringify(files))).errors;
+}
 export const takeRequests = (dir, env) => agentIo("take", dir, [], env);
 export const requestFilesThere = async (dir, names, env) => (await agentIo("there", dir, names, env)).there ?? [];
 export const sayRequestLine = (dir, name, line, env) => agentIo("say", dir, [name], env, `${line}\n`);
@@ -1689,9 +1669,9 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let planOut = null;
   // $PENDULUM_HANDOVER as laid at the stage's first render (layHandover): its base B, and the published hand-over's fate.
   let laid = null;
-  const render = async ({ checks = [], diff = null } = {}) => {
+  const render = async ({ checks = [], diff = null, known } = {}) => {
     // The default branch as GitHub has it, handed to the checkout as a bundle (outbox.mjs feed): Pendulum runs no git there.
-    const base = await outbox.feed();
+    const base = await outbox.feed({}, { known });
     const pr = prNumber ? await getPr(repo, prNumber, opts).catch(() => null) : await findPr(repo, branch, opts).catch(() => null);
     const comments = await listComments(repo, issue, opts).catch(() => null);
     const posted = comments ? planOf(comments, issue) : null;
@@ -1699,8 +1679,9 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     const handover = (await handoverPosted(repo, issue, opts).catch(() => null))?.patch ?? null;
     // Once a stage: the branch's protected files, the published hand-over laid onto them; a later pass keeps its edits.
     // Pending only while unapplied: one a person has applied (took the label off) is history, laid no more.
-    if (!laid) laid = await prepareHandover(outbox, dirs.handover, handover, env, { applied: !!handover && (await handoverApplied(repo, issue, opts)) });
-    await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, pr, handover: laid.applied ? null : handover, handoverConflict: laid.conflict, reviewComments, checks, diff, parts, base }), env);
+    const inputs = (laid) => inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, pr, handover: laid.applied ? null : handover, handoverConflict: laid.conflict, reviewComments, checks, diff, parts, base });
+    if (!laid) laid = await prepareHandover(outbox, dirs.handover, handover, env, { applied: !!handover && (await handoverApplied(repo, issue, opts)), input: { dirs, files: inputs } });
+    else await writeIn(dirs, inputs(laid), env);
   };
   const collect = async () => {
     const r = await readOut(dirs, env);

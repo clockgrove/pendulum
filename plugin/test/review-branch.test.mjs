@@ -27,8 +27,7 @@ function stage() {
   const preparing = { step: { checkout: true }, onProgress: () => {}, end: () => { calls.push("end"); } };
   const outbox = {
     base: "def", carried: async () => null, expected: () => "abc",
-    feed: async () => { calls.push("feed"); return "def"; },
-    putOn: async (ref) => { calls.push(ref); return { code: 0, error: "" }; },
+    putOn: async (ref, { feed }) => { calls.push(feed, ref); return { code: 0, error: "" }; },
     lfsSetup: async () => lfs,
   };
   const tree = { outbox, preparing, childBase: {}, identity, split: false };
@@ -124,7 +123,7 @@ test("a review LFS failure drops and blocks before installing the plugin", async
   assert.equal(block.cause, "setup");
   assert.equal(block.exit, "blocked");
   assert.equal(block.reason, failed.reason);
-  assert.deepEqual(calls, ["git", "feed", "refs/remotes/origin/pendulum/7", "end", "drop", block, ["blocked", failed.reason]]);
+  assert.deepEqual(calls, ["git", {}, "refs/remotes/origin/pendulum/7", "end", "drop", block, ["blocked", failed.reason]]);
 });
 
 test("review blocks and finishes with the setup failure's own reason", async () => {

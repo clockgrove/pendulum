@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { putFiles, readAgentTree } from "./handoff.mjs";
+import { FILE_CAP, PUT_FILE } from "./handoff.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +14,9 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped, stageStopSignal } from "./stop.mjs";
 import { orChain } from "./shell.mjs";
 import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
-import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
+import { agentGitCommand, includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, commandFailed, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
@@ -50,6 +50,101 @@ export function pluginDigest(root = PLUGIN_ROOT) {
   return hash.digest("hex");
 }
 
+// Shared by the checkout's settings and plugin install. Only the requested values leave the sandbox.
+const CHECKOUT_IO = String.raw`
+const fs = require("fs"), path = require("path"), cp = require("child_process");
+const [dir] = process.argv.slice(1);
+const data = JSON.parse(fs.readFileSync(0, "utf8"));
+const git = (what, args, { optional, cwd = dir, env } = {}) => {
+  const r = cp.spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", maxBuffer: Infinity });
+  if (r.status === 0) return r.stdout;
+  if (optional && r.status === 1 && !r.stderr.trim()) return "";
+  throw new Error("git " + what + " failed\n" + (r.stderr || r.error || ""));
+};
+const commit = (ref) => git("rev-parse " + ref, ["rev-parse", "--verify", "-q", ref + "^{commit}"], { optional: true }).trim();
+${PUT_FILE}
+`;
+
+async function checkoutIo(checkout, env, script, data, what, cwd) {
+  const inner = agentGitCommand([process.execPath, "-e", CHECKOUT_IO + script, checkout]);
+  const r = await exec(...backend(env).sandbox.git(inner, env), { cwd, env, input: JSON.stringify(data) });
+  if (r.code !== 0 || r.truncated) throw commandFailed(`${what} in the checkout failed`, r);
+  return JSON.parse(r.stdout);
+}
+
+/** Optional commit refs in the checkout, in order. Only a missing ref gives an empty string. */
+export const checkoutRefs = (checkout, env, refs) => checkoutIo(checkout, env, "process.stdout.write(JSON.stringify(data.map(commit)));", refs, "git rev-parse");
+
+// A failed read stops the batch. The status of a checkout with no readable HEAD is never used.
+const READS = 'process.stdout.write(JSON.stringify(data.map(args => git(args.join(" "), args))));';
+
+/** One snapshot on each side of a plan fix or finding re-check. */
+export async function checkoutState(checkout, env, { all = false } = {}) {
+  const reads = [["rev-parse", "--verify", "HEAD^{commit}"], ["status", "--porcelain", "-z", ...(all ? ["--untracked-files=all"] : [])]];
+  const [head, status] = await checkoutIo(checkout, env, READS, reads, "git HEAD and status").catch(() => []);
+  return status === undefined ? null : { head: head.trim(), status };
+}
+
+// Keep local multi-values in order. In particular, an empty credential helper resets the inherited helpers.
+const SETTINGS = String.raw`
+const { op, settings, files, lfs, ref } = data;
+function config(options) {
+  const result = new Map();
+  for (const row of git("config", ["config", "--local", "-z", "--list"], options).split("\0")) {
+    const at = row.indexOf("\n"), key = at < 0 ? row : row.slice(0, at);
+    if (!result.has(key)) result.set(key, []);
+    result.get(key).push(at < 0 ? null : row.slice(at + 1));
+  }
+  return result;
+}
+// Ask the installed Git LFS for its exact filters and hooks without touching the checkout.
+function lfsDefaults() {
+  const cwd = fs.mkdtempSync(path.join(require("os").tmpdir(), "lfs-"));
+  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } };
+  try {
+    git("init", ["init", "-q", "--bare", "--template="], opts);
+    git("lfs install", ["lfs", "install", "--local", "--force"], opts);
+    for (const [k, values] of config(opts)) if (k.startsWith("filter.lfs.") || k === "lfs.repositoryformatversion") settings[k] = values;
+    for (const name of fs.readdirSync(path.join(cwd, "hooks"))) {
+      const p = path.join(cwd, "hooks", name);
+      files[".git/hooks/" + name] = { text: fs.readFileSync(p, "utf8"), mode: fs.statSync(p).mode & 0o777, replace: true };
+    }
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+}
+if (op === "read") {
+  if (lfs) lfsDefaults();
+  const current = config();
+  for (const [k, values] of Object.entries(settings)) {
+    if (require("util").isDeepStrictEqual(values, current.get(k) || [])) delete settings[k];
+  }
+  for (const [key, f] of Object.entries(files)) {
+    const file = path.join(dir, key);
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (st?.isFile() && (st.mode & 0o7777) === f.mode && st.size === Buffer.byteLength(f.text) && fs.readFileSync(file, "utf8") === f.text) delete files[key];
+  }
+  const gitDir = git("rev-parse --absolute-git-dir", ["rev-parse", "--absolute-git-dir"]).trimEnd();
+  const known = ref && commit(ref);
+  process.stdout.write(JSON.stringify({ settings, files, gitDir, known }));
+} else {
+  for (const [key, values] of Object.entries(settings)) {
+    const set = (...args) => git("config " + key, ["config", "--local", ...args]);
+    if (!values.length) set("--unset-all", key);
+    else values.forEach((value, i) => set(i ? "--add" : "--replace-all", key, value));
+  }
+  for (const [key, f] of Object.entries(files)) {
+    if (!putFile(path.join(dir, key), f)) throw new Error("cannot replace " + key);
+  }
+  process.stdout.write("{}");
+}
+`;
+
+export async function checkoutSettings(checkout, env, { settings, files, lfs = false, ref = null }) {
+  const run = (op, data) => checkoutIo(checkout, env, SETTINGS, { op, ...data }, `git config ${op}`);
+  const { gitDir, known, ...changes } = await run("read", { settings, files, lfs, ref });
+  if (Object.keys(changes.settings).length || Object.keys(changes.files).length) await run("write", changes);
+  return { gitDir, known };
+}
+
 /** Where each harness reads skills and agents from, relative to the checkout. */
 export const SKILL_DIRS = [".agents/skills", ".claude/skills"];
 /** The efforts Claude Code takes for an agent (inputs.mjs CLAUDE_EFFORTS), here for the agent files' callers. */
@@ -66,6 +161,96 @@ export const agentModel = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, ro
 /** The reasoning effort an agent definition is pinned to (`models.subagentEffort` for the implementer), or null to keep its file's own. */
 export const agentEffort = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, role) && AGENT_MODELS[role].effort ? models[AGENT_MODELS[role].effort] : null) || null;
 
+function readAgentTree({ fs, path, dir, names, cap }) {
+  const isDir = (p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory();
+  const out = {};
+  if (!isDir(dir)) return out;
+  // Every regular file under the named subdirectories, by relative path: no symlink is followed (a linked directory
+  // or file is skipped), each file under the cap, at most 1000 files and 8 MB in all.
+  let total = 0, count = 0;
+  const walk = (rel, depth) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = path.join(rel, e.name);
+      if (e.isDirectory() && depth < 8) walk(r, depth + 1);
+      else if (e.isFile() && count < 1000) {
+        let fd;
+        try { fd = fs.openSync(path.join(dir, r), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); } catch { continue; }
+        try {
+          const st = fs.fstatSync(fd);
+          if (!st.isFile() || st.size > cap || total + st.size > 8 * 1024 * 1024) continue;
+          out[r] = fs.readFileSync(fd, "utf8");
+          total += st.size;
+          count += 1;
+        } finally { fs.closeSync(fd); }
+      }
+    }
+  };
+  for (const n of names) {
+    const parts = n.split("/");
+    if (parts.every((_, i) => isDir(path.join(dir, ...parts.slice(0, i + 1))))) walk(n, 0);
+  }
+  return out;
+}
+
+// Runs in the git sandbox. Only a regular tracked file at stage zero can supply Codex's instructions.
+function writePlugin({ dir, fs, path, git, putFile, cp, agentsFiles: instructionsIn }, { files, dirs, instructions, rootBytes }) {
+  const top = (f) => f.split("/").slice(0, 3).join("/");
+  const [shared, claudeSkills] = dirs;
+  const roots = [...new Set(dirs.map((d) => d.split("/")[0]))];
+  const index = git("ls-files", ["ls-files", "-s", "-z", "--", ...roots, ...(instructions ? [`:(glob)**/${instructions}`] : [])]);
+  const rows = index.split("\0").filter(Boolean);
+  const file = (line) => line.slice(line.indexOf("\t") + 1);
+  const tracked = rows.map(file);
+  const listing = instructions ? rows.filter((l) => path.basename(file(l)) === instructions).join("\0") : "";
+  const root = rootBytes && instructionsIn(listing).find((f) => f.path === "AGENTS.md");
+  // Drain the rest of the blob, keeping git's exit.
+  let blob = "";
+  if (root) {
+    try {
+      blob = cp.execFileSync("bash", ["-o", "pipefail", "-c", 'git cat-file blob "$1" | { head -c "$2"; cat > /dev/null; }', "bash", root.oid, String(rootBytes)], { cwd: dir, encoding: "utf8" });
+    } catch (e) { throw new Error(`${root.path} could not be read from the index: ${e.message}`, { cause: e }); }
+  }
+  const theirs = (t) => tracked.some((p) => p === t || p.startsWith(`${t}/`) || t.startsWith(`${p}/`));
+  const mirror = [...new Set(tracked.map((p) => p.split("/")).filter((p) => p.length === 4 && `${p[0]}/${p[1]}` === shared && p[3] === "SKILL.md").map((p) => p[2]))].filter((n) => !theirs(`${claudeSkills}/${n}`));
+  const mirrored = mirror.map((n) => `${claudeSkills}/${n}`);
+  for (const f of Object.keys(files)) if (theirs(top(f)) || mirrored.includes(top(f))) delete files[f];
+  const record = git("rev-parse info/exclude", ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).trimEnd();
+  const stat = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
+  const exclude = stat(record) ? fs.readFileSync(record, "utf8").split("\n").filter(Boolean) : [];
+  const ours = (line) => {
+    const [lead, ...parts] = line.split("/");
+    return lead === "" && parts.length === 3 && dirs.includes(`${parts[0]}/${parts[1]}`) && ![".", "..", ""].includes(parts[2]);
+  };
+  const recorded = exclude.filter(ours).map((l) => l.slice(1));
+  const linked = (d) => [d, path.dirname(d)].some((p) => stat(path.join(dir, p))?.isSymbolicLink());
+  const clear = new Set([...Object.keys(files).map(top), ...mirrored, ...recorded].filter((t) => !theirs(t) && !linked(path.dirname(t))));
+  for (const rel of clear) fs.rmSync(path.join(dir, rel), { recursive: true, force: true });
+  const written = new Set();
+  for (const [rel, f] of Object.entries(files)) {
+    if (!clear.has(top(rel))) continue;
+    if (!putFile(path.join(dir, rel), f)) throw new Error(`cannot write ${rel}`);
+    written.add(top(rel));
+  }
+  for (const name of mirror) {
+    const src = path.join(dir, shared, name), target = `${claudeSkills}/${name}`;
+    if (!clear.has(target) || linked(shared) || !stat(src)?.isDirectory()) continue;
+    const dest = path.join(dir, target);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = fs.mkdtempSync(dest + ".");
+    try {
+      fs.cpSync(src, tmp, { recursive: true, verbatimSymlinks: true });
+      fs.renameSync(tmp, dest);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    written.add(target);
+  }
+  const kept = exclude.filter((l) => !clear.has(l.slice(1)) || !ours(l) || written.has(l.slice(1)));
+  const lines = [...kept, ...[...written].map((t) => `/${t}`).filter((l) => !kept.includes(l))];
+  if (lines.length !== exclude.length || lines.some((l, i) => l !== exclude[i])) {
+    if (!putFile(record, { text: lines.map((l) => `${l}\n`).join(""), replace: true })) throw new Error("cannot write info/exclude");
+  }
+  return { written: [...written], listing, blob };
+}
+
 /**
  * Copy the plugin's skills to .agents/skills and .claude/skills, mirror the
  * repository's own .agents/skills into .claude/skills (Claude Code reads only the
@@ -78,7 +263,7 @@ export const agentEffort = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, r
  * subagent_model / reviewer_model inputs, and the implementer's effort from
  * subagent_effort, when given. Everything written is listed
  * in .git/info/exclude so the worker cannot commit it. All of it is done in the
- * agent's sandbox (backend.mjs sandbox.git, handoff.mjs putFiles), never by Pendulum
+ * agent's sandbox (backend.mjs sandbox.git, handoff.mjs PUT_FILE), never by Pendulum
  * on the host. Returns the paths written.
  */
 export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harness = null, models = {}, env = process.env } = {}) {
@@ -103,96 +288,56 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
       files[join(dir, file)] = { text: pinEffort(model ? pinModel(text, h, model) : text, h, agentEffort(role, models)) };
     }
   }
-  // Started outside the clone (restoreCwd): srt write-protects .claude/agents and the like below its start directory.
-  const inSandbox = (script, args = [], input = undefined) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: restoreCwd(checkout, env), env, input });
-  const top = (f) => f.split("/").slice(0, 3).join("/");
-  const [shared, claudeSkills] = SKILL_DIRS;
-  // The directories this install writes, and what the repository tracks in them: its overrides.
-  const dirs = [...SKILL_DIRS, ...Object.entries(AGENT_DIRS).flatMap(([h, d]) => (!harness || h === harness ? [d] : []))];
-  const ls = await inSandbox('cd "$1" && shift && git ls-files -z -- "$@"', [checkout, ...new Set(dirs.map((d) => d.split("/")[0]))]);
-  if (ls.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(ls.stderr).trim().slice(0, 200)}`);
-  const tracked = ls.stdout.split("\0").filter(Boolean);
-  const theirs = (t) => tracked.some((p) => p === t || p.startsWith(`${t}/`) || t.startsWith(`${p}/`));
-  // The repository's own skills (a tracked .agents/skills/<name>/SKILL.md), mirrored unless it tracks .claude/skills/<name> too.
-  const mirror = [...new Set(tracked.map((p) => p.split("/")).filter((p) => p.length === 4 && `${p[0]}/${p[1]}` === shared && p[3] === "SKILL.md").map((p) => p[2]))].filter((n) => !theirs(`${claudeSkills}/${n}`));
-  const mirrored = mirror.map((n) => `${claudeSkills}/${n}`);
-  for (const f of Object.keys(files)) if (theirs(top(f)) || mirrored.includes(top(f))) delete files[f];
-  // What an earlier install wrote in those directories, by Pendulum's own record of it.
-  const exclude = (await inSandbox('cd "$1" && cat "$(git rev-parse --git-path info/exclude)" 2>/dev/null; true', [checkout])).stdout.split("\n").filter(Boolean);
-  // A line installPlugin writes: "/" then a directory of `dirs` and one name in it.
-  const ours = (line) => {
-    const [lead, ...parts] = line.split("/");
-    return lead === "" && parts.length === 3 && dirs.includes(`${parts[0]}/${parts[1]}`) && ![".", "..", ""].includes(parts[2]);
-  };
-  const recorded = exclude.filter(ours).map((l) => l.slice(1));
-  const clear = [...new Set([...Object.keys(files).map(top), ...mirrored, ...recorded])].filter((t) => !theirs(t));
-  // Removed whole before writing; never one under a link, which is not Pendulum's to write through.
-  const cleared = await inSandbox('cd "$1" && shift && for d in "$@"; do a="${d%/*}"; if [ -L "$a" ] || [ -L "${a%/*}" ]; then printf "%s\\n" "$d"; else rm -rf -- "$d" || exit 1; fi; done', [checkout, ...clear]);
-  if (cleared.code !== 0) throw new Error(`Pendulum's earlier skills and agents could not be removed from ${checkout}: ${String(cleared.stderr).trim().slice(0, 200)}`);
-  const linked = new Set(cleared.stdout.split("\n").filter(Boolean));
-  for (const f of Object.keys(files)) if (linked.has(top(f))) delete files[f];
-  const wrote = await putFiles(checkout, files, env);
-  const copied = (await inSandbox('cd "$1" && s="$2" c="$3" && shift 3 && for d in "$@"; do [ -d "$s/$d" ] && [ ! -L "$s/$d" ] && mkdir -p "$c" && cp -R "$s/$d" "$c/$d" && printf "%s/%s\\n" "$c" "$d"; done; true', [checkout, shared, claudeSkills, ...mirror.filter((n) => !linked.has(`${claudeSkills}/${n}`))])).stdout.split("\n").filter(Boolean);
-  const written = [...new Set([...wrote.map(top), ...copied])];
-  // The record: what was written added, what was removed and not written again dropped.
-  const gone = new Set(clear.filter((t) => !linked.has(t) && !written.includes(t)).map((t) => `/${t}`));
-  const kept = exclude.filter((l) => !gone.has(l));
-  const text = [...kept, ...written.map((t) => `/${t}`).filter((l) => !kept.includes(l))].map((l) => `${l}\n`).join("");
-  if (text !== exclude.map((l) => `${l}\n`).join("")) {
-    const w = await inSandbox('cd "$1" && f="$(git rev-parse --git-path info/exclude)" && mkdir -p "${f%/*}" && cat > "$f.pendulum" && mv "$f.pendulum" "$f"', [checkout], text);
-    if (w.code !== 0) throw new Error(`info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
-  }
   const local = backend(env).sandbox.harness(env);
-  // The files named `name` the repository tracks, at its root and below, as the index lists them.
-  const listed = async (name) => {
-    const r = await inSandbox('cd "$1" && git ls-files -s -z -- ":(glob)**/$2"', [checkout, name]);
-    if (r.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(r.stderr).trim().slice(0, 200)}`);
-    return r.stdout;
-  };
-  // A Codex stage's repository instructions, beside its roles in `dir` (codexInstructions): Codex loads no AGENTS.md
-  // from a clone marked untrusted, which a stage's is, locally and on a runner. Read from the index in the git sandbox:
-  // the list, then the root file's blob to Codex's own bound (drained past it, so git's own exit is the pipe's).
-  const agentsInstructions = async (dir, options) => {
-    const listing = await listed("AGENTS.md");
-    const root = agentsFiles(listing).find((f) => f.path === "AGENTS.md");
-    const blob = root ? await inSandbox('cd "$1" && exec bash -o pipefail -c \'git cat-file blob "$1" | { head -c "$2"; cat > /dev/null; }\' bash "$2" "$3"', [checkout, root.oid, String(CODEX_PROJECT_DOC_BYTES)]) : null;
-    if (blob && blob.code !== 0) throw new Error(`AGENTS.md could not be read from ${checkout}'s index: ${String(blob.stderr).trim().slice(0, 200)}`);
-    const made = codexInstructionsArg(checkout, listing, blob?.stdout ?? "", LINUX_ARG_BYTES);
+  const dirs = [...SKILL_DIRS, ...Object.entries(AGENT_DIRS).flatMap(([h, d]) => (!harness || h === harness ? [d] : []))];
+  const instructions = harness === "claude" ? "CLAUDE.md" : harness ? "AGENTS.md" : null;
+  const copy = agentUser() || (harness === "codex" ? local?.codexDir : local?.claudeDir);
+  const names = !copy ? [] : harness === "codex" ? [CODEX_ROLE_SOURCE] : harness === "claude" ? [".claude/skills", ".claude/agents"] : [];
+  const rootBytes = harness === "codex" && copy ? CODEX_PROJECT_DOC_BYTES : null;
+  // Start outside the clone: srt write-protects .claude/agents below its start directory.
+  const script = `
+const { basename } = path;
+${agentsFiles.toString()}
+${writePlugin.toString()}
+${readAgentTree.toString()}
+const result = writePlugin({ dir, fs, path, git, putFile, cp, agentsFiles }, data);
+result.tree = readAgentTree({ fs, path, dir, names: data.names, cap: ${FILE_CAP} });
+process.stdout.write(JSON.stringify(result));
+`;
+  const { written, listing, blob, tree } = await checkoutIo(checkout, env, script, { files, dirs, instructions, rootBytes, names }, "plugin install", restoreCwd(checkout, env));
+  const agentsInstructions = (dir, options) => {
+    const made = codexInstructionsArg(checkout, listing, blob, LINUX_ARG_BYTES);
     if (made?.cut) log(`the repository's AGENTS.md instructions are cut to fit one argument (${LINUX_ARG_BYTES} bytes): ${made.cut.nested} nested file(s) not named, ${made.cut.rootBytes} bytes of the root file kept`);
     codexInstructions(dir, made?.arg ?? null, options);
   };
-  // The nested CLAUDE.md files the repository tracks, named in a rule of a directory no agent may write (nestedInstructions).
-  const nested = async (dir, options) => {
-    nestedInstructions(dir, await listed("CLAUDE.md"), options);
-  };
   if (harness === "claude" && local?.claudeDir) {
-    await claudePlugin(checkout, local.claudeDir, env);
-    if (local.readDirs?.[0]) await nested(local.readDirs[0]);
+    claudePlugin(tree, local.claudeDir);
+    if (local.readDirs?.[0]) nestedInstructions(local.readDirs[0], listing);
   }
   // Codex's roles for this stage, in the usage directory as well (codexRoles).
   else if (harness === "codex" && local?.codexDir) {
-    await codexRoles(checkout, local.codexDir, env);
-    await agentsInstructions(local.codexDir);
+    codexRoles(tree, local.codexDir);
+    agentsInstructions(local.codexDir);
   }
   // On a runner and in a cloud sandbox VM the same copy, in Pendulum's own HOME for Claude Code, made afresh first
   // (lib/claude-runner.mjs): the agent reads it and never writes it.
   else if (harness === "claude" && agentUser() && backend(env).name !== "local") {
     const layout = runnerLayout(agentUser());
     await prepareClaudeHome(layout);
-    await claudePlugin(checkout, layout.pluginDir, env, { shared: true });
-    await nested(layout.rulesDir, { shared: true });
+    claudePlugin(tree, layout.pluginDir, { shared: true });
+    nestedInstructions(layout.rulesDir, listing, { shared: true });
   }
   // Codex's HOME on a runner: Pendulum's own, empty, made afresh (lib/codex-runner.mjs).
   // Its roles go in beside nothing else: no start-up file, so its shell snapshot still sources none.
   else if (harness === "codex" && agentUser() && backend(env).name !== "local") {
     await preparePendulumHome(CODEX_RUNNER_HOME, "Codex");
-    await codexRoles(checkout, codexRunnerRoles(), env, { shared: true });
-    await agentsInstructions(codexRunnerRoles(), { shared: true });
+    codexRoles(tree, codexRunnerRoles(), { shared: true });
+    agentsInstructions(codexRunnerRoles(), { shared: true });
   }
   // Copilot's: Pendulum's own, with its bwrap and the release its binary runs, unpacked by Pendulum (lib/copilot-runner.mjs).
   else if (harness === "copilot" && agentUser() && backend(env).name !== "local") await prepareCopilotHome(copilotRunnerLayout(agentUser()), { env });
   // Copilot's list of nested AGENTS.md files goes in its prompt, on every route.
-  if (harness === "copilot") keepCopilotNested(checkout, await listed("AGENTS.md"));
+  if (harness === "copilot") keepCopilotNested(checkout, listing);
   return written;
 }
 
@@ -248,8 +393,8 @@ export function nestedInstructions(dir, listing, { shared = false } = {}) {
  * is then pendulum:<name>); the agents keep their names in an --agents file holding only their description, prompt, tools
  * and model, so no hook, MCP server or permission mode an agent file declares applies.
  */
-export async function claudePlugin(checkout, dir, env = process.env, { shared = false } = {}) {
-  const files = claudePluginFiles(await readAgentTree(checkout, [".claude/skills", ".claude/agents"], env));
+function claudePlugin(tree, dir, { shared = false } = {}) {
+  const files = claudePluginFiles(tree);
   rmSync(dir, { recursive: true, force: true });
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
@@ -272,8 +417,8 @@ export async function claudePlugin(checkout, dir, env = process.env, { shared = 
  * directory locally, Pendulum's HOME for Codex on a runner. Codex is told of them from there (harness.mjs) and never
  * reads the clone's. A file that is more than a role, or of any other name, is left out and logged.
  */
-export async function codexRoles(checkout, dir, env = process.env, { shared = false } = {}) {
-  const { files, refused } = codexRoleFiles(await readAgentTree(checkout, [CODEX_ROLE_SOURCE], env));
+function codexRoles(tree, dir, { shared = false } = {}) {
+  const { files, refused } = codexRoleFiles(tree);
   for (const f of refused) log(`${f} declares no Codex agent role: only Pendulum's roles (${CODEX_ROLES.join(", ")}) are declared, each from a file that holds only name, description, developer_instructions, model and model_reasoning_effort`);
   rmSync(dir, { recursive: true, force: true });
   for (const [rel, text] of Object.entries(files)) {
@@ -1202,10 +1347,14 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const inBox = (inner, input) => exec(...backend(gitEnv).sandbox.git(inner, gitEnv), { env: gitEnv, input, maxBytes: 64 * 1024 * 1024 }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
   const git = (args) => inBox(["git", "-C", checkout, ...args]);
   const snapshot = () => worktreeTree(checkout, env);
-  const names = async (a, b, extra = []) => {
-    const r = await git(["diff", "--name-only", "--no-renames", "-z", ...extra, a, b]);
-    return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : null;
+  const read = async (...calls) => {
+    const r = await inBox([process.execPath, "-e", CHECKOUT_IO + READS, checkout], JSON.stringify(calls));
+    if (r.code === 0 && !r.truncated) return JSON.parse(r.stdout);
+    commandFailed("git could not read the regeneration inputs", r);
+    return [];
   };
+  const diff = (a, b, ...extra) => ["diff", "--name-only", "--no-renames", "-z", ...extra, a, b];
+  const names = (text) => text?.split("\0").filter(Boolean);
   const headNow = async () => (await git(["rev-parse", "HEAD"])).stdout.trim();
   const sources = regenerationSources(from);
   // The declared paths HEAD has, which the removal below takes out of the working tree: what a red says was removed.
@@ -1216,19 +1365,21 @@ export async function runRegeneration(checkout, command, { generated, paths = []
     const failed = { command, ok: false, code: r ? r.code : 1, timedOut: !!r?.timedOut, hungMs: r?.hungMs, output, full: output, regeneration, reason: facts.reason || "" };
     return { green: false, results: [failed], failed, failures: [failed], head: await headNow() };
   };
-  const start = await headNow();
+  const listing = ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...paths];
+  const [head, atHead] = await read(["rev-parse", "HEAD"], ...(paths.length ? [listing] : []));
+  if (!head) return red(null, "regeneration: Pendulum could not read HEAD and its generated files");
+  const start = head.trim();
   const nul = (list) => list.map((p) => `${p}\0`).join("");
-  const atHead = paths.length ? await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...paths]) : { code: 0, stdout: "" };
-  const present = atHead.code === 0 ? new Set(atHead.stdout.split("\0").filter(Boolean)) : null;
+  const present = new Set(names(atHead));
   if (paths.length && (await inBox(["sh", "-c", 'cd "$1" && xargs -0 rm -f --', "sh", checkout], nul(paths))).code !== 0) return red(null, "regeneration: Pendulum could not remove the generated files before the command");
-  removed = present ? paths.filter((p) => present.has(p)) : [];
+  removed = paths.filter((p) => present.has(p));
   const before = await snapshot();
   if (!before) return red(null, "regeneration: Pendulum could not read the checkout's tree before the command");
   // A validation command's environment (runValidation): the HEAD under test, and a throwaway database where one is set up.
   const r = await timedSh(checkout, command, { ...opts, extraEnv: { ...(opts.extraEnv || {}), ...(start ? { GITHUB_SHA: start } : {}), PENDULUM_DB_WRAP: "1" } });
   const after = await snapshot();
   // A path of `paths` the command left unwritten goes back as HEAD has it, whatever the command's end.
-  const unwritten = after ? await names("HEAD", after, ["--diff-filter=D"]) : null;
+  const unwritten = after ? names((await read(diff("HEAD", after, "--diff-filter=D")))[0]) : null;
   const missing = (unwritten || []).filter((p) => paths.includes(p));
   // No Git LFS smudge (lfs.mjs noSmudge): a media file comes back as its pointer, as Pendulum's other moves leave it.
   const restored = missing.length ? await inBox(noSmudge(["sh", "-c", 'cd "$1" && xargs -0 git checkout -q HEAD --', "sh", checkout]), nul(missing)) : { code: 0 };
@@ -1245,8 +1396,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
     const reason = !removed.length ? "" : missing.length ? `regeneration ${end} without writing ${missing.length} of the ${removed.length} declared generated file(s) Pendulum removed for it (${where}): ${missing.join(", ")}` : `regeneration ${end} with ${removed.length} declared generated file(s) removed for it to write (${where}): ${removed.join(", ")}`;
     return red(r, `regeneration: the command ${end}, so the generated files are not regenerated.${told}`, { unwritten: missing, reason });
   }
-  const wrote = after ? await names(before, after) : null;
-  const uncommitted = after ? await names("HEAD", after) : null;
+  const [wrote, uncommitted] = after ? (await read(diff(before, after), diff("HEAD", after))).map(names) : [];
   if (!wrote || !uncommitted || !unwritten) return red({ ...r, code: 1 }, "regeneration: Pendulum could not read the checkout's tree after the command");
   const declared = await generated([...wrote, ...uncommitted]);
   const outside = wrote.filter((p) => !declared.has(p));

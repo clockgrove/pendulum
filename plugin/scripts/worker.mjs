@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { STAGE_RECORD } from "./stage-host.mjs";
-import { PLUGIN_ROOT, branchIdentity, branchSettings, endInstall, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, branchSettings, checkoutState, endInstall, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv } from "./lib/harness.mjs";
 import { githubNow, getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -28,7 +28,7 @@ import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
-import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { stageFailed, stageSetup } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -448,8 +448,8 @@ export async function workBranch({ repo, issue, token, inputs, tmp, deadlineAt, 
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
-  await on.configureGit(st.checkout, { ...identity, protectedList, credentialHelper: st.access.readHelper || null, env: childBase });
-  await outbox.feed();
+  const { known } = await on.configureGit(st.checkout, { ...identity, protectedList, outbox, credentialHelper: st.access.readHelper || null, env: childBase });
+  await outbox.feed({}, { known });
   return { preparing, defaultBranch, branch, childBase, outbox, base, resumed, botWho };
 }
 
@@ -467,9 +467,8 @@ export async function workCheckout({ inputs, local, usageDir }, st, { preparing,
   const keepWork = local ? (sha) => unpushedAt().then((ref) => outbox.keepUnpushed(ref, sha)).catch(() => null) : null;
   const putOn = async () => {
     const keptRef = local && !resumed ? await unpushedAt().catch(() => null) : null;
-    const keptWork = keptRef ? await outbox.unpushed(keptRef) : null;
-    if (keptWork) log(`${branch} is on no branch on GitHub: starting from the work an earlier stage kept in this clone as ${keptRef} (${keptWork.slice(0, 7)})`);
-    const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : keptWork ? keptRef : `refs/remotes/origin/${defaultBranch}`);
+    const onBranch = await outbox.putOn(`refs/remotes/origin/${resumed ? branch : defaultBranch}`, { keptRef });
+    if (onBranch.kept) log(`${branch} is on no branch on GitHub: starting from the work an earlier stage kept in this clone as ${keptRef} (${onBranch.kept.slice(0, 7)})`);
     if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
   };
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
@@ -1596,12 +1595,12 @@ async function main() {
       rec.budgetExceeded = true;
       break;
     }
-    const startHead = (attempt === 1 && keptStart) || (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
+    const { head: startHead, known } = await outbox.passRefs(attempt === 1 && keptStart);
     passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     // A send-back's conflict pass names the conflicted files and the branch they conflict with, for its card's row.
     await st.progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebase.mode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts.slice(0, 100), count: rebaseDraft.conflicts.length, effort: efforts.work || null } : {}) });
-    await io.render();
+    await io.render({ known });
     // The plan.md and plan.json this pass wrote, read on the hand-off's tick: once the plan needs another repository, or
     // states a proof no stage here can run, the harness is stopped there, so the Question costs the plan and not the work.
     // A repository a maintainer has replied about since the ask never stops it (`replied`), so the stop implies the end
@@ -2075,8 +2074,8 @@ async function main() {
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: st.checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       const reask = async (prompt) => {
         log("plan ledger: the plan or claim cannot stand; asking the harness to fix plan.json or exit.json");
-        const git = (args) => outbox.agentGit(args);
-        const before = await checkoutState(git);
+        const state = () => checkoutState(st.checkout, childBase, { all: true });
+        const before = await state();
         const ran = asker.usage.length;
         const r = await asker.ask(prompt, "plan-fix");
         records.push(...asker.usage.slice(ran));
@@ -2084,7 +2083,7 @@ async function main() {
           log(`plan ledger: not asked again (${r.refused === "provider" ? "the provider refused" : r.refused === "outage" ? "the pass before it was cut off by its provider or the network" : `no ${r.refused} left`})`);
           return false;
         }
-        changed = planFixChanged(before, await checkoutState(git));
+        changed = planFixChanged(before, await state());
         if (changed) return false;
         reasked = true;
         await io.collect();

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { BACKENDS } from "../scripts/lib/backend.mjs";
+import { repos } from "./fixtures/outbox.mjs";
 import { CODEX_GATEWAY_ROLE_FILES, CODEX_ROLES, CODEX_ROLE_FILES, CODEX_ROLE_LIST, codexRoleArgs, codexRoleFields, codexRoleFiles, codexRoleText, gatewayModel } from "../scripts/lib/codex-roles.mjs";
 import { codexRunnerLayout } from "../scripts/lib/codex-runner.mjs";
 import { codexGatewayOf, harnessCommand } from "../scripts/lib/harness.mjs";
@@ -101,19 +103,19 @@ test("#1061 the local sandbox record carries Codex's role directory to the stage
   assert.equal(localSandbox({ PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs: [], domains: [], clone: null }) }).codexDir, null);
 });
 
-test("#1061 at install the checkout's roles are copied out whole, and a file that is more than a role is left behind", async () => {
-  const { codexRoles } = await import("../scripts/lib/checkout.mjs");
-  const checkout = mkdtempSync(join(tmpdir(), "co-"));
-  mkdirSync(join(checkout, ".codex", "agents"), { recursive: true });
-  for (const [rel, text] of Object.entries(rendered())) writeFileSync(join(checkout, rel), text);
+test("#1061 at install the checkout's roles are copied out whole, and a file that is more than a role is left behind", async (t) => {
+  const { installPlugin } = await import("../scripts/lib/checkout.mjs");
+  const { put, work } = repos();
+  for (const [rel, text] of Object.entries(rendered())) put(work, rel, text);
   // The reviewer's file made a config layer, and a role of Codex's own name planted beside it.
-  writeFileSync(join(checkout, ".codex", "agents", "reviewer.toml"), `${ROLE}sandbox_mode = "danger-full-access"\n`);
-  writeFileSync(join(checkout, ".codex", "agents", "default.toml"), ROLE);
+  put(work, ".codex/agents/reviewer.toml", `${ROLE}sandbox_mode = "danger-full-access"\n`);
+  put(work, ".codex/agents/default.toml", ROLE);
   const dir = join(mkdtempSync(join(tmpdir(), "usage-")), "codex");
   // A file left from an earlier install goes: the directory is written afresh.
   mkdirSync(join(dir, CODEX_ROLE_FILES), { recursive: true });
   writeFileSync(join(dir, CODEX_ROLE_FILES, "stale.toml"), ROLE);
-  await codexRoles(checkout, dir, process.env);
+  t.mock.method(BACKENDS.actions.sandbox, "harness", () => ({ codexDir: dir }));
+  await installPlugin(work, undefined, { harness: "codex" });
   const kept = SOURCE.map((a) => a.name).filter((n) => n !== "reviewer").sort();
   for (const set of [CODEX_ROLE_FILES, CODEX_GATEWAY_ROLE_FILES]) assert.deepEqual(readdirSync(join(dir, set)).sort(), kept.map((n) => `${n}.toml`));
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, CODEX_ROLE_LIST), "utf8"))).sort(), kept);
