@@ -1,19 +1,20 @@
 // Local validation results (#1927). The loop alone opens the store. A new Objective's clone is only ever a
 // destination. The only source is the loop's own detached checkout of the default head, after validation.
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { constants, lstatSync, readFileSync } from "node:fs";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, win32 } from "node:path";
 import { recordBaseRuns } from "./base-runs.mjs";
 import { commandInterrupted } from "./checkout.mjs";
 import { appendOwn } from "./fsafe.mjs";
-import { log, settingList } from "./inputs.mjs";
+import { log, settingList, valueProblem } from "./inputs.mjs";
+import { lfsRoutedGrep } from "./lfs.mjs";
 import { repoPath, sha256Of } from "./lfs-store.mjs";
 import { localBaseEnv, readOnlyRules, resultRoot, serveRef } from "./local.mjs";
 import { protectedCovers, protectedPaths } from "./logic.mjs";
 import { takeSlot } from "./machine.mjs";
-import { PROBE_OWNER } from "./probe.mjs";
+import { PROBE_OWNER, staleProbeDirs } from "./probe.mjs";
 import { exec, git } from "./proc.mjs";
 import { plainDir } from "./seed.mjs";
 
@@ -39,13 +40,17 @@ export function resultCache(repo, setting, additions = [], home = homedir()) {
   if (!names.length) return null;
   const rules = [...protectedPaths(additions), ...readOnlyRules({ srt: true }), ".pendulum/"].map((s) => s.toLowerCase());
   const paths = [...new Set(names.map((s) => s.replace(/^\.\//, "").replace(/(.+)\/$/, "$1")))].sort();
-  for (const path of paths) checkName(path, rules);
+  for (const path of paths) {
+    const problem = valueProblem("PENDULUM_LOCAL_CACHE_PATHS", path);
+    if (problem) refuse(path, problem);
+    checkName(path, rules);
+  }
   const at = repoPath(`https://github.com/${repo}.git`);
   if (!at) throw new Error("no repository for local validation results");
   const root = resultRoot(home);
   const dir = plainDir({ root: home, parts: [...relative(home, root).split("/"), ...at.split("/")] });
   if (!dir) throw new Error("a link leads to the validation results");
-  return { root, dir, rules, paths: paths.filter((p) => !paths.some((other) => p.startsWith(`${other}/`))) };
+  return { root, dir, rules, listed: paths, key: JSON.stringify(paths), paths: paths.filter((p) => !paths.some((other) => p.startsWith(`${other}/`))) };
 }
 
 const stat = (file) => lstat(file).catch((e) => {
@@ -70,11 +75,14 @@ async function checkClone(clone, paths) {
 
 // Both directions use the same walk. Never descend through a link, or open a pipe, device or shared inode.
 // Hash the destination so an interrupted copy, a missing file or an altered byte invalidates the whole set.
-async function copyResults({ paths, rules }, from, to) {
-  const hash = createHash("sha256").update(JSON.stringify(paths));
+async function copyResults({ paths, listed, key, rules }, from, to) {
+  const hash = createHash("sha256").update(key);
+  // Nested settings share a single walk but each listed name needs its own diagnosis.
+  const missing = new Set(listed);
   const made = [];
   async function copy(path) {
     checkName(path, rules);
+    missing.delete(path);
     const src = join(from, path);
     const dst = join(to, path);
     const s = await lstat(src);
@@ -98,30 +106,35 @@ async function copyResults({ paths, rules }, from, to) {
     await copy(path);
     made.push(path);
   }
-  return { made, digest: hash.digest("hex") };
+  return { made, missing, digest: hash.digest("hex") };
 }
 
 const prefix = "copy-";
 const generation = (name) => typeof name === "string" && basename(name) === name && name.startsWith(prefix);
 
-/** One atomic pointer to a complete generation. No reader needs the writer's lock. */
-async function current({ dir }) {
+// Only the loop writes these two small records. Read them together before claiming a machine slot.
+function record(dir, name) {
   try {
-    const file = join(dir, "current");
-    if (!regular(await stat(file))) return null;
-    const rec = JSON.parse(await readFile(file, "utf8"));
-    if (!generation(rec.id) || !rec.sha || !rec.digest) return null;
-    const tree = join(dir, rec.id);
-    return (await stat(tree))?.isDirectory() ? { ...rec, tree } : null;
+    const file = join(dir, name);
+    if (regular(lstatSync(file))) return JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return null;
+    // An absent or damaged record is a miss.
   }
+  return null;
 }
 
-/** Only for a brand new clone, before it is pinned. A stopped loop discards an unpinned clone. */
+/** One atomic pointer to a complete generation. No reader needs the writer's lock. */
+function current({ dir, key }) {
+  const rec = record(dir, "current");
+  if (rec?.key !== key || !generation(rec.id) || !rec.sha || !rec.digest) return null;
+  const tree = join(dir, rec.id);
+  return lstatSync(tree, { throwIfNoEntry: false })?.isDirectory() ? { ...rec, tree } : null;
+}
+
+/** The generation a new clone used, or false for a cold start. Only the loop can see its identity. */
 export async function layResults(cache, clone) {
   await checkClone(clone, cache.paths);
-  const rec = await current(cache);
+  const rec = current(cache);
   if (!rec) return false;
   const placed = [];
   let tmp;
@@ -135,7 +148,7 @@ export async function layResults(cache, clone) {
       await rename(join(tmp, path), target);
       placed.push(target);
     }
-    return true;
+    return rec.id;
   } catch (e) {
     for (const path of placed) await rm(path, { recursive: true, force: true });
     log(`validation cache: starting empty (${e.message})`);
@@ -145,25 +158,33 @@ export async function layResults(cache, clone) {
   }
 }
 
+async function replace(dir, name, data) {
+  const next = join(dir, "next");
+  await rm(next, { force: true });
+  await writeFile(next, JSON.stringify(data), { flag: "wx", mode: 0o600 });
+  await rename(next, join(dir, name));
+}
+
 async function publish(cache, sha, clone) {
-  const { dir } = cache;
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const { dir, key } = cache;
   const tree = await mkdtemp(join(dir, prefix));
   const id = basename(tree);
-  const next = join(dir, "next");
+  let kept = false;
   try {
-    const { digest } = await copyResults(cache, clone, tree);
-    await rm(next, { force: true });
-    await writeFile(next, JSON.stringify({ id, sha, digest }), { flag: "wx", mode: 0o600 });
-    await rename(next, join(dir, "current"));
-  } catch (e) {
-    await rm(tree, { recursive: true, force: true });
-    throw e;
+    const { digest, made, missing } = await copyResults(cache, clone, tree);
+    for (const path of missing) log(`validation cache: path not found after validation: ${JSON.stringify(path)}`);
+    if (made.length) {
+      await replace(dir, "current", { id, sha, key, digest });
+      kept = true;
+    } else await rm(join(dir, "current"), { force: true });
+  } finally {
+    if (!kept) await rm(tree, { recursive: true, force: true });
   }
   // Also clears interrupted writers. A racing reader either verifies its entire private copy or starts empty.
   for (const name of await readdir(dir)) {
     if (generation(name) && name !== id) await rm(join(dir, name), { recursive: true, force: true }).catch(() => {});
   }
+  return kept;
 }
 
 /** Like the sandbox probe, use a separate, detached clone. No hard links or access to a stage's checkout. */
@@ -173,23 +194,41 @@ export async function defaultClone(dev, clone, sha) {
   await git(clone, ["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", sha], { env });
 }
 
-/** A red with a real exit can leave useful results. Never publish an interrupted command or a launcher failure. */
+/** A completed red can supply results. Shell exits above 128 can be 128 plus a signal number. */
 export function finishedValidation(sha, run) {
-  return run?.head === sha && !!run.results?.length && run.results.every((r) => !r.sandboxStart && !r.stopped && !commandInterrupted(r) && Number.isInteger(r.code));
+  return run?.head === sha && !!run.results?.length && run.results.every((r) => !r.sandboxStart && !r.stopped && !r.signal && !commandInterrupted(r) && Number.isInteger(r.code) && r.code >= 0 && r.code <= 128);
 }
 
-/** One refresh across the machine, on its own lock so no stage gives up a slot or waits for it. */
-export async function refreshResults(cache, { dev, branch, validate, signal, attempt = {} }) {
+export async function resultHead(dev, branch) {
   const { stdout } = await git(dev, ["rev-parse", "--verify", `${serveRef(branch)}^{commit}`], { env: localBaseEnv() });
-  const sha = stdout.trim();
-  if (attempt.head === sha || (await current(cache))?.sha === sha) return true;
+  return stdout.trim();
+}
+
+/** The writer lock spans admission, recovery of killed workspaces and publication across all loops. */
+export async function refreshResults(cache, { dev, sha, validate, signal, admit = () => true }) {
   const lock = takeSlot({ dir: join(cache.root, "refresh"), budget: 1 });
   if (!lock) return false;
   let ws;
   try {
-    if ((await current(cache))?.sha === sha || signal?.aborted) return true;
-    // The probe's cleanup also collects a workspace left by a killed refresh.
-    ws = await mkdtemp(join(dev, ".pendulum", "probe-"));
+    const last = record(cache.dir, "attempt");
+    if (last?.sha === sha && last.key === cache.key) return true;
+    const copy = current(cache);
+    if (copy?.sha === sha || signal?.aborted) return true;
+    if (!admit(copy?.id ?? false)) return false;
+    const root = join(dev, ".pendulum");
+    // A live sandbox probe uses the same parent. Only reclaim workspaces whose owner is gone.
+    for (const n of staleProbeDirs(root, { maxAgeMs: Infinity })) await rm(join(root, n), { recursive: true, force: true });
+    await mkdir(cache.dir, { recursive: true, mode: 0o700 });
+    // A yield, a bad path and a failed setup all wait for another head or a changed setting.
+    await replace(cache.dir, "attempt", { sha, key: cache.key });
+    const routed = await exec("git", lfsRoutedGrep(sha), { cwd: dev, env: { ...localBaseEnv(), GIT_NO_REPLACE_OBJECTS: "1" } });
+    if (routed.code === 0) {
+      log(`validation cache: skipping ${sha} because it routes files to Git LFS`);
+      return true;
+    }
+    if (routed.code !== 1) throw new Error("cannot check the default head for Git LFS");
+    signal?.throwIfAborted();
+    ws = await mkdtemp(join(root, "probe-"));
     await writeFile(join(ws, PROBE_OWNER), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
     const clone = join(ws, "repo");
     await defaultClone(dev, clone, sha);
@@ -198,14 +237,11 @@ export async function refreshResults(cache, { dev, branch, validate, signal, att
     signal?.throwIfAborted();
     const run = await validate(ws, clone, signal);
     if (signal?.aborted || !finishedValidation(sha, run)) return true;
-    recordBaseRuns(join(dirname(ws), "base-runs.json"), sha, run.results);
-    await publish(cache, sha, clone);
-    log(`validation cache: kept results from ${sha} (${run.green ? "passed" : "validation failed but finished"})`);
+    recordBaseRuns(join(root, "base-runs.json"), sha, run.results, { refresh: true });
+    if (await publish(cache, sha, clone)) log(`validation cache: kept results from ${sha} (${run.green ? "passed" : "validation failed but finished"})`);
     return true;
   } finally {
-    // Even a failed setup costs a clone and an install. Only a refresh that yielded its place needs another turn.
-    if (!signal?.aborted) attempt.head = sha;
-    lock.release();
     if (ws) await rm(ws, { recursive: true, force: true }).catch(() => {});
+    lock.release();
   }
 }

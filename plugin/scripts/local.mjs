@@ -33,7 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, commentHold, dispatch } from "./dispatch.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
-import { defaultClone, layResults, refreshResults, resultCache } from "./lib/result-cache.mjs";
+import { defaultClone, layResults, refreshResults, resultCache, resultHead } from "./lib/result-cache.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
@@ -1184,8 +1184,16 @@ export function localStageCommands(wf = {}, env = process.env) {
   return { PENDULUM_SETUP: env.PENDULUM_LOCAL_SETUP ?? wf.PENDULUM_LOCAL_SETUP ?? "", ...(validation ? { PENDULUM_VALIDATION: validation } : {}) };
 }
 
-// A forced place belongs to a stage, as does the next turn a peer is waiting for.
-const cacheRoom = (box) => box.room > 0 && !box.force && !box.saturated && !box.waiting.some((w) => w.now);
+// A refresh costs one validation. Two fresh clones can save more than it costs.
+const REFRESH_AFTER = 2;
+
+// A refresh using spare room yields to our starts. Once it earns an ordinary place only P0s can displace it.
+// Peers use the machine's remaining places, independent of this loop's cap.
+function cacheBlocks(box, waiting, urgent, ordinary) {
+  const local = Math.min(ordinary ? urgent : waiting, box.capLeft ?? waiting);
+  const peers = box.waiting.filter((w) => w.now && w.issue != null).length;
+  return local > box.room || local + peers > (box.places ?? box.room);
+}
 
 /**
  * A local stage's setup, install and validation sources (inputs.mjs commandSources, #1369), as stageEnv maps them:
@@ -2403,7 +2411,10 @@ export class Local {
   async copyResults(clone) {
     try {
       const cache = this.results();
-      if (cache) await layResults(cache, clone);
+      if (!cache) return;
+      const id = await layResults(cache, clone);
+      if (this.cacheUses?.id !== id || this.cacheUses.key !== cache.key) this.cacheUses = { id, key: cache.key, count: 0 };
+      this.cacheUses.count++;
     } catch (e) {
       log(`validation cache: starting empty (${e.message})`);
     }
@@ -5748,7 +5759,7 @@ export class Local {
    * asks it again of the slots held at each take (slotFor). `opens`: when that pace alone leaves no room, the moment it
    * next admits a start (paceOpens), else null. `waiting`: the starts other loops have no place for (urgentElsewhere).
    */
-  machineBox(running) {
+  machineBox(running, refresh = false) {
     const { home, dir, proc, cgroups } = this.machinePlaces();
     const budget = machineBudget({ home });
     if (budget.problem && budget.problem !== this.saidBudget) log(`machine budget: ${budget.problem}; using ${budget.stages}, from this machine's size`);
@@ -5757,7 +5768,8 @@ export class Local {
     const problems = limits.problems.filter((p) => p !== budget.problem).join("; ");
     if (problems && problems !== this.saidLimits) log(`machine limits: ${problems}; Pendulum's defaults stand for those`);
     this.saidLimits = problems;
-    const cap = loopCap(process.env.PENDULUM_LOCAL_MAX_CONCURRENT ?? this.wf.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
+    // The local cap is for Objectives. A refresh still consumes a machine slot and the loop's memory.
+    const cap = refresh ? budget.stages : loopCap(process.env.PENDULUM_LOCAL_MAX_CONCURRENT ?? this.wf.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
     let holders = [];
     try {
       holders = working(slotHolders(dir));
@@ -5769,10 +5781,12 @@ export class Local {
     this.memoryLooks = groups?.looks;
     const pressure = readPressure({ root: proc, groups });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
-    const mine = cgroups ? { running, left: groupMemory({ root: proc, cgroups }), files: new Set([...(this.stagesHere?.values() ?? [])].map((x) => x.slot.file)) } : null;
+    const extra = this.cacheSlot ? 1 : 0;
+    const mine = cgroups ? { running: running + extra, left: groupMemory({ root: proc, cgroups }), files: new Set([...(this.stagesHere?.values() ?? [])].map((x) => x.slot.file)) } : null;
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), cpus: pressure.cpus, holders: holdingNow(holders, { root: proc }), memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
-    const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
+    // A loop holding the refresh cannot force a start as an empty loop.
+    const room = machineRoom({ running: running + extra, cap: cap + extra, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu });
     return { ...room, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
   }
 
@@ -5797,6 +5811,7 @@ export class Local {
     const box = able.length ? slots.look() : null;
     const ready = Math.min(able.length, box?.capLeft ?? able.length);
     this.writeUrgent({ issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
+    return able;
   }
 
   /** The waiting starts and the P0s among them, for the other loops (machine.mjs noteUrgent). */
@@ -5870,6 +5885,12 @@ export class Local {
     }
   }
 
+  /** A refresh competes for an ordinary place from the first take of a busy tick. */
+  async tickSlots(running, refresh) {
+    if (refresh) await this.planCache();
+    return this.takeSlots(this.machineBox(this.workingHere(running)), running);
+  }
+
   /**
    * One tick's slots, for the stages it starts into `running`: `take(n)` takes up to n more now and
    * answers how many it got (fewer when another loop on this machine took the last ones first; the first one is taken
@@ -5890,7 +5911,7 @@ export class Local {
     let now = box;
     const held = [];
     const busy = () => this.workingHere(running) + held.length;
-    const look = () => (now = this.machineBox(busy()));
+    const look = (refresh = false) => refresh ? this.machineBox(busy(), true) : (now = this.machineBox(busy()));
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
     const left = (urgent = []) => {
@@ -5899,9 +5920,11 @@ export class Local {
       return open;
     };
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
-    const take = (n, { force: must = false, urgent = [] } = {}) => {
+    const take = (n, { force: must = false, urgent = [], pendingP0 = false } = {}) => {
       if (!n) return 0;
       if (must) look();
+      // A review may be taking only its own place behind a P0 the dispatcher has yet to claim.
+      else if (!pendingP0 && n > unclaimed) this.refreshCache(look, n - unclaimed, Math.max(0, urgent.length - unclaimed));
       const may = must ? n : Math.min(n, left(urgent));
       let got = must ? 0 : Math.min(may, unclaimed);
       unclaimed -= got;
@@ -6000,12 +6023,17 @@ export class Local {
     // One that only waits for its checks holds next to no memory, and pausing it frees none.
     const stages = [...(this.inStage?.values() ?? [])].filter((r) => !this.stagesHere?.get(r.issue)?.idle);
     const now = (this.clock ?? Date.now)();
-    const stall = stages.length && !this.stopping ? readStall({ root: this.machinePlaces().proc }) : null;
-    const { since, held } = stallStep({ stall, since: this.stallSince, ending: stages.some((r) => r.stopped), now });
+    const stall = (stages.length || this.cacheRun) && !this.stopping ? readStall({ root: this.machinePlaces().proc }) : null;
+    const { since, held } = stallStep({ stall, since: this.stallSince, ending: this.cacheStop?.signal.aborted || stages.some((r) => r.stopped), now });
     this.stallSince = since;
     const was = this.stalled;
     this.stalled = null;
     if (!held) return;
+    if (this.cacheRun) {
+      this.cacheStop.abort();
+      this.stallSince = null;
+      return;
+    }
     const why = stallText(stall, since, now);
     const rec = stageToPause(stages);
     if (rec) {
@@ -6140,38 +6168,66 @@ export class Local {
     }
   }
 
-  /** After starts, on quiet ticks too. A stage can take the last place without waiting for a refresh to end. */
-  refreshCache(look, waiting = false) {
+  /** Read the fetched head once per settings read, before the tick starts handing out places. */
+  async planCache() {
     const read = this.settingsRead;
+    if (!read || read === this.cacheRead || this.settingUp || this.settingsFailed) return;
+    this.cacheRead = read;
+    this.cachePending = null;
+    if (read.error) return;
     try {
-      if (this.cacheRun) {
-        if (waiting || !cacheRoom(look())) this.cacheStop.abort();
-        return;
-      }
-      if (waiting || this.probeRun || this.stopping || this.settingUp || !read || read === this.cacheRead || read.error || this.settingsFailed || takingPin(this.repin)) return;
       const cache = this.results();
       if (!cache) return;
       const env = { ...this.wf, ...localStageCommands(this.wf, process.env) };
       if (!resolveInputs({ args: { repo: this.repoFull }, env }).validationRun.length) return;
-      if (!cacheRoom(look())) return;
-      const { signal } = (this.cacheStop = new AbortController());
-      const attempt = (this.cacheAttempt ??= {});
-      this.cacheRun = refreshResults(cache, { dev: this.dev, branch: this.settingsBranch, validate: this.validateResults.bind(this), signal, attempt })
-        .catch((e) => {
-          if (!signal.aborted) log(`validation cache: refresh skipped (${e.message})`);
-          return true;
-        })
-        .then((checked) => {
-          // Only another successful settings fetch can move the ref. A busy writer leaves it for the next tick.
-          if (checked && !signal.aborted) this.cacheRead = read;
-        })
-        .finally(() => {
-          this.cacheRun = this.cacheStop = null;
-        });
+      this.cachePending = { cache, sha: await resultHead(this.dev, this.settingsBranch) };
     } catch (e) {
-      this.cacheRead = read;
       log(`validation cache: refresh skipped (${e.message})`);
     }
+  }
+
+  /** Before ordinary starts, and again at rest. Claim synchronously under the writer lock, then run in the background. */
+  refreshCache(look, waiting = 0, urgent = 0) {
+    if (this.cacheRun) {
+      if (this.cacheSlot && cacheBlocks(look(), waiting, urgent, this.cacheOrdinary)) this.cacheStop.abort();
+      return;
+    }
+    const plan = this.cachePending;
+    if (!plan || this.probeRun || this.stopping || this.settingsFailed || this.cacheRead !== this.settingsRead || takingPin(this.repin)) return;
+    const { cache, sha } = plan;
+    const uses = this.cacheUses;
+    const earned = uses?.key === cache.key && uses.count >= REFRESH_AFTER;
+    if (waiting && !earned) return;
+    const box = look(true);
+    if (!box.room || box.force || box.saturated || placesBeside(box, 0, this.lastStart, 0).open <= urgent) return;
+    const busy = waiting || box.waiting.some((w) => w.now);
+    if (busy && !earned) return;
+    const admit = (id) => {
+      // A publication here or elsewhere starts a new count, even if the old copy had already earned a turn.
+      this.cacheOrdinary = earned && uses.id === id;
+      if (earned && !this.cacheOrdinary) this.cacheUses = null;
+      if (busy && !this.cacheOrdinary) return false;
+      this.cacheSlot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh" } });
+      if (this.cacheSlot) this.lastStart = Date.now();
+      return !!this.cacheSlot;
+    };
+    const { signal } = (this.cacheStop = new AbortController());
+    this.cacheRun = refreshResults(cache, { dev: this.dev, sha, validate: this.validateResults.bind(this), signal, admit })
+      .catch((e) => {
+        if (!signal.aborted) log(`validation cache: refresh skipped (${e.message})`);
+        return true;
+      })
+      .then((checked) => {
+        if (checked && plan === this.cachePending) this.cachePending = null;
+      })
+      .finally(() => {
+        this.cacheRun = this.cacheStop = null;
+        if (this.cacheSlot) {
+          this.cacheSlot.release();
+          this.cacheSlot = null;
+          this.wake?.();
+        }
+      });
   }
 
   /**
@@ -6480,20 +6536,20 @@ export class Local {
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
       // machine's load. Each start takes its slot of the budget just before it is started or picked (takeSlots), and
       // holds it while it runs.
-      const box = this.machineBox(this.workingHere(running));
+      const slots = await this.tickSlots(running, !once && !switching);
+      const box = slots.box();
       // This loop's cap, read again at each tick from the settings as they are then (refreshSettings), said when it changes.
       const capNow = Math.min(box.cap, box.budget);
       if (capNow !== shownCap) log(`this loop: at most ${capNow} Objective stage(s) at once on this machine (${box.cap >= box.budget ? `the machine's budget${box.cap > box.budget ? `; PENDULUM_LOCAL_MAX_CONCURRENT ${box.cap} is above it` : ""}` : "PENDULUM_LOCAL_MAX_CONCURRENT"})`);
       shownCap = capNow;
-      const slots = this.takeSlots(box, running);
       if (this.urgentSaid?.ready && commentHold(this.token)) this.sayReady();
       const pauseFor = async (ready, opens, took) => {
         const next = tickWakeAt(opens, was?.contentUntil);
         const ms = ended ? 0 : Math.min(intervalMs, Math.max(0, next - Date.now()));
         // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
         // Even after a quiet round, taking a place needs a whole dispatch.
-        this.sayReady(switching ? [] : ready, slots, ms + took);
-        if (!ended && !switching) this.refreshCache(slots.look, ready.length > 0);
+        const able = this.sayReady(switching ? [] : ready, slots, ms + took);
+        if (!ended && !switching) this.refreshCache(slots.look, able.length, urgentOf(able).length);
         if (!ended) await tickPause(ms, (wake) => {
           this.wake = wake;
           // While the initial fetch holds starts, wake on either outcome, even if it settled during this tick.
@@ -6576,7 +6632,7 @@ export class Local {
         if (!mine.length) return;
         const order = stageOrder([...mine, ...others]);
         const turns = order.slice(0, slots.left(urgentOf(order))).filter((x) => due.has(x.issue));
-        for (const x of turns.slice(0, slots.take(turns.length, { urgent: urgentOf(turns) }))) begin(x);
+        for (const x of turns.slice(0, slots.take(turns.length, { urgent: urgentOf(turns), pendingP0: urgentOf(others).length > 0 }))) begin(x);
       };
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
       const adopt = this.stopping ? false : (await reads.during(() => this.actionState()).catch(() => null)) === "none";

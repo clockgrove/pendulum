@@ -7,10 +7,10 @@
 // The file holds one head: a run on another head replaces it. It is a cache of what a run would say, never a state:
 // GitHub holds the wait itself (base-wait.mjs), and a lost file costs one more run. Whether a red there is the same
 // failure is reds.mjs commandsDetail's decision; nothing here reads a command's output.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { commandInterrupted, scratchRun } from "./checkout.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
+import { takeSlot } from "./machine.mjs";
 import { commandRun } from "./reds.mjs";
 
 /** The machine's record of the commands' runs on `sha` (`file`: {sha, commands}), by command; empty for another head, no file or one that does not parse. */
@@ -29,24 +29,34 @@ export function readBaseRuns(file, sha) {
  * and replaced whole when it holds another (the record of a head the default branch has left is no use). Written beside
  * and renamed, so a reader never sees half a file. A record that cannot be written costs the next stage a run.
  */
-export function keepBaseRuns(file, sha, runs) {
+export function keepBaseRuns(file, sha, runs, refresh = false) {
+  // Serialize the read and rename too. A stage can finish between them in another process.
+  let writer;
   try {
-    const commands = { ...Object.fromEntries(readBaseRuns(file, sha)), ...Object.fromEntries(runs) };
-    mkdirSync(dirname(file), { recursive: true });
+    writer = takeSlot({ dir: `${file}.lock`, budget: 1 });
+    if (!writer) return;
+    const commands = readBaseRuns(file, sha);
+    const known = commands.size;
+    for (const [command, run] of runs) {
+      if (!refresh || !commands.has(command)) commands.set(command, run);
+    }
+    if (refresh && known === commands.size) return;
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ sha, commands }));
+    writeFileSync(tmp, JSON.stringify({ sha, commands: Object.fromEntries(commands) }));
     renameSync(tmp, file);
   } catch (e) {
     log(`base runs: the record of ${String(sha).slice(0, 7)} could not be written (${String(e?.message || e).slice(0, 120)})`);
+  } finally {
+    writer?.release();
   }
 }
 
-/** Record only finished runs, with secrets removed. A cache refresh always runs its own commands first. */
-export function recordBaseRuns(file, sha, results) {
+/** A niced refresh can fail under load. Its passes only fill gaps in the stage verdicts for this head. */
+export function recordBaseRuns(file, sha, results, { refresh = false } = {}) {
   const runs = new Map(results.map((r) => [r.command, commandRun(r)]));
   const finished = new Map();
-  for (const [command, kept] of runs) if (!commandInterrupted(kept)) finished.set(command, redactSecrets(kept));
-  if (file && finished.size) keepBaseRuns(file, sha, finished);
+  for (const [command, kept] of runs) if (!commandInterrupted(kept) && (!refresh || kept.ok)) finished.set(command, redactSecrets(kept));
+  if (file && finished.size) keepBaseRuns(file, sha, finished, refresh);
   return runs;
 }
 

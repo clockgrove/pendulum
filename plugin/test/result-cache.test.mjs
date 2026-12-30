@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Local } from "../scripts/local.mjs";
-import { readBaseRuns } from "../scripts/lib/base-runs.mjs";
-import { settingLayers } from "../scripts/lib/inputs.mjs";
+import { readBaseRuns, recordBaseRuns } from "../scripts/lib/base-runs.mjs";
+import { logTo, settingLayers, valueProblem } from "../scripts/lib/inputs.mjs";
 import { gitPinFile, pinGitDir, serveRef } from "../scripts/lib/local.mjs";
-import { finishedValidation, layResults, refreshResults, resultCache } from "../scripts/lib/result-cache.mjs";
+import { finishedValidation, layResults, refreshResults, resultCache, resultHead } from "../scripts/lib/result-cache.mjs";
+import { machineFile, slotHolders, slotsDir, takeSlot } from "../scripts/lib/machine.mjs";
+import { PROBE_OWNER } from "../scripts/lib/probe.mjs";
+import { fakeProc } from "./fixtures/machine.mjs";
 import { repos } from "./fixtures/outbox.mjs";
 
 const repo = "o/r";
@@ -28,10 +31,18 @@ test("#1927 the workflow chooses cache paths and a repository variable cannot re
   assert.deepEqual(local({ wf: layers.values }).results().paths, [path]);
 });
 
-test("#1927 an unset cache never asks for a refresh", () => {
+test("#1927 an unset cache never asks for a refresh", async () => {
+  const loop = local({ wf: { PENDULUM_LOCAL_VALIDATION: "check" } });
+  await loop.planCache();
   let looks = 0;
-  local({ wf: { PENDULUM_LOCAL_VALIDATION: "check" } }).refreshCache(() => (looks++, { room: 0 }));
+  loop.refreshCache(() => (looks++, { room: 0 }));
   assert.equal(looks, 0);
+});
+
+test("#1927 the settings check refuses glob patterns", () => {
+  const glob = "build/**/results";
+  assert.notEqual(valueProblem("PENDULUM_LOCAL_CACHE_PATHS", glob), null);
+  assert.throws(() => resultCache(repo, glob), { path: glob });
 });
 
 test("#1927 a path traversing out of the repository is refused by name", () => {
@@ -92,26 +103,26 @@ const put = (clone, text) => {
 };
 
 // Local git only. The ref serve fetched can be ahead of both HEAD and origin's tracking ref.
-function fixture() {
-  const { root, work: dev, run, put: add } = repos();
+function fixture(setting = path) {
+  const { root, origin, work: dev, run, put: add } = repos();
   mkdirSync(join(dev, ".pendulum"));
-  const cache = resultCache(repo, path, [], root);
+  const cache = resultCache(repo, setting, [], root);
   const ref = serveRef("main");
   const head = (clone) => run(clone, "rev-parse", "HEAD");
-  const advance = () => {
-    add(dev, "app.txt", "next");
+  const advance = (file = "app.txt", contents = "next") => {
+    add(dev, file, contents);
     run(dev, "commit", "-qm", "next");
     run(dev, "update-ref", ref, "HEAD");
     run(dev, "checkout", "-q", "--detach", "HEAD^");
   };
   run(dev, "update-ref", ref, "HEAD");
-  const refresh = (write = () => {}, code = 0) => refreshResults(cache, { dev, branch: "main", validate: async (_, clone) => {
+  const refresh = async (write = () => {}) => refreshResults(cache, { dev, sha: await resultHead(dev, "main"), validate: async (_, clone) => {
     await write(clone);
-    return ended(head(clone), code);
+    return ended(head(clone));
   } });
   const seed = () => refresh((clone) => put(clone, "base"));
   const kept = () => join(cache.dir, JSON.parse(readFileSync(join(cache.dir, "current"))).id);
-  return { dev, cache, advance, refresh, seed, kept, sha: head(dev) };
+  return { root, origin, dev, cache, advance, refresh, seed, kept, sha: head(dev) };
 }
 
 test("#1927 only the fetched default head supplies the validation tree", async () => {
@@ -125,24 +136,21 @@ test("#1927 only the fetched default head supplies the validation tree", async (
   assert.deepEqual(found, ["next", false]);
 });
 
-test("#1927 an Objective writing its own copy cannot change what the next clone receives", async () => {
-  const { cache, seed } = fixture();
+test("#1927 ensureClone gives each fresh Objective a private copy that survives git clean", async (t) => {
+  const { dev, cache, seed, origin } = fixture();
   await seed();
-  const first = empty();
-  await layResults(cache, first);
+  const home = process.env.HOME;
+  t.after(() => { process.env.HOME = home; });
+  process.env.HOME = dir();
+  writeFileSync(join(process.env.HOME, ".gitconfig"), `[url "${origin}"]\n insteadOf = https://github.com/${repo}.git\n[protocol "https"]\n allow = never\n`);
+  const loop = local({ dev, firstSetup: new Map(), results: () => cache });
+  const first = await loop.ensureClone(1);
+  execFileSync("git", ["-C", first, "clean", "-qfd"]);
+  assert.equal(existsSync(entry(first)), true);
   put(first, "stage");
-  const next = empty();
-  await layResults(cache, next);
-  assert.equal(existsSync(entry(next)) && readFileSync(entry(next), "utf8"), "base");
-});
-
-test("#1927 the copy survives the fresh stage's clean before setup", async () => {
-  const { cache, seed } = fixture();
-  await seed();
-  const clone = empty();
-  await local({ results: () => cache }).copyResults(clone);
-  execFileSync("git", ["-C", clone, "clean", "-qfd"]);
-  assert.equal(existsSync(entry(clone)), true);
+  const again = await loop.ensureClone(1);
+  const next = await loop.ensureClone(2);
+  assert.deepEqual([readFileSync(entry(again), "utf8"), readFileSync(entry(next), "utf8"), loop.cacheUses.count], ["stage", "base", 2]);
 });
 
 test("#1927 damage to a kept file makes the entire restore a miss", async () => {
@@ -154,29 +162,19 @@ test("#1927 damage to a kept file makes the entire restore a miss", async () => 
   assert.equal(existsSync(join(clone, path)), false);
 });
 
-test("#1927 a half-written generation cannot displace the previous copy", async () => {
-  const { cache, seed, advance, refresh } = fixture();
+test("#1927 a refresh reads the previous generation and replaces it only when complete", async () => {
+  const { advance, refresh, seed, kept, cache } = fixture();
   await seed();
   advance();
   const reader = empty();
-  await refresh(async (writing) => {
-    put(writing, "new");
-    await layResults(cache, reader);
-  });
-  assert.equal(existsSync(entry(reader)) && readFileSync(entry(reader), "utf8"), "base");
-});
-
-test("#1927 after a move the refresh starts with the previous results and replaces the set", async () => {
-  const { advance, refresh, seed, kept } = fixture();
-  await seed();
-  advance();
-  await refresh((clone) => {
+  await refresh(async (clone) => {
     assert.equal(existsSync(entry(clone)), true);
     const previous = readFileSync(entry(clone), "utf8");
     rmSync(entry(clone));
     writeFileSync(join(clone, path, previous), "");
+    await layResults(cache, reader);
   });
-  assert.deepEqual(readdirSync(join(kept(), path)), ["base"]);
+  assert.deepEqual([readFileSync(entry(reader), "utf8"), readdirSync(join(kept(), path))], ["base", ["base"]]);
 });
 
 test("#1927 a link created inside a result directory prevents publication", async () => {
@@ -196,11 +194,28 @@ test("#1927 a hard link is not a private result", async () => {
   }), { path: join(path, "value") });
 });
 
-test("#1927 a completed red supplies results and its base run", async () => {
-  const { refresh, kept, dev, sha } = fixture();
-  await refresh((clone) => put(clone, "finished"), 1);
-  assert.equal(readBaseRuns(join(dev, ".pendulum", "base-runs.json"), sha).get("check")?.code, 1);
+test("#1927 validateResults returns the command's exit and the head it checked", async () => {
+  const { dev, sha } = fixture();
+  const loop = local({ baseSandbox: () => ({ HOME: process.env.HOME, PATH: process.env.PATH, PENDULUM_INSTALL: "none", PENDULUM_VALIDATION: "exit 1" }) });
+  const run = await loop.validateResults(dir(), dev, new AbortController().signal);
+  assert.deepEqual([run?.head, run?.results[0].code], [sha, 1]);
+});
+
+test("#1927 a completed red supplies results but only new passes enter the base record", async () => {
+  const { cache, kept, dev, sha } = fixture();
+  const file = join(dev, ".pendulum", "base-runs.json");
+  recordBaseRuns(file, sha, ended(sha, 1).results);
+  const results = [...ended(sha).results, { command: "pass", ok: true, code: 0 }, { command: "fail", ok: false, code: 1 }];
+  await refreshResults(cache, { dev, sha, validate: (_, clone) => {
+    put(clone, "finished");
+    return { head: sha, results, green: false };
+  } });
+  assert.deepEqual([...readBaseRuns(file, sha)].map(([command, run]) => [command, run.code]), [["check", 1], ["pass", 0]]);
   assert.equal(readFileSync(entry(kept()), "utf8"), "finished");
+});
+
+test("#1927 a shell reporting a killed command cannot supply results", () => {
+  assert.equal(finishedValidation("a", ended("a", 137)), false);
 });
 
 test("#1927 an interrupted validation cannot publish even with an exit code", () => {
@@ -219,34 +234,26 @@ test("#1927 an unchanged default head runs no commands", async () => {
   assert.equal(runs, 0);
 });
 
-test("#1927 another refresh has no turn while one is running", async () => {
+test("#1927 a failed setup waits for a new head", async () => {
   const { refresh } = fixture();
-  let concurrent = 0;
-  await refresh(() => refresh(() => concurrent++));
-  assert.equal(concurrent, 0);
+  let attempts = 0;
+  const fail = () => {
+    attempts++;
+    throw new Error();
+  };
+  await assert.rejects(refresh(fail));
+  await refresh(() => attempts++);
+  assert.equal(attempts, 1);
 });
 
-test("#1927 a place forced open for a stage is not spare capacity", () => {
-  const loop = local({});
-  loop.refreshCache(() => ({ room: 1, force: true, waiting: [] }));
-  assert.equal(!!loop.cacheRun, false);
-});
-
-test("#1927 a waiting peer has priority over a refresh", () => {
-  const loop = local({});
-  loop.refreshCache(() => ({ room: 1, waiting: [{ now: true }] }));
-  assert.equal(!!loop.cacheRun, false);
-});
-
-test("#1927 a tick with spare room starts validation without waiting for it", async () => {
-  const { cache, dev, sha } = fixture();
-  const done = Promise.withResolvers();
-  const loop = local({ dev, settingsBranch: "main", results: () => cache, validateResults: () => done.promise });
-  const returned = loop.refreshCache(() => ({ room: 1, waiting: [] }));
-  done.resolve(ended(sha));
-  await loop.cacheRun;
-  assert.equal(returned === undefined, true);
-  assert.equal(loop.cacheRead, loop.settingsRead);
+test("#1927 another refresh has no turn while one is running", async () => {
+  const { root, dev, sha, refresh } = fixture();
+  const other = resultCache("o/s", path, [], root);
+  let admitted;
+  await refresh(async () => {
+    admitted = await refreshResults(other, { dev, sha, validate: () => ended(sha) });
+  });
+  assert.equal(admitted, false);
 });
 
 test("#1927 a malformed publication record is a cold start", async () => {
@@ -260,24 +267,168 @@ test("#1927 each repository gets its own store", () => {
   assert.notEqual(resultCache(repo, path).dir, resultCache("o/s", path).dir);
 });
 
-test("#1927 a running refresh yields when the last spare place is gone", () => {
-  const loop = local({ cacheRun: Promise.resolve(), cacheStop: new AbortController() });
-  loop.refreshCache(() => ({ room: 0, waiting: [] }));
-  assert.equal(loop.cacheStop.signal.aborted, true);
+function logged(t) {
+  const lines = [];
+  logTo({ write: (line) => lines.push(line) });
+  t.after(() => logTo(null));
+  return lines;
+}
+
+test("#1927 a fetched head routing files to LFS is skipped and logged once", async (t) => {
+  const { advance, refresh } = fixture();
+  advance("media/.gitattributes", "*.dat filter=lfs\n");
+  const lines = logged(t);
+  let runs = 0;
+  const check = () => runs++;
+  await refresh(check);
+  await refresh(check);
+  assert.deepEqual([runs, lines.length], [0, 1]);
 });
 
-test("#1927 a setup failure waits for a new default head even after settings are fetched again", async () => {
-  const { cache, dev } = fixture();
-  let attempts = 0;
-  const loop = local({ dev, settingsBranch: "main", results: () => cache, validateResults() {
-    attempts++;
-    throw new Error();
+test("#1927 a refresh collects a dead writer's workspace before validating", async () => {
+  const { dev, refresh } = fixture();
+  const stale = join(dev, ".pendulum", "probe-abcdef");
+  mkdirSync(join(stale, "repo", "node_modules"), { recursive: true });
+  writeFileSync(join(stale, PROBE_OWNER), JSON.stringify({ pid: 0, startedAt: Date.now() }));
+  let found;
+  await refresh(() => { found = existsSync(stale); });
+  assert.equal(found, false);
+});
+
+test("#1927 absent paths are named once each, leave no copy and can be corrected on the same head", async (t) => {
+  const bad = ["build/missing", "build/missing/value"];
+  const { dev, root, cache, sha, refresh } = fixture(bad.join(","));
+  const lines = logged(t);
+  let runs = 0;
+  const write = (clone) => {
+    runs++;
+    put(clone, "value");
+  };
+  await refresh(write);
+  await refresh(write);
+  assert.deepEqual([runs, existsSync(join(cache.dir, "current")), lines.length], [1, false, 2]);
+  assert.deepEqual(bad.filter((name) => lines.some((line) => line.includes(JSON.stringify(name)))), bad);
+  await refreshResults(resultCache(repo, path, [], root), { dev, sha, validate: (_, clone) => {
+    write(clone);
+    return ended(sha);
   } });
-  const spare = () => ({ room: 1, waiting: [] });
-  loop.refreshCache(spare);
+  assert.equal(runs, 2);
+});
+
+// A loop sharing a machine with the other slot holders in this fixture. No wall clock or host load.
+async function scheduled(budget = 1) {
+  const { dev, root, cache, advance } = fixture();
+  const machine = { home: root, proc: fakeProc(dir()) };
+  mkdirSync(dirname(machineFile(root)), { recursive: true });
+  writeFileSync(machineFile(root), JSON.stringify({ stages: budget }));
+  const loop = local({ dev, machine, settingsBranch: "main", validateResults: async (_, clone) => {
+    put(clone, "ok");
+    return ended(await resultHead(dev, "main"));
+  } });
+  const slots = await loop.tickSlots(new Map(), true);
+  const fresh = () => loop.copyResults(empty());
+  return { loop, slots, cache, advance, fresh, held: () => slotHolders(slotsDir(root)).length };
+}
+
+test("#1927 a place forced open for a stage is not spare capacity", async () => {
+  const { loop, slots } = await scheduled();
+  const slot = takeSlot({ dir: loop.machinePlaces().dir, budget: 1 });
+  loop.refreshCache(slots.look);
+  slot.release();
+  assert.equal(!!loop.cacheRun, false);
+});
+
+test("#1927 a waiting peer goes before an unearned refresh", async () => {
+  const { loop } = await scheduled();
+  loop.refreshCache(() => ({ room: 1, waiting: [{ issue: null, now: true }] }));
+  assert.equal(!!loop.cacheRun, false);
+});
+
+test("#1927 a spare machine slot admits a refresh at the Objective cap and counts it until it ends", async () => {
+  const { loop, slots, held } = await scheduled(2);
+  loop.wf = { ...wf, PENDULUM_LOCAL_MAX_CONCURRENT: "1" };
+  slots.take(1);
+  loop.refreshCache(slots.look);
+  const during = held();
+  await loop.cacheRun;
+  assert.deepEqual([during, held()], [2, 1]);
+  slots.spare();
+});
+
+test("#1927 filling the last place does not displace the refresh itself", async () => {
+  const { loop, slots, cache } = await scheduled();
+  loop.refreshCache(slots.look);
+  loop.refreshCache(slots.look);
+  await loop.cacheRun;
+  assert.equal(existsSync(join(cache.dir, "current")), true);
+});
+
+test("#1927 only a blocked local start displaces a spare refresh and the yielded head stays tried", async () => {
+  const { loop, slots } = await scheduled(2);
+  loop.refreshCache(slots.look);
+  const { signal } = loop.cacheStop;
+  loop.refreshCache(slots.look, 1);
+  assert.equal(signal.aborted, false);
+  loop.refreshCache(slots.look, 2);
   await loop.cacheRun;
   loop.settingsRead = {};
-  loop.refreshCache(spare);
+  await loop.planCache();
+  loop.refreshCache(slots.look);
+  const retried = !!loop.cacheSlot;
   await loop.cacheRun;
-  assert.equal(attempts, 1);
+  assert.deepEqual([signal.aborted, retried], [true, false]);
+});
+
+test("#1927 two cold clones earn one ordinary place ahead of queued work", async () => {
+  const { loop, slots, fresh, held } = await scheduled();
+  await fresh();
+  assert.equal(slots.take(1), 1);
+  slots.spare();
+  await fresh();
+  const got = slots.take(1);
+  loop.refreshCache(slots.look, 1);
+  assert.deepEqual([got, held(), loop.cacheStop?.signal.aborted], [0, 1, false]);
+  await loop.cacheRun;
+  assert.equal(held(), 0);
+});
+
+test("#1927 clones from a previous copy cannot earn another turn", async () => {
+  const { loop, slots, fresh, advance } = await scheduled();
+  await fresh();
+  await fresh();
+  loop.refreshCache(slots.look);
+  await loop.cacheRun;
+  advance();
+  loop.settingsRead = {};
+  await loop.planCache();
+  const before = slots.take(1);
+  slots.spare();
+  await fresh();
+  await fresh();
+  const after = slots.take(1);
+  await loop.cacheRun;
+  assert.deepEqual([before, after], [1, 0]);
+});
+
+test("#1927 an earned refresh leaves the next place to a local P0", async () => {
+  const { slots, fresh } = await scheduled();
+  await fresh();
+  await fresh();
+  assert.equal(slots.take(1, { urgent: [{ issue: 2 }] }), 1);
+  slots.spare();
+});
+
+test("#1927 an earned refresh yields only for a peer P0 without a free machine place", async () => {
+  const { loop, slots, fresh } = await scheduled();
+  await fresh();
+  await fresh();
+  loop.refreshCache(slots.look);
+  const { signal } = loop.cacheStop;
+  const peer = (places, issue) => loop.refreshCache(() => ({ room: 0, places, waiting: [{ now: true, issue }] }));
+  peer(0, null);
+  peer(1, 7);
+  assert.equal(signal.aborted, false);
+  peer(0, 7);
+  await loop.cacheRun;
+  assert.equal(signal.aborted, true);
 });

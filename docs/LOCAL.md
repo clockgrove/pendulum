@@ -349,7 +349,7 @@ Every loop on a machine shares one stage budget: one slot per working stage, non
   Saturation holds starts and resumes unless the machine has no working stage.
 - An idle loop can exceed the budget or load limit if memory and the pace allow.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
-- **Memory stall** (Linux): when memory keeps every task of the loop waiting over 60% of the time (PSI `full`) for 30 s, `serve` pauses its newest stage, never its only one.
+- **Memory stall** (Linux) — After 30 s of memory stalls (PSI `full` over 60%), `serve` stops any refresh and reassesses before pausing its newest stage, never its only one.
   Its work resumes once the stages beside it ended and a slot is free.
 - The tick line says what holds each start and pause; `pendulum doctor`, starts.
 
@@ -423,7 +423,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`** overrides validation locally. GitHub still runs all required checks.
-- **`PENDULUM_LOCAL_CACHE_PATHS`** lists untracked, unprotected repository paths (comma or newline separated). List a cache only if its tool keys each result by **all inputs**. With spare capacity, `serve` runs sandboxed validation in a clean clone of each new default head. Completed failures can supply results too. New local clones get private copies or start empty. GitHub gets none.
+- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths (comma or newline separated). Cache only results keyed by **all inputs**. New local clones get private copies. `serve` validates each new default head once in a sandbox, using a spare machine slot or, after two fresh clones with the current copy or none, one ordinary slot behind P0s. Completed failures count. LFS heads are skipped.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.

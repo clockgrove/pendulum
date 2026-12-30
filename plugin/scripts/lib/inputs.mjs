@@ -404,6 +404,7 @@ const VALUE_RULES = (() => {
     PENDULUM_MAX_CONCURRENT: whole,
     PENDULUM_REBASE_LIMIT: whole,
     PENDULUM_LOCAL_MAX_CONCURRENT: whole,
+    PENDULUM_LOCAL_CACHE_PATHS: [(v) => !["*", "?", "[", "{", "+(", "@(", "!("].some((part) => v.includes(part)), "a list of literal paths"],
     PENDULUM_COMPACTION_WINDOW: whole,
     PENDULUM_DAILY_USD: atLeast0,
     PENDULUM_MAX_USD: atLeast0,
