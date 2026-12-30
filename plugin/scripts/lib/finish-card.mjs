@@ -14,6 +14,7 @@
 // marker the card reads is trusted only from Pendulum itself (pendulumOwn: its login here, or its App by id). A stage
 // comment by someone else who can push counts as a run of unknown cost, never its dollars; anyone else's counts nothing.
 
+import { dirname } from "node:path";
 import { pendulumBuild } from "./release.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent, resumeHow } from "./activation.mjs";
 import { DEFAULTS } from "./inputs.mjs";
@@ -29,6 +30,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
+import { checkHistory, checkLines, readChecks, stageChecks } from "./check-costs.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
 import { aheadIn, aheadMarker } from "./ahead.mjs";
@@ -1250,7 +1252,8 @@ function timeSection(time) {
   const share = (n) => `${Math.round((n * 100) / time.wallMs)}%`;
   const rows = TIME_PARTS.filter((p) => time.parts[p] > 0).map((p) => `| ${TIME_PART_WORDS[p]} | ${durationText(time.parts[p])} | ${share(time.parts[p])} |`);
   const lines = [];
-  if (time.commands.length) lines.push(`- **Your checks, each command's own time** (side by side ones overlap): ${time.commands.map((c) => `${codeSpan(c.command)} ${durationText(c.ms)} over ${many(c.runs, "run")}${c.failed ? `, ${c.failed} failed` : ""}`).join("; ")}`);
+  const commands = time.commands.filter((c) => !c.kind);
+  if (commands.length) lines.push(`- **Your checks, each command's own time** (side by side ones overlap): ${commands.map((c) => `${codeSpan(c.command)} ${durationText(c.ms)} over ${many(c.runs, "run")}${c.failed ? `, ${c.failed} failed` : ""}`).join("; ")}`);
   if (time.fixes.length) lines.push(`- **Fix passes:** ${time.fixes.map((f) => `${durationText(f.ms)} for ${f.check ? codeSpan(f.check) : "a check no step named"}`).join("; ")}`);
   // The count first and the PR last, in brackets: GitHub shows a reference in a list with its title.
   if (time.rounds.length) lines.push(`- **Review rounds:** ${time.rounds.map((r) => `${r.reviews} (PR #${r.pr})`).join(", ")}`);
@@ -1329,7 +1332,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const timeline = gantt(d, rows);
   if (timeline) parts.push(`**Timeline** (${zoneName(d)})`, timeline);
   const { table, folded } = stageTable(d, t, rows, costs);
-  parts.push(table);
+  parts.push(table, ...checkLines(d));
   const spent = timeSection(d.time);
   if (spent) parts.push(spent);
   const where = spendBreakdown(d);
@@ -1368,6 +1371,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
 
 /** The summary marker's version: a change that renames, removes or retypes a field is a new one, which no older reader takes. */
 export const SUMMARY_VERSION = 1;
+const stageCosts = (checks) => checks.length ? { checks } : {};
 const STAGE_KINDS = new Set(["build", "part", "work", "rebase", "review"]);
 /** A card stage's kind as the report counts stages: `work` (a build, a split part, any other work stage), `rebase` or `review`. */
 export const reportStageKind = (kind) => (kind === "review" || kind === "rebase" ? kind : "work");
@@ -1429,7 +1433,7 @@ export function finishSummary(d) {
     ...objectivePasses(d),
     cost: { usd: t.usd, cents: Math.round(t.usd * 100), unknown: t.unknown, why: t.why, byBilling: t.byBilling },
     sandbox: d.sandbox ? { usd: d.sandbox.usd, cents: rows.at(-1).cents, unknown: d.sandbox.unknown, why: sandboxWhy(d), foreign: [...(d.foreignVendors ?? [])] } : null,
-    stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
+    stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...stageCosts(stageChecks(s.steps)), ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
     asked: b.asked.map((r) => ({ part: r.part ?? null, what: r.what ?? "sandbox", ...money(r) })),
     churn: b.churn.map((r) => ({ row: r.row, stages: r.stages, ...money(r) })),
     // What its early start saved (#1729, aheadTime): null for an Objective not built ahead.
@@ -1441,7 +1445,7 @@ export function finishSummary(d) {
   };
 }
 
-/** The longest summary line a card carries, in characters: a longer one is written with no stage's passes (SUMMARY_MAX). */
+/** The longest summary line a card carries, in characters. */
 export const SUMMARY_MAX = 30_000;
 // The marker leaves out what reads back as its default: a cost kind at $0, no runs of unknown cost or reasons, a token
 // count none reports, a pass kind's empty `cache`, `priced` and `unpriced`, and its `minutes` when none has its times.
@@ -1452,15 +1456,18 @@ const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/
 
 /**
  * The summary marker: one hidden line, its JSON with `<` and `>` escaped so nothing in it can close the comment. Over
- * SUMMARY_MAX characters it is written with every stage's `passes` null, so a reader reads that Objective's stages; still
- * over it, null: the card carries no summary.
+ * SUMMARY_MAX characters, omit checks (available in the stage comments), then per-stage passes, then the summary.
  */
 export function summaryMarker(d) {
   const sum = finishSummary(d);
   const line = (stages) => `<!-- pendulum:${d.issue}:summary ${markerJson({ ...sum, tokens: tokensOut(sum.tokens), stages })} -->`;
-  const full = line(sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: s.passes && passesOut(s.passes) })));
+  const stages = sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: s.passes && passesOut(s.passes) }));
+  const full = line(stages);
   if (full.length <= SUMMARY_MAX) return full;
-  const bare = line(sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: null })));
+  for (const s of stages) delete s.checks;
+  const compact = line(stages);
+  if (compact.length <= SUMMARY_MAX) return compact;
+  const bare = line(stages.map((s) => ({ ...s, passes: null })));
   return bare.length <= SUMMARY_MAX ? bare : null;
 }
 
@@ -1593,7 +1600,7 @@ export function readSummary(body, n) {
     const tokens = tokensRead(s?.tokens);
     const passes = s?.passes === null ? null : passesRead(s?.passes);
     if (!money || !stageWhy || own === undefined || !tokens || passes === undefined || !STAGE_KINDS.has(s.kind) || (s.key !== null && !/^[A-Za-z0-9:-]{1,100}$/.test(String(s.key))) || !countOf(s.part) || (s.model !== null && modelId(s.model) === null) || (s.harness !== null && !HARNESSES.has(s.harness)) || (s.version !== null && !VERSION.test(String(s.version))) || (s.ms !== null && countOf(s.ms) === undefined)) return null;
-    return { kind: s.kind, key: s.key, part: s.part, model: s.model, harness: s.harness, version: s.version, ms: s.ms, ...money, why: stageWhy, sandbox: own ? { usd: own.usd, unknown: own.unknown } : null, churn: Array.isArray(s.churn) ? s.churn.filter((c) => Object.hasOwn(CHURN, c)) : [], tokens, passes, ...(timeRead(s.time) ? { time: timeRead(s.time) } : {}), ...(s.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed === true ? { unattributed: true } : {}) };
+    return { kind: s.kind, key: s.key, part: s.part, model: s.model, harness: s.harness, version: s.version, ms: s.ms, ...money, why: stageWhy, sandbox: own ? { usd: own.usd, unknown: own.unknown } : null, churn: Array.isArray(s.churn) ? s.churn.filter((c) => Object.hasOwn(CHURN, c)) : [], tokens, passes, ...stageCosts(s.unattributed ? [] : readChecks(s.checks)), ...(timeRead(s.time) ? { time: timeRead(s.time) } : {}), ...(s.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(s.reviewPasses) ? { reviewPasses: s.reviewPasses } : {}), ...(s.unattributed === true ? { unattributed: true } : {}) };
   });
   const asked = (Array.isArray(v.asked) ? v.asked : []).map((r) => {
     const money = moneyRead(r, { nullable: true });
@@ -1751,10 +1758,15 @@ export function* recordSteps(n, want) {
  * (logic.mjs doneLine). A failed read or write throws. Its reads and writes are finishCardSteps', made on
  * GitHub (cardIo).
  */
-export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
+export async function postFinishCard(repo, issue, opts, { checkDir = null, records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}, io = cardIo(repo, issue.number, opts, records)) {
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
-  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify, removing }), cardIo(repo, issue.number, opts, records));
+  const history = checkHistory(checkDir, repo.full);
+  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify, removing, previous: history?.previous }), async (step) => {
+    const result = await io(step);
+    if (history && (step.write === "post" || step.write === "edit")) history.keep(readSummary(step.body, issue.number));
+    return result;
+  });
 }
 
 /** finishCardSteps' steps made on GitHub for Objective `n` (postFinishCard); `records(n, want)` reads the usage records. */
@@ -1804,7 +1816,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
  * `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
  */
-export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
+function* finishCardSteps(repo, issue, { previous, label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
   const n = issue.number;
   const branch = yield { read: "branch" };
   // How the run ended: a Block or a Question applied; else, closed, merged when the newest PR on its branch merged.
@@ -1895,7 +1907,7 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   // Read again just before the write: a card another writer wrote meanwhile decides as one there from the start.
   const now = cardsOf(yield { read: "comments" });
   if (stands(now[0] && finishEndOf(now[0].body, n))) return "had";
-  const body = finishCardBody(d, cardDone(now[0], issue, removing));
+  const body = finishCardBody({ ...d, previous }, cardDone(now[0], issue, removing));
   if (merged && prBody) {
     const pr = yield { read: "pr", number: last.pr.number };
     try {
@@ -2045,7 +2057,7 @@ export async function endCard(repo, issue, opts, { exit, reason = "", form = nul
   });
   const work = (async () => {
     const data = typeof issue === "object" && issue ? issue : await rest(`repos/${repo.full}/issues/${number}`, opts);
-    return postFinishCard(repo, data, opts, { prBody: false, appId, log, end });
+    return postFinishCard(repo, data, opts, { checkDir: process.env.PENDULUM_LOCAL_BASE_RUNS && dirname(process.env.PENDULUM_LOCAL_BASE_RUNS), prBody: false, appId, log, end });
   })().catch(fail);
   try {
     return await Promise.race([work, late]);

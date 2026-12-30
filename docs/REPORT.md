@@ -1,6 +1,6 @@
 # The cost report
 
-`pendulum report` reads Pendulum's own records for a period or a set of Objectives and prints every figure precomputed: JSON with `--json` (the schema below), else Markdown. The [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) skill presents the JSON as you ask, never deriving a dollar figure.
+`pendulum report` prints Markdown or, with `--json`, precomputed figures from Pendulum's records. The [report skill](../plugin/skills/pendulum-report/SKILL.md) presents them without deriving dollar figures.
 
 ```sh
 pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME | --parent N | --compare A,B | --compare-label A --compare-label B] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--findings] [--app ID] [--self LOGIN]... [--repo OWNER/NAME]
@@ -8,7 +8,7 @@ pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME |
 
 - **Scope.** `--since` and `--until` give a period (a date, or a time with its zone; `--until` exclusive): every Objective with a stage that started in it. `--issue`, `--label` and `--parent` (its sub-issues) give a set, read whole unless a period is also given. With neither, the period is the 30 days before `--until` (or now), from that day's UTC midnight (`scope.defaultPeriod`). A decision-spend line counts when its UTC day starts in the period.
 - **Reads.** Every marker the report needs is in issue comments: `--issue` reads each issue's, otherwise one paged repository-wide read. An Objective whose issue predates the period has its thread read back to the period's start, so consecutive periods add up. The issues and the PRs on `pendulum/<n>` branches give outcomes. Nothing is written.
-- **Summaries.** A merged Objective is read from its finish card's summary alone when the card is Pendulum's own, every stage in it has per-pass figures, its run lies in the period, and no stage comment changed after it. With `--by account` or `--rates`, stages are always read.
+- **Summaries.** The report uses a trusted merged card covering the whole run within the period if every stage has pass figures and no stage comment changed later. `--by account` and `--rates` always read stages.
 - **Usage artifacts** are read only for a stage whose comment lacks its dollars (no spend line), ledger or model; a spend line's dollars win. One from a fork's run, or naming no repository id, is never read (`artifact-foreign`). Downloads (`gh run download`) are cached by artifact id under `$XDG_CACHE_HOME` (else `~/.cache`; `~/Library/Caches` on macOS) in `pendulum/artifacts/<API host>/<owner>/<name>/`. In a clone, local mode's records in `<clone>/.pendulum/<n>/` are read.
 - **Budget.** It prints its planned GitHub API calls to stderr, stops at `--max-calls` (300 by default), prints what it read with `source.complete` false, and exits 3. What it did not read is runs of unknown cost for `stopped`; an Objective with unread PRs has outcome null.
 - **Token.** Local mode's saved token, else your `gh` login.
@@ -69,6 +69,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` for `stages`, `spendLineStages` (stages with no ledger, booked by their spend line's `usdByPass`), a `worker-key` row (no passes): the worker's own commands' spend on the relayed worker key, out of its pass's row, and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null); `day` (each stage's UTC start date, oldest first); `account` only with `--by account` |
 | `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage`, `list` ([Review findings](#review-findings)) |
 | `objectives` | One row per Objective, below |
+| `checkCosts` | Grouped by exact `command` and `machine` (system, arch, threads), ranked by latest wall time. Chronological `runs` give each Objective’s last full pass with `issue` and measurements. Missing figures are null |
 | `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives ended Blocked or closed unmerged: `stages`, `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
 | `faults` | Each `{rankBy, items}`: [Faults](#faults) |
 | `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, and per-Objective `objectives` |
@@ -136,12 +137,12 @@ It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `re
 
 ## The finish card's summary
 
-Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line under its `<!-- pendulum:<n>:finish -->` marker: `<!-- pendulum:<n>:summary {...} -->`, one-line JSON with `<` and `>` escaped, holding the card's figures and each stage's per-pass figures, computed by the report's own code.
+The [finish card](USAGE.md#the-finish-card) stores its figures below `<!-- pendulum:<n>:finish -->` as `<!-- pendulum:<n>:summary {...} -->` (one JSON line with `<` and `>` escaped).
 
-- `v` is its version, `1`. For an unknown version, or a figure that does not parse, a reader reads the stages.
+- Readers use stage records if the summary is invalid or `v` differs from 1.
 - Dollars are to a millionth, `cents` are the card's whole cents, times are ISO, and `ms` and `wallMs` are milliseconds.
 - The report reads it only from a merged card with at least one stage. A card for another end writes `merged` null, `end` (`blocked`, `question`, `closed`) and `ended`.
-- A line over 30,000 characters is written with every stage's `passes` null; still over, or past GitHub's 65,536 characters for the comment, the card has no summary.
+- Over 30,000 characters, omit stage `checks` (read from comments), then null out stage `passes`, then omit the summary. Comments allow 65,536 characters.
 
 | Field | What it holds |
 | --- | --- |
@@ -155,7 +156,8 @@ Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line 
 | `labelled`, `labelledWallMs` | The scorer's first activation and the wall time from it to the merge |
 | `cost` | `{usd, cents, unknown, why, byBilling}`, sandbox included |
 | `sandbox` | The cloud sandbox's own `{usd, cents, unknown, why, foreign}`, or null |
-| `stages` | In time order: `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass` (ran no review round), `reviewPasses` (a review stage's review passes, when more than one), `time`, `unattributed` |
+| `stages` | Chronological `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass`, `reviewPasses`, `time`, `unattributed`, `checks` |
+| `stages[].checks` | Local `command`, `machine`, `kind`, `ok`, `at` (end, Unix milliseconds), `wallMs`. Linux records `cpuSeconds` (larger of reaped and sampled tree CPU) and `peakBytes` when available. `peak` is `exact` for a dedicated cgroup or `sampled` for the process tree’s anonymous RSS measured every second after launch |
 | `stages[].passes` | Null with no ledger; else per pass kind, in order of first pass: `kind`, `passes`, `cost`, `tokens`, `minutes`, `harnessMinutes` (without decision records; omitted when equal), `untimed`, `cache` (`{passes, written, input}`), `priced` (`{minutes, passes, cost}`) and `unpriced`. Empty fields are omitted |
 | `asked` | `{part, what, usd, cents, unknown, byBilling}` |
 | `churn` | `{row, stages, usd, cents, unknown, byBilling}` |
@@ -189,7 +191,7 @@ The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-tim
 4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (after a review), `queued` (after work).
 5. `starting` before the first stage, else `between`.
 
-Each stage’s `<!-- pendulum:steps {...} -->` holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
+The `<!-- pendulum:steps {...} -->` marker records `commands` (command, span, outcome and local measurements), `waits` (spans) and `fixes` (time and check). Oldest entries drop past 8,000 characters (`more`). The roll-up groups overlapping commands by kind and text, with `fixes`, `rounds` per PR and `unsplit` stages missing steps.
 
 ## The per-pass ledger
 
