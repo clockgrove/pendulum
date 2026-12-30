@@ -24,7 +24,7 @@ function childSeconds(text) {
 let sampler;
 const live = new Map();
 let serial = 0;
-function treeReader(child, sample) {
+export function treeReader(child, sample) {
   if (!sampler) {
     const worker = new Worker(new URL(import.meta.url), { workerData: { checkUse: true }, execArgv: [] });
     worker.on("error", () => {});

@@ -1,15 +1,26 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkHistory, checkRows, checkTrends } from "../scripts/lib/check-costs.mjs";
 import { commandUse } from "../scripts/lib/machine.mjs";
-import { measureCheck } from "../scripts/lib/check-use.mjs";
+import { measureCheck, treeReader } from "../scripts/lib/check-use.mjs";
 import { finishCardBody, finishData, readSummary } from "../scripts/lib/finish-card.mjs";
 import { noteCommandRun, objectiveTime, stageCommandRuns, stepsMarker, stepsOf, stepsRecord, timeRollupRead } from "../scripts/lib/objective-time.mjs";
 import { SANDBOX_START, exec, launchMarked } from "../scripts/lib/proc.mjs";
+
+test("the shared reader answers with a running command's memory", { skip: process.platform !== "linux" }, async () => {
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+  try {
+    const use = await new Promise((resolve) => treeReader(child, resolve)());
+    assert.ok(use.bytes > 0);
+  } finally {
+    child.kill();
+  }
+});
 
 test("the reaped child’s user and system time wins over a lower tree reading", () => {
   const measure = measureCheck();
