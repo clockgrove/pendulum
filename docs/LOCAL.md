@@ -227,8 +227,10 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 
 ### Pendulum's push
 
-Pendulum, not the harness, takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
-Every git command on the clone runs inside `srt`, so nothing planted in the clone's `.git` runs on your machine.
+Pendulum checks the bundled branch in `.pendulum/<issue>/.private/`, pushes with a lease on the last head and verifies the result.
+Every git command on the clone runs inside `srt`, isolating the clone's `.git`.
+
+Work, rebase and review stages resolve conflicts in place, reinstall and validate. Each stage merges a given base once.
 
 ### Hand-off
 
@@ -329,9 +331,9 @@ A name with nothing held exits 1, naming the held ones.
 
 ### What a start finds left over
 
-Each stage records its process and its harness's (pid, start time, run tag) in its usage directory.
-Before a new start, a harness a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
-A stage still running here is not run twice: `run` refuses and `serve` skips it, naming the pid.
+Each stage records both processes (stage and harness) in its usage directory.
+Before starting, Pendulum kills a dead stage's surviving harness for this Objective only if pid, start time and run tag match.
+For a running stage, `run` refuses and `serve` skips it, naming the pid.
 With the start time unreadable, it refuses too, naming the record file; delete it after checking the pid.
 
 ### One machine, one budget
@@ -377,8 +379,8 @@ Other settings and your shell's variables wait for a restart; `serve` logs each 
 Every pass that changes an Objective first takes its lease: one comment under `<!-- pendulum:<n>:lease -->` naming its holder.
 `serve` holds it for each stage and merge, and releases it once the stage's exit record reads back.
 
-- **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes expires.
-  The renewal is stamped from GitHub's clock.
+- **Expiry** comes after 15 minutes on GitHub's clock. Stages renew every five minutes.
+  If all leases expire and the newest is still its own, the stage retakes it and confirms ownership before pushing.
 - **Two passes at once:** the oldest unexpired holder wins; the other withdraws.
   A dead loop's lease on this machine is taken over at once, keeping its start.
 - **A stage that ends without an exit record** (killed, crashed) keeps its lease, and the lapse check decides whether `serve` resumes it.

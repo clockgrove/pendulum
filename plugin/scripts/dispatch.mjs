@@ -2228,7 +2228,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           hangMs ??= checkHungMs(await queueCheckTimeout(repo, opts).catch(() => null));
           const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, checksAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
           // A PR made conflicting meanwhile (a sibling merged) keeps its head, and checks that never started stay missing:
-          // the review stage takes it up, which gives the conflict to the send-back (GitHub's settled `mergeable`).
+          // resume it so the conflict can be resolved.
           const resume = checksWaitResume({ wait: checksWait, head, done: on?.done ?? false, conflict: pr?.mergeable === false, hung, missing: !!on?.missing?.length });
           if (!resume) {
             if (checksWait.at !== null && on?.missing?.length) due(issue.number, "checks", checksWait.at + CHECKS_APPEAR_MS + WAKE_SLACK_MS);

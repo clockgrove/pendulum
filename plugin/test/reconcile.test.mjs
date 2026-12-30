@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, retryLease, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, aheadOf, aheadRefs, STATES, blockUnsaid, questionUnsaid, checksWaitOf, columnOn, prStatus, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, exitRecord, exitsOf, factsOf, holderOf, holds, keptAfterEdit, keptTimeline, keptOf, keptReads, keptStamp, tickGiven, lateBlockMark, leaseBody, leaseOf, leaseRenewal, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, retryLease, stageHolder, stoppedInReview, sweepReview, waitFields, writes, stageRuns } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { aheadBody, builtOnName } from "../scripts/lib/ahead.mjs";
 import { exitPart } from "../scripts/lib/objective-time.mjs";
@@ -20,6 +20,7 @@ import { mergeLeft, questionStands, readied, readyMark } from "../scripts/review
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen, commentChange, prUnchanged } from "../scripts/lib/github.mjs";
 import { PROBE_STOP_KEY } from "../scripts/lib/probe.mjs";
+import { pushLeaseSteps } from "../scripts/lib/stage.mjs";
 
 setSelf("pendulum[bot]");
 const NOW = Date.parse("2026-12-03T12:00:00Z");
@@ -855,6 +856,27 @@ test("the lease is the oldest unexpired holder's: a later writer reads the other
   // A look-alike by someone Pendulum cannot vouch for is no lease.
   assert.equal(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW), null);
   assert.deepEqual(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW, { writersKnown: false }), { unread: true });
+});
+
+test("a paused loop edits its stage's expired lease in place", () => {
+  const held = leased(12, { holder: "loop:stage:7", route: "local", action: "work", paused: true }, -60);
+  const renewal = leaseRenewal(leaseOf([held], 7, NOW), { holder: "loop", paused: true });
+  assert.equal(renewal.edit, held.id);
+});
+
+test("a push after an outage retakes only the stage's own expired lease", () => {
+  const stage = { holder: "run:1:work:7", route: "actions", action: "work" };
+  const expired = lease({ live: false, expires: NOW });
+  const push = (held) => pushLeaseSteps(held, stage, () => NOW);
+  const steps = push({ ...expired, ...stage });
+  assert.equal(steps.next().value.running, true);
+  assert.deepEqual(steps.next().value, { take: stage, recover: true });
+  steps.next({ lease: lease(stage) });
+  assert.equal(steps.next().value.ok, true);
+  const other = lease();
+  assert.equal(push(other).next().value.lost, other);
+  assert.equal(push(expired).next().value.lost, expired);
+  assert.deepEqual(push(null).next().value, { lost: null });
 });
 
 test("two holders race for one Objective's lease: each writes, then reads back, and the oldest unexpired lease wins for both", () => {
