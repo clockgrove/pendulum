@@ -69,7 +69,7 @@ export async function stageSetup(inputs, args, startedAt) {
   // primary rate limit spent is the same wait, to its reset: one past that bound ends the stage at once (paused locally,
   // Blocked elsewhere).
   const local = backend().name === "local";
-  // Every GitHub read of this stage is conditional (github.mjs keepStageReads, #1021): an unchanged page answers 304,
+  // The stage's REST GETs are conditional (github.mjs keepStageReads, #1021): an unchanged page answers 304,
   // which the rate limit does not count. Locally the pages earlier stages on this machine read are its start.
   const reads = keepStageReads(new ReadCache({ keptMs: Infinity }), { file: local ? stageReadsFile(repo) : null });
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).

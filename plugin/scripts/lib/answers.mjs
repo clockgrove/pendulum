@@ -196,7 +196,10 @@ export function answerWrites({ comments, issue, answers, pullUrl }) {
 }
 
 /** Pendulum's newest answers on PR `prNumber`, by finding id (answersOf). */
-export const readAnswers = (repo, prNumber, opts) => sameMoment(async () => answersOf({ comments: await listComments(repo, prNumber, opts), lineComments: await listReviewComments(repo, prNumber, opts) }));
+export const readAnswers = (repo, prNumber, opts) => sameMoment(async () => {
+  const [comments, lineComments] = await Promise.all([listComments(repo, prNumber, opts), listReviewComments(repo, prNumber, opts)]);
+  return answersOf({ comments, lineComments });
+});
 
 /** Write `answers` to their summaries on PR `prNumber` (answerWrites). */
 export const putAnswers = (repo, { prNumber, issue }, answers, opts) =>

@@ -18,7 +18,7 @@ import { watch } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { backend } from "./backend.mjs";
-import { putRequestFiles, requestFilesThere, sayRequestLine, takeRequests } from "./handoff.mjs";
+import { putHelpers, putRequestFiles, requestFilesThere, sayRequestLine, takeRequests } from "./handoff.mjs";
 import { log } from "./inputs.mjs";
 import { agentReaping, agentRunLanes, asLane, exec, onAgentRun } from "./proc.mjs";
 
@@ -61,7 +61,7 @@ process.stdout.write("ready\n");
 const WATCH_OUT_BYTES = 64 * 1024;
 
 /** How Pendulum reads, writes and answers in a request directory: in the agent's sandbox (handoff.mjs). */
-export const REQUEST_IO = Object.freeze({ take: takeRequests, put: putRequestFiles, say: sayRequestLine, there: requestFilesThere });
+export const REQUEST_IO = Object.freeze({ helpers: putHelpers, take: takeRequests, put: putRequestFiles, say: sayRequestLine, there: requestFilesThere });
 
 /**
  * Whether a request file is in `dir`, from Pendulum's side: the directory itself, never a link the agent put in its
@@ -120,15 +120,12 @@ export function watcherPlan(event, watcher, lanes) {
  * open, else {has(route), stop(), look()} (look: read every route now; tests).
  */
 export async function openStageRequests({ env, routes, io = REQUEST_IO }) {
-  const open = [];
-  for (const r of routes) {
-    try {
-      await io.put(r.dir, { [r.helper.name]: { text: r.helper.text, mode: 0o755 } }, env);
-      open.push(r);
-    } catch (e) {
-      log(`${r.what}: the helper could not be laid (${String(e?.message || e).slice(0, 160)}); the agent cannot ask for them`);
-    }
-  }
+  if (!routes.length) return null;
+  const errors = await io.helpers(routes, env).catch((e) => routes.map(() => String(e?.message || e)));
+  const open = routes.filter((r, i) => {
+    if (errors[i]) log(`${r.what}: the helper could not be laid (${errors[i].slice(0, 160)}); the agent cannot ask for them`);
+    return !errors[i];
+  });
   if (!open.length) return null;
   // stop() ends a request in flight (its `signal`).
   const ending = new AbortController();
@@ -204,8 +201,9 @@ export async function openStageRequests({ env, routes, io = REQUEST_IO }) {
     heard = [];
     for (const l of lanes) {
       let w;
+      const check = () => hostSees(l.route.dir).then((seen) => seen !== false && l.drain());
       try {
-        w = watch(l.route.dir, () => hostSees(l.route.dir).then((seen) => seen && l.drain()));
+        w = watch(l.route.dir, check);
       } catch (e) {
         await l.close(`its directory cannot be watched: ${e?.code || e?.message || e}`);
         continue;
@@ -213,9 +211,9 @@ export async function openStageRequests({ env, routes, io = REQUEST_IO }) {
       w.on("error", (e) => l.close(`its directory's watch failed: ${e?.code || e?.message || e}`));
       ends.push(() => w.close());
       heard.push(l);
+      check();
     }
     if (!heard.length) return null;
-    look();
   } else {
     // A watcher in the agent's sandbox, kept by watcherPlan: {lane, dead, input, ctl} or null.
     let watcher = null;

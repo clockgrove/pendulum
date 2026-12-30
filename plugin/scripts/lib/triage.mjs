@@ -32,6 +32,7 @@ import { basename, extname } from "node:path";
 import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
 import { GATEWAY, UNJUDGED_OUTAGE, hostedOf } from "./adapters/decider.mjs";
 import { checkAnnotations, cleanLog, commitStatuses, failedStep, failingStep, jobLog, listComments, logWindow, newestCheckRun, rest, stepLines, tokenLacks, transientError, unseenWhy } from "./github.mjs";
+import { commitWorkflows } from "./workflows.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { stageSections, ACTIONS_APP, acceptanceEntries, ownRecord, latestByName } from "./logic.mjs";
 import { noReplace } from "./lfs.mjs";
@@ -1193,7 +1194,7 @@ const workflowFileSteps = (runId, sha, cache) => onceSteps(cache, `workflow:${ru
  * was cancelled could not be read; anything else is jobCancel's.
  */
 export async function checkCancel(repo, r, { token, actionsToken = token, sha = "", runs = [], cache = new Map() }) {
-  return drive(cancelSteps(r, { sha, runs, cache }), triageIO(repo, { token, actionsToken }));
+  return drive(cancelSteps(r, { sha, runs, cache }), triageIO(repo, { token, actionsToken, cache }));
 }
 
 /** checkCancel's steps (triageIO): `{read: "job", id}` and runWorkflowSteps', each through `cache`. */
@@ -1224,7 +1225,7 @@ export function* cancelSteps(r, { sha = "", runs = [], cache = new Map() }) {
  * since any other failure is triage's and the fix pass's to answer.
  */
 export async function redCancels(repo, failedRuns, { token, actionsToken = token, sha = "", required = [], cache = new Map() }) {
-  return drive(redCancelSteps(failedRuns, { sha, required, cache }), triageIO(repo, { token, actionsToken }));
+  return drive(redCancelSteps(failedRuns, { sha, required, cache }), triageIO(repo, { token, actionsToken, cache }));
 }
 
 /** redCancels' steps (cancelSteps for each failing check run, in order). */
@@ -1310,7 +1311,8 @@ export async function checkSources({ repo, sha, names, checkRuns = [], token, ac
  * classified: from the stage's clone (`dir`) when it has that commit, which costs no call (#1020), else from GitHub.
  */
 export function workflowFileReader({ repo, sha, token, cache = new Map(), dir = null }) {
-  const fromGitHub = (path) => rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, (e) => {
+  const remote = commitWorkflows(repo, token, cache);
+  const fromGitHub = (path) => remote(sha, path).catch((e) => {
     if (transientError(e)) throw e;
     return null;
   });
@@ -1622,7 +1624,7 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  */
 export function openTriage({ inputs, env = process.env, home = homedir(), repo, issue, prNumber, token, actionsToken = token, progress = null, stage = null, decider = null, goal = null }) {
   const t = triageSteps({ inputs, env, home, repo, issue, prNumber, progress, stage, decider, goal });
-  const io = triageIO(repo, { token, actionsToken, issue, prNumber });
+  const io = triageIO(repo, { token, actionsToken, issue, prNumber, cache: t.cache });
   const run = (steps) => (args) => drive(steps(args), io);
   const out = { model: t.model, floor: t.floor, red: run(t.red), again: run(t.again), intermittent: run(t.intermittent), infra: run(t.infra), classify: run(t.classify), same: (a, b) => drive(t.same(a, b), io), modelBase: run(t.modelBase), probeBase: run(t.probeBase), commandBase: run(t.commandBase), commandOwn: run(t.commandOwn), cache: t.cache };
   return t.off ? { ...out, off: t.off } : out;
@@ -1636,11 +1638,11 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
  * the issue's comments; `{write: "rerun", run}` a workflow run's failed jobs rerun; `{wait: ms, signal}` a pause cut
  * short when `signal` aborts.
  */
-export const triageIO = (repo, { token, actionsToken = token, issue = null, prNumber = null }) => (s) => {
+export const triageIO = (repo, { token, actionsToken = token, issue = null, prNumber = null, cache, workflow = commitWorkflows(repo, token, cache) }) => (s) => {
   const actions = { token: actionsToken };
   if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
   if (s.read === "run") return rest(`repos/${repo.full}/actions/runs/${s.id}`, actions);
-  if (s.read === "file") return rest(`repos/${repo.full}/contents/${s.path}?ref=${s.ref}`, { token, raw: "Accept: application/vnd.github.raw+json" });
+  if (s.read === "file") return workflow(s.ref, s.path);
   if (s.read === "annotations") return checkAnnotations(repo, s.id, { token });
   if (s.read === "log") return s.fresh ? jobLog(repo, s.id, actions, { cache: false }) : jobLog(repo, s.id, actions);
   if (s.read === "files") return rest(`repos/${repo.full}/pulls/${prNumber}/files?per_page=100`, { token, paginate: true });

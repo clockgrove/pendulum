@@ -172,8 +172,7 @@ export function narrowPermissions(narrowTo, granted) {
 export async function mintInstallationToken({ appId, privateKey, owner, repo, permissions = null, narrowTo = null, everyRepository = false }) {
   if (!appId || !privateKey) throw new Error("app_id and app_private_key are required");
   const jwt = appJwt(appId, privateKey);
-  const app = await api("app", { token: jwt });
-  const inst = await api(`repos/${owner}/${repo}/installation`, { token: jwt });
+  const [app, inst] = await Promise.all([api("app", { token: jwt }), api(`repos/${owner}/${repo}/installation`, { token: jwt })]);
   const granted = inst.permissions || {};
   if (narrowTo) permissions = narrowPermissions(narrowTo, granted);
   // `permissions`: a subset of the installation's, for a narrower token (the agent's read-only one, token-keeper.mjs).

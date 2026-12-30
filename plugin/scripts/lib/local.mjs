@@ -858,24 +858,29 @@ export function restoreCwd(clone, env = process.env) {
 export async function restoreToHead(clone, run, { cwd, srt = false } = {}) {
   const none = { restored: [], unstaged: [] };
   const rules = readOnlyRules({ srt });
-  const git = (...a) => run(["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", clone, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=all", ...a], cwd ? { cwd } : {});
-  const failed = (a, r) => commandFailed(`git ${a.find((x) => !x.startsWith("-"))} could not put the read-only paths back as HEAD has them`, r);
-  const must = async (...a) => {
-    const r = await git(...a);
-    if (r.code !== 0) throw failed(a, r);
+  const opts = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=all"];
+  const call = (args) => run(["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), ...args], cwd ? { cwd } : {});
+  // Only a quiet exit 1 from rev-parse means unborn. Neither diff may fail silently.
+  const specs = rules.map((rule) => `:(top,literal)${rule.replace(/^\/+/, "")}`);
+  const script = `
+    clone=$1; shift
+    g() { git -C "$clone" ${opts.join(" ")} "$@"; }
+    g rev-parse --verify -q 'HEAD^{commit}' >/dev/null || exit $?
+    printf '\\0'
+    g diff --name-only --no-renames -z HEAD -- "$@" || exit $?
+    g diff --cached --name-only --no-renames -z HEAD -- "$@"
+  `;
+  const diff = await call(["sh", "-c", script, "sh", clone, ...specs]);
+  const born = !!diff.stdout?.length; // The leading NUL follows a successful rev-parse.
+  if (!born && diff.code === 1 && !String(diff.stderr || "").trim()) return none;
+  if (diff.code !== 0) throw commandFailed(`git ${born ? "diff" : "rev-parse"} could not put the read-only paths back as HEAD has them`, diff);
+  const tracked = protectedTouched([...new Set(diff.stdout.split("\0").filter(Boolean))], rules);
+  if (!tracked.length) return none;
+  const exact = async (...a) => {
+    const r = await call(["git", "-C", clone, ...opts, "--literal-pathspecs", ...a]);
+    if (r.code !== 0) throw commandFailed(`git ${a[0]} could not put the read-only paths back as HEAD has them`, r);
     return String(r.stdout);
   };
-  const list = async (...a) => (await must(...a)).split("\0").filter(Boolean);
-  // Only an unborn HEAD is "nothing to restore" (exit 1, nothing said); a sandbox or git that failed to run throws.
-  const head = await git("rev-parse", "--verify", "-q", "HEAD^{commit}");
-  if (head.code === 1 && !String(head.stderr || "").trim()) return none;
-  if (head.code !== 0) throw failed(["rev-parse"], head);
-  // Every rule is root-anchored: each is a literal pathspec, and the rules themselves decide (protectedTouched).
-  const specs = rules.map((rule) => `:(top,literal)${rule.replace(/^\/+/, "")}`);
-  const changed = async (...a) => list("diff", ...a, "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs);
-  const tracked = protectedTouched([...new Set([...(await changed()), ...(await changed("--cached"))])], rules);
-  if (!tracked.length) return none;
-  const exact = (...a) => must("--literal-pathspecs", ...a);
   // ls-tree's entries: "<mode> <type> <oid>\t<path>".
   const inHead = new Map(
     (await exact("ls-tree", "-r", "-z", "HEAD", "--", ...tracked))

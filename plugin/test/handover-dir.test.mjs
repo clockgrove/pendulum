@@ -361,7 +361,7 @@ test("hand-over dir: a published hand-over a person applied is history: its conf
   assert.match(open.checker.refused(), /leaves undone the published hand-over of \.github\/workflows\/ci\.yml/);
   // Every route asks whether it was applied before laying it.
   const handoff = readFileSync(join(import.meta.dirname, "../scripts/lib/handoff.mjs"), "utf8");
-  assert.match(handoff, /laid = await prepareHandover\(outbox, dirs\.handover, handover, env, \{ applied: !!handover && \(await handoverApplied\(repo, issue, opts\)\) \}\);/);
+  assert.match(handoff, /laid = await prepareHandover\(outbox, dirs\.handover, handover, env, \{ applied: !!handover && \(await handoverApplied\(repo, issue, opts\)\), input:/);
   const local = readFileSync(join(import.meta.dirname, "../scripts/local.mjs"), "utf8");
   assert.match(local, /const applied = !!published && \(await handoverApplied\(clone\.repo, issue, clone\.opts\)\);\n\s+const hd = await sessionHandoverFor\(clone\.dir, issue, \{ published, applied,/);
 });
