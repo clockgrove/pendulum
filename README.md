@@ -7,10 +7,11 @@
 <p align="center"><strong>Turn a GitHub issue into a reviewed, merged pull request, with the coding agent you already use.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/clockgrove/pendulum/releases"><img src="https://img.shields.io/github/v/release/clockgrove/pendulum" alt="Release"></a>
-  <a href="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml?query=event%3Amerge_group"><img src="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml/badge.svg?event=merge_group" alt="Quality"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/clockgrove/pendulum" alt="License: MIT"></a>
   <a href="https://www.npmjs.com/package/@clockgrove/pendulum"><img src="https://img.shields.io/npm/v/%40clockgrove%2Fpendulum" alt="npm"></a>
+  <a href="https://www.npmjs.com/package/@clockgrove/pendulum"><img src="https://img.shields.io/npm/dm/%40clockgrove%2Fpendulum" alt="Downloads"></a>
+  <a href="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml?query=event%3Amerge_group"><img src="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml/badge.svg?event=merge_group" alt="Quality"></a>
+  <a href="https://www.npmjs.com/package/@clockgrove/pendulum"><img src="https://img.shields.io/node/v/%40clockgrove%2Fpendulum" alt="Node"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/clockgrove/pendulum" alt="License: MIT"></a>
 </p>
 
 File a GitHub issue with a goal and acceptance entries, then walk away. Claude Code, Codex or Copilot CLI builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
