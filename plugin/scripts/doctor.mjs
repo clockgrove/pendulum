@@ -7,11 +7,12 @@
 // names each refused host, socket and missing secret with its fix (lib/probe.mjs).
 // Runs from the plugin (`/pendulum doctor`) and, through jobChecks(), as the first
 // step of every worker job, where a FAIL Blocks the Objective with that line.
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { homedir, platform } from "node:os";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { CLAUDE_EFFORTS, PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
@@ -24,11 +25,12 @@ import { randomBytes } from "node:crypto";
 import { COLUMNS, actionsRefused, activeBranchRulesets, blockedByRelations, commitChecks, permissionRefused, requiredChecks, rulesOn, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, splitValidation, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
-import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
+import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles, jsonObject, workspaceDeclarations, workspaceMember } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
+import { doctorBlock } from "./lib/session.mjs";
 import { fixedSelection } from "./lib/test-scope.mjs";
 import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
@@ -2207,10 +2209,8 @@ export function failingFirst(tree) {
 }
 
 /** Whether the repository's .npmrc sets `if-present` to anything but false (npm and pnpm then skip a missing script). */
-function ifPresent(checkout) {
-  const file = join(checkout, ".npmrc");
-  if (!existsSync(file)) return false;
-  return readFileSync(file, "utf8")
+function ifPresent(text) {
+  return (text ?? "")
     .split(/\r?\n/)
     .some((line) => {
       const at = line.indexOf("=");
@@ -2218,35 +2218,128 @@ function ifPresent(checkout) {
     });
 }
 
-/**
- * `npm run X` and `pnpm run X` fail when the checkout's package.json has no script X (yarn runs a binary named X
- * instead, so it is not judged). Only a first command of exactly that shape counts: fixed words, no assignment or
- * redirection before it (npm_config_* would change it), X no option, and for npm no option after X before `--` (npm
- * reads one such as --if-present or --workspace itself). The reason it fails, or null.
- */
-export function missingScript(cmd, checkout) {
-  const words = cmd.suffix.filter((w) => w.type === "Word");
-  const pm = fixedWord(cmd.name) ? cmd.name.value : "";
-  if (!["npm", "pnpm"].includes(pm) || cmd.prefix.length || words.length < 2 || !fixedWord(words[0]) || words[0].value !== "run" || !fixedWord(words[1]) || words[1].value.startsWith("-")) return null;
-  if (pm === "npm") {
-    const after = words.slice(2);
-    const end = after.findIndex((w) => w.text === "--");
-    if ((end < 0 ? after : after.slice(0, end)).some((w) => !fixedWord(w) || w.value.startsWith("-"))) return null;
+/** A required, literal npm or pnpm run, optionally in one named workspace or directory. Other options
+ * (including --if-present), computed words and commands whose failure bash can ignore prove nothing. */
+function scriptRun({ first, failing, functions }) {
+  if (!first || first !== failing || first.prefix.length || !fixedWord(first.name)) return null;
+  const pm = first.name.value;
+  if (!["npm", "pnpm"].includes(pm) || functions.has(pm)) return null;
+  const words = first.suffix.filter((w) => w.type === "Word");
+  const args = [];
+  for (const word of words) {
+    if (!fixedWord(word)) return null;
+    if (word.value === "--") break;
+    args.push(word.value);
+    // pnpm passes everything after the script name to that script.
+    if (pm === "pnpm" && args.at(-2) === "run") break;
   }
-  const script = words[1].value;
-  // What runs without a script: npm's own `run env`, `start` as `node server.js`, pnpm's `/regex/` for every script it
-  // matches, and the repository's .npmrc if-present.
-  if ((pm === "npm" && script === "env") || (script === "start" && existsSync(join(checkout, "server.js"))) || (pm === "pnpm" && script.length > 1 && script.startsWith("/") && script.endsWith("/")) || ifPresent(checkout)) return null;
-  const file = join(checkout, "package.json");
-  if (!existsSync(file)) return `${pm} run ${script} needs a package.json, and the checkout has none`;
+  const option = { type: "string", multiple: true };
+  const options = pm === "npm"
+    ? { workspace: { ...option, short: "w" }, prefix: option }
+    : { filter: { ...option, short: "F" }, dir: { ...option, short: "C" } };
+  let parsed;
+  try {
+    parsed = parseArgs({ args, options, allowPositionals: true });
+  } catch {
+    return null;
+  }
+  const { values, positionals: [run, script] } = parsed;
+  if (run !== "run" || !script || script.startsWith("-") || Object.values(values).flat().length > 1) return null;
+  if ((pm === "npm" && script === "env") || (pm === "pnpm" && script.length > 1 && script.startsWith("/") && script.endsWith("/"))) return null;
+  const [workspace] = values.workspace ?? values.filter ?? [];
+  const [dir] = values.prefix ?? values.dir ?? [];
+  // A filter for a set of packages is not a single package name.
+  if (workspace !== undefined && (!workspace || /[*!^{}[\]]|\.\.\./.test(workspace))) return null;
+  if (dir !== undefined && (!dir || posix.isAbsolute(dir) || posix.normalize(dir).split("/")[0] === "..")) return null;
+  return { pm, script, workspace, dir };
+}
+
+/** Look up the selector in this revision's declarations. A fixture or another member's script cannot satisfy it. */
+async function scriptManifest({ pm, workspace, dir }, io) {
+  if (!workspace) return posix.join(dir || "", "package.json");
+  const file = pm === "npm" ? "package.json" : "pnpm-workspace.yaml";
+  const declared = workspaceDeclarations("", { [file]: await io.read(file) });
+  const byPath = posix.join(workspace, "package.json");
+  for (const path of io.list("package.json")) {
+    if (!declared.some((w) => workspaceMember(w, path))) continue;
+    if (path === byPath || jsonObject(await io.read(path))?.name === workspace) return path;
+  }
+  return null;
+}
+
+/** The same script check for a person's checkout and a stage's mirror. Only a script actually present
+ * on the default branch justifies an update. An unreadable manifest is no evidence of one. */
+async function missingScript(run, io) {
+  const { pm, script, workspace } = run;
+  if (ifPresent(await io.read(".npmrc"))) return null;
+  const file = await scriptManifest(run, io);
+  if (!file) return `no workspace "${workspace}"`;
+  if (script === "start" && io.exists(posix.join(posix.dirname(file), "server.js"))) return null;
+  const text = await io.read(file);
+  if (text === null) return `${pm} run ${script} needs a ${file}, and the checkout has none`;
   let pkg;
   try {
-    pkg = JSON.parse(readFileSync(file, "utf8"));
+    pkg = JSON.parse(text);
   } catch (e) {
-    return `package.json does not parse (${e.message})`;
+    return `${file} does not parse (${e.message})`;
   }
   const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
-  return Object.hasOwn(scripts, script) ? null : `no script "${script}" in package.json`;
+  return Object.hasOwn(scripts, script) ? null : `no script "${script}" in ${file}`;
+}
+
+const scriptFailure = (row, command, why) => FAIL(row, `${command}: ${why}`, `fix the ${row} command or add the script`);
+
+/** Work and review use the effective commands after branchSettings, including single-test runners. */
+function validationCommands(inputs) {
+  const rows = (inputs.validation ?? []).map((cmd) => ["validation", commandText(cmd)]);
+  const budget = String(inputs.budgetCommand || "").trim();
+  if (budget) rows.push(["budget command", budget]);
+  return rows;
+}
+
+/** A plain run needs no walk of the repository. For workspace names, read each manifest at most once. */
+async function missingScripts(outbox, rev, commands) {
+  const paths = new Set([".npmrc"]);
+  for (const { run } of commands) {
+    paths.add(posix.join(run.dir || "", "package.json"));
+    if (run.script === "start") paths.add(posix.join(run.dir || "", "server.js"));
+  }
+  const io = await outbox.treeIo(rev, commands.some((c) => c.run.workspace) ? [] : [...paths]);
+  const files = new Map();
+  const read = (path) => {
+    if (!files.has(path)) files.set(path, io.read(path));
+    return files.get(path);
+  };
+  const tree = { ...io, read };
+  const failures = [];
+  for (const c of commands) {
+    const why = await missingScript(c.run, tree);
+    if (why) failures.push({ ...c, why });
+  }
+  return failures;
+}
+
+/** #1933: the initial checkout can be an earlier stage's. Use the two fetched revisions after
+ * branchSettings and check the resulting head again after the stage's own merge. A script removed
+ * on a branch already up to date is for validation to judge. */
+export async function stageScripts(inputs, outbox, on) {
+  const runs = validationCommands(inputs).map(([row, command]) => ({ row, command, run: scriptRun(firstCommand(command)) })).filter((c) => c.run);
+  const scripts = { behind: false, recheck };
+  async function recheck() {
+    const head = outbox.expected() || outbox.base;
+    const absent = await missingScripts(outbox, head, runs);
+    const failed = !absent.length || head === outbox.trunk ? absent : await missingScripts(outbox, outbox.trunk, absent);
+    if (failed.length) {
+      const block = doctorBlock(failed.map(({ row, command, why }) => scriptFailure(row, command, why)));
+      await on.block(block);
+      await on.finish("blocked", block.reason);
+      return false;
+    }
+    scripts.behind = absent.length > 0 && await outbox.updateOwed();
+    return true;
+  }
+  if (runs.length && !(await recheck())) return null;
+  return scripts;
 }
 
 /** What bash takes `name` for in `cwd` (`type -t`: file, builtin, function…), or "" when it finds nothing. */
@@ -2264,7 +2357,7 @@ async function commandType(name, { cwd, env }) {
  * simple command here (`type -t`; not found is a WARN, as `missing` says why it may still run). A first command that
  * is no fixed word, or that unbash cannot read, cannot be looked up: a WARN saying so.
  */
-export async function commandCheck(row, command, { checkout, env = process.env, missing, pass = "" }) {
+export async function commandCheck(row, command, { checkout, env = process.env, missing, pass = "", deferred = [] }) {
   const syntax = await shellSyntax(command, { env, checkout });
   if (syntax?.refused) return FAIL(row, `${command}: bash cannot parse it (${syntax.message})`, `fix the ${row} command: Pendulum runs it with bash -eo pipefail -c`);
   if (syntax) return WARN(row, `${command}: not parsed here (${syntax.message})`, "run doctor where bash runs");
@@ -2273,9 +2366,13 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
   if (!read.first) return PASS(row, `${command}${pass}`);
   const name = read.first.name;
   if (!fixedWord(name)) return WARN(row, `${command}: its first command, ${name.text}, is not a fixed word, so doctor cannot look it up`, `nothing to fix if it runs; a fixed command name lets doctor check it`);
-  // A missing script fails the command only where its failure ends the shell (`npm run lint || true` goes on).
-  const why = read.failing === read.first ? missingScript(read.first, checkout) : null;
-  if (why) return FAIL(row, `${command}: ${why}`, `fix the ${row} command or add the script`);
+  // A job has not fetched the branch yet. A second row (e.g. regeneration) can use the same
+  // validation script with different arguments. Its presence too is for stageScripts to check.
+  const run = !deferred.includes(command) && scriptRun(read);
+  if (run && !deferred.some((cmd) => isDeepStrictEqual(run, scriptRun(firstCommand(cmd))))) {
+    const why = await missingScript(run, checkoutIo(checkout));
+    if (why) return scriptFailure(row, command, why);
+  }
   const type = read.functions.has(name.value) ? "function" : await commandType(name.value, { cwd: checkout, env });
   if (!type) return WARN(row, `${command}: ${name.value} is not found here; ${missing}`, `install ${name.value}, or fix the ${row} command`);
   return PASS(row, `${command}${pass}`);
@@ -2289,14 +2386,14 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  * command gets a command's row, never run; one without the other is a WARN, since then no conflict on a generated file
  * is regenerated. Neither: no row.
  */
-export async function regenerateChecks({ inputs, checkout, env = process.env, attributes }) {
+export async function regenerateChecks({ inputs, checkout, env = process.env, attributes, deferred }) {
   const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).generated;
   const declared = declaredGenerated(attrs).length;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
   if (!attrs) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
   if (!declared) return [WARN("regenerate", `${command}: no path of the default branch carries the \`${GENERATED_ATTR}\` attribute, so the command never runs`, `declare the generated paths in .gitattributes on the default branch (\`<pattern> ${GENERATED_ATTR}\`; docs/INSTALL.md, Generated files)`)];
-  return [await commandCheck("regenerate", command, { checkout, env, missing: "setup may install it", pass: ` (${declared} declared generated path(s); doctor did not run it)` })];
+  return [await commandCheck("regenerate", command, { checkout, env, deferred, missing: "setup may install it", pass: ` (${declared} declared generated path(s); doctor did not run it)` })];
 }
 
 /**
@@ -2322,7 +2419,7 @@ async function defaultBranchAttributes(checkout, env) {
  * that path Blocks, as does a value that names no check (namesOf); a declared check no path names, which never runs,
  * WARNs; each command check gets a command's row, never run. Neither declared nor named: no row.
  */
-export async function pathCheckAttrRows({ inputs, checkout, env = process.env, attributes }) {
+export async function pathCheckAttrRows({ inputs, checkout, env = process.env, attributes, deferred }) {
   const { checks, problem } = pathChecks(inputs);
   const attrs = (attributes ?? await defaultBranchAttributes(checkout, env)).checks;
   if (!attrs) return checks.length ? [WARN("path checks", "the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)", "run doctor from a clone of the repository")] : [];
@@ -2340,7 +2437,7 @@ export async function pathCheckAttrRows({ inputs, checkout, env = process.env, a
   if (bare.length) out.push(FAIL("path checks", `${bare.length} path(s) of the default branch give \`${CHECK_ATTR}\` a value that names no check, so a change to them Blocks: ${bare.slice(0, 3).join(", ")}`, `write \`<pattern> ${CHECK_ATTR}=<name>\`, or \`!${CHECK_ATTR}\` to clear it (docs/INSTALL.md, Path checks)`));
   const unnamed = checks.filter((c) => !named.has(c.name)).map((c) => c.name);
   if (unnamed.length) out.push(WARN("path checks", `no path of the default branch names ${unnamed.join(", ")} (\`${CHECK_ATTR}=<name>\` in .gitattributes), so ${unnamed.length > 1 ? "they never run" : "it never runs"}`, "give the paths each one covers the attribute in .gitattributes on the default branch (docs/INSTALL.md, Path checks)"));
-  for (const c of checks.filter((x) => x.command)) out.push(await commandCheck(`path check ${c.name}`, c.command, { checkout, env, missing: "setup may install it" }));
+  for (const c of checks.filter((x) => x.command)) out.push(await commandCheck(`path check ${c.name}`, c.command, { checkout, env, deferred, missing: "setup may install it" }));
   return out;
 }
 
@@ -2359,7 +2456,7 @@ export async function namedTestChecks(validation, read, override) {
   return out;
 }
 
-export async function repositoryChecks({ inputs, checkout, env = process.env, runSetup = false, local = false, wf = readWorkflowEnv(checkout) }) {
+export async function repositoryChecks({ inputs, checkout, env = process.env, runSetup = false, local = false, job = false, wf = readWorkflowEnv(checkout) }) {
   const out = [];
   if (!checkout || !existsSync(join(checkout, ".git"))) return [WARN("repository", "no checkout to inspect", "run from a clone or pass --checkout")];
   const { source, command: install, installs: auto } = installChoice(checkout, inputs.install);
@@ -2371,21 +2468,21 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   else if (source === "unrecognised") out.push(WARN("lockfile", "no lockfile recognised", "set install: <command> or install: none"));
   else if (noTool.length) out.push(WARN("lockfile", `${lockfiles}; ${noTool.map((i) => `${i.tool} is not found here`).join(", ")}, so every stage's install fails unless setup installs it`, `install ${noTool.map((i) => i.tool).join(" and ")} in the setup command, or set install: to the command this repository needs (install: none skips)`));
   else out.push(PASS("lockfile", auto.length ? lockfiles : install));
-  for (const cmd of inputs.validation.map(commandText)) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
+  const validation = validationCommands(inputs);
+  const deferred = job ? validation.map(([, cmd]) => cmd) : [];
+  for (const [row, cmd] of validation) out.push(await commandCheck(row, cmd, { checkout, env, deferred, missing: "setup may install it" }));
   out.push(...(await namedTestChecks(inputs.validation, checkoutIo(checkout).read, local && (env.PENDULUM_LOCAL_VALIDATION || wf.PENDULUM_LOCAL_VALIDATION))));
-  const budget = String(inputs.budgetCommand || "").trim();
-  if (budget) out.push(await commandCheck("budget command", budget, { checkout, env, missing: "setup may install it" }));
   if (!inputs.validation.length) out.push(WARN("validation", "no validation commands", "set validation: so Pendulum has a feedback loop"));
   if (inputs.setup) {
     if (runSetup) {
       const r = await exec("bash", ["-eo", "pipefail", "-c", inputs.setup], { cwd: checkout, env, timeoutMs: 20 * 60_000 });
       out.push(r.code === 0 ? PASS("setup", inputs.setup) : FAIL("setup", `${inputs.setup} exited ${r.code}`, "fix the setup command"));
     } else {
-      out.push(await commandCheck("setup", inputs.setup, { checkout, env, missing: "the runner may have it", pass: " (parsed and looked up; doctor did not run it: --run-setup does)" }));
+      out.push(await commandCheck("setup", inputs.setup, { checkout, env, deferred, missing: "the runner may have it", pass: " (parsed and looked up; doctor did not run it: --run-setup does)" }));
     }
   }
-  const attributes = await defaultBranchAttributes(checkout, env);
-  out.push(...(await regenerateChecks({ inputs, checkout, env, attributes })), ...(await pathCheckAttrRows({ inputs, checkout, env, attributes })));
+  const options = { inputs, checkout, env, deferred, attributes: await defaultBranchAttributes(checkout, env) };
+  out.push(...(await regenerateChecks(options)), ...(await pathCheckAttrRows(options)));
   // `local`: the developer's own checkout in local mode (doctor --local). A worker job's checkout in local mode is the
   // agent's clone, which local.mjs init() has already covered from the developer's checkout.
   if (local) out.push(...localDatabaseChecks({ checkout, env, wf }));
@@ -2995,7 +3092,7 @@ export async function jobChecks({ inputs, repo, token, app, checkout, notice = f
   const [credentials, github, repository, runner] = await Promise.all([
     credentialChecks({ inputs }),
     githubChecks({ inputs, repo, token, app, notice, job: true }),
-    repositoryChecks({ inputs, checkout }),
+    repositoryChecks({ inputs, checkout, job: true }),
     runnerChecks({ inputs }),
   ]);
   return [...credentials, ...secrets, ...relay, ...github, ...repository, ...runner];

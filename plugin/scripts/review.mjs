@@ -45,7 +45,7 @@ import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, trustedIssue } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
-import { credentialChecks } from "./doctor.mjs";
+import { credentialChecks, stageScripts } from "./doctor.mjs";
 import { answerDue, answersOf, postAnswers, readAnswers, repliesOf } from "./lib/answers.mjs";
 import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -2031,6 +2031,11 @@ export async function reviewBranch({ repo, issue, token, inputs, progress, branc
     await on.finish("blocked", branchSet.block.reason);
     return null;
   }
+  rebase.scripts = await stageScripts(inputs, outbox, on);
+  if (!rebase.scripts) {
+    preparing.end();
+    return null;
+  }
   return { childBase, conflictEnd, preparing, identity, built, outbox, rebase };
 }
 
@@ -2162,18 +2167,22 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
   const { defaultBranch, branch } = job;
   const { outbox, rebase, installed } = tree;
   const merge = reviewMerge(job, st, tree, on);
-  if (merge.stopped() || (draft && draft.from !== outbox.expected())) return null;
-  const taken = outbox.taken.length;
-  await installed.pending();
-  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer });
-  if (!up || merge.stopped()) return null;
-  if (up.skipped) return up;
   const end = async (decision) => {
     log(decision.reason);
     await on.block(decision);
     await on.finish(decision.exit, decision.reason);
     return { finished: true };
   };
+  const required = rebase.scripts.behind;
+  const stopped = () => required ? end(decideExit({ harness: merge.stopped() })) : null;
+  if (merge.stopped()) return stopped();
+  if (draft && draft.from !== outbox.expected()) return null;
+  const taken = outbox.taken.length;
+  await installed.pending();
+  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer, required });
+  if (!up || merge.stopped()) return stopped();
+  if (up.refused) return end({ exit: "blocked", reason: up.refused, cause: "work", fix: manualMergeFix(defaultBranch, branch) });
+  if (up.skipped) return up;
   const manual = (unresolved) => reviewConflictExit({ unresolved, unresolvedCause: outbox.errorCause, pass: merge.stopped() ?? merge.pass(), fix: manualMergeFix(defaultBranch, branch) });
   const protectedConflict = async (d) => {
     const why = await manualUpdate(job, d, handoverRebase);
@@ -2204,6 +2213,7 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
     await on.movedEnd(outbox.expected());
     return { finished: true };
   }
+  if (rebase.scripts.behind && !(await rebase.scripts.recheck())) return { finished: true };
   if (merge.pass()) st.pr = await on.publish(st.pr);
   return result;
 }
@@ -2869,7 +2879,7 @@ async function main() {
   const passAt = Date.now();
   const passUsd = sumSpend(records).usd;
   restart = false;
-  while (conflictsAt(st.pr, outbox.expected()) || (await readConflict())) {
+  while (tree.rebase.scripts.behind || conflictsAt(st.pr, outbox.expected()) || (await readConflict())) {
     if (!(await updateOrEnd())) return;
   }
   const startHead = outbox.expected() || st.pr.head.sha;

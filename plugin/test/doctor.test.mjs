@@ -24,6 +24,24 @@ function clone(text) {
   return root;
 }
 
+test("#1933 only a person's doctor judges a validation script in the initial checkout", async () => {
+  const { commandCheck } = await import("../scripts/doctor.mjs");
+  const checkout = clone(null);
+  writeFileSync(join(checkout, "package.json"), "{}");
+  const check = (deferred) => commandCheck("validation", "npm run verify", { checkout, deferred });
+  assert.equal((await check()).status, "FAIL");
+  assert.notEqual((await check(["npm run verify"])).status, "FAIL");
+});
+
+test("#1933 regeneration using a validation script waits for the same branch check", async () => {
+  const { regenerateChecks } = await import("../scripts/doctor.mjs");
+  const checkout = clone(null);
+  const inputs = { regenerate: "npm run generate -- --write" };
+  const attributes = { generated: new Map([["output", "set"]]) };
+  const [row] = await regenerateChecks({ inputs, checkout, attributes, deferred: ["npm run generate"] });
+  assert.notEqual(row.status, "FAIL");
+});
+
 test("#1871: doctor warns with a fix for fixed globs and recursive scripts and accepts a plain runner", async () => {
   const scripts = { files: "node --test test/*.test.mjs", all: "pnpm -r run test", plain: "vitest run", test: "pnpm -r run check" };
   const read = () => JSON.stringify({ scripts });

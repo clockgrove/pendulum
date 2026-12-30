@@ -643,6 +643,12 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   return { r, box, head, main: tip, merge };
 }
 
+test("#1933 an update required for validation reports why it cannot replace a kept head", async () => {
+  const box = { expected: () => "published", passRefs: async () => ({ head: "private" }) };
+  const up = await conflictUpdate(box, { required: true });
+  assert.ok(up?.refused);
+});
+
 test("a clean update before an answer skips the move when the install changed a tracked file", async () => {
   const box = {
     expected: () => "head", passRefs: async () => ({ head: "head" }),

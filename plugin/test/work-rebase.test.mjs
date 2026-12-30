@@ -63,6 +63,54 @@ test("without CI checks the conflict pass sees the pushed fix", async () => {
   assert.equal(result.sha, "fixed");
 });
 
+test("#1933 work merges for a new validation script and hands a clash to its first conflict pass", async () => {
+  const { st, tree, on, outbox } = stage();
+  const work = { ...job, inputs: { ...job.inputs, validation: ["npm run verify"] } };
+  outbox.expected = () => draft.from;
+  outbox.trunk = outbox.base;
+  outbox.treeIo = (rev) => ({ read: (path) => path === "package.json" ? JSON.stringify({ scripts: rev === outbox.trunk ? { verify: "true" } : {} }) : null });
+  outbox.update = async (_, options) => options?.mergeOnly ? { draft } : clean;
+  on.pushUpdate = async () => ({ updated: clean });
+  outbox.head = clean.sha;
+  const update = await workRebase(work, st, tree, on);
+  await workResume(work, st, { ...tree, ...update }, on);
+  assert.equal(update.rebase.firstDraft, draft);
+});
+
+test("#1933 a first run without the script on the default branch stops before work", async () => {
+  const { st, tree, on, outbox, calls } = stage();
+  outbox.expected = () => null;
+  outbox.trunk = outbox.base;
+  outbox.treeIo = () => ({ read: (path) => path === "package.json" ? "{}" : null });
+  const work = { ...job, inputs: { ...job.inputs, validation: ["pnpm run verify"] } };
+  const result = await workRebase(work, st, tree, on);
+  assert.equal(result, null);
+  assert.equal(calls[0].cause, "setup");
+});
+
+test("#1933 a paused pass on the pushed head takes the merge before continuing", async () => {
+  const { st, tree, on, outbox } = stage();
+  const work = { ...job, inputs: { ...job.inputs, validation: ["pnpm --filter lib run verify"] } };
+  outbox.head = draft.from;
+  outbox.trunk = outbox.base;
+  outbox.expected = () => outbox.head;
+  outbox.treeIo = (rev) => {
+    const files = {
+      "pnpm-workspace.yaml": "packages: ['modules/*']",
+      "modules/lib/package.json": JSON.stringify({ name: "lib", scripts: rev === draft.from ? {} : { verify: "true" } }),
+    };
+    return { list: () => ["modules/lib/package.json"], read: (path) => files[path] ?? null };
+  };
+  outbox.passRefs = () => ({ head: outbox.head });
+  outbox.refresh = () => outbox.base;
+  outbox.agentGit = outbox.git = async () => ({ code: 0, stdout: "" });
+  outbox.update = () => ({ sha: clean.sha, how: "merge" });
+  on.pushUpdate = async (_, up) => { outbox.head = up.sha; return { updated: up }; };
+  const update = await workRebase(work, st, tree, on);
+  await workResume(work, st, { ...tree, ...update, continued: {} }, on);
+  assert.equal(outbox.head, clean.sha);
+});
+
 test("unread blockers skip before the branch moves", async () => {
   const { st, tree, calls, on, outbox } = stage();
   outbox.carried = async () => "abc";

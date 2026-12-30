@@ -72,15 +72,15 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists commands separated by commas or newlines. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. The agent runs tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs validation commands together. Review waits for required checks by default (`review_validation: checks`). Set `review_validation: local` to run commands too.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists comma- or newline-separated commands. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. Agents test affected code. Commands run together locally or without `ci_checks`. Review awaits required checks (`review_validation: checks`). Set `review_validation: local` for commands too.
 
-Prefix a command with `serial:` to run it alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML value), replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, even in plan proofs. A whole command or required check must run the same tests. Doctor rejects lists containing only `named:` entries.
+`serial:` runs one command alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML), replies can use `pnpm test` with a file or filter. It never runs whole, even for plan proofs. A whole command or required check must cover those tests. Doctor rejects all-`named:` lists.
 
 Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge_group`. With a queue, doctor warns (`ci split`) on workflows lacking `if:`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
 
-A test resolves a finding by failing before the fix and passing on the head. For `named:`, the head output must show that only the requested tests ran and passed. Doctor warns about runners that cannot select one test.
+A finding's test must fail before the fix and pass on the head. For `named:`, output must show only the requested tests ran and passed. Doctor warns about runners lacking test selection. Work and review merge the default branch first if it supplies a missing npm or pnpm script.
 
 ## Generated files
 

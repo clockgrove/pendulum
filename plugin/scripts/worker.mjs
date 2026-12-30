@@ -39,7 +39,7 @@ import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
-import { jobChecks } from "./doctor.mjs";
+import { jobChecks, stageScripts } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -530,7 +530,9 @@ export async function workLfs({ repo, token, deadlineAt }, st, { preparing, bran
 export async function workRebase({ inputs, repo, issue, token }, st, { preparing, defaultBranch, branch, outbox, openPr, stacked, relationsUnread, aheadNow, aheadPhase }, on) {
   // Rebase mode: the dispatcher sent an In-review PR back because its branch fell behind the default
   // branch (no merge queue). Pendulum rebases in its own mirror, with no model; only a conflict goes to the harness.
-  const rebase = { mode: false, start: outbox.start, conflict: false, rebasedTo: null, onto: null, resolutions: 0 };
+  const scripts = await stageScripts(inputs, outbox, on);
+  if (!scripts) return null;
+  const rebase = { scripts, mode: false, start: outbox.start, conflict: false, rebasedTo: null, onto: null, resolutions: 0 };
   const regenerateAt = () => rebase.base || outbox.base;
   // Local mode keeps the machine's record of greens by tree (regenerated.mjs, #1222); a runner keeps none.
   const regeneration = inputs.regenerate ? on.stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
@@ -604,7 +606,7 @@ export async function workRebase({ inputs, repo, issue, token }, st, { preparing
     }
     if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
     if (since && !updated.took) await aheadPhase("landed", updated.how);
-    return true;
+    return !scripts.behind || scripts.recheck();
   };
   return { rebase, regenerateAt, regeneration, prComments, sentBack, protectedConflict, since, takeRebase };
 }
@@ -617,7 +619,7 @@ export async function workSendBack(job, st, { defaultBranch, branch, outbox, bot
       rebase.mode = true;
       rebasing = true;
       if (job.local) on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});
-      const up = await outbox.update(botWho);
+      const up = await outbox.update(botWho, { mergeOnly: rebase.scripts.behind });
       rebase.rebasedTo = up.sha;
       rebase.conflict = !rebase.rebasedTo;
       // A refused update is no clean rebase on the stage card either.
@@ -641,13 +643,26 @@ export async function workSendBack(job, st, { defaultBranch, branch, outbox, bot
 }
 
 export async function workResume({ inputs, local, usageDir }, st, { defaultBranch, branch, childBase, outbox, resumed, botWho, entry, continued, rebase, protectedConflict, takeRebase }, on) {
+  const recovered = await restoreWorkSource(entry?.source, rebase.mode, async (head) => {
+    const moved = await outbox.putOnFromMirror("qualification-source", head);
+    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
+    if (moved.warning) log(moved.warning);
+    log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
+  });
+  if (entry?.source && rebase.mode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
   // #1206: a work pass on a branch the default branch has moved past starts on it brought up to date by Pendulum
   // (outbox.mjs update, pushed), never by the agent, which runs no git history command. A conflict gets Pendulum's
   // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
-  // one no edit of a text file resolves, is a person's (protectedConflict). Not on a continued pass's kept checkout or a
-  // restored source.
-  if (!rebase.mode && resumed && !continued && !entry?.source && (await outbox.updateOwed())) {
-    const up = await outbox.update(botWho);
+  // one no edit of a text file resolves, is a person's (protectedConflict). A kept checkout only moves for
+  // an owed script, through the same checks against losing work as an update before validation.
+  const kept = continued || recovered;
+  if (!rebase.mode && resumed && (kept ? rebase.scripts.behind : await outbox.updateOwed())) {
+    const up = kept ? await conflictUpdate(outbox, { required: true }) : await outbox.update(botWho, { mergeOnly: rebase.scripts.behind });
+    if (up.refused) {
+      await on.block({ reason: up.refused, cause: "work", stage: "rebase" });
+      await on.finish("blocked", up.refused);
+      return null;
+    }
     if (up.sha) {
       if (!(await takeRebase(up))) return null;
       if (!outbox.took) log(`${branch} updated with ${defaultBranch} to ${outbox.head.slice(0, 7)} (${up.how}) before the pass`);
@@ -659,13 +674,6 @@ export async function workResume({ inputs, local, usageDir }, st, { defaultBranc
       log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(up.draft))}: Pendulum's merge goes to ${up.draft.conflicts.length ? "a conflict pass" : "its lockfile regeneration"} before the work pass`);
     }
   }
-  const recovered = await restoreWorkSource(entry?.source, rebase.mode, async (head) => {
-    const moved = await outbox.putOnFromMirror("qualification-source", head);
-    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
-    if (moved.warning) log(moved.warning);
-    log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
-  });
-  if (entry?.source && rebase.mode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
   const written = await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await on.holdIfStopped();
@@ -1160,7 +1168,7 @@ async function main() {
   if (!update) return;
   const { rebase, regenerateAt, regeneration, prComments, since } = update;
   if (!(await workSendBack(job, st, { ...tree, ...update, continued, openPr, planned }, { recordSourceAttempt, recordOnPr }))) return;
-  const resume = await workResume(job, st, { ...tree, ...update, entry, continued }, { recordSourceAttempt, installPlugin, holdIfStopped });
+  const resume = await workResume(job, st, { ...tree, ...update, entry, continued }, { ...ends, recordSourceAttempt, installPlugin, holdIfStopped });
   if (!resume) return;
   const { recovered } = resume;
   const { conflict: rebaseConflict, rebasedTo, draft: rebaseDraft, firstDraft } = rebase;
@@ -1490,7 +1498,8 @@ async function main() {
   // (logic.mjs decideExit `conflictPass`).
   let conflictPass = null;
   const installs = mergeInstallers(job, st, { install, installTree, childBase }, { ...ends, installDeps });
-  const { mergeInstall, installOnMerge, blockedOnMerge } = installs;
+  const { mergeInstall, blockedOnMerge } = installs;
+  const installOnMerge = async () => (!rebase.scripts.behind || await rebase.scripts.recheck()) && installs.installOnMerge();
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {

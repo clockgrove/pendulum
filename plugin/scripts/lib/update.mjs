@@ -386,7 +386,7 @@ export async function checkoutDraft(outbox, defaultBranch, draft) {
 export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, on, up) {
   if (await protectedConflict(up.draft)) return { finished: true };
   on.reset();
-  rebase.validating = true;
+  rebase.validating = up.draft.stages.size > 0;
   try {
     if (!up.draft.stages.size) {
       rebase.base = up.draft.onto;
@@ -410,16 +410,19 @@ export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, 
   }
 }
 
-/** An update of a pushed head. Before an answer a clean merge can wait if moving the checkout would discard work. */
-export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false }) {
-  if ((await outbox.passRefs()).head !== outbox.expected()) return null;
+/** An update of a pushed head. Before an answer a clean merge can wait if moving the checkout would discard work.
+ * A required update cannot wait for the dispatcher. Return the merge's refusal to the stage instead. */
+export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false, required = false }) {
+  const decline = (why) => required ? { refused: `Cannot merge ${outbox.defaultBranch} because ${why}` } : null;
+  if ((await outbox.passRefs()).head !== outbox.expected()) return decline("the checkout is not on the pushed head");
   const base = draft?.onto ?? await outbox.refresh();
-  if (base === last || await outbox.carried() || !(await outbox.updateOwed())) return null;
+  if (base === last || !(await outbox.updateOwed())) return decline("the branch is already up to date");
+  if (await outbox.carried()) return decline("the branch still holds another pull request's commits");
   const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
   const target = up.sha || up.draft.sha;
-  if (await trackedChanges(outbox) || (target && (await untrackedAdded(outbox, target)).length)) {
-    return beforeAnswer && !up.draft.stages.size ? { skipped: true } : null;
-  }
+  const dirty = await trackedChanges(outbox);
+  const clash = !dirty && target ? await untrackedAdded(outbox, target) : [];
+  if (dirty || clash.length) return beforeAnswer && !up.draft.stages.size ? { skipped: true } : decline(dirty || `it would overwrite untracked files at ${conflictFiles(clash)}`);
   return up;
 }
 

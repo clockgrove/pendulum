@@ -47,6 +47,25 @@ function stage() {
   return { job, st, tree, calls, on };
 }
 
+test("#1933 review catches up a named runner in the selected workspace and checks the merge", async () => {
+  const { job, st, on, tree: { outbox } } = stage();
+  job.inputs.validation = ["true", "named: npm run unit --workspace @scope/lib"];
+  outbox.trunk = outbox.base;
+  outbox.updateOwed = async () => true;
+  outbox.treeIo = (rev) => {
+    const files = {
+      "package.json": { workspaces: ["modules/*"], scripts: { unit: "true" } },
+      "modules/one/package.json": { name: "@scope/lib", scripts: rev === "abc" ? {} : { unit: "true" } },
+    };
+    return { list: () => Object.keys(files), read: (path) => JSON.stringify(files[path]) ?? null };
+  };
+  const { rebase } = await reviewBranch(job, st, on);
+  assert.equal(rebase.scripts?.behind, true);
+  outbox.expected = () => "merged";
+  await rebase.scripts.recheck();
+  assert.equal(rebase.scripts.behind, false);
+});
+
 test("a review starts checkout even when its unvalidated head conflicts", async () => {
   const { job, st, on, calls, tree } = stage();
   st.pr.mergeable_state = "dirty";
