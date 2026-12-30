@@ -249,23 +249,23 @@ It counts no human actions or added tests.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker finishes the merge, in any file it needs. The PR's checks and review judge it; an answer pass restores a lost change. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses: no merge is kept. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets update-branch.
+Every stage resolves conflicts in place and validates the merge. Review includes the resolution. If a clean update would overwrite local edits, the answer pass uses the current checkout. After an answer, the stage judges open findings on the new head. Each new base can get another pass, uncounted toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses: no failed merge is kept.
 
 An Objective's known files are its open PR's and plan.json items' `files`; before its plan, none. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 
 - **Starting:** every Queued Objective starts as slots allow; a comment names active siblings sharing its files.
-- **Review:** every PR is reviewed when ready, conflicts or not.
+- **Review** starts despite conflicts with siblings. Between stages, the dispatcher handles conflicts with the default branch.
 
 ### The merge order
 
 With `auto_merge`, Pendulum orders its PRs by priority (P0, P1, P2, none), then first review request.
 
-- **Conflicts** make a finished PR wait only for a sibling ahead that can merge now. A lower priority waits outside the queue for a conflicting P0 that's ready or queued. A rebase waits for conflicting siblings ahead Pendulum is working on, and any about to merge. A PR overtaken before finishing keeps its place. Its rebase doesn't count toward `rebase_limit`.
+- **Conflicts** make a finished PR wait only for a sibling ahead that can merge now. A lower priority waits outside the queue for a conflicting P0 that's ready or queued. A send-back waits for active conflicting siblings ahead and any about to merge. An unfinished PR keeps its place and its rebase is uncounted. After `rebase_limit` counted send-backs in 24 hours, Pendulum Blocks.
 - **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge singly; the turn-holder gets update-branch when behind.
 - **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head; a merge's wait also when it goes back to work, a rebase's when that sibling's own rebase waits. Never on a timer.
 - **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
-Without `auto_merge`, each conflicting PR goes back at once. Progress comments give each rebase's cost. For Objectives sharing an area, add a dependency or `max_concurrent: 1`.
+Without `auto_merge`, send-backs skip the order. Progress comments give each rebase's cost. For Objectives sharing an area, add a dependency or `max_concurrent: 1`.
 
 ## Questions before any code
 

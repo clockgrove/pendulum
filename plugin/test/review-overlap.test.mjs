@@ -334,6 +334,50 @@ test("#1525: the finding check judges beside the wait for the required checks; a
   }
 });
 
+test("#1925: a PR refused while recording the answer's validation cannot go on to a conflict pass", async () => {
+  const st = {};
+  const { validation } = await judgeBesideValidation({
+    st, validate: () => ({ conflict: true }),
+    recordValidation: () => { st.publishRefused = "closes 12"; },
+    onConflict: () => ({ finished: true }),
+  });
+  assert.deepEqual(validation, { conflict: true });
+});
+
+test("a stale conflict that interrupted checks still owes their result", async () => {
+  const checks = [{ conflict: true }, { green: true }];
+  const { validation } = await judgeBesideValidation({ validate: () => checks.shift(), onConflict: () => ({ current: true }) });
+  assert.equal(validation.green, true);
+});
+
+test("a conflict after an answer waits for the finding check, then validates the resolution and discards the old verdict", async () => {
+  const draft = { from: "answer", onto: "base" };
+  let head = draft.from;
+  const started = gate();
+  let reading = false;
+  const validate = async ({ onRead }, { beside }) => {
+    if (!beside) return { green: true, sha: head };
+    onRead();
+    await started.ended;
+    return { green: false, conflict: true, draft };
+  };
+  const judge = async (headGreen) => {
+    reading = true;
+    started.open();
+    await headGreen();
+    reading = false;
+    return { head };
+  };
+  const onConflict = async (seen) => {
+    assert.equal(reading, false);
+    assert.equal(seen, draft);
+    head = "merge";
+    return { resolved: true };
+  };
+  const { validation, judged } = await judgeBesideValidation({ validate, judge, onConflict, now: () => ({ head }) });
+  assert.deepEqual([validation.green, validation.sha, judged], [true, "merge", null]);
+});
+
 test("a review needs an add and only removes a trigger already present", () => {
   assert.deepEqual([...relabelSteps([])].map((s) => s.write), ["label"]);
   assert.deepEqual([...relabelSteps([{ name: REVIEW_LABEL }])].map((s) => s.write), ["unlabel", "label"]);

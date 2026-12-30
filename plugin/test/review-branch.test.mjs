@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { aheadBody, BLOCKER_EVENT } from "../scripts/lib/ahead.mjs";
 import { commandsDigest } from "../scripts/lib/commands-resume.mjs";
+import { leaseBody } from "../scripts/lib/reconcile.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { commitAuthor, headMarksOf } from "../scripts/lib/session.mjs";
+import { commitAuthor } from "../scripts/lib/session.mjs";
 import { InstallBlocked, reviewBranch, reviewInstall } from "../scripts/review.mjs";
 
-const begun = { decision: { answers: false } };
 const ahead = { phase: "built", on: 3, pr: 30, head: "b".repeat(40) };
 const comment = { id: 1, user: { login: "pendulum[bot]", type: "Bot" }, body: aheadBody(7, ahead) };
 const branchSet = { setup: null, install: null, validation: null, taken: [], unrun: [] };
@@ -47,27 +47,34 @@ function stage() {
   return { job, st, tree, calls, on };
 }
 
-test("an unvalidated conflict drops the cue and delivers before checkout", async () => {
-  const { job, st, on, calls } = stage();
+test("a review starts checkout even when its unvalidated head conflicts", async () => {
+  const { job, st, on, calls, tree } = stage();
   st.pr.mergeable_state = "dirty";
-  on.headMarks = async (_repo, number, issue, head) => {
-    calls.push([number, head]);
-    return headMarksOf([], issue, head);
-  };
-  assert.equal(await reviewBranch(job, st, { begun }, on), null);
-  assert.equal(st.stopInstall, null);
-  const exit = calls[2];
-  assert.equal(exit.pr, st.pr);
-  assert.equal(exit.exit, "delivered");
-  assert.equal(exit.stage, "review");
-  assert.deepEqual(calls, [[8, st.pr.head.sha], "drop", exit, ["delivered", exit.reason]]);
+  const result = await reviewBranch(job, st, on);
+  assert.equal(result.outbox, tree.outbox);
+  assert.deepEqual(calls, []);
+});
+
+test("review checks its lease again on a push retry", async () => {
+  const { job, st, on } = stage();
+  st.leased = { holder: "review" };
+  let lost;
+  job.progress.lost = (lease) => { lost = lease; };
+  const notes = [comment];
+  on.listComments = async () => notes;
+  const { outbox } = await reviewBranch(job, st, on);
+  notes.push({ ...comment, body: leaseBody(job.issue, { ...st.leased, renewed: Date.now() }) });
+  await outbox.beforePush();
+  notes.pop();
+  await assert.rejects(outbox.beforePush());
+  assert.equal(lost, null);
 });
 
 test("unread ahead records end checkout and skip without dropping the cue", async () => {
   const { job, st, on, calls } = stage();
   job.writersKnown = false;
   on.listComments = async () => [{ ...comment, user: { login: "dev", type: "User" } }];
-  assert.equal(await reviewBranch(job, st, { begun }, on), null);
+  assert.equal(await reviewBranch(job, st, on), null);
   assert.equal(st.stopInstall, null);
   assert.deepEqual(calls, ["end", ["skipped", calls[1][1]]]);
 });
@@ -76,7 +83,7 @@ test("a carried head drops the cue, drafts the PR and waits on the named blocker
   const { job, st, tree, on, calls } = stage();
   tree.outbox.carried = async () => ahead.head;
   on.setDraft = async (_repo, number, draft) => { calls.push([number, draft]); };
-  assert.equal(await reviewBranch(job, st, { begun }, on), null);
+  assert.equal(await reviewBranch(job, st, on), null);
   assert.equal(st.stopInstall, null);
   assert.deepEqual(calls, ["end", "drop", [st.pr.number, true], ["waiting", calls[3][1], null, null, { event: BLOCKER_EVENT, on: "#3" }]]);
 });
@@ -85,7 +92,7 @@ test("a settings refusal ends checkout, drops the label and blocks with the bran
   const { job, st, on, calls } = stage();
   const block = { reason: "settings", cause: "setup" };
   on.branchSettings = async () => ({ ...branchSet, block });
-  assert.equal(await reviewBranch(job, st, { begun }, on), null);
+  assert.equal(await reviewBranch(job, st, on), null);
   assert.equal(st.stopInstall, null);
   const exit = calls[2];
   assert.equal(exit.stage, "review");
@@ -98,7 +105,7 @@ test("a settings refusal ends checkout, drops the label and blocks with the bran
 test("review passes the checkout and its guards on and reads the latest PR at a later conflict", async () => {
   const { job, st, tree, on, calls } = stage();
   st.pr.mergeable_state = "dirty";
-  const result = await reviewBranch(job, st, { begun: { decision: { answers: true } } }, on);
+  const result = await reviewBranch(job, st, on);
   assert.equal(result.preparing, tree.preparing);
   assert.equal(result.outbox, tree.outbox);
   assert.equal(result.identity, identity);
@@ -111,6 +118,15 @@ test("review passes the checkout and its guards on and reads the latest PR at a 
   await result.conflictEnd();
   assert.equal(calls[2].pr, st.pr);
   assert.deepEqual(calls, [9, "drop", calls[2], ["delivered", calls[2].reason]]);
+});
+
+test("#1925: review hands over a declined conflict before sending the PR back", async () => {
+  const { job, st, on, calls } = stage();
+  const { conflictEnd } = await reviewBranch(job, st, on);
+  st.postHandover = async ({ validation }) => calls.push(validation);
+  await conflictEnd();
+  assert.equal(calls[0]?.conflict, true);
+  assert.equal(calls[2].exit, "delivered");
 });
 
 test("a review LFS failure drops and blocks before installing the plugin", async () => {
@@ -166,7 +182,12 @@ test("a split review hands on the author, LFS, scratch tree and the one stoppabl
   assert.equal(calls.length, 8);
   assert.equal(calls.at(-1), result.install);
   assert.equal(signal.aborted, false);
+  const previous = signal;
+  result.installed.reset();
+  await result.installed();
+  assert.equal(calls.filter((c) => c === result.install).length, 2);
   st.stopInstall.stop();
+  assert.equal(previous.aborted, true);
   assert.equal(signal.aborted, true);
 });
 

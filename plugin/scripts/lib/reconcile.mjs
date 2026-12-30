@@ -294,12 +294,12 @@ export function leaseOf(comments, issue, now, { writersKnown = true } = {}) {
 }
 
 /**
- * What a pass that wrote its lease reads back (takeLease): "mine" when the oldest unexpired lease is its own, "other"
- * when another holder's is older (that holder wins; this pass deletes its own), "unread" when the read gave no answer.
+ * Only "mine" confirms ownership. When no lease is live and the newest expired one is ours, "renew" lets the stage
+ * compete for a new lease before pushing. Another live holder wins, and an unread lease grants nothing.
  */
 export function leaseVerdict(lease, holder) {
   if (!lease || lease.unread) return "unread";
-  if (!lease.live) return "unread";
+  if (!lease.live) return lease.holder === holder ? "renew" : "unread";
   return lease.holder === holder ? "mine" : "other";
 }
 
@@ -316,9 +316,9 @@ function leaseComments(comments, issue, now) {
  * or one `adopt(lease)` says is this stage's to take over: a pick's `start <stage>` lease; `adopted`, the latter); and `body`, the lease
  * written. Its `since` is the held one's when own (the stint is the pick's); a gone holder's lease's, live or expired,
  * when this take-over goes on from it (the stint is that loop's, so the exit its stage wrote under it still reads as
- * after this lease: reconcile's `exited`, #1163); else `stamp`.
+ * after this lease: reconcile's `exited`, #1163). Recovering our expired lease also continues its stint.
  */
-export function leaseTake(comments, issue, who, stamp, { gone = () => false, adopt = () => false, writersKnown = true } = {}) {
+export function leaseTake(comments, issue, who, stamp, { gone = () => false, adopt = () => false, writersKnown = true, recover = false } = {}) {
   let left = comments || [];
   // A pick can still see Queued while an earlier stage's records are unread.
   if (left.some(unverifiedApp)) {
@@ -336,7 +336,7 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
   const heir = drop[0] ?? (held && !held.live && held.holder !== who.holder && gone(held) ? held : null);
   const adopted = !!held && held.holder !== who.holder && !!adopt(held);
   const own = (held?.live && held.holder === who.holder) || adopted;
-  const since = own ? held.since : (heir?.since ?? new Date(stamp).toISOString());
+  const since = own || (recover && held?.holder === who.holder) ? held.since : (heir?.since ?? new Date(stamp).toISOString());
   return { drop: drop.map((l) => l.commentId), held, own, adopted, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
 }
 
@@ -350,13 +350,19 @@ export const retryLease = (error, opts) => !!error?.heldUntil && opts?.holdWait 
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
  * holds. A lease GitHub's limit on new content holds back is taken anew from the start once that lifts, never written
  * with a stale stamp, unless the caller asks to give up the place at once (`holdWait: false`). Returns
- * `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
+ * `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place). A recovery checks
+ * ownership afresh on every attempt, including after a content hold. A concurrent renewal may already have won.
  */
-export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false, end = callEnd() } = {}) {
+export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false, end = callEnd(), recover = false } = {}) {
   const writersKnown = await primeWriters(repo, opts);
+  const comments = await listComments(repo, issue, recover ? { ...opts, fresh: true } : opts);
   const stamp = now();
-  const take = leaseTake(await listComments(repo, issue, opts), issue, who, stamp, { gone, adopt, writersKnown });
+  const take = leaseTake(comments, issue, who, stamp, { gone, adopt, writersKnown, recover });
   if (take.unread) return { ok: false, ...take };
+  if (recover) {
+    if (take.held?.holder !== who.holder) return { ok: false, other: take.held };
+    if (take.held.live) return { ok: true, lease: take.held };
+  }
   for (const id of take.drop) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...opts, method: "DELETE" });
   const { held, own, body } = take;
   if (own) {
@@ -371,7 +377,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   } catch (e) {
     if (!retryLease(e, opts)) throw e;
     await contentOpen(path, opts, end, e.key);
-    return takeLease(repo, issue, who, opts, { now, gone, adopt, end });
+    return takeLease(repo, issue, who, opts, { now, gone, adopt, end, recover });
   }
   // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
   const after = await listComments(repo, issue, { ...opts, fresh: true });
@@ -381,16 +387,25 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
     await rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "DELETE" }).catch(() => {});
     return { ok: false, other: lease };
   }
-  // Unread: the comment written carries this holder's name, so it stays and expires unless this pass renews it.
-  if (verdict === "unread") return { ok: false, unread: true, why: lease?.why, commentId: mine.id };
+  // A read-back delayed past expiry can itself call for renewal. Only a live winner proceeds to cleanup.
+  if (verdict !== "mine") return { ok: false, unread: true, lease, why: lease?.why, commentId: mine.id };
   for (const c of leaseComments(after, issue, now())) if (!c.live && c.id !== lease.commentId) await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch(() => {});
   return { ok: true, lease };
 }
 
+/** A paused loop keeps its stage's comment between hourly beats, even past expiry. */
+export function leaseRenewal(lease, who) {
+  if (lease?.unread) return { ok: false, unread: true };
+  if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.holder ?? null };
+  const next = { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, paused: who.paused };
+  return { next, edit: lease.live || who.paused ? lease.commentId : null };
+}
+
 /**
  * Renew `holder`'s lease (its own, or one of its stages': `holds`): its `renewed` stamp is written anew, so the text
- * always changes. The lease is read first, and one that names another live holder is that holder's (`{lost}`:
- * this pass's action ends, nothing is written); else its own comment is rewritten, which moves its expiry. A lease gone
+ * always changes. The lease is read first, and one that names another holder is that holder's (`{lost}`:
+ * this pass's action ends, nothing is written). A live or paused lease is edited. An expired running lease competes anew through takeLease,
+ * since editing the older comment could displace a holder that already won. A lease gone
  * (released by a pass that took this one for expired) is `{lost: null}`. `comments`: the issue's comments as a read made
  * after this holder's last write gave them (serve's kept reads), so none is made; `{ok, comment}` carries the edit. It
  * never waits a secondary limit out past a call's bound (`holdWait`): its caller tries again with a fresh stamp.
@@ -398,9 +413,14 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
  */
 export async function renewLease(repo, issue, who, opts, { now = githubNow, comments = null } = {}) {
   const lease = leaseOf(comments ?? (await listComments(repo, issue, { ...opts, holdWait: false })), issue, now());
-  if (lease?.unread) return { ok: false, unread: true };
-  if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.live ? lease.holder : null };
-  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now(), paused: who.paused }) }, holdWait: false });
+  const renewal = leaseRenewal(lease, who);
+  if (!renewal.next) return renewal;
+  const { next, edit } = renewal;
+  if (edit === null) {
+    const took = await takeLease(repo, issue, next, { ...opts, holdWait: false }, { now, recover: true });
+    return took.ok || took.unread ? took : { ok: false, lost: took.other?.holder ?? null };
+  }
+  const comment = await rest(`repos/${repo.full}/issues/comments/${edit}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { ...next, since: lease.since, renewed: now() }) }, holdWait: false });
   return { ok: true, comment };
 }
 

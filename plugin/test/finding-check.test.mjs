@@ -1147,8 +1147,8 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     assert.deepEqual([r.names, wrote(r.steps)[0].map((a) => a[1])], [["answers"], ["not-fixed"]]);
     atHeadClean(repo);
   });
-  // The review stage counts a before as green only with its validated marker and when it is no held red.
-  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, st\.pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
+  // The review stage counts a before as green with a green result here or its validated marker, and only when it is no held red.
+  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| validated\.has\(sha\) \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, st\.pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
 });
 
 // ------------------------------------------------------------------ #546: each finding's outcome as data

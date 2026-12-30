@@ -1285,7 +1285,7 @@ function* syncHandover({ issue, posted, text, label, onWritten }) {
 /**
  * The stage's hand-over (handover.mjs), from `read()`: the patch Pendulum built from the hand-over directory
  * (handoverOutcome), checked in Pendulum's mirror against the branch as GitHub has it (outbox.mjs handover), once per
- * text. `now()`: undefined when there is nothing to decide (the one Pendulum published stands), "" when the published
+ * text and head. `now()`: undefined when there is nothing to decide (the one Pendulum published stands), "" when the published
  * one is dropped, or when the branch already has every change (none), else {patch, files, validation}: git's own
  * regenerated patch, the files git read back and what the stage's validation said with it applied (#1105,
  * handover.mjs handoverValidated; null before it ran); undefined too for one that cannot go out, which `refused()` then
@@ -1299,6 +1299,8 @@ function* syncHandover({ issue, posted, text, label, onWritten }) {
  * record those that could not be read.
  */
 export function handoverChecker(read, outbox, keeper = () => null, built = async () => null, carrier = async () => null, references = null) {
+  // The tree outbox.handover regenerates against. Even identical bytes need a new run after a merge.
+  const head = () => outbox.expected?.() || outbox.base;
   const seen = new Map();
   let refused = "";
   // The open hand-over PR the last now() found carrying the hand-over (carrier's {number, branch}), or null.
@@ -1315,6 +1317,10 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   // Each hand-over text's validation record (handoverValidated, of the patch checked as it would go out), the one last
   // written to the comment, and the text a publish held back for want of one (`held`).
   const validated = new Map();
+  const result = (text, at = head()) => {
+    const v = validated.get(text);
+    return !at || v?.at === at ? v?.record : null;
+  };
   // Each hand-over text's references that could not be looked up, for its record.
   const unchecked = new Map();
   let shown = null;
@@ -1325,8 +1331,12 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     return out;
   };
   const check = async (text) => {
-    if (!seen.has(text)) seen.set(text, await outbox.handover(text).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` })));
-    return seen.get(text);
+    const at = head();
+    if (!seen.has(text) || seen.get(text).at !== at) {
+      const checked = await outbox.handover(text).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` }));
+      seen.set(text, { at, checked });
+    }
+    return seen.get(text).checked;
   };
   return {
     refused: () => refused,
@@ -1367,18 +1377,21 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
      * its record, which the next publish carries. Skipping a run cannot erase a result for the same patch.
      */
     record(text, fields, patch = text) {
-      const had = validated.get(text);
+      // Local commands may validate the checkout's new commit before its push.
+      const at = fields.head || head();
+      const had = result(text, at);
       if (fields.skipped && (had?.passed.length || had?.failed) && had.patch === patchId(patch)) return;
-      validated.set(text, handoverValidated(patch, { ...fields, unchecked: unchecked.get(text) ?? [] }));
+      validated.set(text, { at, record: handoverValidated(patch, { ...fields, unchecked: unchecked.get(text) ?? [] }) });
     },
     /** Whether the newest hand-over was held back from a publish and has no record of the patch it goes out as yet. */
-    held: () => !!held && !(seen.get(held)?.patch && validated.get(held)?.patch === patchId(seen.get(held).patch)),
+    held: () => !!held && !(seen.get(held)?.at === head() && result(held)?.patch === patchId(seen.get(held).checked.patch)),
     async now({ hold = false, end = null } = {}) {
       refused = "";
       last = null;
       held = null;
       carriedPr = null;
-      if (end && (outbox.failed || end.failed)) return undefined;
+      // resolveMerge can block the outbox without attempting a push. Its draft never replaced the pushed head.
+      if (end && (end.failed || (outbox.failed && !end.validation?.unresolved))) return undefined;
       const skipped = end && handoverSkipped(end);
       const failed = end && handoverFailed(end, skipped);
       const text = await Promise.resolve()
@@ -1392,7 +1405,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
       if (typeof text !== "string") {
         // The published one stands; once validated here, it goes out again with that record.
         const now = validated.size ? await Promise.resolve().then(built).catch(() => null) : null;
-        const v = now ? validated.get(now) : undefined;
+        const v = now && result(now);
         if (!v || v === shown) return undefined;
         const checked = await check(now);
         return checked.ok && checked.patch && v.patch === patchId(checked.patch) && !(await carriedBy(checked)) ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
@@ -1403,7 +1416,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         if (!checked.patch) return failed ? undefined : settle("");
         if (await carriedBy(checked)) return undefined;
         // A record of another patch than the one going out (the branch moved under it) is no record of this one.
-        const had = validated.get(text) ?? null;
+        const had = result(text);
         const v = had && had.patch === patchId(checked.patch) ? had : null;
         if (failed && !v) return undefined;
         if (hold && !v) {
@@ -1431,6 +1444,7 @@ function handoverFailed({ harness, validation, planHeld }, skipped) {
 /** Only a validation deliberately left for later gets a skip. A red or missing result of a run stays held. */
 function handoverSkipped({ validation, harness, question, applyingDecisions, planHeld, overBudget, late }) {
   if (late) return "the hand-over changed after the stage's validation";
+  if (validation?.moved) return "the branch moved before validation finished";
   if (validation?.owed) return "the hand-over's validation was deferred until after review";
   if (validation?.green || validation?.handedOff) return null;
   if (validation?.question || question) return "the stage stopped for a Question before validating this change";
@@ -1438,8 +1452,8 @@ function handoverSkipped({ validation, harness, question, applyingDecisions, pla
   if (planHeld) return "the stage stopped at the plan";
   if (validation?.harness?.budgetExceeded || harness?.budgetExceeded || overBudget) return "the stage reached its dollar cap before validating this change";
   if (validation?.harness?.timedOut || harness?.timedOut) return "the stage reached its time cap before validating this change";
-  if (validation?.moved) return "the branch moved before validation finished";
   if (validation?.conflict) return "the branch needs a rebase before validation can finish";
+  if (validation?.mergeStopped) return "the stage stopped during the update before validation could run again";
   if (validation?.baseWait) return "validation is waiting for the default branch";
   return validation ? null : "the stage ended before the validation step";
 }

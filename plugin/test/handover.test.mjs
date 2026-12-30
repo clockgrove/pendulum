@@ -762,6 +762,16 @@ const pendingFor = (checker, validation) => finishHandover({ full: "owner/repo" 
 const published = (patch) => ({ patch, text: handoverText({ issue: 7, patch, validation: handoverValidated(patch, { passed: ["check"] }) }) });
 const posting = (steps, answers) => stepsOf(steps, inOrder(answers, (s) => s.read ?? s.write));
 
+test("#1925: a Question on the merged head cannot reuse a passing hand-over from before the merge", async () => {
+  let head = "before";
+  const checker = handoverChecker(() => "edit", { expected: () => head, handover: async () => ({ ok: true, patch: exitPatch, files: [] }) });
+  checker.record("edit", { head, passed: ["check"] }, exitPatch);
+  head = "merged";
+  const { handover } = await pendingFor(checker, { question: true });
+  assert.ok(handover.validation.skipped);
+  assert.deepEqual(handover.validation.passed, []);
+});
+
 test("#1925: review posts the answer's passing hand-over even when a red check Blocks the stage", async () => {
   const checker = exitChecker();
   const passed = ["test"];
