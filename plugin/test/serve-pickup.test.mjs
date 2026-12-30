@@ -837,6 +837,24 @@ function fetchingPin() {
   });
 }
 
+test("#1927 stopping the loop aborts its refresh before waiting for stages", (t) => {
+  const loop = Object.assign(Object.create(Local.prototype), { children: new Set(), cacheStop: new AbortController() });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const signals = new Map();
+  t.mock.method(process, "on", (signal, stop) => signals.set(signal, stop));
+  loop.stopOnSignals(() => new Promise(() => {}));
+  signals.get("SIGTERM")();
+  assert.equal(loop.cacheStop.signal.aborted, true);
+});
+
+test("#1927 a release switch aborts the refresh before restarting", async () => {
+  const loop = fetchingPin();
+  loop.repin.state = "ready";
+  loop.cacheRun = Promise.resolve();
+  loop.cacheStop = new AbortController();
+  assert.deepEqual([await loop.followPin(), loop.cacheStop.signal.aborted], [false, true]);
+});
+
 test("#1884 only a loop that has yet to run on its pin holds starts throughout the fetch", async () => {
   const loop = fetchingPin();
   assert.equal(await loop.followPin(), true);

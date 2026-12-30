@@ -33,7 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, commentHold, dispatch } from "./dispatch.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
-import { defaultClone, layResults, refreshResults, resultCache, resultHead } from "./lib/result-cache.mjs";
+import { defaultClone, layResults, refreshResults, refreshSource, resultCache, resultHead } from "./lib/result-cache.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
@@ -1192,24 +1192,24 @@ export function localStageCommands(wf = {}, env = process.env) {
 // A refresh costs one validation. Two fresh clones can save more than it costs.
 const REFRESH_AFTER = 2;
 
-// How many waiting P0s fit, each at its own price, independent of this loop's cap.
-function peerStarts(box) {
-  const peers = box.waiting.filter((w) => w.now && w.issue !== null);
+// How many waiting starts fit at their own prices, independent of this loop's cap.
+function peerStarts(box, ahead) {
+  const peers = box.waiting.filter((w) => w.now && ahead(w)).sort((a, b) => Number(a.issue === null) - Number(b.issue === null));
   if (!box.cpu) return Math.min(peers.length, box.places);
   const first = peers.findIndex((peer, i) => i >= box.budget - box.held || !box.cpu.after(peers.slice(0, i), peer));
   return first < 0 ? peers.length : first;
 }
 
-// An earned refresh takes one ordinary budget place. Yield if returning it actually admits a P0
-// or if its resource use holds a stage that still has a place in the budget.
-function cacheBlocks(box, waiting, urgent, ordinary, last) {
-  const local = ordinary ? Math.max(urgent, Math.min(waiting, box.budget - box.held)) : waiting;
+// Yield only if returning the slot and its memory admits a start ahead of this refresh.
+function cacheBlocks(box, waiting, urgent, earned, last) {
+  const local = earned ? urgent : waiting;
+  const ahead = (w) => !earned || w.issue !== null;
   const open = (room) => Math.min(local, placesBeside(room, urgent, last, 0).open);
   const here = open(box);
-  const peers = peerStarts(box);
-  if (here === local && peers === box.waiting.filter((w) => w.issue !== null).length) return false;
+  const peers = peerStarts(box, ahead);
+  if (here === local && peers === box.waiting.filter(ahead).length) return false;
   const freed = box.withoutCache();
-  return open(freed) > here || peerStarts(freed) > peers;
+  return open(freed) > here || peerStarts(freed, ahead) > peers;
 }
 
 /**
@@ -5805,6 +5805,9 @@ export class Local {
     if (this.cacheSlot) files.add(this.cacheSlot.file);
     const left = cgroups ? groupMemory({ root: proc, cgroups }) : null;
     const use = win && stage ? stageUse(home, budget.stages) : null;
+    // Give holdingNow's treeUse the live commands, even before the sampler has published a minute.
+    const own = this.cacheSlot && holders.find((h) => h.file === this.cacheSlot.file);
+    if (own && this.cacheSlot.pids) own.use = { ...own.use, host: this.cacheSlot.pids };
     if (win && stage) holders = holdingNow(holders, { root: proc });
     const cache = this.cacheSlot && holders.find((h) => h.file === this.cacheSlot.file);
     const next = { repo: this.repoFull, stage, cmd: this.solo };
@@ -5818,7 +5821,7 @@ export class Local {
       const cpu = win && stage ? cpuRoom(win.cpu, slots.length, takenSince(slots, win.cpu.from), { use, next, cpus: pressure.cpus, holders: slots, memory: { available, keep: limits.pressure.memAvailable }, mine }) : null;
       // A refresh counts for an empty loop's exception, but never against its Objective cap.
       const room = machineRoom({ running: running + extra, cap: cap + extra, budget: budget.stages, held: slots.length, pressure: { ...pressure, memAvailable: available }, limits: limits.pressure, cpu, urgent, stage });
-      return { ...room, waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }) };
+      return { ...room, refreshing: slots.find((h) => h.stage === "refresh" && h.earned)?.repo, waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }) };
     };
     const room = read();
     const { cpu } = room;
@@ -5862,10 +5865,14 @@ export class Local {
    */
   sayReady(stages = [], slots = null, tickMs) {
     const able = this.stopping ? [] : stageOrder(this.ableStarts(stages));
-    const stage = startKind(able[0]);
-    const box = able.length ? slots.look(stage) : null;
-    const ready = Math.min(able.length, box?.capLeft ?? able.length);
-    this.writeUrgent({ stages: able.slice(0, ready).map(startKind), issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
+    const urgent = urgentOf(able);
+    // Announce the refresh at its own price, even at the Objective cap.
+    const refresh = slots && !urgent.length && this.cacheTurn();
+    const stage = refresh ? "refresh" : startKind(able[0]);
+    const box = refresh || able.length ? slots.look(stage) : null;
+    const ready = refresh ? 1 : Math.min(able.length, box?.capLeft ?? able.length);
+    const kinds = refresh ? [stage] : able.slice(0, ready).map(startKind);
+    this.writeUrgent({ stages: kinds, issues: urgent.slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
     return able;
   }
 
@@ -5963,12 +5970,20 @@ export class Local {
     };
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
-    const left = (order = [], stage = startKind(order[0])) => {
-      const urgent = urgentOf(order).length;
-      const { open, leaves } = placesBeside(look(stage, !!urgent), urgent, this.lastStart, unclaimed);
+    // A waiting turn lives in the loop's notice until the running refresh takes its slot.
+    const refreshAhead = (room) => room.refreshing ?? room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (this.cacheTurn() ? this.repoFull : null);
+    const available = (stage, urgent) => {
+      const room = look(stage, !!urgent);
+      const refresh = !urgent && refreshAhead(room);
+      if (refresh) {
+        now = { ...room, force: false, limit: null, leaves: true, why: `waiting for the validation cache refresh of ${refresh}` };
+        return 0;
+      }
+      const { open, leaves } = placesBeside(room, urgent, this.lastStart, unclaimed);
       if (leaves) now = { ...now, force: false, limit: null, leaves: true, why: `the next place on this machine is left to ${leaves.map((x) => x.issue === null ? x.repo : `${x.repo}#${x.issue} (P0)`).join(", ")}` };
       return open;
     };
+    const left = (order = [], stage = startKind(order[0])) => available(stage, urgentOf(order).length);
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
     const take = (n, { force: must = false, urgent = [], stage = "work", collect } = {}) => {
       if (!n) return 0;
@@ -5976,11 +5991,12 @@ export class Local {
       // A refused P0 cannot pass its CPU exception on to ordinary work.
       // A change of stage can change the thread estimate even when both peaks use the machine's history.
       else if (unclaimed) {
-        const specific = look(stage, !!urgent.length).cpu?.specific;
-        if (held.slice(-unclaimed).some((s) => (s.besideCpu && !urgent.length) || (s.stage !== stage && (s.specific || specific)))) spare(held.length - unclaimed);
+        const room = look(stage, !!urgent.length);
+        const refresh = !urgent.length && refreshAhead(room);
+        if (refresh || held.slice(-unclaimed).some((s) => (s.besideCpu && !urgent.length) || (s.stage !== stage && (s.specific || room.cpu?.specific)))) spare(held.length - unclaimed);
       }
       if (!must && n > unclaimed) this.refreshCache(look, n - unclaimed, Math.max(0, urgent.length - unclaimed), stage);
-      const may = must ? n : Math.min(n, left(urgent, stage));
+      const may = must ? n : Math.min(n, available(stage, urgent.length));
       let got = must ? 0 : Math.min(may, unclaimed);
       unclaimed -= got;
       const read = now;
@@ -5988,7 +6004,7 @@ export class Local {
         const slot = this.slotFor(now, must, { cmd: "serve", stage, collect });
         if (!slot) {
           // Another loop took it since the look: what holds the rest is read again.
-          left(urgent.slice(got), stage);
+          available(stage, Math.max(0, urgent.length - got));
           break;
         }
         got += 1;
@@ -6276,6 +6292,23 @@ export class Local {
     }
   }
 
+  cachePlan() {
+    if (this.probeRun || this.stopping || this.settingsFailed || this.cacheRead !== this.settingsRead || takingPin(this.repin)) return null;
+    return this.cachePending;
+  }
+
+  /** Keep the next ordinary start only for a generation still due. The writer checks it again under the lock. */
+  cacheTurn(plan = this.cachePlan()) {
+    const uses = this.cacheUses;
+    if (!plan || this.cacheSlot || uses?.key !== plan.cache.key || uses.count < REFRESH_AFTER) return false;
+    try {
+      return uses.id === refreshSource(plan.cache, plan.sha);
+    } catch {
+      // An unreadable store cannot hold starts. A spare refresh reports the failure.
+      return false;
+    }
+  }
+
   /** Before ordinary starts, and again at rest. Claim synchronously under the writer lock, then run in the background. */
   refreshCache(look, waiting = 0, urgent = 0, stage = "work") {
     const blocks = () => cacheBlocks(look(stage, !!urgent), waiting, urgent, this.cacheOrdinary, this.lastStart);
@@ -6283,14 +6316,14 @@ export class Local {
       if (this.cacheSlot && blocks()) this.cacheStop.abort();
       return;
     }
-    const plan = this.cachePending;
-    if (!plan || this.probeRun || this.stopping || this.settingsFailed || this.cacheRead !== this.settingsRead || takingPin(this.repin)) return;
+    const plan = this.cachePlan();
+    if (!plan || urgent) return;
     const { cache, sha } = plan;
     const uses = this.cacheUses;
-    const earned = uses?.key === cache.key && uses.count >= REFRESH_AFTER;
-    if (urgent || (waiting && !earned)) return;
+    const earned = this.cacheTurn(plan);
+    if (waiting && !earned) return;
     const box = look("refresh");
-    if (!placesBeside(box, 0, this.lastStart, 0).open) return;
+    if (!box.room || box.waiting.some((w) => w.now && w.issue !== null)) return;
     const busy = waiting || box.waiting.some((w) => w.now);
     if (busy && !earned) return;
     const pids = [];
@@ -6299,7 +6332,7 @@ export class Local {
       this.cacheOrdinary = earned && uses.id === id;
       if (earned && !this.cacheOrdinary) this.cacheUses = null;
       if (busy && !this.cacheOrdinary) return false;
-      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh" } });
+      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh", earned: this.cacheOrdinary } });
       if (!slot) return false;
       this.cacheSlot = { ...slot, stage: "refresh", pids };
       // Recheck beside the actual claim, before recording an attempt or delaying a waiting start.
@@ -6309,6 +6342,7 @@ export class Local {
         return false;
       }
       this.lastStart = Date.now();
+      if (this.urgentSaid?.stages[0] === "refresh") this.sayReady();
       this.trackUse(this.cacheSlot);
       return true;
     };

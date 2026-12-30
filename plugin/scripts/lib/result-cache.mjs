@@ -131,7 +131,7 @@ function current({ dir, key }) {
   return lstatSync(tree, { throwIfNoEntry: false })?.isDirectory() ? { ...rec, tree } : null;
 }
 
-/** The generation a new clone used, or false for a cold start. Only the loop can see its identity. */
+/** Count the generation the clone found, even if damage left it cold. False means there was no copy. */
 export async function layResults(cache, clone) {
   await checkClone(clone, cache.paths);
   const rec = current(cache);
@@ -141,21 +141,20 @@ export async function layResults(cache, clone) {
   try {
     tmp = await mkdtemp(join(dirname(clone), "restore-"));
     const { made, digest } = await copyResults(cache, rec.tree, tmp);
-    if (digest !== rec.digest) return false;
+    if (digest !== rec.digest) return rec.id;
     for (const path of made) {
       const target = join(clone, path);
       await mkdir(dirname(target), { recursive: true });
       await rename(join(tmp, path), target);
       placed.push(target);
     }
-    return rec.id;
   } catch (e) {
     for (const path of placed) await rm(path, { recursive: true, force: true });
     log(`validation cache: starting empty (${e.message})`);
-    return false;
   } finally {
     if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
   }
+  return rec.id;
 }
 
 async function replace(dir, name, data) {
@@ -204,17 +203,23 @@ export async function resultHead(dev, branch) {
   return stdout.trim();
 }
 
+/** The generation a refresh would replace, false for none, or null when this head needs no turn. */
+export function refreshSource(cache, sha) {
+  const last = record(cache.dir, "attempt");
+  if (last?.sha === sha && last.key === cache.key) return null;
+  const copy = current(cache);
+  return copy?.sha === sha ? null : copy?.id ?? false;
+}
+
 /** The writer lock spans admission, recovery of killed workspaces and publication across all loops. */
 export async function refreshResults(cache, { dev, sha, validate, signal, admit = () => true }) {
   const lock = takeSlot({ dir: join(cache.root, "refresh"), budget: 1 });
   if (!lock) return false;
   let ws;
   try {
-    const last = record(cache.dir, "attempt");
-    if (last?.sha === sha && last.key === cache.key) return true;
-    const copy = current(cache);
-    if (copy?.sha === sha || signal?.aborted) return true;
-    if (!admit(copy?.id ?? false)) return false;
+    const id = refreshSource(cache, sha);
+    if (id === null || signal?.aborted) return true;
+    if (!admit(id)) return false;
     const root = join(dev, ".pendulum");
     // A live sandbox probe uses the same parent. Only reclaim workspaces whose owner is gone.
     for (const n of staleProbeDirs(root, { maxAgeMs: Infinity })) await rm(join(root, n), { recursive: true, force: true });

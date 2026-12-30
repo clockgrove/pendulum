@@ -353,7 +353,8 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
         const own = !cpu || rec.own === null ? Infinity : startsWithPace(rec.own, cpu.newer, rec.ownSpare);
         return (rec.issues.length ? rec.issues : [null]).map((issue, i) => {
           const peer = { repo: rec.repo, issue, last: rec.last, now: i < own };
-          if (cpu) peer.stage = rec.stages[i];
+          // Ordinary turns distinguish an earned refresh even without a CPU reading.
+          if (cpu || issue === null) peer.stage = rec.stages[i];
           return peer;
         });
       }

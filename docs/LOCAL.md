@@ -337,8 +337,8 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 Each stage or cache refresh takes one slot. `serve` reserves the larger work or review peak until review begins. Reviews awaiting checks use none.
 - **Budget** defaults to one slot per thread. Set `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-- **Order** favors `P0` across loops, then paused stages, rebases and reviews, then new work.
-  The loop waiting longest since its last start wins ties. Waiting loops renew their turn each tick.
+- **Order** across loops is `P0`, earned cache refreshes, paused stages, rebases and reviews, then new work.
+  Longest since last start wins ties. Waiting loops renew their turn each tick.
 - **Pace** estimates each repository's threads and peak memory for work, review and refresh from the past day in `~/.cache/pendulum/stage-use.jsonl`, reaching back to fill the budget. With fewer samples, all stages count.
   If memory allows, one more starts per CPU reading (at least a minute).
 - **Optional limits** in machine.json
@@ -423,7 +423,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`** overrides validation locally. GitHub still runs all required checks.
-- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths separated by commas or newlines. Cache only results keyed by **all inputs**. New clones get private copies. `serve` validates each default head once in a sandbox. Refreshes use spare capacity. Two fresh clones using the same copy or none earn an ordinary slot behind P0s. Completed failures count. LFS heads are skipped.
+- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths separated by commas or newlines. Cache only results keyed by **all inputs**. New clones get private copies. `serve` validates each default head once in a sandbox. Refreshes yield to waiting starts across loops. After two clones encounter the same copy or none, only P0s go first. Completed failures count. LFS heads are skipped.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
