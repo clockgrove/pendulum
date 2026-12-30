@@ -71,6 +71,6 @@ export function stageEnv({ root, tree, home, tmp }, { plugin = false } = {}) {
     PENDULUM_LOCAL_SRT: srtFile,
     PENDULUM_LOCAL_SRT_GIT: gitFile,
     PENDULUM_LOCAL_SRT_HARNESS: outerFile,
-    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: sandboxReads, domains: [], clone: tree, readOnly: [], credentials, ...(plugin ? { claudeDir: join(usage, "claude") } : {}) }),
+    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: [], readable: sandboxReads, domains: [], clone: tree, readOnly: [], credentials, ...(plugin ? { claudeDir: join(usage, "claude") } : {}) }),
   };
 }
