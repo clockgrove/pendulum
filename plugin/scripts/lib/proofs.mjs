@@ -14,7 +14,8 @@
 // (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is the reviewer's to
 // judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
-import { allowedBy, clip, commandText, entryKey, entryLabel } from "./logic.mjs";
+import { sameCommand, splitValidation } from "./inputs.mjs";
+import { allowedBy, clip, entryKey, entryLabel } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
 
 /** How many unprovable entries a Question names before "and N more", each clipped to NAMED_CLIP, so it fits a notice (applyExit's 2000 characters). */
@@ -72,8 +73,8 @@ export const TEST_BEHAVIOUR = Object.freeze(["new", "kept"]);
 
 /**
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands
- * Pendulum itself runs on the pushed head (`validation`, the route's list, `serial:` marks off), none where the required
- * checks are the validation (`ciChecks` set on a backend whose gate runs no command beside them, `withChecks` false:
+ * Pendulum itself runs whole on the pushed head, and `named`, the runners for single tests only. The list of whole
+ * commands is empty where required checks are the validation (`ciChecks` set on a backend whose gate runs no command beside them, `withChecks` false:
  * backend.mjs gate); `checks`, the required checks; `decided`, the entries whose
  * plan-time Question a maintainer decision answered (`[{entry, decision}]`, plan-answer.mjs judgedAnswers, as
  * decidedEntries reads it); `off`, why no decision model can judge a reply (openPlanAnswerCheck's), or null; `hosts`, the
@@ -88,24 +89,32 @@ export function proofFacts({ validation = [], ciChecks = [], withChecks = false,
   // As plan.json's text is read (ledger.mjs parsePlan): white space collapsed.
   const plain = (c) => String(c).replace(/\s+/g, " ").trim();
   const checks = (ciChecks || []).map(plain).filter(Boolean);
-  const commands = checks.length && !withChecks ? [] : (validation || []).map((c) => plain(commandText(c))).filter(Boolean);
-  return { commands, checks, decided: decided || [], off, hosts: Array.isArray(hosts) ? hosts : null, issue };
+  const { whole, named } = splitValidation(validation);
+  const commands = checks.length && !withChecks ? [] : whole.map(sameCommand).filter(Boolean);
+  return { commands, named: named.map(plain), checks, decided: decided || [], off, hosts: Array.isArray(hosts) ? hosts : null, issue };
 }
 
 /** Whether a maintainer decision answered where `proof`'s entry is proved (`facts.decided`): it is proved there, whatever `by` the plan wrote. */
 const decidedOf = (proof, facts) => (facts.decided || []).some((d) => entryKey(d.entry) === entryKey(proof.entry));
 
+/** The starting-commit run takes the test command as written, even on an entry a maintainer answered. */
+const bareRunner = (proof, facts) => proof.test && facts.named.includes(sameCommand(proof.test.command)) ? proof.test.command : null;
+
 /**
  * Why `proof` (one of plan.json's, as parsePlan reads it) names what a stage with `facts` (proofFacts) does not run,
- * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a check not among its
- * required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
+ * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a runner reserved for single
+ * tests (`named`), a check not among its required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
  * records one, whichever comment it cites), an `unrun` command Pendulum runs here, and a `stage` proof with no `hosts`
  * (`no-hosts`, #1203). The plan's wording, never the
- * issue's: put back to the agent (ledger.mjs planExit), never a Question. An entry a decision answered names nothing amiss.
+ * issue's: put back to the agent (ledger.mjs planExit), never a Question. A decision settles the proof but cannot make a bare runner a focused test.
  */
 export function misnamedWhy(proof, facts) {
+  if (bareRunner(proof, facts)) return "named";
   if (decidedOf(proof, facts)) return null;
-  if (proof.by === "command") return facts.commands.includes(proof.command) ? null : "command";
+  if (proof.by === "command") {
+    if (facts.commands.includes(proof.command)) return null;
+    return facts.named.includes(sameCommand(proof.command)) ? "named" : "command";
+  }
   if (proof.by === "check") return facts.checks.includes(proof.check) ? null : "check";
   if (proof.by === "decision") return "decision";
   if (proof.by === "unrun") return facts.commands.includes(proof.command) ? "unrun" : null;
@@ -197,6 +206,7 @@ export function proofRule(facts) {
  */
 export function misnamedText(list, facts) {
   const why = {
+    named: (u) => `its proof names ${tick(bareRunner(u.proof, facts) ?? u.proof.command)}, marked \`named:\` for single tests only. Pendulum never runs it whole`,
     command: (u) => `its proof names the command ${tick(u.proof.command)}, not a validation command Pendulum runs here`,
     check: (u) => `its proof names the check ${tick(u.proof.check)}, not a required check here`,
     decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no maintainer decision answered Pendulum's Question about this entry`,
