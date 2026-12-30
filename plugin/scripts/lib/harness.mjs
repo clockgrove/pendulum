@@ -3,10 +3,10 @@
 // documented headless flags; the tests in plugin/test/usage.test.mjs pin them.
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PENDULUM_AGENT_KEYS, STAGE_MEMORY, agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
 import { readAgentFiles } from "./handoff.mjs";
@@ -15,7 +15,7 @@ import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureS
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
 import { wholeJson } from "./adapters/decider-harness.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, billingRead, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
+import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, billingRead, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, transcriptTotal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend, markStart } from "./backend.mjs";
@@ -1906,8 +1906,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   };
   const watchSettle = (e) => {
     if (e?.parent_tool_use_id) return;
-    // Acceptance starts the grace period even with background work. Claude Code still needs to write
-    // the transcript's cost-state after its result so the next resume carries the session total forward.
+    // Acceptance starts the grace period even with background work. Leave a healthy session time to exit
+    // on its own. A session we stop may have reported its result without saving its cost-state.
     if (schema) {
       if (!accepted) {
         accepted = claudeAnswer(e, answers);
@@ -1960,7 +1960,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
   // Ended after its finished turn (SETTLE): the pass ended as that turn did, at the turn's end.
   clearTimeout(settleTimer);
-  if (!subRefused && settleTimer && (r.stopped || r.timedOut) && !signal.aborted) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
+  const stoppedAtTurn = !subRefused && settleTimer && (r.stopped || r.timedOut) && !signal.aborted;
+  if (stoppedAtTurn) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
   await backend(env).sandbox.reap();
   const ended = new Date().toISOString();
   // A runner's Claude Code or Codex session, captured before anything else runs as the agent: the next start and the
@@ -1985,7 +1986,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // The rollout also prices a Codex run past the long-context threshold, request by request (usage.mjs rolloutLong).
   const reported = parseUsage(harness, r.stdout, model || null, r.code ?? 1, { accepted: !!accepted, usageFile: usagePath, creditUsd, rollout: !ran?.ok && !ran?.refusal ? rollout : null, requests: rollout, since: started, at: ended });
   // A transcript matched to this pass already gives its share, even on resume.
-  const share = accepted && reported.usd === null && !runningTokens(reported.tokens) ? await claudePassUsage(reported, r.stdout, runner, captured, runner ? scrubbedEnv(env) : childEnv) : prior ? sinceSession(reported, prior, { at: ended }) : reported;
+  const needTokens = accepted && reported.usd === null && !runningTokens(reported.tokens);
+  const readTranscript = (subagents = false) => claudeTranscript(reported.sessionId, runner, captured, runner ? scrubbedEnv(env) : childEnv, subagents);
+  const main = stoppedAtTurn || needTokens ? await readTranscript() : null;
+  const share = needTokens ? await claudePassUsage(reported, r.stdout, main, () => readTranscript(true)) : prior ? sinceSession(reported, prior, { at: ended }) : reported;
   // Each sub-agent thread's own share joins the pass's record, so the caps count it from this pass on; the share is its
   // running total less the one already counted (an earlier pass, or the stage that saved a restored thread).
   const { rec, totals } = withSubAgents(share, found.threads, (id) => SESSION_TOTALS.get(id) ?? null, { at: ended });
@@ -2001,29 +2005,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     markUnknown(rec, "sub-agent");
     log(`${label}: Codex sub-agent spend may be missing, so the run has spend of unknown cost (${missed.length ? missed.slice(0, 3).map((m) => `${m.id ? m.id.slice(0, 8) : "threads"}: ${m.why}`).join("; ") : "its stream shows sub-agent work but no sub-agent thread was read"})`);
   }
-  // Every thread this run's lineage has spawned so far, with its running total: kept with the session's total, so a
-  // later stage that resumes the session never counts them again (session.mjs restoreTranscript).
-  const children = Object.assign(Object.create(null), prior?.children ?? {}, totals);
-  const withChildren = (t) => ({ ...t, ...(Object.keys(children).length ? { children: { ...children } } : {}) });
-  // A pass with no result line (killed, crashed) reports no total, and a resumed Claude Code before 2.1.277 no running
-  // one (usage.mjs sinceSession); the session's last good one stays, with every thread counted so far, so a later stage
-  // counts neither the session nor its threads again, and counts what this pass spent. A Codex total is its tokens
-  // (usage.mjs sinceSession prices each pass's share), kept whether or not this table could price them. A total below
-  // the one counted before (sinceSession `newBase`) is no running total of it, so the pass is unknown, but the session's
-  // later totals run on from it: it is the session's total from here.
-  if (RUNNING_TOTALS.has(harness) && reported.sessionId && (reported.usd !== null || (harness === "codex" && runningTokens(reported.tokens))) && (!rec.usdUnknownWhy?.includes("resumed-total") || rec.newBase === true)) {
-    const total = withChildren({ usd: reported.usd, tokens: reported.tokens, models: reported.models, premiumRequests: reported.premiumRequests, aiu: reported.aiu, sessionStartTime: reported.sessionStartTime });
-    SESSION_TOTALS.set(reported.sessionId, total);
-    // The session's running total as Pendulum read it (for Copilot the larger of the usage file and the stream), kept in
-    // the usage record so a later stage that restores the session bounds its saved total by it (session.mjs writeUsage).
-    rec.sessionTotal = total;
-  } else if (RUNNING_TOTALS.has(harness) && reported.sessionId) {
-    const last = SESSION_TOTALS.get(reported.sessionId) ?? null;
-    const kept = last ? withChildren(last) : Object.keys(children).length ? withChildren({ usd: null, tokens: null }) : null;
-    if (last) SESSION_TOTALS.set(reported.sessionId, kept);
-    if (kept) rec.sessionTotal = kept;
-    else delete rec.sessionTotal;
-  }
+  rememberSessionTotal(reported, rec, prior, totals, stoppedAtTurn ? main : null);
   // How much of its account's usage limits the provider reported used (automatic account choice prefers the most left).
   const quota = quotaReading(harness, r.stdout, { rollout, since: started });
   if (quota) rec.quota = quota;
@@ -2108,36 +2090,66 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   return rec;
 }
 
-/** Without a result Claude Code's stream has only the output count at each message's start. Its transcript
- * has the final counts. Match this pass's message ids so even on resume these are already the pass's share. */
-async function claudePassUsage(rec, stdout, runner, captured, env) {
-  const id = rec.sessionId;
-  if (!plainThread(id)) return rec;
+/** Keep the total the next pass will resume from, separately from the spend of this pass. */
+function rememberSessionTotal(reported, rec, prior, totals, stoppedTranscript) {
+  const { harness, sessionId } = reported;
+  if (!RUNNING_TOTALS.has(harness) || !sessionId) return;
+  let total = SESSION_TOTALS.get(sessionId);
+  // Stopping Claude Code after its answer or exit record can prevent its final cost-state write. It resumes
+  // from the last one in the main transcript, starting at zero when there is none.
+  if (stoppedTranscript !== null) total = transcriptTotal(stoppedTranscript);
+  // Otherwise keep the last good total when the pass reported none. Codex's tokens count even when unpriced.
+  // A restarted total (sinceSession `newBase`) is the base for later passes even though this pass is unknown.
+  else if ((reported.usd !== null || (harness === "codex" && runningTokens(reported.tokens))) && (!rec.usdUnknownWhy?.includes("resumed-total") || rec.newBase === true)) {
+    total = { usd: reported.usd, tokens: reported.tokens, models: reported.models, premiumRequests: reported.premiumRequests, aiu: reported.aiu, sessionStartTime: reported.sessionStartTime };
+  }
+  // Keep every counted thread with its lineage so a stage restoring the session never counts it twice.
+  const children = Object.assign(Object.create(null), prior?.children ?? {}, totals);
+  if (Object.keys(children).length) rec.sessionTotal = { ...(total ?? { usd: null, tokens: null }), children: { ...children } };
+  else if (total) rec.sessionTotal = total;
+  else delete rec.sessionTotal;
+  if (total) SESSION_TOTALS.set(sessionId, rec.sessionTotal);
+  else SESSION_TOTALS.delete(sessionId);
+}
+
+/** Read the session's main transcript or its sub-agent transcripts from the same copy a resume uses. */
+async function claudeTranscript(id, runner, captured, env, subagents) {
+  if (!plainThread(id)) return "";
   try {
-    let text;
     if (runner) {
       const main = captured?.find((rel) => rel.split("/").at(-1) === `${id}.jsonl`);
-      if (!main) return rec;
-      const t = await exec("tar", ["-xOf", "-", "--", main], { env, input: capturedSession(id).tar, timeoutMs: THREAD_READ_MS });
-      if (t.code !== 0 || t.timedOut || t.truncated) return rec;
-      text = t.stdout;
-    } else {
-      const { sessionRoot, sessionFiles } = await import("./session.mjs");
-      const root = sessionRoot("claude", env);
-      const [main] = sessionFiles("claude", root, id);
-      if (!main || !lstatSync(join(root, main)).isFile()) return rec;
-      text = readFileSync(join(root, main), "utf8");
+      if (!main) return "";
+      const files = subagents ? ["--wildcards", "--no-wildcards-match-slash", "--", `${dirname(main)}/${id}/subagents/*.jsonl`] : ["--", main];
+      const t = await exec("tar", ["-xOf", "-", ...files], { env, input: capturedSession(id).tar, timeoutMs: THREAD_READ_MS });
+      return t.code !== 0 || t.timedOut || t.truncated ? "" : t.stdout;
     }
-    const { claudeSessions } = await import("./context-report.mjs");
-    const keys = new Set(claudeSessions(stdout).flatMap((s) => s.calls.map((c) => c.key)));
-    const calls = claudeSessions(text).find((s) => s.id === id)?.calls.filter((c) => keys.has(c.key));
-    if (!keys.size || calls?.length !== keys.size) return rec;
-    const sum = (k) => calls.reduce((n, c) => n + c[k], 0);
-    return { ...rec, tokens: { input: sum("ctx"), cached: sum("cached"), written: sum("written"), output: sum("out") } };
+    const { sessionRoot, sessionFiles } = await import("./session.mjs");
+    const root = sessionRoot("claude", env);
+    const [main, side] = sessionFiles("claude", root, id);
+    if (!main || !lstatSync(join(root, main)).isFile()) return "";
+    if (!subagents) return readFileSync(join(root, main), "utf8");
+    if (!side || !lstatSync(join(root, side)).isDirectory()) return "";
+    const dir = join(root, side, "subagents");
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return "";
+    return readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && extname(f.name) === ".jsonl").map((f) => readFileSync(join(dir, f.name), "utf8")).join("\n");
   } catch {
-    // An unreadable transcript leaves the pass's tokens unknown.
-    return rec;
+    return "";
   }
+}
+
+/** Without a result Claude Code's stream has only the output count at each message's start. Its transcripts
+ * have the final counts. Match each message id once, including calls in separate sub-agent files. */
+async function claudePassUsage(rec, stdout, main, readSubagents) {
+  if (!main) return rec;
+  const { claudeSessions } = await import("./context-report.mjs");
+  const messages = (text) => claudeSessions(text).flatMap((s) => s.calls);
+  const missing = new Set(messages(stdout).map((c) => c.key));
+  const matching = (text) => messages(text).filter((c) => missing.delete(c.key));
+  const calls = matching(main);
+  if (missing.size) calls.push(...matching(await readSubagents()));
+  if (missing.size || !calls.length) return rec;
+  const sum = (k) => calls.reduce((n, c) => n + c[k], 0);
+  return { ...rec, tokens: { input: sum("ctx"), cached: sum("cached"), written: sum("written"), output: sum("out") } };
 }
 
 /**

@@ -36,17 +36,20 @@ const lines = (events) => `${events.map((e) => JSON.stringify(e)).join("\n")}\n`
 const run = (harness, bin, onLine, resume) => runHarness({ harness, model: "m", prompt: "p", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}` }, timeoutMs: 60_000, label: "review", reviewer: true, schema: SCHEMA, onLine, resume });
 
 const usage = (output_tokens, calls = 1) => ({ input_tokens: 9 * calls, cache_read_input_tokens: 7 * calls, cache_creation_input_tokens: 3 * calls, output_tokens });
+const init = (session_id) => ({ type: "system", subtype: "init", session_id, claude_code_version: "2.1.325" });
+const project = join(process.env.HOME, ".claude", "projects", "checkout");
+const message = (sessionId, id, out) => ({ type: "assistant", sessionId, message: { id, usage: usage(out) } });
 
-// cat waits on its open stdin. Observe whether the pass has already been stopped when the stream ends,
-// then advance only through the grace it has to finish writing its transcript.
-async function held(t, { resume, result } = {}) {
+// cat waits on its open stdin. Observe the stop count after the last event, then advance through the grace.
+async function held(t, { resume, result, agents = [] }) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const abort = t.mock.method(AbortController.prototype, "abort");
   const call = (id, input) => ({ type: "assistant", message: { id, content: [{ type: "tool_use", name: "StructuredOutput", id, input }], usage: usage(2) } });
   const reply = (id, is_error) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error }] } });
   const events = [
-    { type: "system", subtype: "init", session_id: resume ?? result.session_id, claude_code_version: "2.1.325" },
+    init(resume ?? result.session_id),
     { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "job", task_type: "local_bash" }] },
+    ...agents,
     call("first", {}), reply("other", false), reply("first", true),
     call("second", ANSWER), reply("second", false),
     ...(result ? [result] : []),
@@ -64,24 +67,32 @@ async function held(t, { resume, result } = {}) {
   return { rec, before, after: abort.mock.callCount() };
 }
 
-test("#1953: a result leaves time for cost-state before the session held by a background command is stopped", async (t) => {
-  const result = { type: "result", subtype: "success", session_id: "22222222-2222-2222-2222-222222222222", structured_output: ANSWER, total_cost_usd: 0.25, usage: usage(100, 2) };
+test("#1953: a session stopped after the grace keeps its spend and resumes from zero without a cost-state", async (t) => {
+  const sid = "22222222-2222-2222-2222-222222222222";
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${sid}.jsonl`), lines([message(sid, "first", 35), message(sid, "second", 65)]));
+  const result = { type: "result", subtype: "success", session_id: sid, structured_output: ANSWER, total_cost_usd: 0.25, usage: usage(100, 2) };
   const { rec, before, after } = await held(t, { result });
   assert.deepEqual([before, after], [0, 1]);
   assert.deepEqual([rec.ok, rec.structured, rec.usd, rec.tokens], [true, ANSWER, 0.25, { input: 38, cached: 14, written: 6, output: 100 }]);
+  const cli = fakeCli("claude", lines([init(sid), { ...result, total_cost_usd: 0.75, usage: usage(150, 3) }]));
+  t.after(() => rmSync(cli.bin, { recursive: true, force: true }));
+  const next = await run("claude", cli.bin, null, sid);
+  assert.deepEqual([rec.sessionTotal, next.usd, next.tokens.output], [undefined, 0.75, 150]);
 });
 
-test("#1953: without a result, an accepted answer ends the session and counts only this pass's transcript messages", async (t) => {
+test("#1953: without a result, an accepted answer counts this pass's main and sub-agent messages once", async (t) => {
   const sid = "33333333-3333-3333-3333-333333333333";
-  const project = join(process.env.HOME, ".claude", "projects", "checkout");
-  mkdirSync(project, { recursive: true });
+  const agents = join(project, sid, "subagents");
+  mkdirSync(agents, { recursive: true });
   seedSessionTotal(sid, { usd: 1, tokens: { input: 19, output: 500, cached: 7, written: 3 } });
   // The stream has the output count from the start of a message. The transcript repeats a message per block.
-  const message = (id, out) => ({ type: "assistant", sessionId: sid, message: { id, usage: usage(out) } });
-  writeFileSync(join(project, `${sid}.jsonl`), lines([message("earlier", 500), message("first", 35), message("second", 65), message("second", 65)]));
-  const { rec } = await held(t, { resume: sid });
+  writeFileSync(join(project, `${sid}.jsonl`), lines([message(sid, "earlier", 500), { type: "cost-state", totalCostUSD: 1 }, message(sid, "first", 35), message(sid, "second", 65), message(sid, "second", 65)]));
+  writeFileSync(join(agents, "agent-a.jsonl"), lines([{ ...message(sid, "child", 42), isSidechain: true, agentId: "a" }]));
+  const { rec } = await held(t, { resume: sid, agents: [{ ...message(sid, "child", 2), parent_tool_use_id: "spawn" }] });
   assert.deepEqual([rec.ok, rec.timedOut, rec.stopped, rec.structured], [true, false, false, ANSWER]);
-  assert.deepEqual([rec.usd, rec.usdUnknownWhy, rec.tokens], [null, ["unreported"], { input: 38, cached: 14, written: 6, output: 100 }]);
+  assert.deepEqual([rec.usd, rec.usdUnknownWhy, rec.tokens], [null, ["unreported"], { input: 57, cached: 21, written: 9, output: 142 }]);
+  assert.equal(rec.sessionTotal.usd, 1);
 });
 
 test("Claude Code gets the answer schema as --json-schema, and its result's structured_output is the answer, whatever its text says", async () => {
