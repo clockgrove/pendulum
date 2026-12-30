@@ -584,13 +584,14 @@ export async function stageChanges(checkout, start, env = process.env) {
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
  * nothing marks it. A name in `extraEnv` that the agent's environment would leave out is an error (proc.mjs handed).
  */
-export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false, measure = null } = {}) {
+export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false, background = false, measure = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, asRunner ? extraEnv : handed(extraEnv));
   // Tag the command inside srt, past the launchers and any database they started.
   const tag = !asRunner && childEnv.PENDULUM_LOCAL_SRT ? runTag() : null;
-  const inner = [...(tag ? ["sh", "-c", 'export PENDULUM_RUN_TAG="$0"; exec "$@"', tag] : []), "bash", "-eo", "pipefail", "-c", command];
+  // A background refresh yields CPU to stages. The machine's CPU reading discounts niced work.
+  const inner = [...(background ? ["nice"] : []), ...(tag ? ["sh", "-c", 'export PENDULUM_RUN_TAG="$0"; exec "$@"', tag] : []), "bash", "-eo", "pipefail", "-c", command];
   const [cmd, args] = asRunner ? [inner[0], inner.slice(1)] : backend(childEnv).sandbox.command(inner, childEnv, { probe });
   // In local mode's sandbox a stop ends the command with all it started, as it ends a harness pass: its memory goes back
   // at once, and nothing of it outlives the stage. Linux only, where srt's process namespace ends with the command anyway.
@@ -1817,13 +1818,13 @@ export const FETCH_RETRY_MS = 2 * 60_000;
  * whose program for one of them is not on PATH where the install runs names it (`absent`, the programs) and is not
  * reinstalled: only setup can bring the program.
  */
-export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null, group = false, once = false } = {}) {
+export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null, group = false, once = false, background = false } = {}) {
   const started = now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (now() - started)) : timeoutMs);
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
   const attempt = async () => {
     // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
-    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group }), { deadlineAt, signal });
+    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group, background }), { deadlineAt, signal });
     if (!r.ok) return { ...r, missing: [] };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing, output: r.output };

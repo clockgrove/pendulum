@@ -61,7 +61,7 @@ const UNFINISHED_MS = 3600_000;
 export const LOCK_STALL_MS = 60_000;
 
 /** The SHA-256 of a file, read without holding the event loop; null when it cannot be read. */
-async function sha256Of(f) {
+export async function sha256Of(f) {
   try {
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(f)) hash.update(chunk);

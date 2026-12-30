@@ -564,6 +564,34 @@ test("#1916: a light stage fits beside its own work where a heavy stage does not
   assert.equal(cpuFits(room, cpu.from)([{ ...heavy, since: new Date(0).toISOString() }]), false);
 });
 
+test("#1927 a refresh uses its repository's history both as a start and as a holder", () => {
+  const dir = home(2);
+  const next = { repo: "o/r", stage: "refresh" };
+  const sample = { ...next, ...tally(null, { threads: 1, bytes: GB }) };
+  addUse(dir, { ...sample, repo: "o/b", peak: 7 * GB });
+  addUse(dir, sample);
+  const room = () => cpuRoom({ busy: 0, idle: 4, from: 0, at: CPU_WINDOW_MS }, 1, 0, {
+    use: stageUse(dir, 2), next, cpus: 4, holders: [next], memory: { available: 2 * GB, keep: 0 },
+  });
+  assert.equal(room().starts, 0);
+  addUse(dir, sample);
+  assert.equal(room().starts, 1);
+});
+
+test("#1927 the first refresh cannot use a stage's exception to the memory reserve", () => {
+  const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: 2 * GB, variance: 0 } };
+  const room = cpuRoom({ busy: 0, idle: 4, from: 0, at: CPU_WINDOW_MS }, 0, 0, { use, next: { stage: "refresh" }, cpus: 4, memory: { available: 5 * GB, keep: 4 * GB } });
+  assert.equal(room.starts, 0);
+});
+
+test("#1927 a refresh holds a machine place but leaves the Objective cap to a returning review", () => {
+  const dir = slotsDir(home());
+  const repo = "o/r";
+  takeSlot({ dir, budget: 2, holder: { repo, issue: 1, idle: true, cap: 1 } });
+  takeSlot({ dir, budget: 2, holder: { repo, stage: "refresh" } });
+  assert.equal(placeTaken({ repo, issue: 1, dir, budget: 2 }), false);
+});
+
 test("#1916: work reserves the peak of a heavier review from the start until the handoff", () => {
   const work = { repo: "o/a", stage: "work" };
   const cost = (gb) => ({ threads: { mean: 1, variance: 0 }, bytes: { mean: gb * GB, variance: 0 } });
@@ -732,6 +760,11 @@ function fullCpu(t, load) {
   stat(1, 0, root);
   return { a, b };
 }
+
+test("#1927 an empty loop gets no refresh start beside a full CPU", (t) => {
+  const { b } = fullCpu(t);
+  assert.equal(b.loop.machineBox(0, "refresh").room, 0);
+});
 
 test("#1917: a full CPU leaves the reading's one start to the waiting P0 review", (t) => {
   const { a, b } = fullCpu(t);

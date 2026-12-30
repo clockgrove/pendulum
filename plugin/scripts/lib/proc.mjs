@@ -701,6 +701,20 @@ export function startFifo(dir) {
  */
 export const SRT_GONE = { wait: null };
 
+// Collect only the live children of this operation, including commands it launches in parallel.
+const childPids = new AsyncLocalStorage();
+export const withChildPids = (pids, run) => childPids.run(pids, run);
+
+function spawnTracked(cmd, args, options) {
+  const child = spawn(cmd, args, options);
+  const pids = childPids.getStore();
+  if (pids && child.pid) {
+    pids.push(child.pid);
+    child.once("exit", () => pids.splice(pids.indexOf(child.pid), 1));
+  }
+  return child;
+}
+
 /** A command needs its own group to stop the whole tree on a hang. Only reap on normal exit where requested:
  * setup can leave services running. An inner tag starts at the command inside srt, past its launchers. */
 function launchGroup(group, env, command) {
@@ -735,7 +749,7 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
     if (launch.detached) trapStops();
     let child;
     try {
-      child = spawn(cmd, args, { cwd, env: launch.env, stdio: ["pipe", ...(files ? files.stdio : ["pipe", "pipe"])], detached: launch.detached });
+      child = spawnTracked(cmd, args, { cwd, env: launch.env, stdio: ["pipe", ...(files ? files.stdio : ["pipe", "pipe"])], detached: launch.detached });
     } catch (e) {
       files?.drop();
       throw e;

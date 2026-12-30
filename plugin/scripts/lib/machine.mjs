@@ -314,7 +314,7 @@ export function placeTaken({ repo, issue, dir = slotsDir(), budget = machineBudg
   const all = slotHolders(dir, { reap: false });
   const mine = all.find((h) => sameRepo(h.repo, repo) && h.issue === issue);
   const others = working(all).filter((h) => h !== mine);
-  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => sameRepo(h.repo, repo)).length >= mine.cap);
+  return others.length >= budget || (Number.isInteger(mine?.cap) && others.filter((h) => h.stage !== "refresh" && sameRepo(h.repo, repo)).length >= mine.cap);
 }
 
 let self = null;
@@ -353,7 +353,8 @@ export function urgentElsewhere({ dir, repo, cpu = null }) {
         const own = !cpu || rec.own === null ? Infinity : startsWithPace(rec.own, cpu.newer, rec.ownSpare);
         return (rec.issues.length ? rec.issues : [null]).map((issue, i) => {
           const peer = { repo: rec.repo, issue, last: rec.last, now: i < own };
-          if (cpu) peer.stage = rec.stages[i];
+          // Ordinary turns distinguish an earned refresh even without a CPU reading.
+          if (cpu || issue === null) peer.stage = rec.stages[i];
           return peer;
         });
       }
@@ -818,7 +819,8 @@ export function commandUse(host, { root = "/proc", cgroups = "/sys/fs/cgroup" } 
 }
 
 /**
- * What the stages of `hosts` (their hosts' pids) took so far, each with every process below it, read from `root`
+ * What the stages of `hosts` took so far, each with every process below it. A stage has its host pid,
+ * a refresh the list of its concurrent command pids. Read from `root`
  * (Linux's /proc): `{at, all, ticks, hosts}`: the machine's clock ticks at `now` (readCpu, busy and idle), those of its
  * ended children included with each process (stat's cutime), and `hosts` by pid `{ticks, bytes}`, `bytes` its memory
  * now (RssAnon: only what each process holds alone. Pages that programs share, and mapped files, which groupMemory counts
@@ -847,9 +849,11 @@ export function treeUse(hosts, { root = "/proc", now = Date.now() } = {}) {
   }
   const out = new Map();
   for (const host of hosts) {
-    if (!ticks.has(host)) continue;
+    const roots = Array.isArray(host) ? host : [host];
+    const next = roots.filter((pid) => ticks.has(pid));
+    if (roots.length && !next.length) continue;
     const sum = { ticks: 0, bytes: 0 };
-    for (const next = [host]; next.length; ) {
+    while (next.length) {
       const pid = next.pop();
       sum.ticks += ticks.get(pid);
       sum.bytes += memory(join(root, String(pid)));
@@ -918,7 +922,7 @@ export function addUse(home, stage) {
   }
 }
 
-const stageKey = ({ repo, stage }) => typeof repo === "string" && repo && (stage === "work" || stage === "review") ? `${repo.toLowerCase()}:${stage}` : null;
+const stageKey = ({ repo, stage }) => typeof repo === "string" && repo && (stage === "work" || stage === "review" || stage === "refresh") ? `${repo.toLowerCase()}:${stage}` : null;
 
 /** A day's stages, going back further only to fill the budget. Minutes weight threads, whole stages weight peaks. */
 function typical(ended, budget, since) {
@@ -1016,18 +1020,18 @@ function occupied(use, holders, count, field) {
   return { mean, variance };
 }
 
-/** The peak test also binds a single paced start. Each limit admits its own first stage. */
-function onAverage(bytes, running, { mean }, count) {
+/** Only an Objective can take the first place when its peak exceeds the memory left. */
+function onAverage(bytes, running, { mean }, first) {
   if (!(mean > 0)) return null;
   const left = bytes - running.mean;
-  return { bytes: left, mean, spare: Math.max(count ? 0 : 1, Math.floor(left / mean)) };
+  return { bytes: left, mean, spare: Math.max(first ? 1 : 0, Math.floor(left / mean)) };
 }
 
 /** Both the machine and the loop reserve each holder's own peak before sizing more starts. */
-function memoryRoom(bytes, use, cost, holders, count) {
+function memoryRoom(bytes, use, cost, holders, count, stage) {
   if (bytes === Infinity) return { more: Infinity, spare: null, peak: null };
   const running = occupied(use, holders, count, "bytes");
-  const peak = onAverage(bytes, running, cost, count);
+  const peak = onAverage(bytes, running, cost, !count && stage !== "refresh");
   return { more: carries(bytes, cost, running), spare: peak?.spare ?? null, peak };
 }
 
@@ -1037,11 +1041,11 @@ function capacity({ use, threads, bytes, mine }, next, holders, held, newer) {
     return { starts, carried: starts, by: null, full: null, own: null, spare: null, ownSpare: null };
   }
   const cost = estimate(use, next);
-  const machine = memoryRoom(bytes, use, cost.bytes, holders, held);
+  const machine = memoryRoom(bytes, use, cost.bytes, holders, held, next.stage);
   const byThreads = carries(threads, cost.threads, occupied(use, holders, held, "threads"));
   const more = Math.min(byThreads, machine.more);
   const carried = startsWithPace(more, newer, machine.spare);
-  const group = mine && memoryRoom(mine.bytes, use, cost.bytes, holders.filter((h) => mine.files.has(h.file)), mine.running);
+  const group = mine && memoryRoom(mine.bytes, use, cost.bytes, holders.filter((h) => mine.files.has(h.file)), mine.running, next.stage);
   const own = group?.more ?? null;
   const ownSpare = group?.spare ?? null;
   const starts = Math.min(carried, startsWithPace(own ?? Infinity, newer, ownSpare));
@@ -1069,7 +1073,7 @@ export function cpuRoom(cpu, held, newer, { use = null, next = {}, cpus = 0, hol
   const room = capacity(reading, next, holders, held, newer);
   const fits = (slots, recent) => capacity(reading, next, slots, slots.length, recent).starts > 0;
   // Other loops have their own limits. Reserve their turns against the machine only.
-  const after = (peers) => capacity({ use, threads, bytes }, next, [...holders, ...peers], held + peers.length, newer + peers.length).carried;
+  const after = (peers, start = next) => capacity({ use, threads, bytes }, start, [...holders, ...peers], held + peers.length, newer + peers.length).carried;
   return { ...room, busy: cpu.busy, idle: cpu.idle, seen: Math.max(0, held - newer), newer, held, ms: cpu.at - cpu.from, fits, after };
 }
 
@@ -1185,10 +1189,12 @@ export const stallText = (stall, since, now) => `memory pressure kept every task
  * `places`: the machine's free places now, whoever takes them: this loop's cap and its own memory limits not counted;
  * `saturated`: whether the machine is, for every loop, or its memory holds no stage more (cpuRoom's `full`).
  */
-export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null, urgent = false }) {
+export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE, cpu = null, urgent = false, stage }) {
   const load = saturation(pressure, limits, cpu);
   const cpuOnly = load?.code === "cpu";
-  const besideCpu = urgent && cpuOnly;
+  // Only Objectives have a priority or a claim to an idle loop's first start.
+  const objective = stage !== "refresh";
+  const besideCpu = objective && urgent && cpuOnly;
   const sat = besideCpu ? null : load;
   const free = Math.max(0, budget - held);
   const mine = Math.max(0, cap - running);
@@ -1200,7 +1206,7 @@ export function machineRoom({ running, cap, budget, held, pressure, limits = PRE
   const holds = `${held} of ${budget} stage(s) held on this machine`;
   let why = sat ? `${sat.own ? "this loop's memory group" : "the machine"} is saturated: ${sat.why}` : free === 0 ? `the machine's budget is full (${holds})` : limit && room === 0 ? limit : free < mine ? `the machine's budget has room for ${free} more (${holds})` : null;
   const memoryFull = held > 0 && (cpu?.full || sat?.own || lowMemory(pressure, limits));
-  const force = running === 0 && room === 0 && mine > 0 && !memoryFull && (!cpu || cpu.starts > 0);
+  const force = objective && running === 0 && room === 0 && mine > 0 && !memoryFull && (!cpu || cpu.starts > 0);
   if (force) {
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;

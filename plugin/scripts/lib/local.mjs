@@ -1011,15 +1011,18 @@ export const LFS_DOMAINS = ["github-cloud.githubusercontent.com", "media.githubu
 /** The hosts a sandboxed command may reach: GitHub (Git LFS included) and the npm and Yarn registries, plus the adopter's list. */
 export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", ...LFS_DOMAINS, "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"];
 
+/** Private parent of every repository's local validation results. No stage is given a store path. */
+export const resultRoot = (home = homedir()) => join(home, ".cache", "pendulum", "results");
+
 /**
  * Credential stores under the home directory that no sandboxed command and no file tool may read.
  * The harness CLI itself runs outside the sandbox, so its own login keeps working. Last, not a credential but denied the
- * same way: the machine's Git LFS store (lib/lfs-store.mjs lfsStoreRoot) and git store (lib/git-store.mjs gitStoreRoot),
- * every repository's media and history, which no sandboxed command needs (Pendulum hands a stage its objects). uv's store is where `uv auth dir` puts it (checked with uv
+ * same way: the machine's Git LFS store, git store and validation results. Pendulum hands each stage its own files.
+ * uv's store is where `uv auth dir` puts it (checked with uv
  * 0.13.7), beside its managed Pythons, which a stage reads (TOOLCHAIN_HOMES). The `Library` paths are macOS's: the
  * same stores where it keeps them, and the login keychains.
  */
-export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".local/share/uv/credentials", "Library/Application Support/uv/credentials", "Library/Application Support/com.vercel.cli", "Library/Keychains", ".config/pendulum", relative(homedir(), lfsStoreRoot()), relative(homedir(), gitStoreRoot())];
+export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".local/share/uv/credentials", "Library/Application Support/uv/credentials", "Library/Application Support/com.vercel.cli", "Library/Keychains", ".config/pendulum", relative(homedir(), lfsStoreRoot()), relative(homedir(), gitStoreRoot()), relative(homedir(), resultRoot())];
 
 /** Claude Code's `.claude.json`: in CLAUDE_CONFIG_DIR when that is set, else in the home directory. */
 export const claudeJson = (env = {}, home = homedir()) => join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
@@ -3551,6 +3554,9 @@ function committedWorkflow(text, branch, manifest) {
   }
 }
 
+/** The ref only serve's fetch moves. Neither the checkout nor origin's tracking ref need be current. */
+export const serveRef = (branch) => `refs/pendulum/serve/${branch}`;
+
 /**
  * The same read for a running `serve`, every few minutes (#276): the default branch serve found at its start, fetched now,
  * without blocking the loop's event loop while git talks to GitHub. A fetch that fails (offline) reads nothing:
@@ -3560,7 +3566,7 @@ function committedWorkflow(text, branch, manifest) {
  * `git pull` never merges what serve fetched. `git(args)` resolves to exec's {code, stdout, stderr, timedOut}.
  */
 export async function committedWorkflowNow(dir, branch, { token = "", timeoutMs = 60_000, git = (args) => exec("git", ["-C", dir, ...args], { env: { ...localBaseEnv(process.env), PENDULUM_LOCAL_TOKEN: token, GIT_TERMINAL_PROMPT: "0" }, timeoutMs, group: true }) } = {}) {
-  const own = `refs/pendulum/serve/${branch}`;
+  const own = serveRef(branch);
   // serve's own token for GitHub, never the developer's credential helper; no maintenance run in their clone; a stalled
   // transfer ends (http.lowSpeed*), and at the timeout the whole command does, every process it started included.
   const helper = '!f() { echo username=x-access-token; echo "password=$PENDULUM_LOCAL_TOKEN"; }; f';

@@ -796,6 +796,15 @@ async function served(t, loops, { forS, load = {}, everyS = 300, stages = 24, st
   return { loops: out, lines, took: lines.flatMap((l) => /tick: .* (\d+) s\s*$/.exec(l)?.[1] ?? []).map(Number) };
 }
 
+test("#1927 serve offers a quiet tick's free room to the refresh", async (t) => {
+  const offers = [];
+  await served(t, [{
+    dispatchTick: async () => ({ ready: [] }),
+    refreshCache: (look, waiting) => offers.push([look().room > 0, waiting]),
+  }], { forS: 0 });
+  assert.deepEqual(offers, [[true, 0]]);
+});
+
 test("serve: a start only the CPU's pace holds comes when a reading next admits one, and two loops waiting for it tick once for it; the tick's line says how long it took", async (t) => {
   const { loops: [a, b], took } = await served(t, [{ repoFull: "o/a" }, { repoFull: "o/b" }], { forS: 240 });
   assert.deepEqual([a.starts, b.starts], [[2, 126], [64, 188]]);

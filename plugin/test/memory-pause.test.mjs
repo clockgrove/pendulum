@@ -145,6 +145,22 @@ test("a stage the pause ends before it can write its end is paused all the same,
   assert.deepEqual([end.exit, end.signal, end.memory.beside.length], ["paused", "SIGUSR2", 1]);
 });
 
+test("#1927 a held stall stops the refresh before judging the stages anew", () => {
+  const { loop, look } = stalled();
+  loop.inStage.set(7, { issue: 7, stage: "work", started: 2000 });
+  const paused = [];
+  loop.pauseNewest = (rec) => paused.push(rec.issue);
+  loop.cacheRun = Promise.resolve();
+  loop.cacheStop = new AbortController();
+  look();
+  assert.deepEqual([loop.cacheStop.signal.aborted, loop.stallSince, paused], [true, null, []]);
+  loop.cacheRun = loop.cacheStop = null;
+  loop.watchMemory();
+  assert.deepEqual(paused, []);
+  look();
+  assert.deepEqual(paused, [7]);
+});
+
 test("watchMemory: the only stage here is never paused and is named; none is while another loop pauses one, or while one ends", () => {
   const { loop, home, look, pausing } = stalled();
   const signals = [];
