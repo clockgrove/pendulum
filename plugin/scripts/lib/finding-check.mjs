@@ -533,9 +533,9 @@ const once = (memo, key, read) => (memo.has(key) ? memo.get(key) : (memo.set(key
  *   a flag).
  * - Each run gets the stage's time left (`timeoutMs()`) less `reserveMs`, and none starts with under `minMs` of it.
  * - Check the head's script once per command for a fixed selection (#1871). Run each named test once per commit.
- * - For a command run whole, require a known green `before` (the caller's `knownGreen(sha)`) and treat a red on a
- *   known green head as an argument failure (#927). A runner listed only as `named:` inherits neither green.
- *   Its red on the head is a failed fix. Its pass counts only if `focused` confirms the selection ran alone.
+ * - Every command needs a known green `before` (the caller's `knownGreen(sha)`): on a red one it may fail for that red.
+ * - A red on a known green head is an argument failure for a command run whole (#927). A runner listed only as `named:`
+ *   never ran there, so its red is a failed fix, and its pass counts only if `focused` confirms the selection ran alone.
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
  * (the reply then goes to the reviewer's re-check, checkAnswers). The reasons for `unchecked`:
@@ -608,8 +608,8 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     // With the fix: the head as the stage pushed it.
     const after = await once(runs, `${head}\0${line}`, () => withFix(line, test, runsWhole));
     if (!after.green) return after;
-    // A whole command may ignore its arguments and pick up an unrelated failure on a red `before`.
-    if (runsWhole && !(await greenOf(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
+    // On a red `before` a build error or another test may fail the command, not the finding.
+    if (!(await greenOf(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
     const without = await once(runs, `${before}\0${line}`, () => withoutFix(test, line, before));
     if (without.unchecked) return without;
     return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };

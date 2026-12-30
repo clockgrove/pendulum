@@ -1084,6 +1084,14 @@ test("green validation cannot vouch for a named runner on either commit", async 
   assert.deepEqual([red.failed, !!green.unchecked], [true, true]);
 });
 
+test("a single-test runner's red on a before not known green is no evidence of the fix", async () => {
+  const { dir, env, head, before } = CHECKOUT;
+  const command = "node scripts/test.mjs";
+  const run = (...green) => namedTestRunner({ checkout: dir, env, head, commands: ["npm run lint", `named: ${command}`], knownGreen: greenAt(...green), focused: async () => true })(fixedWith(100, "test/guard.test.mjs").test, { before });
+  const [red, green] = [await run(head), await run(head, before)];
+  assert.deepEqual([!!red.unchecked, red.fixed, green.fixed], [true, undefined, true]);
+});
+
 test("#1871: a named file with several tests settles the finding and runs once per commit", async () => {
   const file = `import { test } from "node:test";
     import { throws } from "node:assert/strict";
