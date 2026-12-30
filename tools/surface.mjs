@@ -149,7 +149,7 @@ ${inputRows.join("\n")}
 
 **Outputs:** ${ticks(outputs)}.
 
-**Local mode's own settings** (file or variable unless marked; [LOCAL.md](LOCAL.md), Configuration): ${localOnly.map((s) => `${tick(s)}${VARIABLE_SETTINGS.has(s) ? "" : " (file)"}`).join(", ")}.
+**Local settings** (file or variable unless marked; [LOCAL.md](LOCAL.md), Configuration): ${localOnly.map((s) => `${tick(s)}${VARIABLE_SETTINGS.has(s) ? "" : " (file)"}`).join(", ")}.
 
 **GitHub Actions' and the cloud sandbox's own settings** (file): ${ticks([...OTHER_ROUTE_SETTINGS])}.
 

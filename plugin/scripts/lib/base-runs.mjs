@@ -41,6 +41,15 @@ export function keepBaseRuns(file, sha, runs) {
   }
 }
 
+/** Record only finished runs, with secrets removed. A cache refresh always runs its own commands first. */
+export function recordBaseRuns(file, sha, results) {
+  const runs = new Map(results.map((r) => [r.command, commandRun(r)]));
+  const finished = new Map();
+  for (const [command, kept] of runs) if (!commandInterrupted(kept)) finished.set(command, redactSecrets(kept));
+  if (file && finished.size) keepBaseRuns(file, sha, finished);
+  return runs;
+}
+
 /**
  * How `commands` ran on the default branch's head `sha`: {sha, runs, ran, skipped}. `runs`: by command, what is known of
  * its run there (reds.mjs commandRun), from this stage's own results (`memo`, a Map the stage keeps), else the machine's
@@ -70,15 +79,10 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
     if (!made.sandboxStart?.length) memo.set(unrun, made.skipped);
     return { sha, runs, ran: [], skipped: made.skipped };
   }
-  // What the file keeps of a failure is what a question would show of it: with the secrets Pendulum knows redacted.
-  const finished = new Map();
-  for (const r of made.results || []) {
-    const kept = commandRun(r);
-    runs.set(r.command, kept);
-    memo.set(key(r.command), kept);
-    if (!commandInterrupted(kept)) finished.set(r.command, redactSecrets(kept));
+  for (const [command, kept] of recordBaseRuns(file, sha, made.results || [])) {
+    runs.set(command, kept);
+    memo.set(key(command), kept);
   }
-  if (file && finished.size) keepBaseRuns(file, sha, finished);
   return { sha, runs, ran: missing, skipped: null };
 }
 

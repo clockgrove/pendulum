@@ -33,6 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, commentHold, dispatch } from "./dispatch.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
+import { defaultClone, layResults, refreshResults, resultCache } from "./lib/result-cache.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
@@ -41,7 +42,7 @@ import { githubStatus } from "./lib/adapters/github-status.mjs";
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
 const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
-import { PLUGIN_ROOT, handoverFollow, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, handoverFollow, installCommand, installDeps, installTools, runnerFileEnv, runValidation, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
@@ -1010,7 +1011,7 @@ export const heldHere = ({ starts, paused = [], pending, running }) => ({ ...sta
  * keeps the shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend or protect,
  * and the harness, are taken only when serve starts.
  */
-export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_REBASE_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_LOCAL_SETUP", "PENDULUM_INSTALL", "PENDULUM_REGENERATE", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB", "PENDULUM_ROUTE"];
+export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_REBASE_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_LOCAL_CACHE_PATHS", "PENDULUM_LOCAL_SETUP", "PENDULUM_INSTALL", "PENDULUM_REGENERATE", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB", "PENDULUM_ROUTE"];
 
 // The zone this shell set when serve started (inputs.mjs MACHINE_FALLBACK_SETTINGS), before takeZone wrote the repository's.
 const SHELL_ZONE = process.env.PENDULUM_TIME_ZONE;
@@ -1182,6 +1183,9 @@ export function localStageCommands(wf = {}, env = process.env) {
   const validation = env.PENDULUM_LOCAL_VALIDATION ?? wf.PENDULUM_LOCAL_VALIDATION;
   return { PENDULUM_SETUP: env.PENDULUM_LOCAL_SETUP ?? wf.PENDULUM_LOCAL_SETUP ?? "", ...(validation ? { PENDULUM_VALIDATION: validation } : {}) };
 }
+
+// A forced place belongs to a stage, as does the next turn a peer is waiting for.
+const cacheRoom = (box) => box.room > 0 && !box.force && !box.saturated && !box.waiting.some((w) => w.now);
 
 /**
  * A local stage's setup, install and validation sources (inputs.mjs commandSources, #1369), as stageEnv maps them:
@@ -2388,6 +2392,23 @@ export class Local {
     return [...new Set([...LOCAL_DOMAINS, ...list(unionList(this.wf.PENDULUM_LOCAL_DOMAINS, process.env.PENDULUM_LOCAL_DOMAINS)), ...hosts.filter(isSandboxHost)])];
   }
 
+  /** Only the loop sees the store. The setting itself contains repository-relative names. */
+  results() {
+    const setting = process.env.PENDULUM_LOCAL_CACHE_PATHS ?? this.wf?.PENDULUM_LOCAL_CACHE_PATHS;
+    if (!setting?.trim()) return null;
+    const protectedAdditions = settingList(this.wf?.PENDULUM_PROTECTED_PATHS);
+    return resultCache(this.repoFull, setting, protectedAdditions, this.machinePlaces().home);
+  }
+
+  async copyResults(clone) {
+    try {
+      const cache = this.results();
+      if (cache) await layResults(cache, clone);
+    } catch (e) {
+      log(`validation cache: starting empty (${e.message})`);
+    }
+  }
+
   /** One clone per Objective, kept between stages so the dependencies and the transcript wait for the next one. Cloned without blocking heartbeats. */
   async ensureClone(issue) {
     const dir = join(this.ws(issue), "repo");
@@ -2419,6 +2440,7 @@ export class Local {
     // One that fails (a full disk) leaves that cache empty, a cold start; the stage goes on. The clone is pinned after
     // them, so one whose copy a stopped loop cut short is made afresh.
     for (const f of await laySeed(this.seedDir(), seedCaches(this.ws(issue), dir))) log(`seed store: ${f.name}'s cache starts empty: ${String(f.error?.message || f.error).slice(0, 160)}`);
+    await this.copyResults(dir);
     pinGitDir(dir, pin);
     // The Objective's first stage on this machine pays for this clone and a cold install: reported apart (worker.mjs).
     this.firstSetup.set(issue, Date.now() - started);
@@ -3364,6 +3386,7 @@ export class Local {
       for (const child of this.children) child.kill("SIGTERM");
       // A probe of a held account under way (probeHold) ends with the loop.
       this.probeStop?.abort();
+      this.cacheStop?.abort();
       await Promise.race([Promise.resolve(whenSettled()).catch(() => {}), new Promise((r) => setTimeout(r, 30_000))]);
       process.exit(code);
     };
@@ -5624,6 +5647,11 @@ export class Local {
     if (!takingPin(r)) return false;
     const own = [...(this.probeRun ? ["the sandbox probe"] : []), ...(this.probing?.size ? [`${this.probing.size} account probe(s)`] : [])];
     const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set(), busy: own.length > 0 });
+    // An execve would leave the refresh lock held by our pid. Wind down the refresh while stages keep starting.
+    if (step === "switch" && this.cacheRun) {
+      this.cacheStop.abort();
+      return false;
+    }
     if (step === "switch") return this.stopping ? false : this.restartOn(r);
     const pinned = `clockgrove/pendulum@${ref} (pinned on ${where}, seen ${whenText(r.since)})`;
     if (step === "none") {
@@ -6071,6 +6099,81 @@ export class Local {
     return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", onlyNames(process.env, this.localEnv().allowed)) }) };
   }
 
+  /** The same sandbox and package manager for both kinds of default-branch run. */
+  async baseSandbox(ws, clone, stageTmp, script = null) {
+    const issue = basename(ws);
+    pinGitDir(clone, gitPinFile(ws));
+    const usageDir = usageDirOf(ws);
+    mkdirSync(usageDir, { recursive: true });
+    const env = this.stageEnv(issue, usageDir, clone, stageTmp, script);
+    const gitEnv = scrubbedEnv(env);
+    await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
+    await this.layPackageManager(issue, clone, env.COREPACK_HOME);
+    return env;
+  }
+
+  /** No harness, worker secrets, Objective package seed or prior base-run verdict enters a refresh. */
+  async validateResults(ws, clone, signal) {
+    const tmp = stageTemp("probe-");
+    try {
+      const env = { ...(await this.baseSandbox(ws, clone, tmp)), CI: "true" };
+      const inputs = resolveInputs({ args: { repo: this.repoFull }, env });
+      const deadlineAt = stageDeadline(Date.now(), inputs.timeoutMinutes);
+      signal = AbortSignal.any([signal, AbortSignal.timeout(remainingMs(deadlineAt))]);
+      const options = () => {
+        signal.throwIfAborted();
+        const timeoutMs = remainingMs(deadlineAt);
+        if (!timeoutMs) throw new Error("validation deadline reached");
+        return { env, timeoutMs, signal, quiet: true, background: true };
+      };
+      if (inputs.setup) {
+        const setup = await throughOutages("setup", () => sandboxSh(clone, inputs.setup, { ...options(), echo: false }), { deadlineAt, signal });
+        if (!setup.ok) throw new Error("setup failed");
+        Object.assign(env, runnerFileEnv(env));
+      }
+      const install = installCommand(clone, inputs.install);
+      if (install && !(await installDeps(clone, install, { ...options(), tools: installTools(clone, inputs.install) })).ok) throw new Error("install failed");
+      const run = await runValidation(clone, inputs.validationRun, options());
+      return signal.aborted ? null : run;
+    } finally {
+      dropOwned(tmp);
+    }
+  }
+
+  /** After starts, on quiet ticks too. A stage can take the last place without waiting for a refresh to end. */
+  refreshCache(look, waiting = false) {
+    const read = this.settingsRead;
+    try {
+      if (this.cacheRun) {
+        if (waiting || !cacheRoom(look())) this.cacheStop.abort();
+        return;
+      }
+      if (waiting || this.probeRun || this.stopping || this.settingUp || !read || read === this.cacheRead || read.error || this.settingsFailed || takingPin(this.repin)) return;
+      const cache = this.results();
+      if (!cache) return;
+      const env = { ...this.wf, ...localStageCommands(this.wf, process.env) };
+      if (!resolveInputs({ args: { repo: this.repoFull }, env }).validationRun.length) return;
+      if (!cacheRoom(look())) return;
+      const { signal } = (this.cacheStop = new AbortController());
+      const attempt = (this.cacheAttempt ??= {});
+      this.cacheRun = refreshResults(cache, { dev: this.dev, branch: this.settingsBranch, validate: this.validateResults.bind(this), signal, attempt })
+        .catch((e) => {
+          if (!signal.aborted) log(`validation cache: refresh skipped (${e.message})`);
+          return true;
+        })
+        .then((checked) => {
+          // Only another successful settings fetch can move the ref. A busy writer leaves it for the next tick.
+          if (checked && !signal.aborted) this.cacheRead = read;
+        })
+        .finally(() => {
+          this.cacheRun = this.cacheStop = null;
+        });
+    } catch (e) {
+      this.cacheRead = read;
+      log(`validation cache: refresh skipped (${e.message})`);
+    }
+  }
+
   /**
    * The sandbox probe (#805): the repository's setup (local mode's), install and validation commands, each run once on a
    * fresh clone of the default branch in the sandbox a work stage gets, with what the work stage runs them with: its
@@ -6098,19 +6201,9 @@ export class Local {
     let relay = null;
     try {
       // A copy of the default branch's commit from this clone (no network, no token): no object shared with it.
-      const gitEnv0 = localBaseEnv(process.env);
-      const cloned = await exec("git", ["clone", "-q", "--no-hardlinks", "--no-checkout", this.dev, clone], { env: gitEnv0 });
-      if (cloned.code !== 0) throw new Error(`the probe's clone of ${this.dev} failed: ${String(cloned.stderr).trim().slice(0, 200)}`);
-      const co = await exec("git", ["-C", clone, "checkout", "-q", "--detach", now.rev], { env: gitEnv0 });
-      if (co.code !== 0) throw new Error(`the probe's checkout of ${now.rev} failed: ${String(co.stderr).trim().slice(0, 200)}`);
-      pinGitDir(clone, gitPinFile(ws));
+      await defaultClone(this.dev, clone, now.rev);
       const usageDir = usageDirOf(ws);
-      mkdirSync(usageDir, { recursive: true });
-      // As a work stage's: its gateway relay socket directory is handed to it here too (relaysGatewayKey).
-      const env = this.stageEnv(issue, usageDir, clone, stageTmp, "worker.mjs", this.harness, [], null);
-      const gitEnv = scrubbedEnv(env);
-      await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
-      await this.layPackageManager(issue, clone, env.COREPACK_HOME);
+      const env = await this.baseSandbox(ws, clone, stageTmp, "worker.mjs");
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed);
       holdSecrets([...parseSecretValues(values).values()]);
@@ -6309,6 +6402,7 @@ export class Local {
       this.sayReady();
       await this.dispatching;
       while (running.size) await Promise.allSettled(running.values());
+      await this.cacheRun;
     });
     // A loop that ends after its tick (`once`) resumes nothing, so it pauses nothing.
     const memory = once ? null : setInterval(() => this.watchMemory(), STALL.everyMs);
@@ -6399,6 +6493,7 @@ export class Local {
         // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
         // Even after a quiet round, taking a place needs a whole dispatch.
         this.sayReady(switching ? [] : ready, slots, ms + took);
+        if (!ended && !switching) this.refreshCache(slots.look, ready.length > 0);
         if (!ended) await tickPause(ms, (wake) => {
           this.wake = wake;
           // While the initial fetch holds starts, wake on either outcome, even if it settled during this tick.

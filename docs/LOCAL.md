@@ -213,9 +213,8 @@ The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review`
 
 ### Each Objective's clone
 
-Each Objective gets its own clone in `<your clone>/.pendulum/<issue>/`, which git excludes.
-`serve` removes it once the issue is closed.
-Package caches start as a copy of `.pendulum/seed/`, which fetch-only first installs add to.
+Each Objective's git-excluded clone in `.pendulum/<issue>/` lasts until `serve` sees the issue closed.
+Package caches copy `.pendulum/seed/`, populated by fetch-only first installs.
 
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
@@ -359,7 +358,7 @@ Every loop on a machine shares one stage budget: one slot per working stage, non
 Every three minutes `serve` rereads the default branch's workflow and repository variables.
 A failed read is logged once and keeps both until a good read; the tick line and `pendulum status` show their age.
 Later stages take:
-`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_ROUTE` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
+`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_CACHE_PATHS`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_ROUTE` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from the npm package or a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
@@ -423,7 +422,8 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_LOCAL_ENV`:** variable names a stage may see, each only if `~/.cache/pendulum/machine.json` lists it too (`{"env": ["DATABASE_URL"]}`); doctor names the rest.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
-- **`PENDULUM_LOCAL_VALIDATION`:** local validation commands, for when some of the workflow's cannot run sandboxed; required checks still run the full set.
+- **`PENDULUM_LOCAL_VALIDATION`** overrides validation locally. GitHub still runs all required checks.
+- **`PENDULUM_LOCAL_CACHE_PATHS`** lists untracked, unprotected repository paths (comma or newline separated). List a cache only if its tool keys each result by **all inputs**. With spare capacity, `serve` runs sandboxed validation in a clean clone of each new default head. Completed failures can supply results too. New local clones get private copies or start empty. GitHub gets none.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
@@ -452,9 +452,9 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 
 **Validation order.**
 - With required checks, the work stage pushes, runs commands alongside CI and hands off when they pass. Review awaits the checks. `PENDULUM_REVIEW_VALIDATION: local` also runs commands each round.
-- Commands run together in separate sandboxes. `serial:` runs one alone in order. `named:` reserves a runner for single tests in replies. A whole command or required check must run the same tests. Quote the YAML value (`PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`).
-- A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; failure lines lead each tail.
-- A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves, and flaky ones passing there rerun once. It skips Git LFS repositories and reds in the Objective's change or goal.
+- Commands run concurrently in separate sandboxes. `serial:` runs alone in order. `named:` runs individual reply tests also covered by validation or required checks. Quote YAML values like `PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`.
+- Stage logs and Blocks name the failed command's full log, `validation-<command>.log`. Failure lines lead each tail.
+- Red commands run once on the default head (`.pendulum/base-runs.json`), except in Git LFS repositories or for failures in the Objective's change or goal. Matching failures wait for a new head. Flaky commands passing there retry once.
 - `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.
 
 ## Accounts
@@ -708,8 +708,6 @@ Failure Blocks the stage (`sandbox`).
 - srt write-protects shell, git and editor settings in the clone (`.bashrc`, `.gitconfig`, `.vscode` and others); a command that must change one fails.
   Claude Code's sandbox replaces its settings under `.claude/` with `/dev/null`, so a check that walks `.claude/` must skip non-regular files.
 - A nested git checkout in the clone (its own `.git`, not a submodule) stays writable on Linux; on macOS its hooks and config are read-only.
-- Each Objective downloads packages into its own caches: a shared cache would let one Objective plant code in another.
-  Only the pinned package manager is shared: fetched once per machine, hash-checked, then copied into each stage.
-  A failing fetch-only install is retried for two minutes before Blocking.
-  Proven with pnpm 12.9, Bun 1.4 and Yarn 1; Yarn 4 is untested.
+- Private package caches prevent one Objective planting code in another. Each stage copies the machine's hash-checked pinned package manager.
+  Fetch-only installs retry for two minutes before Blocking. Tested with pnpm 12.9, Bun 1.4 and Yarn 1. Yarn 4 is untested.
 - A standalone pnpm must be the version `packageManager` pins (12.9 or newer), because the sandbox cannot download another.
