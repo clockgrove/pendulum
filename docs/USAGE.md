@@ -249,7 +249,7 @@ It counts no human actions or added tests.
 
 ## Siblings that touch the same files
 
-Work, rebase and review stages resolve conflicts in place and validate the merge. Review includes the resolution, even at stage start. If a clean update would overwrite local edits, the answer pass uses the current checkout. After an answer, the stage judges open findings on the new head. Each new base can get another pass without counting toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept.
+Every stage resolves conflicts in place and validates the merge. Review includes the resolution. If a clean update would overwrite local edits, the answer pass uses the current checkout. After an answer, the stage judges open findings on the new head. Each new base can get another pass without counting toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept.
 
 An Objective's known files are its open PR's and plan.json items' `files`; before its plan, none. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 
