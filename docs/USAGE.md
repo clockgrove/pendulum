@@ -71,7 +71,7 @@ Several Objectives that deliver one goal are a project. Its parent is an Objecti
 - **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none, a review finding: keep the file; take the line out and say so on the parent; or file an Objective for it and mark the PR ready once the parent's compare names it. Edits and moves never are. A compared project's first PR deleting files is listed again: anything unasked is a finding.
 - **Removals:** every review names removed behaviour; an unasked loss is a finding.
 - **Speed:** tuned last, by one Objective that improves one measured number.
-- **Prove:** the parent shows Waiting while a sub-issue is open; once none is, it proves every line on the whole and builds a small missing piece; only taking a line out of the list drops it.
+- **Prove:** Adding a sub-issue prompts another comparison, which builds nothing. Once all sub-issues close, the parent proves every line on the whole and builds any small missing piece. Only removing a line drops it.
 
 Objectives linked by dependencies, with no parent, are read together once; nothing waits or asks. If they serve one goal, a comment drafts the parent to file with them as sub-issues; `pendulum status` shows it.
 
@@ -141,7 +141,7 @@ Pendulum checks after at least 30 minutes of silence, sometimes nearly an hour.
 - **Install, setup, validation and open harness commands** stop as hung only if their processes show no CPU or I/O progress. Waiting solely on database queries, another process's lock, Docker or remote builds counts as idle. Unreadable runs continue. Hung commands fail.
 - **Without open commands**, silence signals a hang on Claude Code and Copilot. Codex detects stalls itself. Pendulum retries hung harnesses once.
 
-State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks the issue and open PR while a stage runs; both show one status. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
+State labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, and `pendulum:waiting` with `pendulum:after:<N>` and a comment per open blocker) and the board show the state. `pendulum:active` marks running stages. Issue and open PR share one status except during comparisons. Pendulum reads state from the issue, PR and records; only the Action counts `pendulum:local` toward `max_concurrent`.
 
 | Status | Labels |
 |---|---|

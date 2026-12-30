@@ -190,11 +190,11 @@ export const blockedCommand = (reason, number, repo) => (reason?.next === "none"
 const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;
 
 /** The stage kinds a progress comment's `stage` record names (progress-card.mjs stageRecord). */
-const STAGE_KINDS = new Set(["work", "rebase", "review", "merge"]);
+const STAGE_KINDS = new Set(["work", "compare", "rebase", "review", "merge"]);
 
 /**
  * Objective `number`'s stage as its newest progress comment of Pendulum's own (`own`) records it: {stage, kind (the
- * running stage's kind as its headline names it: work, rebase, review or merge, from its record: progress-card.mjs
+ * running stage's kind as its headline names it: work, compare, rebase, review or merge, from its record: progress-card.mjs
  * stageRecord; null when ended or unrecorded), rebase (for a running rebase: `{number}`, which send-back rebase of the
  * Objective it is, from the ended ones' rebase lines before it: logic.mjs rebaseTally), ended (the final spend line's
  * exit; null while it runs), step (the Now row's words, from its record: progress-card.mjs nowRecord; null between

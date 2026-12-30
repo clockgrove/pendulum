@@ -249,6 +249,9 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
     return null;
   }
   issueData = trusted.issueData;
+  // The card goes up before checkout. The comparison itself still follows the install.
+  const children = openChildrenOf(issueData);
+  st.progress.compares = children.open > 0;
 
   // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
   // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
@@ -290,7 +293,7 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
   // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
   if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
   if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
-  return { issueData, labeledAt, trusted, readerChoice, foundation };
+  return { issueData, labeledAt, trusted, readerChoice, foundation, children };
 }
 
 export async function workCapacity({ inputs, repo, issue, token, keeper, app, pendulumTree }, st, { prNow }, on) {
@@ -1322,7 +1325,7 @@ async function main() {
     issueTitle: issueData.title,
     issueBody: issueData.body,
     decisions,
-    subIssues: openChildrenOf(issueData).total,
+    subIssues: gates.children.total,
     maxUsd: passCap(),
     maxParts: inputs.maxParts,
     timeoutMinutes: inputs.timeoutMinutes,
@@ -1386,7 +1389,7 @@ async function main() {
   // goal and builds nothing. Each read is a session of its own, so the reader's list is answered before it is shown the
   // parent's list and the sub-issues. What it finds goes on the parent in one comment; the lines with no home are one
   // Question, and with none the parent waits for its sub-issues, which go on either way.
-  const kids = rebase.mode ? { open: 0 } : openChildrenOf(issueData);
+  const kids = rebase.mode ? { open: 0 } : gates.children;
   // What a judging read's session gets: the harness's own environment without the worker's secrets, which a read of
   // issue text has no use for.
   const secretNames = Object.keys(packShellSecrets(shellSecrets));

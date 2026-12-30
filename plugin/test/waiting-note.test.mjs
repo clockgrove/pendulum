@@ -9,8 +9,33 @@ const own = (c) => c.user?.login === "pendulum";
 const b39 = { number: 39, repo: here, state: "closed", title: "A", labels: ["pendulum:objective"], closedAt: "2026-12-20T17:00:05Z", stateReason: "completed" };
 const b40 = { number: 40, repo: here, state: "open", title: "B", labels: ["pendulum:running"] };
 const x7 = { number: 7, repo: "o/other", state: "open", title: "C", labels: [] };
-const base = { number: 41, here, objectiveLabel: "pendulum:objective", zone: "UTC", own };
+const base = { number: 41, here, objectiveLabel: "pendulum:objective", zone: "UTC", own, children: { open: 0, total: 0 } };
 const as = (note) => [{ id: 5, user: { login: "pendulum" }, body: note.body }];
+
+test("#1962: the parent compares again after a sub-issue is added and starts only after both close", () => {
+  const parent = { ...base, blockedBy: [], state: "Running", compares: true, children: { open: 1, total: 1 } };
+  const first = waitingWrites(parent).note;
+  assert.equal(phaseOf(first?.body), "comparing");
+  assert.equal(waitingWrites({ ...parent, comments: as(first) }).note, null);
+  const waiting = waitingWrites({ ...parent, compares: false, comments: as(first) }).note;
+  assert.equal(phaseOf(waiting.body), "waiting");
+  const again = waitingWrites({ ...parent, children: { open: 2, total: 2 }, comments: as(waiting) }).note;
+  assert.equal(phaseOf(again.body), "comparing");
+  const started = waitingWrites({ ...parent, compares: false, children: { open: 0, total: 2 }, comments: as(again) }).note;
+  assert.equal(phaseOf(started.body), "started");
+});
+
+test("#1962: an open sub-issue puts a started notice back to waiting even before the comparison runs", () => {
+  const waiting = waitingWrites({ ...base, state: "Waiting", blockedBy: [b40] }).note;
+  const started = waitingWrites({ ...base, state: "Running", blockedBy: [], comments: as(waiting) }).note;
+  const next = waitingWrites({ ...base, state: "Queued", blockedBy: [], compares: true, children: { open: 1, total: 1 }, comments: as(started) });
+  assert.equal(phaseOf(next.note.body), "waiting");
+});
+
+test("#1962: an unread sub-issue count leaves the notice alone", () => {
+  const waiting = waitingWrites({ ...base, state: "Waiting", blockedBy: [], children: { open: 1, total: 1 } }).note;
+  assert.equal(waitingWrites({ ...base, state: "Running", blockedBy: [], children: null, comments: as(waiting) }).note, null);
+});
 
 test("a waiting Objective's after-labels and its one comment follow its blockers and its start (#1550)", () => {
   assert.equal(afterLabel(x7, here), "pendulum:after:o-other-7");

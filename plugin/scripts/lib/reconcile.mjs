@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
-import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
+import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, openChildrenOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { drive } from "./steps.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
@@ -61,8 +61,12 @@ export function shownState(decision, issue, labels = names(issue)) {
 
 export { PR_STATUS };
 
-/** The status while a `stage` runs: a worker's first delivery of PR `n` (null before it opens one), its later change, or a review. `exits`: the Objective's records. */
-export const stageStatus = (stage, exits, n) => (stage === "review" ? "pendulum:reviewing" : exits.some((x) => x.kind === "delivered" && x.pr === n) ? "pendulum:fixing" : "pendulum:building");
+/** A parent's comparison is active but builds nothing. Only a first delivery carries the building label. */
+export function stageStatus(stage, exits, n, children) {
+  if (stage === "review") return "pendulum:reviewing";
+  if (exits.some((x) => x.kind === "delivered" && x.pr === n)) return "pendulum:fixing";
+  return children?.open > 0 ? "" : "pendulum:building";
+}
 
 /** What a wait of an Objective in review shows, by its event; any other is a review that starts by itself. Null: a passing wait, which leaves what is shown. */
 const WAIT_STATUS = {
@@ -83,10 +87,11 @@ const WAIT_STATUS = {
 export function prStatus(f, d, done = null) {
   if (!f.issue.open || f.issue.restart || done?.how === "merged") return null;
   const open = f.pr?.state === "open";
-  if (stageRuns(f.lease)) return stageStatus(f.lease.action, f.exits, open ? f.pr.number : null);
+  if (stageRuns(f.lease)) return stageStatus(f.lease.action, f.exits, open ? f.pr.number : null, f.issue.children);
   const state = done?.state ?? d.state;
   if (state === "Blocked") return "pendulum:blocked";
   if (state === "Question") return "pendulum:question";
+  if (!open && f.issue.children?.open > 0) return "";
   // Its stage is paused and goes on by itself, unless a stop or a blocker holds the Objective by then.
   if (stagePaused(f.lease) && !d.stops && !holdingBlockers(f).length) {
     if (f.lease.action === "work") return open ? "pendulum:fix-queued" : "pendulum:queued";
@@ -959,9 +964,12 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
   const labels = names(issue);
   const exits = exitsOf(comments, issue.number, { writersKnown });
   const lease = leaseOf(comments, issue.number, now, { writersKnown });
+  // A missing count cannot clear a wait. Keep the actual count even when a comparison can run ahead of it.
+  const summary = issue.sub_issues_summary;
+  const children = Number.isInteger(summary?.total) && Number.isInteger(summary.completed) ? openChildrenOf(issue) : null;
   return {
     now,
-    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked.names, blockersUnread: blocked.unseen },
+    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked.names, blockersUnread: blocked.unseen, children },
     lease: exits.unread && !lease?.why ? exits : lease,
     exits: exits.records ?? [],
     ledger: ledgerOf(comments, issue.number, { writersKnown }),

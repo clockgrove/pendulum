@@ -72,7 +72,7 @@ const SECTION_MODEL_MAX = 9;
 const CHART_WIDTH = 900;
 
 /** The stage's name in its headline, by its kind (a work stage that only rebases is a Rebase). */
-const STAGE_NAMES = Object.freeze({ work: "Work", review: "Review", merge: "Merge check", deliver: "Delivery" });
+const STAGE_NAMES = Object.freeze({ work: "Work", compare: "Comparison", review: "Review", merge: "Merge check", deliver: "Delivery" });
 
 const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
 const sha7 = (v) => (typeof v === "string" && /^[0-9a-f]{7,64}$/.test(v) ? v.slice(0, 7) : null);
@@ -699,7 +699,7 @@ function nowWords(d) {
  * reporter adds: the ledger cut). Returns `{card, details, chart, now, kind}`: the headline, action line and table; Run
  * details' own lines (the Full log goes after them, progressBody); the timeline chart's block ("" for none); the Now
  * row's `{step, since}` (null for none), whose record progressBody writes (nowRecord); the running stage's kind
- * (`work`, `rebase`, `review`, `merge`; null when ended or not known yet), whose record progressBody writes (stageRecord).
+ * (`work`, `compare`, `rebase`, `review`, `merge`; null when ended or not known yet), whose record progressBody writes (stageRecord).
  */
 export function progressCard({ status = "", ran = null, harness = null, runId = null, runUrl = null, where = "local", detailMax = DETAIL_MAX, chart = true, explain = true, table: showTable = true, notes = [], ...args }) {
   const d = progressData(args);

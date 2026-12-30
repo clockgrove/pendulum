@@ -648,7 +648,10 @@ async function projectWaits(repo, wanted, recon, statuses, { refused, dryRun, ..
     const comments = recon[issue.number].facts.read.comments;
     const listed = lists.get(issue.number);
     // Its sub-issues unread: nothing is known of its compare, and nothing is held on that.
-    if (!listed) continue;
+    if (!listed) {
+      issue.compares = null;
+      continue;
+    }
     const children = listed.filter((i) => sameRepo(issueRepo(i), repo.full)).map((i) => i.number);
     for (const d of dryRun ? [] : ownBlockers({ number: issue.number, children }, by, repo.full)) {
       const said = (failed) => {
@@ -731,7 +734,8 @@ async function tendWaitingNotes(repo, { wanted, recon, statuses, started, object
     const builtAhead = r.decision.action === "wait" && r.decision.event === BLOCKER_EVENT;
     const state = started.includes(issue.number) ? "Running" : builtAhead ? "Waiting" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
     const blockedBy = waitingBlockers(issue, repo.full);
-    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children: openChildrenOf(issue), comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
+    const children = issue.compares === null ? null : r.facts.issue.children;
+    const w = waitingWrites({ number: issue.number, here: repo.full, state: issue.comparing && state === "Queued" ? "Waiting" : state, blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, children, compares: issue.compares, comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     removed = (await applyWaitingWrites(repo, issue, w, opts)) || removed;
     if (w.note) kept.delete(issue.number);
   }
@@ -2798,9 +2802,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       return took;
     };
     noRoom = await startPicks(picked, { token, ranks, sentBack, localTake, mark, refill: checked, stopping: localStopping });
-    // Only starts that took their leases get overlap notes.
+    // Only starts that took their leases get overlap notes. A comparison changes no files.
     if (!inputs.issue && picked.ready.length) {
-      const started = picked.ready.filter((n) => !sentBack.includes(n));
+      const started = picked.ready.filter((n) => !sentBack.includes(n) && !ranks.get(n)?.compares);
       const order = await orderSiblings(repo, { issues: factsRead, statuses, ready: started, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log });
       await announceStarts(repo, { started, issues, order }, startOpts, { log });
     }
@@ -3348,11 +3352,19 @@ export const tickReads = (listed, scope, routes) => listed.filter((i) => routes(
 /** The deadline kinds an event or a local loop owns: listed, never slept to on any repository. */
 const WAKE_OWNED = new Set(["launch-grace", "review-grace", "checks-grace", "answer-grace", "local-pause"]);
 
-/** The tick's summary (JSON with `json`, else log lines), as main() reports it; returns the summary. */
+/** The Action and the local tick name comparisons separately from work starting alongside them. */
+export function picksText(picks, ranks, prefix = "") {
+  const { work = [], compare = [] } = Object.groupBy(picks, (n) => ranks?.get(n)?.compares ? "compare" : "work");
+  const lines = compare.map((n) => `comparing #${n}'s list with its goal`);
+  if (work.length) lines.unshift(prefix + work.map((n) => `#${n}`).join(", "));
+  return lines.join("; ") || "none";
+}
+
 /** The tick's step summary (Markdown) from its result and reportDispatch's summary: ready, running, today's spend and how it is billed, the skips. */
 export const dispatchStepSummary = (result, inputs, summary) =>
-  `### Pendulum dispatch\n\nReady: ${result.ready.map((n) => `#${n}`).join(", ") || "none"}  \nRunning: ${result.running} · Spent today: ${spendText({ usd: result.spentToday, unknown: summary.spent_today_unknown_runs, byBilling: summary.spent_today_by_billing })} / $${inputs.dailyUsd}\n\n${result.skipped.map((s) => `- #${s.number}: ${s.reason}`).join("\n")}\n`;
+  `### Pendulum dispatch\n\nReady: ${picksText(result.ready, result.ranks)}  \nRunning: ${result.running} · Spent today: ${spendText({ usd: result.spentToday, unknown: summary.spent_today_unknown_runs, byBilling: summary.spent_today_by_billing })} / $${inputs.dailyUsd}\n\n${result.skipped.map((s) => `- #${s.number}: ${s.reason}`).join("\n")}\n`;
 
+/** The tick's summary (JSON with `json`, else log lines), as main() reports it; returns the summary. */
 export function reportDispatch(result, inputs, { json = false } = {}) {
   const summary = {
     ready: result.ready,
@@ -3385,7 +3397,7 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
   };
   if (json) process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
   else {
-    log(`objectives ready: ${result.ready.length ? result.ready.map((n) => `#${n}`).join(", ") : "none"}${result.reason ? ` (${result.reason})` : ""}${result.usageError ? ` [usage unreadable: ${result.usageError}]` : ""}`);
+    log(`objectives ready: ${picksText(result.ready, result.ranks)}${result.reason ? ` (${result.reason})` : ""}${result.usageError ? ` [usage unreadable: ${result.usageError}]` : ""}`);
     log(`running: ${result.running}, spent today: ${spendText({ usd: result.spentToday, unknown: summary.spent_today_unknown_runs, byBilling: summary.spent_today_by_billing })} of $${inputs.dailyUsd}, blocking from ${result.relationSource}, board: ${result.project ?? "none (labels)"}, merge queue: ${result.queue ? "on (a conflicting PR goes back to the worker once)" : "off (a behind or conflicting PR goes back to the worker once)"}`);
     for (const n of result.vanished) log(`  #${n}: Running with no job alive; Blocked`);
     for (const n of result.relaunched || []) log(`  #${n}: its stage was lost to a network failure or vanished; relaunched`);

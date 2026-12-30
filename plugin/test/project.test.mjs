@@ -16,6 +16,7 @@ import { acceptanceEntries, bodyFindings, findingLine, personAnswer, removalFind
 import { closedIn, closedMark, closedNote, otherProjects, compare, homesStand, compareAsks, compareSchema, deletedOfFinding, deletionAtMerge, heldFinding, projectRule, stagePaused, compareDue, compareIn, compareMark, compareNote, compareOutcome, compareQuestion, compareSha, deletionWay, dropBlocker, ownBlockers, saidAtOf, heldDeletions, lineFindings, lineKey, lineOfFinding, lineStates, linesFixed, linesFor, linesIn, linesJudged, linesMark, linesNote, listOf, projectCardNote, projectHolds } from "../scripts/lib/project.mjs";
 import { planProblems } from "../scripts/lib/file-plan.mjs";
 import { waitingWrites } from "../scripts/lib/waiting-note.mjs";
+import { factsOf, prStatus, reconcile } from "../scripts/lib/reconcile.mjs";
 
 const objective = (number, more = {}) => ({ number, labels: [{ name: "pendulum:objective" }, { name: "P1" }], ...more });
 
@@ -30,6 +31,12 @@ test("#1738: a waiting parent's comment counts its open sub-issues", () => {
   const w = waitingWrites({ number: 7, here: "o/r", state: "Waiting", blockedBy: [], children: { open: 2, total: 5 }, own: () => false, objectiveLabel: "pendulum:objective", zone: "UTC" });
   const line = w.note.body.split("\n").find((l) => l.startsWith("- "));
   assert.deepEqual(line.match(/\d+/g), ["2", "5"]);
+});
+
+test("#1962: a parent's comparison carries no build status", () => {
+  const issue = objective(7, { sub_issues_summary: { total: 2, completed: 1 } });
+  const facts = factsOf({ issue, comments: [], maxParts: 1, lease: { live: true, action: "work" } });
+  assert.equal(prStatus(facts, reconcile(facts)), "");
 });
 
 test("#1738: file-plan takes an Objective as the parent of others", () => {
@@ -337,11 +344,12 @@ test("#1738: a parent holds its sub-issues while its compare can start or runs, 
   // One that cannot start (Blocked, asking, waiting on a blocker of its own, refused a start) holds nobody.
   assert.deepEqual([held({ state: "Blocked" }), held({ state: "Question" }), held({ state: "Queued", blocked: 1 }), held({ state: "Queued", refused: true })], [[], [], [], []]);
   // The held sub-issue names its parent as what it waits on: a label and a comment, as any wait.
-  const w = waitingWrites({ number: 11, here: HERE, state: "Waiting", blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }], comments: [], own: ownAll });
+  const child = { number: 11, here: HERE, state: "Waiting", children: { open: 0, total: 0 }, own: ownAll };
+  const w = waitingWrites({ ...child, blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: [], compares: true }] });
   assert.deepEqual([w.want, w.note?.id], [["pendulum:after:7"], null]);
   assert.ok(w.note.body.length > 0);
   // The parent's own state is not in it: a change of that is no edit of every sub-issue (#1776).
-  const next = waitingWrites({ number: 11, here: HERE, state: "Waiting", blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: ["pendulum:running"], compares: true }], comments: [{ id: 1, body: w.note.body }], own: ownAll });
+  const next = waitingWrites({ ...child, blockedBy: [{ number: 7, repo: HERE, state: "open", title: "One engine", labels: ["pendulum:running"], compares: true }], comments: [{ id: 1, body: w.note.body }] });
   assert.deepEqual(next, { want: w.want, note: null });
 });
 

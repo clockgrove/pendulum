@@ -41,14 +41,14 @@ export function blockerState(b, { objectiveLabel = "pendulum:objective", zone } 
   return b.closedAt ? `${how} ${whenText(b.closedAt, { zone })}` : how;
 }
 
-/** Where the comment stands: waiting, cleared (no blocker open, not started), started, or stopped (stopped or closed before it started). */
-export const PHASES = Object.freeze(["waiting", "cleared", "started", "stopped"]);
 const HEADS = {
   waiting: "Pendulum: this Objective waits on the issues below and starts by itself once each has closed, or, with one Blocked-by issue left open, on that one's pull request once it is ready with passing checks.",
+  comparing: "This Objective still waits for its sub-issues to close. Pendulum is comparing its list with its goal. This stage builds nothing.",
   cleared: "Pendulum: this Objective no longer waits on the issues below: each has closed, or its project's list has been compared with its goal.",
   started: "Pendulum: this Objective has started; it no longer waits to start on the issues below.",
   stopped: "Pendulum: this Objective was stopped or closed while it waited on the issues below; it waits no more.",
 };
+export const PHASES = Object.freeze(Object.keys(HEADS));
 
 /** The phase a comment of Pendulum's records (its `waiting` record line), or null. */
 export const phaseOf = (body) => (PHASES.includes(lastRecord(body, "waiting")?.phase) ? lastRecord(body, "waiting").phase : null);
@@ -76,10 +76,11 @@ const rephased = (body, phase) => {
  * `state` the state it shows now (Waiting, Queued, Running...), or `stopped` for one stopped, drafted, unlabelled or
  * closed, which takes every after-label off and ends the comment. `blockedBy` its relations as read
  * (each {number, repo, state, title, labels, closedAt, stateReason}), `total` its listing's `total_blocked_by`,
- * `children` its sub-issues as counted (logic.mjs openChildrenOf), `comments` its comments and `own(c)` whether one is Pendulum's. A comment that says it started keeps saying so.
- * Relations not read write nothing on a live Objective: unknown, never none.
+ * `children` its counted sub-issues (logic.mjs openChildrenOf), `compares` whether its next or running stage is a comparison,
+ * `comments` its comments and `own(c)` whether one is Pendulum's. Only open sub-issues put a started notice back to waiting.
+ * Unread relations leave a live Objective's comment alone.
  */
-export function waitingWrites({ number, here, state, blockedBy, total = null, children = null, comments = [], own, objectiveLabel, zone }) {
+export function waitingWrites({ number, here, state, blockedBy, total = null, children = null, compares = false, comments = [], own, objectiveLabel, zone }) {
   const mark = marker(number, "waiting");
   const existing = (comments || []).find((c) => own(c) && String(c.body || "").startsWith(mark)) ?? null;
   const was = existing ? phaseOf(existing.body) : null;
@@ -91,9 +92,13 @@ export function waitingWrites({ number, here, state, blockedBy, total = null, ch
   if (!Array.isArray(blockedBy)) return { want: null, note: null };
   const waiting = state === "Waiting";
   const want = waiting ? afterFor(blockedBy, here) : [];
+  if (!Number.isInteger(children?.open)) return { want, note: null };
   let note = null;
-  if (waiting || existing) {
-    const phase = was === "started" ? "started" : waiting ? "waiting" : state === "Running" || state === "In review" ? "started" : "cleared";
+  if (children.open > 0 || waiting || existing) {
+    let phase;
+    if (children.open > 0) phase = compares && state === "Running" ? "comparing" : "waiting";
+    else if (was === "started" || state === "Running" || state === "In review") phase = "started";
+    else phase = waiting ? "waiting" : "cleared";
     const unseen = unseenBlockers(total, blockedBy);
     const body = waitingNoteBody(number, { blockers: blockedBy, unseen, children, here, phase, objectiveLabel, zone });
     if (existing?.body !== body) note = { id: existing?.id ?? null, body };
