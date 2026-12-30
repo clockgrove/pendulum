@@ -13,8 +13,8 @@ A worker builds from the issue alone, unattended. Write it with the user; don't 
 
 - **Title:** the outcome.
 - **`## Goal`:** two or three sentences on what a user or caller can then do, and why. No files, functions or steps the user did not fix.
-- **`## Acceptance`:** a list of what a reviewer can check through the real path: a command and its output, a request and its response, a behaviour a test proves, exact values where they matter. Use the repository's names; define ambiguous terms.
-- **`## Context`:** the user's decisions, contracts to keep, what is out of scope (never under Acceptance). Docs go beside the code, not in AGENTS.md.
+- **`## Acceptance`:** a list of results a reviewer can check through the real path, exact values where they matter. Use the repository's names; define ambiguous terms. A rule for what to keep or delete rests on the fact the goal is about (speed: time). Omit Pendulum's own checks (tests pass, fail without the fix) and any list in the pull request ([examples](reference.md#acceptance-and-context)).
+- **`## Context`:** the user's decisions, contracts to keep, what is out of scope, what you found (file and line, failing test). Take long measurements yourself; give the numbers. Docs go beside the code, not in AGENTS.md.
 - **Type and priority:** one owner issue type, one of P0, P1, P2 ([reference.md](reference.md), Issue metadata).
 
 A bug or task is a draft Objective too. Only a trivial fix, or work kept out of Pendulum, is `--untracked`, needing no Goal or Acceptance.
@@ -23,13 +23,13 @@ Ask only what the issue needs; else write the simplest reading and say so.
 
 ## Size it
 
-One Objective is one outcome that merges on its own and one review pass can judge, at any size:
+One Objective is one outcome: useful alone, merged alone, judged by one careful review. Small changes in the same code go together.
 
-- **Useful alone?** What someone would use alone is its own Objective. An outcome's limits, warnings, storage, tests and docs stay with it.
-- **"Works in every…"?** Name the places. The first stays; others needing their own work are one more Objective.
-- **Fewest that pass.** A piece nobody uses alone goes with the first outcome that needs it; small outcomes in the same code stay together.
+- Keep limits, warnings, storage, tests and docs with the first outcome needing them.
+- "Works in every…": name the places. The first stays; others needing work are one more.
+- Many following one new pattern: have one built first.
 
-Link several ([reference.md](reference.md), Sizing); show the whole set. Decide before filing whether it is part of a project (Projects); always say it: `--parent <number>` or `--parent none`.
+Link several; show the whole set ([reference.md](reference.md), Sizing). Those serving one goal get a parent, filed first (Projects).
 
 ## Check it
 
