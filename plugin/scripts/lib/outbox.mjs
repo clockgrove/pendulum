@@ -1399,6 +1399,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return base;
   };
 
+  /** Where the default branch is on GitHub now, the mirror and the base the stage counts from left as they are. */
+  box.baseNow = async () => (stack ? base : serverHead(defaultBranch));
+
   /** Whether a .gitattributes in `rev`'s tree routes any path through Git LFS (comment lines aside). */
   const routedAt = async (rev) => !!rev && (await git(lfsRoutedGrep(rev))).code === 0;
 

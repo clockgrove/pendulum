@@ -91,7 +91,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { progressStage, stageRecords, stageSections, lastRecord, spendParts as stageSpend, noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseCostOf, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
+import { progressStage, stageRecords, stageSections, lastRecord, spendParts as stageSpend, noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseCostOf, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, githubWaitText, heldDuring, cardRequest, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -106,7 +106,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan, objectiveNode } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
-import { redOnUpdate, sameFailedChecks, updateToTested, validationConflict } from "./update.mjs";
+import { conflictNow, redOnUpdate, sameFailedChecks, updateToTested, validationConflict } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent, readerFromParent } from "./app-token.mjs";
@@ -2157,7 +2157,7 @@ export async function validationLoop(args, run = validationPasses) {
     args.onValidated?.(r);
     // A sibling can merge while the commands run, after the early check and before hand-off.
     const check = args.readPr && !args.returnAfterFix && (r.handedOff || (!args.checks && r.green));
-    const late = check && conflictsAt(await args.readPr(), r.handedOff || args.outbox.expected(), args.outbox?.checkedMerge);
+    const late = check && (await conflictNow(await args.readPr(), r.handedOff || args.outbox.expected(), args.outbox));
     passes += r.passes;
     usage.push(...r.usage);
     given.push(...(r.given ?? []));
@@ -2460,7 +2460,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       // Not where the commands' own result is needed: a hand-over still to validate, or a harness that erred, whose
       // error only they outweigh (`stopOnConflict`).
       const owed = stopOnConflict && checks.prNumber ? await Promise.resolve(handoverLeg?.toValidate()).catch(() => true) : true;
-      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha, outbox?.checkedMerge) && stop.abort(), () => {});
+      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then(async (pr) => (await conflictNow(pr, sha, outbox)) && !over.done && stop.abort()).catch(() => {});
       const local = await afterRegeneration(stop.signal);
       over.done = true;
       if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
@@ -2490,7 +2490,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const conflicted = async () => {
       const now = await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags });
       if (checks.endOnMove) moved.to = await drive(headPastSteps(now.head, sha), (s) => branchState(checks.repo, s.branch, { token: checks.token }));
-      return !!moved.to || conflictsAt(now, sha, outbox?.checkedMerge);
+      return !!moved.to || conflictNow(now, sha, outbox);
     };
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
     // then (endedSteps, classified as below); otherwise the not-started bound (idleMs) ends the wait.
