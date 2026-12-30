@@ -67,7 +67,8 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     const facts = await readFacts(repo, issue, opts, { ...given, holder: who.holder });
     // What the stage read before it waited is stale by its next look: only the settings (label, max_parts) are kept.
     given = { label: read.label, maxParts: read.maxParts };
-    const decision = reconcile(facts);
+    // A review job already here can resolve a conflict, including after waiting for the lease.
+    const decision = reconcile(stage === "review" ? { ...facts, rebase: { ...facts.rebase, reviewRunning: true } } : facts);
     let verdict = startVerdict({ facts, decision, stage, route: who.route });
     let held = facts.lease;
     if (verdict === "go") {

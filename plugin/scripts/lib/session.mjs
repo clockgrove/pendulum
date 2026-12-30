@@ -91,7 +91,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { progressStage, stageRecords, stageSections, lastRecord, spendParts as stageSpend, noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseCostOf, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
+import { progressStage, stageRecords, stageSections, lastRecord, spendParts as stageSpend, noteLine, ontoNotes, prNotes, splitFinding, pooled, CUT_OFF_BASIS, reviewPassesRead, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, personAnswer, answerDuring, bodyFindingId, bodyFindings, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter, UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueRedCause, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseCostOf, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ownRecord, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText, firstCheckAt, queueBuilding } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, SECONDARY, givenUp, githubWaitText, heldDuring, cardRequest, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -106,7 +106,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan, objectiveNode } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
-import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
+import { conflictNow, redOnUpdate, sameFailedChecks, updateToTested, validationConflict } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent, readerFromParent } from "./app-token.mjs";
@@ -2118,6 +2118,7 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  *   is pushed and not waited for: the result is `{handedOff: sha}` (worker.mjs hands it to the review stage, which waits
  *   for its checks beside the reviewer).
  * - `stopOnConflict`: the commands on the machine end once GitHub says the pushed head conflicts with its base.
+ * - `onConflict(draft)`: the stage can resolve on the checkout and restart validation, decline or end the stage.
  * - `holdRed()`: asked at a red that would get a fix pass (after triage's rerun and the base-failure check); an answer
  *   (true, or the words the pass's line ends with) ends the loop with that red as `held` ({passes, sha, failures, detail, tail, lead, command, shape}) instead, for the caller's
  *   own pass to fix (review.mjs: the answer pass, with the reviewer's comments). It is not among the stage's seen reds
@@ -2146,9 +2147,41 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  * Each command a pass runs on the machine, the regeneration check's included, is a step of its own (`commands` with
  *   `command`, its span and `outcome`), apart from the CI wait, whose step begins only once they end (#1221).
  */
-export async function validationLoop(args) {
-  const kept = { paths: [] };
-  const out = await validationPasses({ ...args, kept });
+export async function validationLoop(args, run = validationPasses) {
+  const usage = [];
+  const given = [];
+  let passes = 0;
+  for (;;) {
+    const kept = { paths: [] };
+    const r = await run({ ...args, ...args.budget?.(), kept });
+    args.onValidated?.(r);
+    // A sibling can merge while the commands run, after the early check and before hand-off.
+    const check = args.readPr && !args.returnAfterFix && (r.handedOff || (!args.checks && r.green));
+    const late = check && (await conflictNow(await args.readPr(), r.handedOff || args.outbox.expected(), args.outbox));
+    passes += r.passes;
+    usage.push(...r.usage);
+    given.push(...(r.given ?? []));
+    const out = { ...r, passes, usage, ...(given.length ? { given } : {}) };
+    // Review may still have a reader on the checkout. It handles the draft once that reader ends.
+    if ((!r.conflict && !late) || args.deferConflict) return validationEnd(args, out, kept);
+    // Required checks already pushed the fix. Commands alone can leave this loop's fix or a previous round's
+    // (`handed`) only in the checkout. The merge starts from the pushed head.
+    if (args.onConflict && !args.checks && (r.usage.length || args.handed) && !(await args.outbox.push())) {
+      return { green: false, passes, usage, given, command: "push", pushRefused: args.outbox.error };
+    }
+    const result = await validationConflict(out, args.onConflict);
+    if (!result) {
+      if (out.conflict) log(`${args.label || "validation"} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
+      return validationEnd(args, out, kept);
+    }
+    if (!result.resolved && !result.retry) return { green: false, passes, usage, ...result };
+    // A path or cross-OS round must start over with the primary checks on the new head.
+    if (args.returnAfterFix && result.resolved) return { green: false, fixed: true, passes, usage, given, handed: null };
+    args = { ...args, handed: null, recurOnFirst: false, spentUsd: (args.spentUsd || 0) + sumSpend(r.usage).usd };
+  }
+}
+
+async function validationEnd(args, out, kept) {
   // A red's end is on the head it was read on: nothing ends on it once another push replaced that head (#1724).
   const ended = out.green || out.aborted || out.handedOff || out.fixed || out.scope || out.moved || args.outbox?.failed;
   const to = ended || !args.checks?.endOnMove ? null : await pushedOver(args.outbox, args.label);
@@ -2170,7 +2203,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, checkKind = "full", usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, checkKind = "full", usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, deferConflict = false, onConflict = null, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2427,7 +2460,7 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
       // Not where the commands' own result is needed: a hand-over still to validate, or a harness that erred, whose
       // error only they outweigh (`stopOnConflict`).
       const owed = stopOnConflict && checks.prNumber ? await Promise.resolve(handoverLeg?.toValidate()).catch(() => true) : true;
-      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then((pr) => !over.done && conflictsAt(pr, sha) && stop.abort(), () => {});
+      if (!owed) void (checks.settled ?? getPrSettled)(checks.repo, checks.prNumber, { token: checks.token }).then(async (pr) => (await conflictNow(pr, sha, outbox)) && !over.done && stop.abort()).catch(() => {});
       const local = await afterRegeneration(stop.signal);
       over.done = true;
       if (stop.signal.aborted) return { green: false, conflict: true, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`, ranCommands: false };
@@ -2457,7 +2490,7 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
     const conflicted = async () => {
       const now = await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags });
       if (checks.endOnMove) moved.to = await drive(headPastSteps(now.head, sha), (s) => branchState(checks.repo, s.branch, { token: checks.token }));
-      return !!moved.to || conflictsAt(now, sha);
+      return !!moved.to || conflictNow(now, sha, outbox);
     };
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
     // then (endedSteps, classified as below); otherwise the not-started bound (idleMs) ends the wait.
@@ -3044,7 +3077,7 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
       return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: v.command, usage, unchanged: block };
     }
     if (v.pushRefused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: v.pushRefused };
-    // Not a failure in the code: no fix run. The stage ends for the dispatcher's send-back, which rebases first.
+    // A conflict is no failure in the code. The stage decides whether to merge and validate again.
     // `commandsGreen`: the repository's commands ran on this head and passed before its checks were awaited (a red from
     // them ends the pass before the wait), which outweighs a harness error as green validation does (logic.mjs
     // validationOutweighs).
@@ -3052,10 +3085,7 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
       log(`${label} pass ${passes}: the PR's head moved to ${v.moved.slice(0, 7)}, a push Pendulum did not wait on; ending for a review of it`);
       return { green: false, passes, lastOutput: "", command: v.command, usage, moved: v.moved };
     }
-    if (v.conflict) {
-      log(`${label} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
-      return { green: false, passes, lastOutput: "", command: v.command, usage, conflict: true, commandsGreen: !!v.ranCommands };
-    }
+    if (v.conflict) return { green: false, passes, lastOutput: "", command: v.command, usage, given, conflict: true, commandsGreen: !!v.ranCommands };
     // Required checks with nothing failed and some not finished (GitHub has not started them, or they still run): no
     // red, so no fix pass, and the pass is not counted. The stage Blocks with the reason.
     if (v.stuck) {
@@ -3196,12 +3226,12 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
     let fixFrom = v.sha;
     updatedRed = null;
     if (v.fromChecks && checks.prNumber && !checks.request) {
-      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha });
+      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha, resolveConflicts: !!onConflict || deferConflict, mergeOnly: deferConflict });
       if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
       if (up.conflict) {
-        const files = [...up.conflict.conflicts, ...(up.conflict.relock ?? []).map((x) => x.path), ...up.conflict.handover, ...up.conflict.person.map((x) => x.path)];
-        log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, and the branch's update with it conflicts in ${conflictFiles(files)}; ending for a send-back rebase`);
-        return { green: false, passes, lastOutput: "", command: failed.command, usage, conflict: true };
+        const files = [...up.conflict.stages.keys()];
+        log(`${label} pass ${passes}: the update to the base GitHub tested at ${up.onto.slice(0, 7)} conflicts in ${conflictFiles(files)}`);
+        return { green: false, passes, lastOutput: "", command: failed.command, usage, given, conflict: true, draft: up.conflict };
       }
       if (up.dirty) log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, but ${up.dirty}, which moving it would discard: the fix pass runs on the branch as it is`);
       if (up.updated) {
@@ -3402,11 +3432,11 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
       if (!(after || handoverLater) || v.aborted || !(v.green || v.handedOff)) return v;
       // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
       handed = null;
-      if (cross?.problem) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
+      if (cross?.problem && !cross.skip?.()) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
       chosen = paths && !v.handedOff ? await paths.rounds() : null;
       if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
       const handover = handoverLater && (await args.handoverLeg.toValidate().catch(() => null)) ? [{ label: "hand-over-validation", handover: true }] : [];
-      rounds = [...handover, ...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
+      rounds = [...handover, ...(chosen?.rounds ?? []), ...(cross && !cross.skip?.() ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
     }
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
@@ -5073,7 +5103,7 @@ export const lastMessage = (harness, rec) => rec?.finalText ?? finalText(harness
 
 /**
  * Pendulum's records on a PR (#897): one comment of its own, edited in place, one line per record, each starting with
- * its marker (`validated`, `handed-off` and `no-progress` per head, `mergeable` once, `rebase` per send-back and `onto` per rebase that conflicted, these two with their own time: logic.mjs prNotes). GitHub limits how many comments an
+ * its marker (`validated`, `handed-off` and `no-progress` per head, `mergeable` once, `rebase` per send-back and `onto` per merge that conflicted, these two with their own time: logic.mjs prNotes). GitHub limits how many comments an
  * identity creates an hour (500), and a comment per record made each head cost three; an edit is no new content.
  * Readers find a record by its marker in a trusted comment (headMarksOf, overlap.mjs, reds.mjs lastGreenHead), never
  * by the comment's time: `covered` keeps its own comment because coveredHead orders it by `updated_at`.
