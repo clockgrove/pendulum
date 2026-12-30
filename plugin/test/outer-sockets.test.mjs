@@ -1,12 +1,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bwrapSocketsScript, codexDaemonViews, ensureHarnessHomes, harnessOuterSettings, writeOuterBwrap } from "../scripts/lib/local.mjs";
+import { codexDaemonDir, ensureHarnessHomes, harnessOuterSettings, writeOuterBwrap } from "../scripts/lib/local.mjs";
 
 // #1215: local mode's outer harness sandbox allows every unix socket (its harness's own sandbox needs them), which turns
 // srt's socket filter off. Pendulum's bubblewrap refuses AF_VSOCK and io_uring there in its stead, and the sockets the
@@ -63,24 +63,35 @@ test("#1215 in srt the outer harness sandbox refuses AF_VSOCK and io_uring, and 
   }
 });
 
-const MOUNTS = ["85 69 8:48 / / rw - ext4 /dev/sdd rw", "86 85 0:40 / /mnt/wslg rw - tmpfs none rw", "87 86 8:48 / /mnt/wslg/distro ro - ext4 /dev/sdd rw", "135 85 0:70 / /mnt/c rw - 9p C: rw"];
-
-test("codexDaemonViews: Codex's daemon folder as a hidden second mount of its disk shows it, and nowhere else", () => {
-  const views = (...more) => codexDaemonViews({ mounts: [...MOUNTS, ...more].join("\n"), uid: 7 });
-  assert.deepEqual(views(), [["/mnt/wslg", "/mnt/wslg/distro/tmp/codex-daemon-7"]]);
-  assert.deepEqual(views("90 85 0:99 / /tmp rw - tmpfs tmpfs rw"), [], "/tmp on a file system of its own");
-  assert.deepEqual(views("90 85 8:48 /home /srv/homes rw - ext4 /dev/sdd rw", "91 85 8:48 / /srv/disk rw - ext4 /dev/sdd rw"), views(), "a mount without the folder, and one nothing hides");
-  assert.deepEqual(views("92 85 8:48 / /run/host rw - ext4 /dev/sdd rw"), views(), "/run is not hidden whole");
-  assert.deepEqual(codexDaemonViews({ mounts: null }), []);
-});
-
-test("the outer sandbox's bubblewrap keeps that folder's place under the hidden directory, and nothing else of the disk", { skip: noSrt }, () => {
-  const root = mkdtempSync(join(tmpdir(), "o-"));
-  const [hidden, seen] = [join(root, "wslg"), join(root, "wslg", "distro", "tmp", "codex-daemon-7")];
-  mkdirSync(join(hidden, "distro", "home"), { recursive: true });
-  const script = join(root, "bwrap");
-  writeFileSync(script, bwrapSocketsScript("/usr/bin/env", null, null, [], [[hidden, seen]]).replace('"/usr/bin/env"', "bwrap"), { mode: 0o755 });
-  const r = spawnSync(script, ["--bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--ro-bind", mkdtempSync(join(root, "empty-")), hidden, "--", "sh", "-c", 'find "$1"; touch "$1/x" 2>/dev/null || echo read-only', "sh", hidden], { encoding: "utf8" });
-  assert.deepEqual(r.stdout.trim().split("\n"), [hidden, join(hidden, "distro"), join(hidden, "distro", "tmp"), seen, "read-only"], r.stderr);
-  assert.ok(!existsSync(seen), "nothing is made outside the sandbox");
+// #1951: Codex runs no command where its daemon's folder has a mount inside, is open to others, or is missing.
+test("beside a running Codex daemon, a Codex stage gets an empty folder of its own and the other harnesses' hide the socket", { skip: process.platform !== "linux" }, async (t) => {
+  // Under a user id of the test's own, so the folder is no real daemon's.
+  const uid = 2_000_000_000 + process.pid;
+  t.mock.method(process, "getuid", () => uid);
+  const dir = codexDaemonDir();
+  mkdirSync(dir, { mode: 0o700 });
+  const sock = join(dir, "live");
+  const server = createServer(() => {});
+  await new Promise((resolve) => server.listen(sock, resolve));
+  try {
+    const root = mkdtempSync(join(tmpdir(), "o-"));
+    const [clone, home] = [join(root, "c"), join(root, "h")];
+    for (const d of [clone, home]) mkdirSync(d);
+    const settings = (harness) => {
+      ensureHarnessHomes(harness, {}, home);
+      return harnessOuterSettings({ harness, domains: [], writable: [clone], clone, home, env: {}, credentials: [], bwrapPath: writeOuterBwrap(harness, join(root, harness)) });
+    };
+    assert.deepEqual(["claude", "copilot", "codex"].map((h) => settings(h).filesystem.denyRead.includes(sock)), [true, true, false]);
+    if (noSrt) return;
+    const file = join(root, "outer.json");
+    writeFileSync(file, JSON.stringify(settings("codex")));
+    const probe = `import json, os, stat, sys
+d = sys.argv[1]
+print(json.dumps([[l.split()[4] for l in open("/proc/self/mountinfo") if l.split()[4].startswith(d)], os.listdir(d), stat.S_IMODE(os.stat(d).st_mode)]))`;
+    const r = spawnSync("srt", ["-s", file, "--", "python3", "-c", probe, dir], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(r.stdout || "null"), [[dir], [], 0o700], r.stderr);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

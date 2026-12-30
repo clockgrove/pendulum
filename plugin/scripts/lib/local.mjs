@@ -2314,9 +2314,9 @@ export function socketFilter(arch = process.arch) {
  * bwrapTunLoop): only among bubblewrap's own options (before the first --), only once, and only where the host has the
  * device: without it bubblewrap would refuse to start, and outerProbe says "no /dev/net/tun" instead.
  */
-export const bwrapSocketsScript = (realBwrap, filter, tun = null, binds = [], views = []) => `#!/bin/sh
+export const bwrapSocketsScript = (realBwrap, filter, tun = null, binds = [], fresh = []) => `#!/bin/sh
 # Pendulum: bubblewrap for a sandbox that allows unix sockets, with the seccomp program beside it (local.mjs).
-${tun ? bwrapTunLoop(tun) : ""}${binds.length || views.length ? bwrapLastLoop(binds, views) : ""}exec ${JSON.stringify(realBwrap)} ${filter ? `--seccomp 8 "$@" 8<${JSON.stringify(filter)}` : `"$@"`}
+${tun ? bwrapTunLoop(tun) : ""}${binds.length || fresh.length ? bwrapLastLoop(binds, fresh) : ""}exec ${JSON.stringify(realBwrap)} ${filter ? `--seccomp 8 "$@" 8<${JSON.stringify(filter)}` : `"$@"`}
 `;
 
 const bwrapTunLoop = (tun) => `first=1; prev=""; added=""; [ -c ${JSON.stringify(tun)} ] || added=1
@@ -2329,34 +2329,22 @@ for a do
 done
 `;
 
-const codexDaemonDir = (uid = process.getuid?.() ?? 0) => `/tmp/codex-daemon-${uid}`;
-
 /**
- * Codex guards its daemon's folder (/tmp/codex-daemon-<uid>) in the sandbox it makes for each command, at every place
- * the mount table shows that file system. WSL mounts the root disk a second time, at /mnt/wslg/distro: where /tmp is on
- * that disk, the folder is there too, but the outer sandbox hides /mnt/wslg under an empty read-only directory, so Codex
- * could not make its guard's mount point and no command ran. [[hidden, path]]: each such `path` under one of `hidden`,
- * the directories the outer sandbox hides whole (never /run, where it hides single entries).
+ * Codex's own folder for its background service's sockets. It runs no command where that folder is missing, open to
+ * others or has anything mounted inside, even under another mount, and it guards the folder at every place the mount
+ * table shows that file system (WSL shows the root disk again under /mnt/wslg, which the outer sandbox hides). So a
+ * Codex stage gets an empty one on a file system of its own, and no socket in the machine's is hidden one by one (#1951).
  */
-export function codexDaemonViews({ mounts = readOr("/proc/self/mountinfo"), uid = process.getuid?.() ?? 0, hidden = ["/mnt/wslg", "/tmp/.X11-unix"] } = {}) {
-  const dir = codexDaemonDir(uid);
-  const table = String(mounts || "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 5).map((f) => ({ dev: f[2], root: f[3], at: f[4] }));
-  // The mount that holds the folder: the deepest one above it, the later of two at one place.
-  const own = table.filter((m) => within(dir, m.at)).reduce((a, m) => (a && a.at.length > m.at.length ? a : m), null);
-  if (!own) return [];
-  const inDisk = join(own.root, relative(own.at, dir));
-  const views = table.filter((m) => m !== own && m.dev === own.dev && within(inDisk, m.root)).map((m) => join(m.at, relative(m.root, inDisk)));
-  return [...new Set(views)].flatMap((v) => hidden.filter((h) => within(v, h)).map((h) => [h, v]));
-}
+export const codexDaemonDir = (uid = process.getuid?.() ?? 0) => `/tmp/codex-daemon-${uid}`;
 
 /**
  * bubblewrap's last mounts, before the command's separator, over whatever srt mounted there. `binds` ([[from, to]]): each
- * `to` is `from` in the sandbox. `views` (codexDaemonViews): each hidden directory empty again but for that folder.
+ * `to` is `from` in the sandbox. `fresh`: directories that are there on the host, each empty and private in the sandbox.
  */
-const bwrapLastLoop = (binds, views) => `first=1; bound=""
+const bwrapLastLoop = (binds, fresh) => `first=1; bound=""
 for a do
   if [ "$first" = 1 ]; then set --; first=0; fi
-  if [ -z "$bound" ] && [ "$a" = "--" ]; then set -- "$@"${binds.map(([from, to]) => ` --bind ${shq(from)} ${shq(to)}`).join("")}${[...new Set(views.map(([h]) => h))].map((h) => ` --tmpfs ${shq(h)}${views.filter(([v]) => v === h).map(([, p]) => ` --dir ${shq(p)}`).join("")} --remount-ro ${shq(h)}`).join("")}; bound=1; fi
+  if [ -z "$bound" ] && [ "$a" = "--" ]; then set -- "$@"${binds.map(([from, to]) => ` --bind ${shq(from)} ${shq(to)}`).join("")}${fresh.map((d) => ` --perms 0700 --tmpfs ${shq(d)}`).join("")}; bound=1; fi
   set -- "$@" "$a"
 done
 `;
@@ -2366,14 +2354,14 @@ done
  * null without bubblewrap, or without a program for this architecture and a `tun` (bwrapSocketsScript). `dir` must be
  * one no sandbox may write, since srt runs the wrapper on the host.
  */
-export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch, tun = null, binds = [], views = []) {
+export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch, tun = null, binds = [], fresh = []) {
   const filter = socketFilter(arch);
   if (!bwrap || (!filter && !tun)) return null;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const f = filter ? join(dir, "sockets.bpf") : null;
   if (f) writeFileSync(f, filter, { mode: 0o644 });
   const p = join(dir, "bwrap");
-  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f, tun, binds, views), { mode: 0o755 });
+  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f, tun, binds, fresh), { mode: 0o755 });
   return p;
 }
 
@@ -2421,9 +2409,10 @@ export function codexStageSessions(dir, env = {}, home = homedir()) {
  * the outer sandbox: everything still leaves through srt's proxy.
  */
 export function writeOuterBwrap(harness, dir, bwrap = whichPath("bwrap", process.env), binds = []) {
-  // Codex cannot make its daemon's folder itself in there, where /tmp is read-only, and runs no command without it.
-  if (harness === "codex" && osPlatform() === "linux") mkdirSync(codexDaemonDir(), { recursive: true, mode: 0o700 });
-  return writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null, binds, harness === "codex" ? codexDaemonViews() : []);
+  // Made here to be mounted on: /tmp is read-only in there.
+  const fresh = harness === "codex" && osPlatform() === "linux" ? [codexDaemonDir()] : [];
+  for (const d of fresh) mkdirSync(d, { recursive: true, mode: 0o700 });
+  return writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null, binds, fresh);
 }
 
 /**
@@ -3109,7 +3098,7 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
     // it in ~/.codex, denied when CODEX_HOME is elsewhere).
     filesystem: {
       // drives: the Windows drives (windowsDrives), hidden but for what is allowed there.
-      denyRead: [...hid.denyRead, ...hidden, ...drives, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
+      denyRead: [...hid.denyRead, ...hidden, ...drives, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : []), ...(harness === "codex" ? [codexDaemonDir()] : [])], home })])],
       // Pendulum's per-stage roots are denied whole, socket or not (stageRoots: other stages' temp directories and
       // relays, and what they make after this one starts; srt leaves out a root that is not there). srt binds what this
       // stage may write or read (hiddenHome's list) back inside them, and its relay's socket directory stays readable.
