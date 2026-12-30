@@ -82,7 +82,7 @@ import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
 import { firstRuns, firstRunsText, landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
-import { dropOwned, privateTmp, removeTree, writeNew } from "./lib/fsafe.mjs";
+import { dropOwned, privateTmp, removeTree, writeOwn } from "./lib/fsafe.mjs";
 import { MASKED_FILES, plainOnly, readMarked } from "./lib/seal.mjs";
 import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
@@ -1513,7 +1513,8 @@ async function keepTranscripts(root, repo, ws, closedAt) {
     for (const usage of usageDirs(ws)) {
       if (!lstatSync(usage, { throwIfNoEntry: false })?.isDirectory()) continue;
       const dest = (name) => {
-        kept ??= mkdtempSync(join(root, `${repo.owner}.${repo.name}-${basename(ws)}-`));
+        // One archive per close: a cleanup that could not remove the folder copies over its own files the next time.
+        kept ??= join(root, `${repo.owner}.${repo.name}-${basename(ws)}-${closedAt.getTime()}`);
         const dir = join(kept, basename(usage));
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         return join(dir, name);
@@ -1524,7 +1525,7 @@ async function keepTranscripts(root, repo, ws, closedAt) {
       if (lstatSync(transcript, { throwIfNoEntry: false })?.isDirectory()) await cp(transcript, dest("transcript"), { recursive: true, filter: plainOnly });
       for (const name of MASKED_FILES) {
         const bytes = readMarked(usage, name);
-        if (bytes) writeNew(dest(name), bytes);
+        if (bytes) writeOwn(dest(name), bytes);
       }
     }
   } finally {

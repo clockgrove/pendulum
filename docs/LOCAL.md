@@ -213,7 +213,7 @@ The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review`
 
 ### Each Objective's clone
 
-`serve` deletes git-excluded `.pendulum/<issue>/` on closure, keeping masked transcripts and stage logs privately in `~/.config/pendulum/transcripts/` for 14 days.
+`serve` deletes git-excluded `.pendulum/<issue>/` on closure, keeping transcripts and stage logs, known secrets masked, in `~/.config/pendulum/transcripts/` for 14 days.
 Fetch-only installs seed caches via `.pendulum/seed/`.
 
 Dependencies persist between stages.

@@ -33,6 +33,11 @@ test("closed Objectives lose their checkout immediately and their private stage 
   assert.equal(existsSync(loop.ws(2)), false);
   assert.equal(archives().length, 2);
 
+  // A folder that could not be removed whole is copied into the same archive at the next cleanup.
+  writeFileSync(join(stage(2, "usage-work-1"), "events.jsonl"), "3");
+  await loop.cleanupClosed(new Map([[2, new Date(first + day).toISOString()]]), first + 2 * day);
+  assert.equal(archives().length, 2);
+
   await loop.cleanupClosed(new Map(), first + 14 * day);
   assert.equal(archives().length, 1);
   const kept = join(root, archives()[0]);
