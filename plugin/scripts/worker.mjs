@@ -819,6 +819,19 @@ export function workResolution(rebase, outbox, head) {
   return { from: rebase.start, to: head };
 }
 
+/** The stage's hand-over: its checker, and what posts it at the end. Merge and install Blocks can apply the exit themselves, even before the first work pass. */
+function openWorkHandover({ repo, issue, token }, st, { io, outbox, branch, defaultBranch }) {
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
+  const splitOnPr = () => !String(st.pr?.body || "").includes(prFooter(issue, false));
+  const prepareHandover = (end, splitPart) => finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart, end: { ...end, failed: end.failed || st.publishRefused } });
+  st.postHandover = async (pending) => {
+    st.postHandover = null;
+    pending ??= await prepareHandover({ validation: st.validation ?? { mergeStopped: true } }, splitOnPr());
+    await drive(workExitSteps(st, pending), handoverStep(repo, token));
+  };
+  return { handover, splitOnPr, prepareHandover };
+}
+
 export function mergeInstallers({ inputs, deadlineAt }, st, { install, installTree, childBase, afterMerge }, on) {
   let installed;
   const run = async () => {
@@ -1535,15 +1548,7 @@ async function main() {
   // then its one more pass or a regeneration fix pass): a conflict left unresolved after it was cut off is the provider's stop
   // (logic.mjs decideExit `conflictPass`).
   let conflictPass = null;
-  // Merge and install Blocks can apply the exit themselves, even before the first work pass.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const splitOnPr = () => !String(st.pr?.body || "").includes(prFooter(issue, false));
-  const prepareHandover = (end, splitPart) => finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart, end: { ...end, failed: end.failed || st.publishRefused } });
-  st.postHandover = async (pending) => {
-    st.postHandover = null;
-    pending ??= await prepareHandover({ validation: st.validation ?? { mergeStopped: true } }, splitOnPr());
-    await drive(workExitSteps(st, pending), handoverStep(repo, token));
-  };
+  const { handover, splitOnPr, prepareHandover } = openWorkHandover(job, st, { io, outbox, branch, defaultBranch });
   const installs = mergeInstallers(job, st, { install, installTree, childBase, afterMerge: setup.afterMerge }, { ...ends, installDeps });
   const { mergeInstall, blockedOnMerge } = installs;
   const installOnMerge = async () => (!rebase.scripts.behind || await rebase.scripts.recheck()) && installs.installOnMerge();

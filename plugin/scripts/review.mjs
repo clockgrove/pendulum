@@ -3560,23 +3560,26 @@ async function main() {
   // The review goes up on the head the reviewer read (its commit_id is the head Pendulum's review covers from here:
   // coveredHead), and only while GitHub's head is still Pendulum's: a push by anyone else since (a maintainer's) is no
   // head this review read, so only the hand-over goes out and the review runs again on it, as validatedOn does.
-  let postedAt = null;
-  if (post) {
+  const movedWhileRead = async () => {
     // A stop comes first (stop.mjs confirmRunning): a stopped Objective gets no review label back and no exit of this stage.
     const moved = await headMovedFrom({ repo, prNumber: st.pr.number, own: outbox.expected() || read.head, token, before: beforeMove });
-    if (moved) {
-      if (await refusedEnd()) return;
-      const reason = `PR #${st.pr.number}'s head moved to ${moved.slice(0, 7)} while the reviewer read ${read.head.slice(0, 7)}; no review is posted and the review runs again on the new head`;
-      log(reason);
-      await finish("delivered", reason);
-      return;
-    }
+    if (!moved || (await refusedEnd())) return !!moved;
+    const reason = `PR #${st.pr.number}'s head moved to ${moved.slice(0, 7)} while the reviewer read ${read.head.slice(0, 7)}; no review is posted and the review runs again on the new head`;
+    log(reason);
+    await finish("delivered", reason);
+    return true;
+  };
+  let postedAt = null;
+  const postRead = async () => {
+    if (await movedWhileRead()) return false;
     const posted = await postReview(repo, st.pr.number, { body: post.body, comments, commitId: read.head }, token);
     postedAt = read.head;
     // The review this stage's reviewer raised its findings in (#546): the report counts them against this stage.
     await progress.findings({ pr: st.pr.number, reviews: [posted.review?.id] });
     log(`posted review with ${placeholder ? "no line findings (placeholder in the body: nothing to answer)" : `${comments.length} comment(s)`}${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}, answered from there` : ""}`);
-  }
+    return true;
+  };
+  if (post && !(await postRead())) return;
   // What this stage's review covers as it goes (#350, coverAfter), recorded on the PR (recordCovered): its own answer and
   // fix passes, unless they applied maintainers' decisions in new commits or wrote more than the findings and failures
   // asked or did it by a new mechanism (answerGate); the answer to a pass that read such commits (`scope.answer`), held
