@@ -5810,23 +5810,30 @@ export class Local {
     if (own && this.cacheSlot.pids) own.use = { ...own.use, host: this.cacheSlot.pids };
     if (win && stage) holders = holdingNow(holders, { root: proc });
     const cache = this.cacheSlot && holders.find((h) => h.file === this.cacheSlot.file);
-    const next = { repo: this.repoFull, stage, cmd: this.solo };
-    // Price a yield against this same reading. Only the refresh's place and resident memory come back.
-    const read = (without = false) => {
-      const slots = without ? holders.filter((h) => h !== cache) : holders;
+    // Only one writer can claim a refresh. Even an earlier notice must leave no turn while it runs.
+    const writer = holders.some((h) => h.stage === "refresh");
+    // Return the departing holders' places and resident memory, only our own under this loop's limit.
+    const read = (without) => {
+      const empty = without === "all";
+      const slots = empty ? [] : without ? holders.filter((h) => h !== cache) : holders;
+      const gone = empty ? holders : without && cache ? [cache] : [];
       const extra = this.cacheSlot && !without ? 1 : 0;
-      const freed = without ? cache?.use?.bytes ?? 0 : 0;
-      const available = pressure.memAvailable === null ? null : pressure.memAvailable + freed;
-      const mine = left === null ? null : { running: running + extra, left: left + freed, files };
+      const active = empty ? 0 : running + extra;
+      const freed = (list) => list.reduce((sum, h) => sum + (h.use?.bytes ?? 0), 0);
+      const available = pressure.memAvailable === null ? null : pressure.memAvailable + freed(gone);
+      const mine = left === null ? null : { running: active, left: left + freed(gone.filter((h) => files.has(h.file))), files };
+      const next = { repo: this.repoFull, stage: empty ? "refresh" : stage, cmd: this.solo };
       const cpu = win && stage ? cpuRoom(win.cpu, slots.length, takenSince(slots, win.cpu.from), { use, next, cpus: pressure.cpus, holders: slots, memory: { available, keep: limits.pressure.memAvailable }, mine }) : null;
       // A refresh counts for an empty loop's exception, but never against its Objective cap.
-      const room = machineRoom({ running: running + extra, cap: cap + extra, budget: budget.stages, held: slots.length, pressure: { ...pressure, memAvailable: available }, limits: limits.pressure, cpu, urgent, stage });
-      return { ...room, refreshing: slots.find((h) => h.stage === "refresh" && h.earned)?.repo, waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }) };
+      const room = machineRoom({ running: active, cap: cap + extra, budget: budget.stages, held: slots.length, pressure: { ...pressure, memAvailable: available }, limits: limits.pressure, cpu, urgent, stage: next.stage });
+      if (empty) return room;
+      const waiting = urgentElsewhere({ dir, repo: this.repoFull, cpu });
+      return { ...room, waiting: writer ? waiting.filter((w) => w.stage !== "refresh") : waiting };
     };
     const room = read();
     const { cpu } = room;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
-    return { ...room, stage, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), withoutCache: () => read(true), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
+    return { ...room, stage, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), withoutCache: () => read("cache"), emptyRefresh: writer ? null : () => read("all"), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
   }
 
   /** The last dispatch's rank, raised by the Objective's current priority. */
@@ -5867,11 +5874,11 @@ export class Local {
     const able = this.stopping ? [] : stageOrder(this.ableStarts(stages));
     const urgent = urgentOf(able);
     // Announce the refresh at its own price, even at the Objective cap.
-    const refresh = slots && !urgent.length && this.cacheTurn();
-    const stage = refresh ? "refresh" : startKind(able[0]);
-    const box = refresh || able.length ? slots.look(stage) : null;
+    const ordinary = able.length ? slots.look(startKind(able[0])) : null;
+    const refresh = !urgent.length && slots?.turn?.(ordinary);
+    const box = refresh || ordinary;
     const ready = refresh ? 1 : Math.min(able.length, box?.capLeft ?? able.length);
-    const kinds = refresh ? [stage] : able.slice(0, ready).map(startKind);
+    const kinds = refresh ? ["refresh"] : able.slice(0, ready).map(startKind);
     this.writeUrgent({ stages: kinds, issues: urgent.slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
     return able;
   }
@@ -5970,8 +5977,20 @@ export class Local {
     };
     // Held slots no start is promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
-    // A waiting turn lives in the loop's notice until the running refresh takes its slot.
-    const refreshAhead = (room) => room.refreshing ?? room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (this.cacheTurn() ? this.repoFull : null);
+    // Price the empty machine once per tick from the same reading as the start or notice.
+    let empty;
+    const turn = (room) => {
+      const plan = this.cachePlan();
+      if (!this.cacheTurn(plan)) return null;
+      const read = room ?? look("refresh");
+      if (!read.emptyRefresh) return null;
+      empty ??= read.emptyRefresh();
+      if (empty.room) return empty;
+      if (!plan.said) log(`validation cache: refresh of ${plan.sha} cannot fit even with no stages running (${empty.why})`);
+      plan.said = true;
+      return null;
+    };
+    const refreshAhead = (room) => room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (turn(room) ? this.repoFull : null);
     const available = (stage, urgent) => {
       const room = look(stage, !!urgent);
       const refresh = !urgent && refreshAhead(room);
@@ -6079,7 +6098,7 @@ export class Local {
     };
     const opens = (order = []) => this.machineBox(busy(), order.length ? startKind(order[0]) : now.stage, held, !!urgentOf(order).length).opens;
     const notes = (picks) => [...estimates, ...picks.flatMap((n, i) => held[i]?.besideCpu ? [besideCpu(n)] : [])];
-    return { take, reserve, picks, left, look, box: () => now, start, spare, reclaim, opens, notes };
+    return { take, reserve, picks, left, look, turn, box: () => now, start, spare, reclaim, opens, notes };
   }
 
   /** Share one sampler. A refresh has no Objective to pause, resume or hand off. */
@@ -6332,7 +6351,7 @@ export class Local {
       this.cacheOrdinary = earned && uses.id === id;
       if (earned && !this.cacheOrdinary) this.cacheUses = null;
       if (busy && !this.cacheOrdinary) return false;
-      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh", earned: this.cacheOrdinary } });
+      const slot = takeSlot({ dir: box.dir, budget: box.budget, fits: box.fits, holder: { repo: this.repoFull, cmd: "refresh", stage: "refresh" } });
       if (!slot) return false;
       this.cacheSlot = { ...slot, stage: "refresh", pids };
       // Recheck beside the actual claim, before recording an attempt or delaying a waiting start.

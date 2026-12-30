@@ -419,13 +419,14 @@ test("#1927 clones from a previous copy cannot earn another turn", async () => {
   assert.deepEqual([before, after], [1, 0]);
 });
 
-test("#1927 ordinary starts wait for the earned refresh to finish even with a spare place", async () => {
-  const { loop, slots, fresh } = await scheduled(2);
+test("#1927 an ordinary start takes a spare place beside a running earned refresh", async () => {
+  const { loop, slots, fresh, held } = await scheduled(2);
   await fresh();
   await fresh();
   const during = slots.take(1);
+  const together = held();
   await loop.cacheRun;
-  assert.deepEqual([during, slots.take(1)], [0, 1]);
+  assert.deepEqual([during, together], [1, 2]);
   slots.spare();
 });
 
@@ -515,21 +516,39 @@ function measured(t, { refresh = 1, review = 1 } = {}) {
   return { loop, slots, sample, machine };
 }
 
-test("#1927 lighter starts here and elsewhere wait while an earned refresh needs more memory", (t) => {
-  const { loop, slots, machine, sample } = measured(t, { refresh: 3 });
+function earned(t) {
+  const { loop, slots, machine, sample } = measured(t, { refresh: 4 });
   sample("o/b", "work", 1);
   sample("o/b", "review", 1);
   const cache = loop.results();
   loop.cacheRead = loop.settingsRead;
   loop.cachePending = { cache, sha: "a" };
   loop.cacheUses = { key: cache.key, id: false, count: 2 };
-  takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "work" } });
   const peer = local({ machine: loop.machine, repoFull: "o/b" });
   const other = peer.takeSlots(peer.machineBox(0), new Map());
+  return { loop, slots, machine, other };
+}
+
+test("#1927 an earned refresh too large for the empty machine holds no start here or elsewhere", (t) => {
+  const { loop, slots, other } = earned(t);
+  const lines = logged(t);
   const here = slots.take(1);
   slots.spare();
   loop.sayReady([], slots);
-  assert.deepEqual([here, other.take(1)], [0, 0]);
+  assert.deepEqual([here, other.take(1), lines.length], [1, 1, 1]);
+});
+
+test("#1927 an earned refresh that fits after stages end keeps its turn until a refresh takes a slot", (t) => {
+  const { loop, slots, machine, other } = earned(t);
+  const work = takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "work", use: { bytes: 2 ** 31 } } });
+  loop.sayReady([], slots);
+  assert.deepEqual([slots.take(1), other.take(1)], [0, 0]);
+  work.release();
+  fakeProc(loop.machine.proc, { availGb: 9 });
+  assert.equal(other.take(1), 0);
+  // Another writer wins the slot before the waiting loop can renew its notice.
+  takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "refresh" } });
+  assert.equal(other.take(1), 1);
 });
 
 function refreshing(t, prices) {
