@@ -23,7 +23,7 @@ import { STAGE_RECORD } from "./stage-host.mjs";
 import { PLUGIN_ROOT, branchIdentity, branchSettings, checkoutState, endInstall, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, lockfilesDigest, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv } from "./lib/harness.mjs";
 import { githubNow, getPr, mirrorComments, addLabels, rest as restCall, upsertComment, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, primeWriters, readWatched, markReady } from "./lib/github.mjs";
-import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandFailed, log, mask, parseArgs, redactSecrets, resolveInputs, setOutput, splitValidation } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
@@ -2001,7 +2001,7 @@ async function main() {
   // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
   // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death
   // that leaves its red standing (exitValidation); a deadline or budget reached during it is that cap.
-  const evidenceOk = !!st.pr && validationOutweighs(validation, inputs.validation.length);
+  const evidenceOk = !!st.pr && validationOutweighs(validation, splitValidation(inputs.validation).whole.length);
   // A PR that started conflicting during validation is not red: every other gate still decides, and a delivered exit
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;

@@ -61,7 +61,7 @@ import { PRIORITIES, metaOf, metaProblems, SIZE_CHECK, draftNote, filedLabels, i
 import { act, endLease } from "./lib/act.mjs";
 import { dropActive } from "./lib/active.mjs";
 import { stateSettings, EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, aheadRefs, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, keptTimeline, mergedPartsOf, holds as holdsLease, leaseOf, prFact, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, stageRuns, startStage, takeLease, ownLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, settingList, splitValidation, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -6200,7 +6200,7 @@ export class Local {
       }
       const install = installCommand(clone, inputs.install);
       if (install) await run("install", install, (probe) => installDeps(clone, install, { env: { ...base, ...shell }, timeoutMs: remainingMs(deadlineAt), tools: installTools(clone, inputs.install), probe }));
-      for (const c of inputs.validation.map(commandText)) await run("validation", c, (probe) => throughOutages("validation", () => sandboxSh(clone, c, { env: base, extraEnv: { ...shell, PENDULUM_DB_WRAP: "1", GITHUB_SHA: now.rev }, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
+      for (const c of splitValidation(inputs.validation).whole.map(commandText)) await run("validation", c, (probe) => throughOutages("validation", () => sandboxSh(clone, c, { env: base, extraEnv: { ...shell, PENDULUM_DB_WRAP: "1", GITHUB_SHA: now.rev }, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
       const found = violationGaps(commands.flatMap((c) => c.lines));
       const spec = input("worker_secrets", { env }) || "";
       // With the relay, each provider it holds a key for is reached through it alone: its host refused to a command is no gap.

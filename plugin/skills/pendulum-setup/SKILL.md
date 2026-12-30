@@ -51,4 +51,4 @@ Adding or removing accounts: [reference.md](reference.md).
 
 ## After
 
-On a yes, land the workflow file by pull request ([reference.md](reference.md)). Then run the pendulum-doctor skill; show its lines. Recommend listing the test runner in `--validation`, taking a test file or filter, so answer rounds can settle findings by test. End with what is left: the user merges it, then says what to build (the pendulum-file skill).
+On a yes, land the workflow file by pull request ([reference.md](reference.md)). Run the pendulum-doctor skill and show its results. Recommend a test runner accepting a file or filter in `--validation`. Use `named:` if another command runs the suite. The user merges the PR, then says what to build (pendulum-file).

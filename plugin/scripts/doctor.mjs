@@ -22,7 +22,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, actionsRefused, activeBranchRulesets, blockedByRelations, commitChecks, permissionRefused, requiredChecks, rulesOn, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, splitValidation, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -1279,7 +1279,7 @@ async function mergeChecks({ inputs, repo, token, actions, repository, workflow,
   const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
   out.push(...crossRows, ...pathRows, ...workflowNameRows(text, list));
-  if (ci.pendulumParses === false) out.push(FAIL("workflow file", "GitHub cannot parse .github/workflows/pendulum.yml (it lists the file by its path, not its name) and runs none of it", "fix its YAML; quote a value that holds \": \", such as validation commands marked serial:"));
+  if (ci.pendulumParses === false) out.push(FAIL("workflow file", "GitHub cannot parse .github/workflows/pendulum.yml (it lists the file by its path, not its name) and runs none of it", "fix its YAML; quote a value that holds \": \", such as validation commands marked serial: or named:"));
   return out;
 }
 
@@ -2346,9 +2346,13 @@ export async function pathCheckAttrRows({ inputs, checkout, env = process.env, a
 
 /** What a finding's named test would run, including local mode's override. Never start a validation command here. */
 export async function namedTestChecks(validation, read, override) {
-  const commands = override ? stageCommands({ PENDULUM_LOCAL_VALIDATION: override }).validation : validation;
+  const commands = override ? settingList(override) : validation;
   const out = [];
-  for (const cmd of commands) {
+  if (commands.length && !splitValidation(commands).whole.length) {
+    const setting = override ? "PENDULUM_LOCAL_VALIDATION" : "validation";
+    out.push(FAIL("validation", `${setting} lists only single-test runners, leaving nothing for the validation pass`, `add a command without the named: mark to ${setting}`));
+  }
+  for (const cmd of commands.map(commandText)) {
     const scope = await fixedSelection(cmd, read);
     if (scope?.tests) out.push(WARN("named test", `${cmd} cannot run one test for a review finding because ${scope.why}`, scope.fix));
   }
@@ -2367,9 +2371,8 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   else if (source === "unrecognised") out.push(WARN("lockfile", "no lockfile recognised", "set install: <command> or install: none"));
   else if (noTool.length) out.push(WARN("lockfile", `${lockfiles}; ${noTool.map((i) => `${i.tool} is not found here`).join(", ")}, so every stage's install fails unless setup installs it`, `install ${noTool.map((i) => i.tool).join(" and ")} in the setup command, or set install: to the command this repository needs (install: none skips)`));
   else out.push(PASS("lockfile", auto.length ? lockfiles : install));
-  const validation = inputs.validation.map(commandText);
-  for (const cmd of validation) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
-  out.push(...(await namedTestChecks(validation, checkoutIo(checkout).read, local && (env.PENDULUM_LOCAL_VALIDATION || wf.PENDULUM_LOCAL_VALIDATION))));
+  for (const cmd of inputs.validation.map(commandText)) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
+  out.push(...(await namedTestChecks(inputs.validation, checkoutIo(checkout).read, local && (env.PENDULUM_LOCAL_VALIDATION || wf.PENDULUM_LOCAL_VALIDATION))));
   const budget = String(inputs.budgetCommand || "").trim();
   if (budget) out.push(await commandCheck("budget command", budget, { checkout, env, missing: "setup may install it" }));
   if (!inputs.validation.length) out.push(WARN("validation", "no validation commands", "set validation: so Pendulum has a feedback loop"));
@@ -2965,7 +2968,7 @@ export function localDatabaseChecks({ checkout, env = process.env, wf = readWork
   const shown = signals.length > 3 ? [...signals.slice(0, 3), `${signals.length - 3} more`] : signals;
   const uses = `this repository uses Postgres (${shown.join("; ")}) and PENDULUM_LOCAL_DB is off`;
   const db = "set PENDULUM_LOCAL_DB=1 (a throwaway Postgres per validation command; needs the Postgres server binaries, initdb and pg_ctl)";
-  const local = settingList(pick("PENDULUM_LOCAL_VALIDATION")).map(commandText);
+  const local = splitValidation(settingList(pick("PENDULUM_LOCAL_VALIDATION"))).whole.map(commandText);
   if (local.length) {
     const fix = `confirm none of those needs Postgres, and leave out of PENDULUM_LOCAL_VALIDATION any that does (the required checks run it on GitHub)${darwin ? "" : `, or ${db}`}`;
     return [WARN("local database", `${uses}; PENDULUM_LOCAL_VALIDATION still runs ${local.join(", ")} locally, in sandboxes with no route to this machine's services`, fix)];

@@ -72,13 +72,15 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands; doctor names which. Mark a command `serial:` to run it alone, after those before it (`'pnpm build, serial: pnpm test'`, YAML-quoted). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists commands separated by commas or newlines. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. The agent runs tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs validation commands together. Review waits for required checks by default (`review_validation: checks`). Set `review_validation: local` to run commands too.
 
-Keep PR CI light: `pull_request` runs fast checks a change touches, `merge_group` the full suite, and `validation` what workers run before pushing. With a queue, doctor warns (`ci split`) on a workflow with no `if:`.
+Prefix a command with `serial:` to run it alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML value), replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, even in plan proofs. A whole command or required check must run the same tests. Doctor rejects lists containing only `named:` entries.
 
-`budget_command` (`PENDULUM_BUDGET_COMMAND`): the test-budget command, run after the validation commands; a red goes to the fix pass.
+Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge_group`. With a queue, doctor warns (`ci split`) on workflows lacking `if:`.
 
-List a runner accepting a file or filter. Replies name a listed command and test (`npx vitest run src/parse.test.ts`). Failing on the finding's code and passing on the head resolves it. Doctor warns about commands that cannot run one test.
+`budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
+
+A test resolves a finding by failing before the fix and passing on the head. For `named:`, the head output must show that only the requested tests ran and passed. Doctor warns about runners that cannot select one test.
 
 ## Generated files
 
