@@ -29,6 +29,7 @@ import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
 import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { drive } from "./lib/steps.mjs";
 import { stageFailed, stageSetup } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -57,7 +58,7 @@ import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } fro
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -138,6 +139,13 @@ export async function answerGuard({ repo, issue, check, decisions, label, appId 
   }
   await finish("question", answer.open, { whole: answer.whole === true });
   return true;
+}
+
+/** A stop before the worker commits to its exit leaves the hand-over untouched. */
+export function* workExitSteps(st, pending) {
+  yield { await: holdIfStopped() };
+  yield { await: beforeExit?.(true) };
+  yield* pending.post(st);
 }
 
 /** A Block always carries the stage's latest open PR, even when a gate supplies none. Questions choose their own. */
@@ -860,7 +868,7 @@ async function main() {
   const token = { token: keeper.getter, notice: st.access.notice, cache: reads };
   async function applyWork(fields) {
     await settleExit();
-    const exit = workExit({ issue, pr: st.pr, inputs }, fields);
+    const exit = workExit({ issue, pr: st.pr, inputs }, handoverExit(st, fields));
     // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
     const result = await applyExitNow(repo, { ...exit, card: false, rebase: rebasing }, token);
     lastApplied = appliedExit(exit, result);
@@ -899,7 +907,7 @@ async function main() {
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null, whole = false) => {
     st.watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait, delivers, whole);
+    return finishNow(exit, handoverExit(st, { reason }).reason, outage, usageLimit, wait, delivers, whole);
   };
   const ends = { finish, block: applyWork, gateExit };
   const pauseRead = async () => (local && st.pauseNow ? st.pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null);
@@ -1990,7 +1998,7 @@ async function main() {
     const failed = changed || !pushed || (!st.pr && delta.count > 0) || handoverRed || publishRefused;
     const late = !!previous && !previous.refused && (validation?.green || validation?.handedOff);
     const end = { harness: { ...rec, ok: rec.ok || evidenceOk }, validation, planHeld, question: !!planNeeds, late, failed };
-    return finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart: splitNow(), end }, token);
+    return finishHandover(repo, { checker: handover, issue, branch, base: defaultBranch, splitPart: splitNow(), end });
   };
   let pending = await workHandover();
 
@@ -2123,13 +2131,7 @@ async function main() {
       }
     }
   }
-  // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no ready
-  // mark, no review label); the stop's end stands.
-  await holdIfStopped();
-  // The exit begins here (stop.mjs confirmRunning `commit`): a stop after this read ends nothing, and the dispatcher's
-  // stopped pass tidies the ready mark and review label this exit may leave.
-  await beforeExit?.(true);
-  st.pr = await pending.post(st.pr);
+  await drive(workExitSteps(st, pending), handoverStep(repo, token));
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, withFirstNote(io.files()["note.md"], decision.exit === "blocked" ? firstNote : ""), token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).

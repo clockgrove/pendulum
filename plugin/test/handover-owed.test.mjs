@@ -305,7 +305,7 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   // One fix pass, handed the hand-over's red (the branch alone was green), then the hand-over passed on that head.
   const asked = readFileSync(prompts, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual([asked.length, asked[0].includes(HANDOVER_RED)], [1, true]);
-  assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
+  assert.deepEqual(recorded, [["one two three four five six seven\n", { head, failed: budget }], ["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
 });

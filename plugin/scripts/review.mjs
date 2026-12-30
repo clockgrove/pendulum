@@ -47,7 +47,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { answerDue, answersOf, postAnswers, readAnswers, repliesOf } from "./lib/answers.mjs";
-import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, finishHandover, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
+import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, finishHandover, handoverStep, handoverExit, handoverPosted, handoverRebase, noReviewReason, openHandoff, reviewUnread, postNote, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, PARTS_FILE, pathChecksOnPr } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1695,15 +1695,13 @@ const foundAtStart = (repo, at, token) => sameMoment(async () => {
 let beforeExit = null;
 // The exit the stage applied last (session.mjs appliedExit), for its exit line's "what to do" (endStep).
 let lastApplied = null;
-const applyExit = async (...args) => {
-  await holdIfStopped();
-  await beforeExit?.();
-  if (!commitExit()) await parked();
-  // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
-  const r = await applyExitNow(args[0], { ...args[1], card: false }, ...args.slice(2));
-  lastApplied = appliedExit(args[1], r);
-  return r;
-};
+
+/** The pre-review pass may continue. Only the answer's final exit commits to ignoring later stops. */
+export function* reviewExitSteps(st, pending, { pre = false, moved = false } = {}) {
+  yield { await: holdIfStopped() };
+  if (!pre) yield { await: beforeExit?.(!moved) };
+  if (pending) yield* pending.post(st);
+}
 
 export async function reviewUnready({ pr, agentError }, on) {
   if (agentError) {
@@ -2122,6 +2120,16 @@ async function main() {
   const { repo, sealKey, deadlineAt, local, reads, protectedList } = set;
   // What the stage's end reads, whichever path ends it (its finish, a stop, a cancelled job): every variable the stage sets as it goes.
   const st = { checkout: set.checkout };
+  async function applyExit(r, fields, opts) {
+    await holdIfStopped();
+    await beforeExit?.();
+    if (!commitExit()) await parked();
+    // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
+    const exit = handoverExit(st, fields);
+    const result = await applyExitNow(r, { ...exit, card: false }, opts);
+    lastApplied = appliedExit(exit, result);
+    return result;
+  }
   const records = [];
   st.passes = 0;
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
@@ -2297,7 +2305,7 @@ async function main() {
     st.stopOverlap?.();
     st.baseProofs?.take();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait);
+    return finishNow(exit, handoverExit(st, { reason }).reason, outage, usageLimit, wait);
   };
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     keeper.stop();
@@ -2585,7 +2593,7 @@ async function main() {
   let publishRefused = "";
   // The answer and fix passes can change the hand-over. PR edits keep the posted one until the pass settles.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token), referenceReader(repo, token));
-  const reviewHandover = (end) => finishHandover(repo, { checker: handover, branch, base: defaultBranch, issue, splitPart, end: { ...end, failed: publishRefused } }, token);
+  const reviewHandover = (end) => finishHandover(repo, { checker: handover, branch, base: defaultBranch, issue, splitPart, end: { ...end, failed: publishRefused } });
   const publish = async (current) => publishPr(repo, { outbox, branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
@@ -2654,8 +2662,7 @@ async function main() {
   // The head another push replaced while this stage validated it or fixed its red (validationLoop `moved`, pushedOver;
   // #1663, #1724): the review runs again on the new one, and this stage ends.
   const movedEnd = async (to, pending = null) => {
-    await beforeExit?.();
-    if (pending) st.pr = await pending.post(st.pr);
+    await drive(reviewExitSteps(st, pending, { moved: true }), handoverStep(repo, token));
     await askReview(repo, st.pr, token);
     const reason = `PR #${st.pr.number}'s head moved to ${to.slice(0, 7)} while this stage validated the head before it; the review runs again on the new head`;
     log(reason);
@@ -2674,7 +2681,7 @@ async function main() {
     if (pre.usage.length) st.pr = await publish(st.pr);
     const pending = await reviewHandover({ validation: pre });
     if (pre.moved) return void (await movedEnd(pre.moved, pending));
-    st.pr = await pending.post(st.pr);
+    await drive(reviewExitSteps(st, pending, { pre: true }), handoverStep(repo, token));
     if (pre.conflict) {
       await conflictEnd();
       return false;
@@ -4018,13 +4025,7 @@ async function main() {
     const decision = awaitedExit(awaited, (v) => decideExit({ ...exitArgs, validation: validationOf(v) }));
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
     capOrOwedExit(decision, { overBudget: st.overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
-    // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
-    // merge, no ready mark, no label); the stop's end stands.
-    await holdIfStopped();
-    // The exit begins here (stop.mjs confirmRunning `commit`): a stop after this read ends nothing, and the dispatcher's
-    // stopped pass tidies what this exit leaves; the merge pass reads the issue once more before any merge.
-    await beforeExit?.(true);
-    st.pr = await pending.post(st.pr);
+    await drive(reviewExitSteps(st, pending), handoverStep(repo, token));
     // On Actions, a Question answered while this job ran (a writer's decision and a person's ready mark, both) is not put
     // back to draft (locally the Question stands: logic.mjs answerDuring). The PR stays ready and unlabelled: the review job the ready mark started runs next, and its answer pass
     // applies the answer (or, with nothing new since the Question, makes it a Question again). Either alone, or

@@ -10,17 +10,21 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
+import { branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
 import { serverBase } from "../scripts/lib/lfs.mjs";
 import { handoverOrder } from "../scripts/lib/owed.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
+import { logTo } from "../scripts/lib/inputs.mjs";
 import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
 import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
-import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
-import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverKept, handoverLabel, handoverOutcome, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
+import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, validationOf, withoutHandoverLine } from "../scripts/lib/handover.mjs";
+import { OUT_FILES, appliedFrom, carriedHandover, finishHandover, handoverExit, handoverChecker, handoverKept, handoverLabel, handoverOutcome, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
-import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock } from "../scripts/lib/session.mjs";
+import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock, validationLoop } from "../scripts/lib/session.mjs";
+import { workExitSteps } from "../scripts/worker.mjs";
+import { reviewExitSteps } from "../scripts/review.mjs";
+import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
@@ -577,9 +581,6 @@ test("hand-over: a line or paragraph separator never makes a name: the patch is 
   const text = handoverText({ issue: 7, pr: 70, patch: phantom, files: [".github/workflows/ci.yml"] });
   assert.doesNotMatch(text.split("\n")[0], /e\.example|@someone/);
   assert.match(text.split("\n")[0], /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`\./);
-  const src = readFileSync(join(PLUGIN_ROOT, "scripts", "lib", "handoff.mjs"), "utf8");
-  assert.match(src, /handoverText\(\{ issue, pr: existing\?\.number \?\? true, patch, files: current\.files, defaultBranch: base, validation: current\.validation \}\)/);
-  assert.match(src, /handoverLine\(\{ issue, url: [^\n]*, files: current\.files, applied: label === null \}\)/);
 });
 
 test("hand-over: $PENDULUM_IN carries the published patch, and the PR body without Pendulum's line", () => {
@@ -754,19 +755,82 @@ test("#1855: a refused push keeps the PR's text and the posted hand-over", () =>
   assert.equal(prPublication({ ...pass, outbox: { failed: false } }).prText, pass.prText);
 });
 
-test("hand-over: every route's work stage says the plan's need as it is written, and both stages use the same hand-over publisher", () => {
-  // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
-  const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
-  const worker = src("worker.mjs");
-  assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
-  const review = src("review.mjs");
-  assert.match(worker, /finishHandover\(repo, \{ checker: handover,/);
-  assert.match(review, /finishHandover\(repo, \{ checker: handover,/);
-  // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.
-  const handoff = src("lib/handoff.mjs");
-  assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
-  assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
-  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch \}\)/g) || []).length, 1, "the reviewer's shared prompt gets the published patch");
+// Drive the stages up to their actual comment and PR writes, giving each step the data it reads.
+const exitPatch = "diff --git a/.github/x b/.github/x\n+new\n";
+const exitChecker = () => handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: exitPatch, files: [".github/x"] }) });
+const pendingFor = (checker, validation) => finishHandover({ full: "owner/repo" }, { checker, issue: 7, end: { validation } });
+const published = (patch) => ({ patch, text: handoverText({ issue: 7, patch, validation: handoverValidated(patch, { passed: ["check"] }) }) });
+const posting = (steps, answers) => stepsOf(steps, inOrder(answers, (s) => s.read ?? s.write));
+
+test("#1925: review posts the answer's passing hand-over even when a red check Blocks the stage", async () => {
+  const checker = exitChecker();
+  const passed = ["test"];
+  checker.record("edit", { passed }, exitPatch);
+  const st = { pr: { number: 8 } };
+  const pending = await pendingFor(checker, { green: false, unchanged: { sha: "abc1234" } });
+  const { asked, error } = await posting(reviewExitSteps(st, pending), { handover: published("old\n"), label: null, comment: { html_url: "url" }, pr: st.pr });
+  assert.ifError(error);
+  const text = asked.find((s) => s.write === "comment")?.text;
+  assert.equal(handoverOf(text), exitPatch);
+  assert.deepEqual(validationOf(text, exitPatch)?.passed, passed);
+});
+
+test("#1925: a worker capped after the hand-over's own red posts its failed command", async () => {
+  const r = repos();
+  const checker = handoverChecker(() => r.patch, await openBox(r), undefined, () => r.patch);
+  const command = "test ! -f .github/workflows/release.yml";
+  const validation = await validationLoop({ checkout: r.work, handoverLeg: checker, handoverOnly: true, commands: [command], env, maxUsd: 1, spentUsd: 1, deadlineAt: Date.now() + 120_000 });
+  assert.equal(validation.harness?.budgetExceeded, true);
+  const { asked, error } = await posting(workExitSteps({ pr: null }, await pendingFor(checker, validation)), { handover: null, label: null, comment: {} });
+  assert.ifError(error);
+  const text = asked.find((s) => s.write === "comment")?.text;
+  const record = validationOf(text, handoverOf(text));
+  assert.deepEqual([record?.failed, record?.skipped], [command, undefined]);
+  assert.ok(text.split("\n```diff\n")[0].includes(command));
+});
+
+test("#1925: a failed hand-over cannot replace an earlier stage's validated patch", async () => {
+  const checker = exitChecker();
+  checker.record("edit", { failed: "check" }, exitPatch);
+  const pending = await pendingFor(checker, { green: false, harness: { timedOut: true } });
+  const pr = { number: 8 };
+  const { asked, error } = await posting(reviewExitSteps({ pr }, pending), { handover: published("old\n"), label: null, comment: {}, pr });
+  assert.ifError(error);
+  assert.deepEqual(asked.map((s) => s.read ?? s.write), ["handover"]);
+});
+
+test("#1925: a refused hand-over comment leaves delivery intact with a warning and no acknowledgement", async (t) => {
+  const lines = [];
+  logTo({ write: (line) => lines.push(line) });
+  t.after(() => logTo(null));
+  const checker = exitChecker();
+  checker.record("edit", { passed: ["check"] }, exitPatch);
+  const st = { pr: { number: 8 } };
+  const pending = await pendingFor(checker, { green: true });
+  const { error } = await posting(workExitSteps(st, pending), { handover: null, label: null, comment: refusal(403), pr: st.pr });
+  assert.ifError(error);
+  const exit = handoverExit(st, { exit: "delivered", reason: "" });
+  assert.ok(st.handoverWarning);
+  assert.deepEqual([exit.exit, exit.reason, checker.settled()], ["delivered", st.handoverWarning, false]);
+  assert.ok(lines.some((line) => line.includes(exit.reason)));
+});
+
+test("#1925: a refused PR edit during review keeps the PR and warns on the exit", async () => {
+  const pr = { number: 8 };
+  const st = { pr };
+  const pending = await pendingFor(handoverChecker(() => "", {}), { green: true });
+  const { error } = await posting(reviewExitSteps(st, pending, { pre: true }), { handover: published("old\n"), pr: refusal(403) });
+  assert.ifError(error);
+  assert.equal(st.pr, pr);
+  assert.ok(st.handoverWarning);
+});
+
+test("#1925: a hand-over comment outage reaches the stage's outage handler unchanged", async () => {
+  const outage = Object.assign(new Error(), { offline: true });
+  const pr = { number: 8 };
+  const pending = await pendingFor(exitChecker(), { green: false, moved: "abc1234" });
+  const { error } = await posting(reviewExitSteps({ pr }, pending, { moved: true }), { handover: null, label: null, comment: outage, pr });
+  assert.equal(error, outage);
 });
 
 const APP = { id: 42, slug: "acme-pendulum" };

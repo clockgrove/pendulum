@@ -207,11 +207,12 @@ export const patchId = (patch) => createHash("sha256").update(String(patch ?? ""
 
 /**
  * A validation record (#1105) for `patch`, as a stage made it: `head`, the branch head the patch was applied to (null
- * when none was validated); `passed`, the validation commands that passed with it applied; `skipped`, why none ran;
+ * when none was validated); `passed`, the validation commands that passed with it applied; `failed`, the command
+ * that failed with it applied; `skipped`, why none ran;
  * `note`, what of it the run did not cover (#1369: a setup it changes that runs as the runner); `unchecked`, its `uses:`
  * references that could not be looked up ([{uses, why}], uses.mjs, #1580).
  */
-export const handoverValidated = (patch, { head = null, passed = [], skipped = null, note = null, unchecked = [] }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}), ...(unchecked.length ? { unchecked } : {}) });
+export const handoverValidated = (patch, { head = null, passed = [], failed = null, skipped = null, note = null, unchecked = [] }) => ({ patch: patchId(patch), head, passed, ...(failed ? { failed } : {}), ...(skipped ? { skipped } : {}), ...(note ? { note } : {}), ...(unchecked.length ? { unchecked } : {}) });
 
 /** The validation record Pendulum's comment text carries for `patch` (handoverValidated), or null: none, or one made for another patch. */
 export function validationOf(text, patch) {
@@ -222,9 +223,10 @@ export function validationOf(text, patch) {
 /** `text` as one plain line of Pendulum's comment: a line end, a control or format character, a backtick, `<` or `>` is a `?`. */
 export const plainText = (text) => String(text ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`<>]/gu, "?");
 
-/** The validation line of a hand-over comment: the commands that passed with it applied and on which head, or why none ran. */
+/** The validation line of a hand-over comment gives the result with it applied, or why no command ran. */
 function validationText(v) {
   const unchecked = v.unchecked?.length ? ` **Not checked:** ${v.unchecked.map((u) => `\`${plainText(u.uses)}\` (${plainText(u.why)})`).join("; ")}: see that each exists before you push it.` : "";
+  if (v.failed) return `**Validation failed** on \`${plainText(v.failed)}\` with this change applied.${unchecked}`;
   if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.${unchecked}`;
   const cmds = v.passed.map((c) => `\`${String(c).split("`").join("'")}\``).join(", ");
   return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.${v.note ? ` Not covered: ${v.note}.` : ""}${unchecked}`;
