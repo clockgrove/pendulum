@@ -14,7 +14,7 @@ import { contentHold } from "../scripts/lib/content-hold.mjs";
 import { CONTENT, OUTAGE, RATE_LIMIT_SPENT, githubOrigin, networkBack, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
-import { addUse, tally } from "../scripts/lib/machine.mjs";
+import { addUse, tally, urgentElsewhere } from "../scripts/lib/machine.mjs";
 import { noteAnswer } from "../scripts/lib/tick-reads.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
@@ -810,6 +810,19 @@ test("serve: a start only the CPU's pace holds comes when a reading next admits 
   assert.deepEqual([a.starts, b.starts], [[2, 126], [64, 188]]);
   assert.deepEqual([a.ticks, b.ticks], [[0, 62, 124, 186], [0, 62, 124, 186]]);
   assert.deepEqual(took, Array(8).fill(2));
+});
+
+test("#1917: a waiting start keeps its turn through a slower tick", async (t) => {
+  let waiting;
+  const loop = {
+    async dispatchTick() {
+      await reads(this, this.noRoom ? 2_000 : 1_000);
+      if (this.noRoom) waiting = urgentElsewhere({ dir: this.machinePlaces().dir, repo: "o/peer" }).map((x) => x.issue);
+      return { noRoom: [{ issue: 5, kind: "work", priority: 0 }] };
+    },
+  };
+  await served(t, [loop], { everyS: 2, forS: 5 });
+  assert.deepEqual(waiting, [5]);
 });
 
 test("serve: quick and slow loops share starts both when memory fills and when the CPU paces them", async (t) => {

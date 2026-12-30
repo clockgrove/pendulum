@@ -10,7 +10,7 @@ import { readBaseRuns, recordBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { logTo, settingLayers, valueProblem } from "../scripts/lib/inputs.mjs";
 import { gitPinFile, pinGitDir, serveRef } from "../scripts/lib/local.mjs";
 import { finishedValidation, layResults, refreshResults, resultCache, resultHead } from "../scripts/lib/result-cache.mjs";
-import { machineFile, slotHolders, slotsDir, takeSlot } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, machineFile, noteUrgent, slotHolders, slotsDir, stageUse, takeSlot, tally } from "../scripts/lib/machine.mjs";
 import { PROBE_OWNER } from "../scripts/lib/probe.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
 import { repos } from "./fixtures/outbox.mjs";
@@ -418,17 +418,105 @@ test("#1927 an earned refresh leaves the next place to a local P0", async () => 
   slots.spare();
 });
 
+test("#1927 a P0 takes its place before an earned refresh and ordinary work of the same kind", async () => {
+  const { loop, slots, fresh } = await scheduled(2);
+  await fresh();
+  await fresh();
+  const first = { kind: "work", issue: 1, priority: 0 };
+  const starts = slots.reserve([first, { kind: "work", issue: 2, priority: 1 }]);
+  const stages = slotHolders(loop.machinePlaces().dir).map((s) => s.stage);
+  slots.spare();
+  await loop.cacheRun;
+  assert.deepEqual([starts, stages], [[first], ["work", "refresh"]]);
+});
+
 test("#1927 an earned refresh yields only for a peer P0 without a free machine place", async () => {
   const { loop, slots, fresh } = await scheduled();
   await fresh();
   await fresh();
   loop.refreshCache(slots.look);
   const { signal } = loop.cacheStop;
-  const peer = (places, issue) => loop.refreshCache(() => ({ room: 0, places, waiting: [{ now: true, issue }] }));
+  const peer = (places, issue) => {
+    const waiting = [{ now: true, issue }];
+    const room = (free) => ({ budget: 2, held: 2 - free, room: 0, places: free, waiting });
+    loop.refreshCache(() => ({ ...room(places), withoutCache: () => room(places + 1) }));
+  };
   peer(0, null);
   peer(1, 7);
   assert.equal(signal.aborted, false);
   peer(0, 7);
   await loop.cacheRun;
   assert.equal(signal.aborted, true);
+});
+
+test("#1927 a refresh records its concurrent commands together, excluding the loop's other children", () => {
+  const home = dir();
+  const proc = fakeProc(dir());
+  const loop = local({ machine: { home, proc } });
+  const slot = takeSlot({ dir: slotsDir(home), budget: 1 });
+  const rec = { ...slot, stage: "refresh", pids: [] };
+  writeFileSync(join(proc, "stat"), "cpu 0 0 0 0 0 0 0 0\n");
+  loop.cacheSlot = rec;
+  loop.trackUse(rec);
+  rec.pids.push(10, 11);
+  for (const pid of [10, 11, 12]) {
+    mkdirSync(join(proc, String(pid)));
+    writeFileSync(join(proc, String(pid), "stat"), `${pid} (a) S 1 0 0 0 0 0 0 0 0 0 1 0 0 0 20 0\n`);
+    writeFileSync(join(proc, String(pid), "status"), "RssAnon: 1 kB\n");
+  }
+  writeFileSync(join(proc, "stat"), "cpu 3 0 0 7 0 0 0 0\n");
+  loop.measureStages();
+  loop.cacheSlot = null;
+  loop.endUse(rec);
+  const [held] = slotHolders(slotsDir(home));
+  assert.deepEqual([held.use?.bytes, stageUse(home, 1)?.byStage?.get(`${repo}:refresh`)?.bytes.mean], [2048, 2048]);
+});
+
+// A measured machine with room for light stages or one heavy review.
+function measured(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const home = dir();
+  const proc = fakeProc(dir(), { availGb: 7 });
+  mkdirSync(dirname(machineFile(home)), { recursive: true });
+  writeFileSync(machineFile(home), JSON.stringify({ stages: 2 }));
+  const sample = (owner, stage, gb) => {
+    for (let i = 0; i < 2; i++) addUse(home, { repo: owner, stage, ...tally(null, { threads: 0.1, bytes: gb * 2 ** 30 }) });
+  };
+  sample(repo, "refresh", 1);
+  sample(repo, "work", 1);
+  const loop = local({ machine: { home, proc } });
+  const slots = loop.takeSlots(loop.machineBox(0, null), new Map());
+  const read = (busy, idle) => writeFileSync(join(proc, "stat"), `cpu  ${busy} 0 0 ${idle} 0 0 0 0 0 0\n`);
+  read(0, 0);
+  slots.look();
+  t.mock.timers.tick(CPU_WINDOW_MS);
+  read(0, 1);
+  const machine = slotsDir(home);
+  loop.cacheRun = Promise.resolve();
+  loop.cacheStop = new AbortController();
+  loop.cacheSlot = takeSlot({ dir: machine, budget: 2, holder: { repo, stage: "refresh" } });
+  loop.cacheSlot.assign({ since: new Date(Date.now() - CPU_WINDOW_MS).toISOString() });
+  return { loop, slots, sample, machine };
+}
+
+test("#1927 a running refresh leaves the memory a peer P0 review needs even with a slot free", (t) => {
+  const { loop, slots, sample, machine } = measured(t);
+  sample(repo, "review", 1);
+  sample("o/b", "review", 3);
+  noteUrgent({ dir: machine, repo: "o/b", stages: ["review"], issues: [5], until: Date.now() + CPU_WINDOW_MS });
+  loop.refreshCache(slots.look);
+  assert.equal(loop.cacheStop.signal.aborted, true);
+});
+
+test("#1927 a refresh yields for a local review only when releasing it would admit that review", (t) => {
+  const { loop, slots, sample } = measured(t);
+  sample(repo, "review", 3);
+  const review = { kind: "review", issue: 1, priority: 1 };
+  loop.cacheOrdinary = true;
+  const other = takeSlot({ dir: loop.machinePlaces().dir, budget: 2, holder: { repo, stage: "review" } });
+  slots.reserve([review]);
+  assert.equal(loop.cacheStop.signal.aborted, false);
+  other.release();
+  slots.reserve([review]);
+  assert.equal(loop.cacheStop.signal.aborted, true);
 });

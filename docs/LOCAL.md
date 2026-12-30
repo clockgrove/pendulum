@@ -335,23 +335,23 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Every loop on a machine shares one stage budget: one slot per working stage, none for a review waiting for checks.
-- **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-  Default: one per thread.
-- **Order:** `P0`, then paused stages, rebases and reviews, then new work.
-  A `P0` held only by the machine's room gets its next place, unless a review back from its checks takes it.
-- **Pace** uses the past day's stages (`~/.cache/pendulum/stage-use.jsonl`), reaching further back only to fill the budget. Threads, memory and the loop's limit decide how many start together. Beyond that, or with fewer samples than the budget, one starts per CPU reading (at least a minute). Among ready loops of equal priority, the longest since a start goes first.
-- **Limits,** optional in machine.json:
+Each stage or cache refresh takes one slot. `serve` reserves the larger work or review peak until review begins. Reviews awaiting checks use none.
+- **Budget** defaults to one slot per thread. Set `{"stages": N}` in `~/.cache/pendulum/machine.json`.
+- **Order** favors `P0` across loops, then paused stages, rebases and reviews, then new work.
+  The loop waiting longest since its last start wins ties. Waiting loops renew their turn each tick.
+- **Pace** estimates each repository's threads and peak memory for work, review and refresh from the past day in `~/.cache/pendulum/stage-use.jsonl`, reaching back to fill the budget. With fewer samples, all stages count.
+  If memory allows, one more starts per CPU reading (at least a minute).
+- **Optional limits** in machine.json
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** fewer CPU threads idle than the square root of those busy over that reading (about 20 of 24; niced work counts idle);
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only). Another loop's wait at its own limit (`MemoryMax=`) does not count.
-  Saturation holds starts and resumes unless the machine has no working stage.
-- An idle loop can exceed the budget or load limit if memory and the pace allow.
+  Saturation holds starts and resumes. A full CPU alone admits one `P0` per reading.
+- An idle loop can exceed the budget or load limit if memory and pace allow. `run` and `review` take a slot immediately.
 - **Equal CPU per loop** (Linux, systemd): `systemd-run --user --scope -p CPUWeight=100 pendulum serve`.
 - **Memory stall** (Linux) — After 30 s of memory stalls (PSI `full` over 60%), `serve` stops any refresh and reassesses before pausing its newest stage, never its only one.
   Its work resumes once the stages beside it ended and a slot is free.
-- The tick line says what holds each start and pause; `pendulum doctor`, starts.
+- The tick and `pendulum doctor` show the estimate and what holds starts. Ticks also explain pauses.
 
 ### Settings and repins while `serve` runs
 
@@ -423,7 +423,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`** overrides validation locally. GitHub still runs all required checks.
-- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths (comma or newline separated). Cache only results keyed by **all inputs**. New local clones get private copies. `serve` validates each new default head once in a sandbox, using a spare machine slot or, after two fresh clones with the current copy or none, one ordinary slot behind P0s. Completed failures count. LFS heads are skipped.
+- **`PENDULUM_LOCAL_CACHE_PATHS`** lists literal untracked, unprotected paths separated by commas or newlines. Cache only results keyed by **all inputs**. New clones get private copies. `serve` validates each default head once in a sandbox. Refreshes use spare capacity. Two fresh clones using the same copy or none earn an ordinary slot behind P0s. Completed failures count. LFS heads are skipped.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.

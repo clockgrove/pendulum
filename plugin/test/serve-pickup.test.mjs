@@ -411,7 +411,7 @@ test("#1825 restartOn: what a loop said of its waiting P0 is gone before it star
   const waiting = () => urgentElsewhere({ dir: slotsDir(home), repo: "o/other" }).length;
   const seen = [];
   const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", token: "t", holder: holderId(), machine: { home }, pendulum: { version: "0.9.30", commit: null }, releaseOpts: { home }, execve: () => seen.push(waiting()) });
-  loop.writeUrgent({ issues: [5], own: null });
+  loop.writeUrgent({ stages: ["work"], issues: [5], ready: 1, own: null, ownSpare: null });
   seen.push(waiting());
   loop.restartOn({ ref: "v9.9.9", checkout, state: "ready" });
   assert.deepEqual(seen, [1, 0]);
