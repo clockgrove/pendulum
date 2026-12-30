@@ -69,7 +69,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` for `stages`, `spendLineStages` (stages with no ledger, booked by their spend line's `usdByPass`), a `worker-key` row (no passes): the worker's own commands' spend on the relayed worker key, out of its pass's row, and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null); `day` (each stage's UTC start date, oldest first); `account` only with `--by account` |
 | `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage`, `list` ([Review findings](#review-findings)) |
 | `objectives` | One row per Objective, below |
-| `checkCosts` | Local checks by exact `command`, longest latest wall time first. Chronological `runs` give each Objective's last passing full run, with `issue` and the measurements below. Missing figures are null |
+| `checkCosts` | Grouped by exact `command` and `machine` (system, arch, threads), ranked by latest wall time. Chronological `runs` give each Objective’s last full pass with `issue` and measurements. Missing figures are null |
 | `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives ended Blocked or closed unmerged: `stages`, `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
 | `faults` | Each `{rankBy, items}`: [Faults](#faults) |
 | `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, and per-Objective `objectives` |
@@ -142,7 +142,7 @@ The [finish card](USAGE.md#the-finish-card) stores its figures below `<!-- pendu
 - Readers use stage records if the summary is invalid or `v` differs from 1.
 - Dollars are to a millionth, `cents` are the card's whole cents, times are ISO, and `ms` and `wallMs` are milliseconds.
 - The report reads it only from a merged card with at least one stage. A card for another end writes `merged` null, `end` (`blocked`, `question`, `closed`) and `ended`.
-- A line over 30,000 characters is written with every stage's `passes` null; still over, or past GitHub's 65,536 characters for the comment, the card has no summary.
+- Over 30,000 characters, omit stage `checks` (read from comments), then null out stage `passes`, then omit the summary. Comments allow 65,536 characters.
 
 | Field | What it holds |
 | --- | --- |
@@ -157,7 +157,7 @@ The [finish card](USAGE.md#the-finish-card) stores its figures below `<!-- pendu
 | `cost` | `{usd, cents, unknown, why, byBilling}`, sandbox included |
 | `sandbox` | The cloud sandbox's own `{usd, cents, unknown, why, foreign}`, or null |
 | `stages` | Chronological `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass`, `reviewPasses`, `time`, `unattributed`, `checks` |
-| `stages[].checks` | Each local `command`, `kind`, `ok`, `at` (end, Unix milliseconds), `wallMs`. Linux adds `cpuSeconds` (reaped user and system time) and `peakBytes` (sandbox tree’s anonymous RSS, `peak` = `sampled`) when available |
+| `stages[].checks` | Local `command`, `machine`, `kind`, `ok`, `at` (end, Unix milliseconds), `wallMs`. Linux records `cpuSeconds` (larger of reaped and sampled tree CPU) and `peakBytes` when available. `peak` is `exact` for a dedicated cgroup or `sampled` for the process tree’s anonymous RSS measured every second after launch |
 | `stages[].passes` | Null with no ledger; else per pass kind, in order of first pass: `kind`, `passes`, `cost`, `tokens`, `minutes`, `harnessMinutes` (without decision records; omitted when equal), `untimed`, `cache` (`{passes, written, input}`), `priced` (`{minutes, passes, cost}`) and `unpriced`. Empty fields are omitted |
 | `asked` | `{part, what, usd, cents, unknown, byBilling}` |
 | `churn` | `{row, stages, usd, cents, unknown, byBilling}` |

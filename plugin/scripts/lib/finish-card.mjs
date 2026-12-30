@@ -1445,7 +1445,7 @@ export function finishSummary(d) {
   };
 }
 
-/** The longest summary line a card carries, in characters: a longer one is written with no stage's passes (SUMMARY_MAX). */
+/** The longest summary line a card carries, in characters. */
 export const SUMMARY_MAX = 30_000;
 // The marker leaves out what reads back as its default: a cost kind at $0, no runs of unknown cost or reasons, a token
 // count none reports, a pass kind's empty `cache`, `priced` and `unpriced`, and its `minutes` when none has its times.
@@ -1456,15 +1456,18 @@ const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/
 
 /**
  * The summary marker: one hidden line, its JSON with `<` and `>` escaped so nothing in it can close the comment. Over
- * SUMMARY_MAX characters it is written with every stage's `passes` null, so a reader reads that Objective's stages; still
- * over it, null: the card carries no summary.
+ * SUMMARY_MAX characters, omit checks (available in the stage comments), then per-stage passes, then the summary.
  */
 export function summaryMarker(d) {
   const sum = finishSummary(d);
   const line = (stages) => `<!-- pendulum:${d.issue}:summary ${markerJson({ ...sum, tokens: tokensOut(sum.tokens), stages })} -->`;
-  const full = line(sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: s.passes && passesOut(s.passes) })));
+  const stages = sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: s.passes && passesOut(s.passes) }));
+  const full = line(stages);
   if (full.length <= SUMMARY_MAX) return full;
-  const bare = line(sum.stages.map((s) => ({ ...s, tokens: tokensOut(s.tokens), passes: null })));
+  for (const s of stages) delete s.checks;
+  const compact = line(stages);
+  if (compact.length <= SUMMARY_MAX) return compact;
+  const bare = line(stages.map((s) => ({ ...s, passes: null })));
   return bare.length <= SUMMARY_MAX ? bare : null;
 }
 
@@ -1755,11 +1758,10 @@ export function* recordSteps(n, want) {
  * (logic.mjs doneLine). A failed read or write throws. Its reads and writes are finishCardSteps', made on
  * GitHub (cardIo).
  */
-export async function postFinishCard(repo, issue, opts, { checkDir = null, records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
+export async function postFinishCard(repo, issue, opts, { checkDir = null, records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}, io = cardIo(repo, issue.number, opts, records)) {
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
   const history = checkHistory(checkDir, repo.full);
-  const io = cardIo(repo, issue.number, opts, records);
   return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify, removing, previous: history?.previous }), async (step) => {
     const result = await io(step);
     if (history && (step.write === "post" || step.write === "edit")) history.keep(readSummary(step.body, issue.number));
@@ -1814,7 +1816,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
  * `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
  */
-export function* finishCardSteps(repo, issue, { previous, label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
+function* finishCardSteps(repo, issue, { previous, label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "", removing = [] } = {}) {
   const n = issue.number;
   const branch = yield { read: "branch" };
   // How the run ended: a Block or a Question applied; else, closed, merged when the newest PR on its branch merged.

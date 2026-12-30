@@ -239,7 +239,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 
 - **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit, outage or memory, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts twice; an unrecorded gap is no wait.
-- **Stage time** includes harness activity and its three slowest commands. Local checks compare wall time, CPU and sampled peak memory with the same passing full command on the previous recorded merge. Single tests, base runs and fixes stay separate.
+- **Stage time** includes harness activity and the three slowest commands. Local checks compare wall time, CPU and peak memory with the previous merge's matching full run on the same machine type. Whole reruns after fixes count. Single tests and path checks stay separate.
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, consecutive like stages fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; else unknown. Rows round to cents adding up to the total. CI minutes are excluded.
 - **Where the money went:** shown for a split Objective, overhead, or an answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other, overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).

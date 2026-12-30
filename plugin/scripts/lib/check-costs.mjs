@@ -6,16 +6,22 @@ import { COMMAND_CHARS } from "./stage-time.mjs";
 import { codeSpan } from "./card-kit.mjs";
 import { writeNew } from "./fsafe.mjs";
 
-const KINDS = new Set(["full", "fix", "retry", "base", "proof", "named", "handover", "control", "regeneration"]);
+const KINDS = new Set(["full", "path", "shard", "base", "proof", "named", "handover", "control", "regeneration"]);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
+function machineOf({ system, arch, threads }) {
+  return typeof system === "string" && system && typeof arch === "string" && arch && count(threads) && threads > 0 ? { system, arch, threads } : null;
+}
+const checkKey = (r) => JSON.stringify([r.command, r.machine.system, r.machine.arch, r.machine.threads]);
 const timestamp = (t) => count(t) && Number.isFinite(new Date(t).getTime());
 
 /** Optional fields on a command in the steps line and the summary. No kind means no local cost record. */
 export function checkFields(r) {
   if (!KINDS.has(r?.kind)) return {};
   const fields = { kind: r.kind };
+  const machine = machineOf(r.machine ?? {});
+  if (machine) fields.machine = machine;
   if (Number.isFinite(r.cpuSeconds) && r.cpuSeconds >= 0) fields.cpuSeconds = r.cpuSeconds;
-  if (count(r.peakBytes) && (r.peak === "sampled" || r.peak === "exact")) Object.assign(fields, { peakBytes: r.peakBytes, peak: r.peak });
+  if (count(r.peakBytes) && r.peakBytes > 0 && (r.peak === "sampled" || r.peak === "exact")) Object.assign(fields, { peakBytes: r.peakBytes, peak: r.peak });
   return fields;
 }
 
@@ -27,15 +33,16 @@ export function stageChecks(steps) {
 /** Read only recorded values. Losing one counter leaves the others usable. */
 export function readChecks(list) {
   return (Array.isArray(list) ? list : []).filter((r) => KINDS.has(r?.kind) && typeof r.command === "string" && r.command && timestamp(r.at))
-    .map((r) => ({ command: r.command, at: r.at, ...(count(r.wallMs) ? { wallMs: r.wallMs } : {}), ok: r.ok === true, ...checkFields(r) }));
+    .map((r) => ({ command: r.command, at: r.at, ...(count(r.wallMs) ? { wallMs: r.wallMs } : {}), ok: r.ok === true, ...checkFields(r) })).filter((r) => r.machine);
 }
 
-function latest(runs) {
+function latest(runs, key = checkKey) {
   const byCommand = new Map();
   for (const r of runs) {
     if (r.kind !== "full" || !r.ok) continue;
-    const was = byCommand.get(r.command);
-    if (!was || r.at >= was.at) byCommand.set(r.command, r);
+    const k = key(r);
+    const was = byCommand.get(k);
+    if (!was || r.at >= was.at) byCommand.set(k, r);
   }
   return [...byCommand.values()];
 }
@@ -46,8 +53,8 @@ const largest = (a, b) => wall(b) - wall(a) || a.command.localeCompare(b.command
 
 /** Compare with a different Objective merged earlier in this repository. Missing figures have no difference. */
 export function checkRows(d, previous = new Map()) {
-  return latest(d.stages.flatMap((s) => stageChecks(s.steps))).sort(largest).map((r) => {
-    const before = previous.get(r.command);
+  return latest(d.stages.flatMap((s) => stageChecks(s.steps)), (r) => r.command).sort(largest).map((r) => {
+    const before = previous.get(checkKey(r));
     const row = { command: r.command, ...figures(r) };
     if (before && before.issue !== d.issue && before.merged < Date.parse(d.ended)) {
       row.since = before.issue;
@@ -65,11 +72,13 @@ export function checkTrends(changes) {
   const byCommand = new Map();
   for (const { issue, runs } of changes) {
     for (const r of latest(runs)) {
-      if (!byCommand.has(r.command)) byCommand.set(r.command, []);
-      byCommand.get(r.command).push({ issue, at: r.at, ...figures(r) });
+      const key = checkKey(r);
+      if (!byCommand.has(key)) byCommand.set(key, { command: r.command, machine: r.machine, runs: [] });
+      byCommand.get(key).runs.push({ issue, at: r.at, ...figures(r) });
     }
   }
-  return [...byCommand].map(([command, runs]) => ({ command, runs: runs.sort((a, b) => a.at - b.at) })).sort(largest);
+  for (const { runs } of byCommand.values()) runs.sort((a, b) => a.at - b.at);
+  return [...byCommand.values()].sort(largest);
 }
 
 const mib = 1024 ** 2;
@@ -111,7 +120,7 @@ function previousChecks(file, repo) {
     if (data.repo === repo && Array.isArray(data.runs)) {
       for (const r of data.runs) {
         const [run] = readChecks([r]);
-        if (run?.kind === "full" && run.ok && count(r.issue) && timestamp(r.merged)) rows.set(run.command, { ...run, issue: r.issue, merged: r.merged });
+        if (run?.kind === "full" && run.ok && count(r.issue) && timestamp(r.merged)) rows.set(checkKey(run), { ...run, issue: r.issue, merged: r.merged });
       }
     }
     cached.set(file, { key, rows });
@@ -133,9 +142,9 @@ export function checkHistory(dir, repository) {
       const runs = latest(summary.stages.flatMap((s) => s.checks ?? []));
       if (!runs.length) return;
       const rows = new Map(previousChecks(file, repo));
-      const newer = runs.filter((r) => !rows.has(r.command) || rows.get(r.command).merged < merged);
+      const newer = runs.filter((r) => (rows.get(checkKey(r))?.merged ?? -1) < merged);
       if (!newer.length) return;
-      for (const r of newer) rows.set(r.command, { ...r, issue: summary.issue, merged });
+      for (const r of newer) rows.set(checkKey(r), { ...r, issue: summary.issue, merged });
       try {
         const tmp = file + "." + process.pid + ".tmp";
         writeNew(tmp, JSON.stringify({ repo, runs: [...rows.values()] }));

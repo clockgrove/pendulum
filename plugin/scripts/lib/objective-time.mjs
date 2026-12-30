@@ -29,7 +29,8 @@ const span = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b >= a ? [a,
 /** The validation commands this stage ran, as each ended (noteCommandRun). */
 const RUNS = [];
 /** Record that validation command `command` ran from `start` to `end` (ms) and passed (`ok`) or not. */
-export const noteCommandRun = (command, start, end, ok, check = null) => {
+export const noteCommandRun = (command, start, end, { ok, started, stopped }, check = null) => {
+  if (started === false || stopped) return;
   if (typeof command === "string" && command && span(start, end)) RUNS.push({ command: commandName(command, check?.kind), start, end, ok: ok === true, ...check });
 };
 /** The validation commands noted so far, oldest first. */

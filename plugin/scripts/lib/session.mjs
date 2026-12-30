@@ -2170,7 +2170,7 @@ export async function pushedOver(outbox, label = "validation") {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, checkKind = "full", usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, stopOnConflict = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2308,7 +2308,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
   const runCommands = async (part = commands, before = null, signal = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, checkKind: skipNow ? "retry" : passes > 1 || handed ? "fix" : "full", onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, checkKind, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
   // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
@@ -3411,7 +3411,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
+      const own = r.handover ? { checks: null, handoverAlone: true } : { checkKind: "path", commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;

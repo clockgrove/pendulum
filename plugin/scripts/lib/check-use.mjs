@@ -1,5 +1,5 @@
-// A local validation command has its own sandbox but shares its cgroup with other work. The stage process also
-// waits for many commands at once. Neither set of counters belongs to this command.
+// Stages run several commands at once. Each command gets its own tree readings and shell counters.
+import { spawnSync } from "node:child_process";
 import { Worker, parentPort, workerData } from "node:worker_threads";
 
 // Reuse the sandbox's start FIFO. Its sh has exactly one child to reap. POSIX times' second pair is that child's
@@ -19,77 +19,71 @@ function childSeconds(text) {
   return user >= 0 && system >= 0 && Number.isFinite(user + system) ? user + system : null;
 }
 
-// One off-thread treeUse for all commands running together. Never wait for a sample, even on exit. Only take
-// readings that came back while this particular launch was alive (a sandbox can be relaunched).
+// One off-thread reader shared by simultaneous checks. A late reading belongs only to its launch,
+// even if the sandbox was relaunched or its pid was reused.
 let sampler;
 const live = new Map();
 let serial = 0;
-function watch(child, sample) {
-  const id = ++serial;
-  try {
-    if (!sampler) {
-      const worker = new Worker(new URL(import.meta.url), { workerData: { checkUse: true }, execArgv: [] });
-      worker.on("error", () => {});
-      worker.on("exit", () => { if (sampler === worker) sampler = null; });
-      worker.on("message", (samples) => {
-        for (const [key, bytes] of samples) live.get(key)?.(bytes);
-      });
-      worker.unref();
-      sampler = worker;
-    }
-    const worker = sampler;
-    worker.postMessage({ id, pid: child.pid });
-    live.set(id, sample);
-    child.once("exit", () => {
-      live.delete(id);
-      if (sampler === worker) worker.postMessage({ id });
-    });
-  } catch {
-    // No sample.
+function treeReader(child, sample) {
+  if (!sampler) {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { checkUse: true }, execArgv: [] });
+    worker.on("error", () => {});
+    worker.on("exit", () => { if (sampler === worker) sampler = null; });
+    worker.on("message", ({ id, use }) => live.get(id)?.(use));
+    worker.unref();
+    sampler = worker;
   }
+  const worker = sampler;
+  const id = ++serial;
+  live.set(id, sample);
+  child.once("exit", () => live.delete(id));
+  return () => worker.postMessage({ id, pid: child.pid });
 }
 
 if (workerData?.checkUse) {
-  const { treeUse, STALL } = await import("./machine.mjs");
-  const hosts = new Map();
-  let timer;
-  let pending = false;
-  const sample = () => {
-    pending = false;
-    if (!hosts.size) return;
-    const look = treeUse([...hosts.values()]);
-    if (look) parentPort.postMessage([...hosts].map(([id, pid]) => [id, look.hosts.get(pid)?.bytes]));
-    timer = setTimeout(sample, STALL.everyMs);
-  };
+  const { commandUse } = await import("./machine.mjs");
+  const hz = Number(spawnSync("/usr/bin/getconf", ["CLK_TCK"], { encoding: "utf8" }).stdout);
   parentPort.on("message", ({ id, pid }) => {
-    if (pid) hosts.set(id, pid);
-    else hosts.delete(id);
-    if (!hosts.size) clearTimeout(timer);
-    else if (pid && !pending) {
-      // Batch new launches in this turn, even when a longer command already has a sample scheduled.
-      pending = true;
-      clearTimeout(timer);
-      setImmediate(sample);
-    }
+    const use = commandUse(pid);
+    if (!use) return;
+    if (hz > 0) use.cpuSeconds = use.ticks / hz;
+    parentPort.postMessage({ id, use });
   });
 }
 
-/** Best effort. The wall span is recorded on every platform, independent of these Linux counters. */
-export function measureCheck() {
-  const use = {};
+/** Best effort. Times includes reaped children. A tree reading can also catch children the shell never waits for. */
+export function measureCheck({ read = treeReader, every = setInterval } = {}) {
+  let use = {};
+  let launched = false;
+  const cpu = (seconds) => {
+    if (Number.isFinite(seconds) && seconds >= 0) use.cpuSeconds = Math.max(use.cpuSeconds ?? 0, seconds);
+  };
+  const sample = ({ bytes, peakBytes, cpuSeconds }) => {
+    cpu(cpuSeconds);
+    // The launch reading can be just the sandbox starting up.
+    if (!launched) {
+      launched = true;
+      return;
+    }
+    if (peakBytes > 0) Object.assign(use, { peak: "exact", peakBytes });
+    else if (use.peak !== "exact" && bytes > (use.peakBytes ?? 0)) Object.assign(use, { peak: "sampled", peakBytes: bytes });
+  };
   return {
     script: SCRIPT,
-    sample(bytes) {
-      if (bytes > 0) use.peakBytes = Math.max(use.peakBytes ?? 0, bytes);
-    },
+    sample,
     watch(child) {
-      delete use.peakBytes;
-      watch(child, this.sample);
+      use = {};
+      launched = false;
+      try {
+        const take = read(child, sample);
+        take();
+        const timer = every(take, 1000);
+        child.once("exit", () => clearInterval(timer));
+      } catch {
+        // Losing the sampler must leave the command and its exit alone.
+      }
     },
-    ended: (text) => {
-      const cpuSeconds = childSeconds(text);
-      if (cpuSeconds !== null) use.cpuSeconds = cpuSeconds;
-    },
-    reading: () => ({ ...use, ...(use.peakBytes ? { peak: "sampled" } : {}) }),
+    ended: (text) => cpu(childSeconds(text)),
+    reading: () => ({ ...use }),
   };
 }

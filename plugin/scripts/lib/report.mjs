@@ -473,6 +473,12 @@ export function summaryFor(n, comments, scope, { mine, pushed, by = [], stages =
   return stageComments.every((c) => !inWindow(c.created_at, scope) || counted(c)) ? found : null;
 }
 
+/** A compact summary may have dropped all checks. Its own progress comments still carry the readings. */
+function reportedChecks(summary, stages, scope) {
+  const saved = summary?.stages.flatMap((s) => s.checks ?? []);
+  return saved?.length ? saved : stages.filter((s) => inWindow(s.created_at, scope)).flatMap((s) => stageChecks(stepsOf(s.body)));
+}
+
 /**
  * The merged Objectives a report reads from their finish card's summary (summaryFor), by number: of the issues read
  * (`issues`, by number) and of every Objective a comment's marker names.
@@ -2056,7 +2062,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     // PR's, whichever is later; and the wall clock between them. Null with why (`clockWhy`) where no record gives one.
     const card = lastCard(n, ownAll);
     row.time = card?.time ?? null;
-    checkChanges.push({ issue: n, runs: summary ? summary.stages.flatMap((s) => s.checks ?? []) : stages.flatMap((s) => stageChecks(stepsOf(s.body))) });
+    checkChanges.push({ issue: n, runs: reportedChecks(summary, everyStage, scope) });
     // What its early start saved (#1729, finish-card.mjs aheadTime): how long its stages ran while the blocker it was
     // built on was still open, beside its `restack` churn rows; null for one not built ahead, or with no card.
     row.ahead = card?.ahead ?? null;
@@ -2792,7 +2798,7 @@ export function renderReport(r) {
     if (r.totals.churn.length) out.push("", table(["Churn Pendulum caused", "Stages", ...COST_HEAD], r.totals.churn.map((x) => [x.row, x.stages, ...rowCells(x)])));
   }
   if (r.totals.ahead?.objectives) out.push("", `Built ahead: ${many(r.totals.ahead.objectives, "Objective")} ran ${durationText(r.totals.ahead.ms)} of stages while a blocker was still open; the \`restack\` rows are what moving them onto the default branch cost.`);
-  if (r.checkCosts.length) out.push("", "## Local checks", "", "Last full pass per change, oldest first within each command. Commands are ranked by latest wall time.", "", table(["Command", "Day (UTC)", "Issue", "Wall", "CPU", "Peak"], r.checkCosts.flatMap(({ command, runs }) => runs.map((run) => [inert(command), new Date(run.at).toISOString().split("T")[0], `#${run.issue}`, ...checkCells(run)]))));
+  if (r.checkCosts.length) out.push("", "## Local checks", "", "Last full pass per change, oldest first for each command and machine type. Ranked by latest wall time.", "", table(["Command", "Machine", "Day (UTC)", "Issue", "Wall", "CPU", "Peak"], r.checkCosts.flatMap(({ command, machine, runs }) => runs.map((run) => [inert(command), inert(`${machine.system} ${machine.arch} · ${machine.threads} threads`), new Date(run.at).toISOString().split("T")[0], `#${run.issue}`, ...checkCells(run)]))));
   // Per merged Objective: each measure's median (p25..p75, n, left out).
   const p = r.totals.perMerged;
   if (p.n) {

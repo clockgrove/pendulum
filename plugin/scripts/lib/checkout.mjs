@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { FILE_CAP, PUT_FILE } from "./handoff.mjs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentUser, exec, handed, runTag } from "./proc.mjs";
@@ -616,14 +616,17 @@ export const commandEnd = (r) => (r.hungMs ? `hung for ${minutesText(r.hungMs)} 
 
 /**
  * A validation command's run (sh), noted with its start and end for the stage's steps line (objective-time.mjs
- * noteCommandRun); one whose sandbox never started it is no run.
+ * noteCommandRun). Leave out commands the sandbox never started or the caller stopped.
  */
 async function timedSh(checkout, command, opts) {
   const local = backend(opts.env).name === "local";
-  const measure = local && process.platform === "linux" ? measureCheck() : null;
-  const start = Date.now();
+  const measure = local && process.platform === "linux" ? measureCheck(opts.sampling) : null;
+  const now = opts.now ?? Date.now;
+  const start = now();
   const r = await sh(checkout, command, { ...opts, measure });
-  if (r.started !== false) noteCommandRun(command, start, Date.now(), r.ok && !opts.signal?.aborted, local ? { kind: opts.checkKind ?? "full", ...measure?.reading() } : null);
+  if (opts.signal?.aborted) r.stopped = true;
+  const machine = local && { system: process.platform, arch: process.arch, threads: availableParallelism() };
+  noteCommandRun(command, start, now(), r, local ? { kind: opts.checkKind ?? "full", machine, ...measure?.reading() } : null);
   return r;
 }
 
@@ -722,7 +725,6 @@ export async function runValidation(checkout, commands, opts = {}) {
       group.map(async (command) => {
         const ended = await opts.onCommand?.(command);
         const r = await timedSh(checkout, command, { ...shOpts, onCommand: undefined, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false });
-        if (opts.signal?.aborted) r.stopped = true;
         ended?.(r);
         return r;
       }),
