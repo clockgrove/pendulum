@@ -67,7 +67,7 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 Several Objectives that deliver one goal are a project. Its parent is an Objective of the same repository (a plain tracking issue is none): the others are its sub-issues, and its acceptance entries list what the whole must do. Filing says it: `file-issue --parent NUMBER|none`, a plan's `parent` or `separate`.
 
 - **Compare:** the parent's first stage compares list and goal: a reader that sees the goal and not the list makes its own, on the reviewer's model (and harness, locally). What the goal asks and nothing builds is one Question (not what another open parent lists, nor a rule with nothing to build); an answer brings the compare again. Unstarted sub-issues wait for it while the parent can run. A Blocked-by between a parent and its own sub-issue is removed.
-- **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines planned nowhere.
+- **Lines** missing after review and answer return to the project only for work beyond the Objective's entries. Defects still hold it. `pendulum status` lists gaps.
 - **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none, a review finding: keep the file; take the line out and say so on the parent; or file an Objective for it and mark the PR ready once the parent's compare names it. Edits and moves never are. A compared project's first PR deleting files is listed again: anything unasked is a finding.
 - **Removals:** every review names removed behaviour; an unasked loss is a finding.
 - **Speed:** tuned last, by one Objective that improves one measured number.

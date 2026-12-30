@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { blockerHere, findingMark, lastRecord, marker, recordLine } from "./logic.mjs";
 import { planPath } from "./ledger.mjs";
 import { COMMENT_MAX } from "./finish-card.mjs";
+import { redactSecrets } from "./inputs.mjs";
 
 /** The compare's step on the stage's progress card (progress-card.mjs ROW_OF). */
 export const COMPARE_STEP = "compare";
@@ -76,18 +77,27 @@ export function listPrompt({ issue, title, outside, decisions = [], tag }) {
   ].join("\n");
 }
 
+/** A closed piece cannot take back a line its own review found missing, even if the reader assigns it again. */
+export const unmetBy = (child, key) => child?.state === "closed" && child.lines?.unmet?.includes(key);
+
 /**
  * The reader's second prompt, once its list is kept: its own `lines`, the parent's `entries` ([{id, text}]), the
- * sub-issues `children` ([{number, title, state, entries}]), the repository's other open projects `others` ([{number,
+ * sub-issues `children` ([{number, title, state, entries, lines}]), the repository's other open projects `others` ([{number,
  * title, entries}]), the project's goal and context (`outside`), which say what is another's, and the decisions, to be
  * compared.
  */
 export function comparePrompt({ issue, title, outside = "", lines = [], entries = [], children = [], others = [], decisions = [], tag }) {
   const list = (xs) => xs.map((e) => `- ${e.id}: ${e.text}`).join("\n");
+  const piece = (c) => {
+    const shown = fenced(`Piece of work #${c.number} (${c.state}): ${c.title}`, list(c.entries), tag);
+    const missing = entries.filter((e) => unmetBy(c, lineKey(e.text))).map((e) => [e.text, c.lines.why?.[lineKey(e.text)]].filter(Boolean).join(": "));
+    if (missing.length) shown.push(...fenced(`Project lines #${c.number} did not deliver and what was missing. Count #${c.number} as asking for none of these lines.`, missing.join("\n"), tag));
+    return shown;
+  };
   return [
     `Issue #${issue} of this repository is a project: ${title}. You listed what must be true when it is done. Now compare your list with the project's own list and with the work filed for it. Judge by what a line asks, never by its wording.`,
     "`mine`: one answer for each line of your list, by its number: `entry`, the id of the line of the project's list it falls under (the same thing, a case of it, or a detail of how it is met), or null only when the project's list says nothing of a thing the sources ask for; `issue`, the number of the piece of work below whose own entries ask for it, or null when none does; `project`, the id of the one line below, in another project's list, that asks for this very thing, so that whoever builds that line whole builds this too, or null when no single line does: a line about the same area, a line so wide that it names no such thing, or that project's title is not enough, and in doubt it is null; `build`, false when there is nothing in it to build or keep working: a rule or decision that bounds how all of the project's work is done and names no behaviour of its own that someone could find missing, or a statement that something does not happen or is a limit of what is replaced; else true; `works`, for a thing the project's list says nothing of, the path of the file in this checkout that already does it today, whole, when you found it there and the project neither replaces nor removes that file or what it does: a document that describes a thing does not do it, and in doubt, or when part of it is still to be built, it is empty; `decision`, for a thing the project's list says nothing of, the key of a maintainer's decision below that leaves it out of the project, else null.",
-    "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not); `holds`, true only when this checkout already does it today, in code the project keeps and not in what it replaces or removes, and you found where; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
+    "`entries`: one answer for each line of the project's list, by its id: `issue`, the number of the piece of work below whose own entries ask for it, whole, or null when none does (a piece that only touches the same code, or asks for part of it, does not; of a line about the whole list, such as \"all of this\", the entries must cover everything it refers to); `holds`, true only when this checkout already does it today, in code the project keeps and not in what it replaces or removes, and you found where; `evidence`, one sentence: the entry of that piece, the path that already does it, or what is missing.",
     "When pieces of work below ask for part of a line and what remains of it is already so in this checkout (nothing is left to build or remove), the line is asked for: give the piece that does the rest as its `issue`.",
     "Read only this checkout. Reach no host and read nothing on GitHub. Your answer is one JSON object, held to the run's answer schema.",
     DATA,
@@ -95,7 +105,7 @@ export function comparePrompt({ issue, title, outside = "", lines = [], entries 
     ...(outside ? fenced("The project's goal and context:", outside, tag) : []),
     ...fenced("Your list, by number:", lines.map((l, i) => `${i + 1}. ${l.text}`).join("\n"), tag),
     ...fenced("The project's list, by id:", list(entries), tag),
-    ...children.flatMap((c) => fenced(`Piece of work #${c.number} (${c.state}): ${c.title}`, list(c.entries), tag)),
+    ...children.flatMap(piece),
     ...others.flatMap((o) => fenced(`Another project, #${o.number}: ${o.title}`, list((o.entries ?? []).map((e) => ({ id: `${o.number}/${e.id}`, text: e.text }))), tag)),
     ...decisions.flatMap((d) => fenced(`A maintainer's decision (${d.key}):`, d.body, tag)),
   ].join("\n");
@@ -124,7 +134,7 @@ export function listOf(answer) {
  */
 export function compareOutcome({ entries = [], lines = [], children = [], others = [], decisions = [], answer = null, has = () => false }) {
   const ids = new Set(entries.map((e) => String(e.id)));
-  const numbers = new Set(children.map((c) => c.number));
+  const byNumber = new Map(children.map((c) => [c.number, c]));
   const keys = new Set(decisions.map((d) => d?.key));
   const judged = new Map((Array.isArray(answer?.entries) ? answer.entries : []).filter((a) => ids.has(String(a?.entry))).map((a) => [String(a.entry), a]));
   const homes = {};
@@ -134,7 +144,8 @@ export function compareOutcome({ entries = [], lines = [], children = [], others
   for (const e of entries) {
     const a = judged.get(String(e.id));
     const k = keyOf.get(String(e.id));
-    if (a && numbers.has(a.issue)) homes[k] = a.issue;
+    const child = byNumber.get(a?.issue);
+    if (child && !unmetBy(child, k)) homes[k] = child.number;
     else if (a?.holds === true) holds.push(k);
     else uncovered.push({ entry: String(e.id), key: k, text: e.text });
   }
@@ -151,7 +162,7 @@ export function compareOutcome({ entries = [], lines = [], children = [], others
     if (m && ids.has(String(m.entry))) {
       const k = keyOf.get(String(m.entry));
       if (l.paths.length) paths[k] = [...new Set([...(paths[k] ?? []), ...l.paths])].sort();
-    } else if (m && numbers.has(m.issue)) unlisted.push({ text: l.text, source: l.source, issue: m.issue });
+    } else if (m && byNumber.has(m.issue)) unlisted.push({ text: l.text, source: l.source, issue: m.issue });
     else if (m && keys.has(m.decision)) return;
     else if (m && theirs.has(m.project)) elsewhere.push({ text: l.text, source: l.source, project: theirs.get(m.project).project, line: theirs.get(m.project).entry });
     else if (m?.build === false) rules.push({ text: l.text, source: l.source });
@@ -229,12 +240,17 @@ export function compareIn(comments, issue, own) {
 
 /**
  * Whether a parent's list is to be compared (again): it has no `record` (compareIn), or the record was made on other
- * entries or other sub-issues than it has now (compareSha, `children`: their numbers), or that compare asked its
+ * entries or other sub-issues than it has now (compareSha, `children`: their numbers), a closed home left its line
+ * unmet (`lines`: this parent's records by closed home number), or that compare asked its
  * Question (`asked`) and a person who can push has written on the parent since (`saidAt`, the newest such comment's
  * time): the answer, which the compare then reads with every decision. A comment on a parent that asked nothing
  * starts none: no model reads it, so nothing could tell a decision from a thank-you; the next compare due reads it.
  */
-export const compareDue = (record, { entries = [], children = [], saidAt = null } = {}) => !record || record.sha !== compareSha(entries, children.map((number) => ({ number }))) || (record.asked === true && Number.isFinite(Date.parse(saidAt)) && !(Date.parse(saidAt) <= Date.parse(record.at)));
+export function compareDue(record, { entries = [], children = [], lines = {}, saidAt = null } = {}) {
+  if (!record || record.sha !== compareSha(entries, children.map((number) => ({ number })))) return true;
+  if (Object.entries(record.homes ?? {}).some(([key, n]) => lines[n]?.unmet?.includes(key))) return true;
+  return record.asked === true && Number.isFinite(Date.parse(saidAt)) && !(Date.parse(saidAt) <= Date.parse(record.at));
+}
 
 /**
  * Whether a parent's sub-issues may start while its list is compared again: a compare was made (`record`), and every
@@ -423,11 +439,26 @@ export const lineOfFinding = (body) => {
   return key ?? null;
 };
 
-/** A lines record (`{parent, met, unmet}`) once the findings for `keys` were settled as fixed: those lines delivered. */
-export const linesFixed = (record, keys = []) => ({ parent: record.parent, met: [...new Set([...(record.met ?? []), ...keys.filter((k) => (record.unmet ?? []).includes(k))])], unmet: (record.unmet ?? []).filter((k) => !keys.includes(k)) });
+/** Only fixed or answered moves a line to met. A return leaves it open with the re-check's reason, else the review's. */
+export function linesFixed(record, findings, { resolved = [], verdicts = [] }) {
+  const settled = new Set(resolved.map(String));
+  const fixed = new Set();
+  const why = { ...record.why };
+  for (const v of verdicts) {
+    if (!settled.has(String(v.id))) continue;
+    const key = lineOfFinding(findings.find((f) => String(f.id) === String(v.id))?.body);
+    if (!record.unmet.includes(key)) continue;
+    if (v.verdict === "fixed" || v.verdict === "answered") fixed.add(key);
+    if (v.verdict === "returned" && v.reason) why[key] = v.reason;
+  }
+  return { ...record, met: [...record.met, ...fixed], unmet: record.unmet.filter((k) => !fixed.has(k)), why };
+}
 
-/** The lines comment's text below its marker line: what the review judged of parent `parent`'s lines, and its record `{parent, met, unmet}`. */
-export const linesNote = (parent, judged) => `Pendulum's review judged the lines project #${parent} counts on this Objective for: ${judged.met.length} delivered, ${judged.unmet.length} not.\n${recordLine("lines", { parent, met: judged.met, unmet: judged.unmet })}`;
+/** Keep the evidence for unmet lines only, redacting before clipping so no fragment of a secret survives. */
+export function linesNote(parent, { met, unmet, why = {} }) {
+  const missing = Object.fromEntries(unmet.filter((k) => why[k]).map((k) => [k, clip(redactSecrets(why[k]))]));
+  return `Pendulum's review judged the lines project #${parent} counts on this Objective for: ${met.length} delivered, ${unmet.length} not.\n${recordLine("lines", { parent, met, unmet, why: missing })}`;
+}
 
 /** The lines record among a sub-issue's `comments` (linesNote), by one `own(c)` accepts as Pendulum's; or null. */
 export function linesIn(comments, issue, own) {
@@ -591,7 +622,7 @@ export const deletedOfFinding = (body) => String(body ?? "").split("\n").map((l)
 export function projectRule(body, { stands = null, listed = null, later = false } = {}) {
   if (deletedOfFinding(body)) return ` It is Pendulum's own finding on a file a project's line still needs. It is resolved only when the head keeps the file, the line is no longer in the project's Acceptance list, or the line reads delivered; nothing else settles it.${stands === true ? " Pendulum read all three on this head: none holds, so it is unresolved." : stands === false ? " Pendulum read all three on this head: one of them holds now." : ""}`;
   if (lineOfFinding(body) && later) return " It is Pendulum's own finding on a line of a project's list that counts on this Objective. More parts of this Objective come after this pull request, and the review of the last one judges the line: here the finding is answered.";
-  if (lineOfFinding(body)) return ` It is Pendulum's own finding on a line of a project's list that counts on this Objective. It is resolved only when the code at the head delivers everything the line's words ask, or the line was taken out of the project's list; a decision in a comment takes no line out. An entry of this Objective that asks for less, or the work being assigned elsewhere, leaves it unresolved.${listed === true ? " Pendulum read the project's list now: the line is still in it." : listed === false ? " Pendulum read the project's list now: the line is no longer in it." : ""}`;
+  if (lineOfFinding(body)) return ` It is Pendulum's own finding on a line of a project's list that counts on this Objective. Use "fixed" or "answered" only if the head delivers the whole line or the project removed it from its list. A comment cannot remove it.${listed === true ? " Pendulum read the project's list now: the line is still in it." : listed === false ? " Pendulum read the project's list now: the line is no longer in it." : ""}`;
   return "";
 }
 

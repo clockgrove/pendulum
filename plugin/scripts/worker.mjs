@@ -55,6 +55,7 @@ import { askReview } from "./lib/labels.mjs";
 import { askAhead, sameMoment } from "./lib/moment.mjs";
 import { randomBytes } from "node:crypto";
 import { JUDGE_SCHEMA, draftOf, groupIn, groupMark, groupNote, judgePrompt } from "./lib/project-group.mjs";
+import { compareChildren, ISSUE_READS } from "./lib/project-review.mjs";
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
@@ -89,9 +90,6 @@ import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
-
-/** How many issues a project's compare reads at a time. */
-const ISSUE_READS = 6;
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -1479,7 +1477,7 @@ async function main() {
       // A sub-issue whose author Pendulum does not trust is counted with no text of its own: no entry of it is a home.
       // One of another repository is left out: its number means nothing here.
       const own = (listed || []).filter((x) => sameRepo(issueRepo(x), repo.full));
-      const children = await pooled(own, ISSUE_READS, async (c) => ({ number: c.number, title: "", state: c.state, entries: [], ...(await vouched(c.number).then((v) => (v ? { title: v.title, entries: acceptanceEntries(v.body) } : {}))) }));
+      const children = await compareChildren(own, { parent: issue, vouched, comments: (n) => listComments(repo, n, token), own: ownNote });
       // The repository's other open projects, each with its own list: what is theirs is not missing here. Not its own sub-issues, nor a project it is part of.
       const open = await restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(inputs.objectiveLabel)}&per_page=100`, { ...token, paginate: true });
       const others = (await pooled(otherProjects({ issue: issueData, open: open || [], children }), ISSUE_READS, async (o) => vouched(o.number).then((v) => v && { number: o.number, title: v.title, entries: acceptanceEntries(v.body) }))).filter(Boolean);

@@ -4393,12 +4393,13 @@ export function spendParts(body) {
  * How a review finding ended (#546), from exact fields only, never from prose: `fixed-test` (a test the answer named
  * fails without the fix and passes with it), `fixed-verdict` (the reviewer's re-check's `fixed`), `answered` (its
  * `answered`: resolved without a change, by an acceptance entry, a rule or a maintainer's decision), `deferred` (its
- * `deferred`, to plan items open for later parts of a split Objective, #1092), `not-fixed` (the
+ * `deferred`, to plan items open for later parts of a split Objective, #1092), `returned` (the project still needs
+ * work outside this Objective, #1964), `not-fixed` (the
  * named test failed on the head, or the re-check's `unresolved`), `not-checkable` (no verdict: the re-check errored or
  * its answer could not be read, the answer held) and `open` (no answer of Pendulum's, or its resolution could not be
  * posted).
  */
-export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "fixed-verdict", "answered", "deferred", "not-fixed", "not-checkable", "open"]);
+export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "fixed-verdict", "answered", "deferred", "returned", "not-fixed", "not-checkable", "open"]);
 /**
  * The largest findings line a progress comment carries (findingsMarker), in characters: the findings that fit are
  * named in order, the rest counted (`more`), never named.
