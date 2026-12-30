@@ -74,6 +74,7 @@ function checkKind([bin, ...args]) {
   if (bin === "npx" || (bin === "pnpm" && args[0] === "exec")) return checkKind(bin === "npx" ? args : args.slice(1));
   if (args.some((w) => ["--help", "-h", "--version", "--listTests", "--list", "--collect-only"].includes(w))) return null;
   if (bin === "eslint" && !args.some((w) => ["--fix", "--output-file", "-o"].includes(w.split("=")[0]))) return "lint";
+  if (bin === "biome" && ["check", "ci", "lint"].includes(args[0]) && !args.some((w) => ["--write", "--fix", "--apply", "--apply-unsafe"].includes(w.split("=")[0]))) return "lint";
   if (bin === "tsc" && (!args.length || args.some((w, i) => w === "--noEmit" && args[i + 1] !== "false"))) return "type";
   if (["playwright", "go", "cargo", "bun", "deno", "dotnet"].includes(bin)) return args[0] === "test" ? "test" : null;
   if (bin === "node") return args[0] === "--test" ? "test" : null;

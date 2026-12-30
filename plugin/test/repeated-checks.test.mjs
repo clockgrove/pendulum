@@ -325,6 +325,12 @@ test("only a Turbo call warrants its configured cache", async () => {
   assert.deepEqual(rows.map((r) => [r.status, r.dir, r.locations]), [["WARN", ".build/results", [{ file: "turbo.json", line: 2 }]]]);
 });
 
+test("a Biome check leaves the tests after it alike, and one that writes does not", async () => {
+  const kinds = async (command) => (await checkCommands(checkFiles(fixture({})), command)).map((c) => [c.kind, c.checksOnly]);
+  assert.deepEqual(await kinds("biome check . && node --test"), [["lint", true], ["test", true]]);
+  assert.deepEqual(await kinds("biome check --write . && node --test"), [[null, true], ["test", false]]);
+});
+
 test("Turbo defaults apply only to actual calls", async () => {
   assert.deepEqual(await scan({ "turbo.json": {} }, [], {}, true), []);
   const rows = await scan({}, ["yarn turbo run check"], {}, true);
