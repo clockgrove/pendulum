@@ -550,18 +550,28 @@ test("#1916: a light stage fits beside its own work where a heavy stage does not
   const heavy = { repo: "o/b", stage: "work" };
   const review = { ...light, stage: "review" };
   for (let i = 0; i < 2; i++) {
-    addUse(dir, { ...light, ...tally(null, { threads: 1, bytes: GB }) });
+    addUse(dir, { ...light, ...tally(null, { threads: 1, bytes: 2 * GB }) });
     addUse(dir, { ...heavy, ...tally(null, { threads: 1, bytes: 8 * GB }) });
-    addUse(dir, { ...review, ...tally(null, { threads: 1, bytes: 5 * GB }) });
+    addUse(dir, { ...review, ...tally(null, { threads: 1, bytes: GB }) });
   }
   const use = stageUse(dir, 2);
   const cpu = { busy: 1, idle: 3, from: 0, at: CPU_WINDOW_MS };
-  const beside = (next) => cpuRoom(cpu, 1, 0, { use, next, cpus: 4, holders: [light], memory: { available: 2 * GB, keep: 0 } });
+  const beside = (next) => cpuRoom(cpu, 1, 0, { use, next, cpus: 4, holders: [light], memory: { available: 4 * GB, keep: 0 } });
   const room = beside(light);
   assert.equal(room.starts, 1);
   assert.equal(beside(heavy).starts, 0);
-  assert.equal(beside(review).peak.mean, 5 * GB);
+  assert.equal(beside(review).peak.mean, GB);
   assert.equal(cpuFits(room, cpu.from)([{ ...heavy, since: new Date(0).toISOString() }]), false);
+});
+
+test("#1916: work reserves the peak of a heavier review from the start until the handoff", () => {
+  const work = { repo: "o/a", stage: "work" };
+  const cost = (gb) => ({ threads: { mean: 1, variance: 0 }, bytes: { mean: gb * GB, variance: 0 } });
+  const use = { ...cost(4), byStage: new Map([["o/a:work", cost(3)], ["o/a:review", cost(5)]]) };
+  const cpu = { busy: 0, idle: 24, from: 0, at: CPU_WINDOW_MS };
+  const room = cpuRoom(cpu, 0, 0, { use, next: work, cpus: 24, memory: { available: 41 * GB, keep: 0 } });
+  assert.equal(room.starts, 8);
+  assert.equal(cpuFits(room, cpu.from)(Array(8).fill(work)), false);
 });
 
 test("a stage above its own average peak leaves no credit toward another stage's peak", () => {

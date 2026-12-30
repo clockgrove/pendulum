@@ -5751,7 +5751,7 @@ export class Local {
     const files = new Set(pending.map((slot) => slot.file));
     for (const h of this.stagesHere?.values() ?? []) files.add(h.slot.file);
     const mine = cgroups ? { running, left: groupMemory({ root: proc, cgroups }), files } : null;
-    const cpu = win && stage ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), next: { repo: this.repoFull, stage }, cpus: pressure.cpus, holders: holdingNow(holders, { root: proc }), memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
+    const cpu = win && stage ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), { use: stageUse(home, budget.stages), next: { repo: this.repoFull, stage, cmd: this.solo }, cpus: pressure.cpus, holders: holdingNow(holders, { root: proc }), memory: { available: pressure.memAvailable, keep: limits.pressure.memAvailable }, mine }) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu);
     const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu, urgent });
     return { ...room, stage, cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from), waiting: urgentElsewhere({ dir, repo: this.repoFull, cpu }), opens: room.limit && room.room === 0 && !cpu.full ? paceOpens(win.shots, holders) : null };
@@ -5890,12 +5890,13 @@ export class Local {
       return open;
     };
     // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
-    const take = (n, { force: must = false, urgent = [], stage = "work" } = {}) => {
+    const take = (n, { force: must = false, urgent = [], stage = "work", collect } = {}) => {
       if (!n) return 0;
-      if (must) look(stage);
+      if (must) look(collect ? null : stage);
       let may = must ? n : Math.min(n, left(urgent, stage));
       // A refused P0 cannot pass its CPU exception on to ordinary work.
-      if (unclaimed && held.slice(-unclaimed).some((s) => (s.besideCpu && !urgent.length) || (s.stage !== stage && (s.source || now.cpu?.source)))) {
+      // A change of stage can change the thread estimate even when both peaks use the machine's history.
+      if (unclaimed && held.slice(-unclaimed).some((s) => (s.besideCpu && !urgent.length) || (s.stage !== stage && (s.specific || now.cpu?.specific)))) {
         spare(held.length - unclaimed);
         may = Math.min(n, left(urgent, stage));
       }
@@ -5903,14 +5904,14 @@ export class Local {
       unclaimed -= got;
       const read = now;
       while (got < may) {
-        const slot = this.slotFor(now, must, { cmd: "serve", stage });
+        const slot = this.slotFor(now, must, { cmd: "serve", stage, collect });
         if (!slot) {
           // Another loop took it since the look: what holds the rest is read again.
           left(urgent.slice(got), stage);
           break;
         }
         got += 1;
-        held.push({ ...slot, stage, source: read.cpu?.source, besideCpu: read.cpuOnly && got <= urgent.length });
+        held.push({ ...slot, stage, specific: read.cpu?.specific, besideCpu: read.cpuOnly && got <= urgent.length });
       }
       if (!must && got && read.cpu?.peak) estimates.add(peakLine(read.cpu));
       if (!must) this.tookPlaces(got, urgent.slice(0, got), read);
@@ -6449,21 +6450,26 @@ export class Local {
       shownCap = capNow;
       const slots = this.takeSlots(box, running);
       if (this.urgentSaid?.ready && commentHold(this.token)) this.sayReady();
-      const pauseFor = async (ready, opens, took) => {
-        const next = tickWakeAt(opens, was?.contentUntil);
-        const ms = ended ? 0 : Math.min(intervalMs, Math.max(0, next - Date.now()));
-        // Allow the scheduled pause and one more tick as long as this loop's last whole tick.
-        // Even after a quiet round, taking a place needs a whole dispatch.
-        this.sayReady(switching ? [] : ready, slots, ms + took);
-        if (!ended) await tickPause(ms, (wake) => {
-          this.wake = wake;
-          // While the initial fetch holds starts, wake on either outcome, even if it settled during this tick.
-          if (switching && !this.switchWaits) this.repin.fetch.then(wake);
-        });
-        this.wake = null;
+      const nextTick = async (ready, opens, took, immediate = ended) => {
+        const waiting = switching ? [] : ready;
+        if (!immediate) {
+          const next = tickWakeAt(opens, was?.contentUntil);
+          const ms = Math.min(intervalMs, Math.max(0, next - Date.now()));
+          this.sayReady(waiting, slots, ms + took);
+          await tickPause(ms, (wake) => {
+            this.wake = wake;
+            // While the initial fetch holds starts, wake on either outcome, even if it settled during this tick.
+            if (switching && !this.switchWaits) this.repin.fetch.then(wake);
+          });
+          this.wake = null;
+          if (!this.urgentSaid?.ready) return;
+        }
+        // Recheck at wake before any reads. A slower dispatch gets the interval plus the last
+        // whole tick, but a stuck one cannot renew again.
+        this.sayReady(waiting, slots, intervalMs + took);
       };
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
-      for (const t of left) slots.take(1, { force: true, stage: t.rec.stage });
+      for (const t of left) slots.take(1, { force: true, stage: t.rec.stage, collect: t.collect });
       // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
       for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
       // Nothing changed since the last whole tick, or this one is put off for the login's requests: the interval again.
@@ -6476,7 +6482,7 @@ export class Local {
         // The usage-limit holds its starts still wait on, re-checked when due as after a whole tick.
         void this.probeHolds();
         log(turn.quiet ? `tick: nothing changed${slots.box().leaves ? `; ${slots.box().why}` : ""}; ${inFlight()}; the tick took ${Math.round((Date.now() - began) / 1000)} s` : `tick: put off until about ${whenText(turn.until)}, so that the login's GitHub requests last until they are reset at ${whenText(turn.quota.resetAt)} (${turn.quota.remaining} left); ${inFlight()}`);
-        await pauseFor(turn.quota?.remaining === 0 ? [] : was.ready, opens, was.took);
+        await nextTick(turn.quota?.remaining === 0 ? [] : was.ready, opens, was.took);
         continue;
       }
       was = null;
@@ -6672,7 +6678,7 @@ export class Local {
       // its Waiting Objective's start, or a review label put back and its review, are one tick apart, not a pause (#1526).
       const again = this.stopping ? [] : tickAgain(result, (this.closesSeen ??= new Set()));
       if (again.length) {
-        this.sayReady(ready, slots, Date.now() - began);
+        await nextTick(ready, null, Date.now() - began, true);
         log(`next tick at once: ${again.map((n) => `#${n}`).join(", ")} changed this tick`);
         continue;
       }
@@ -6684,7 +6690,7 @@ export class Local {
       was = ended ? null : this.wholeTick({ reads, began, running, ready, contentUntil, forRoom: this.noRoom.length > 0 || able().length > 0, limited: [...limited.values()], until: Math.min(result.until ?? Infinity, ...times), unsettled: unsettled || reads.failed });
       // A start only the CPU's pace holds comes when that admits one, if sooner. The moment is of the slots as this tick
       // found them, so a loop another one beat to it reads a later one from the winner's slot.
-      await pauseFor(ready, opens, was?.took ?? Date.now() - began);
+      await nextTick(ready, opens, was?.took ?? Date.now() - began);
     }
     clearInterval(memory);
   }

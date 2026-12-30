@@ -336,12 +336,12 @@ With the start time unreadable, it refuses too, naming the record file; delete i
 
 ### One machine, one budget
 
-Each working stage takes one machine slot. Chained reviews keep theirs. Reviews awaiting checks use none.
+Each working stage takes one slot. `serve` reserves the larger work or review peak until review takes over. Reviews awaiting checks use none.
 - **Budget** defaults to one slot per thread. Set `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-- **Order** favors `P0`, then paused stages, rebases and reviews, then new work.
-  Ready `P0`s go first across loops. The loop waiting longest since its last start wins ties and keeps its turn as memory frees.
+- **Order** favors `P0` across loops, then paused stages, rebases and reviews, then new work.
+  The loop waiting longest since its last start wins ties. Waiting loops renew their turn each tick.
 - **Pace** estimates threads and peak memory per repository and stage from the past day in `~/.cache/pendulum/stage-use.jsonl`, reaching back to fill the budget. With fewer samples, all stages count.
-  Beyond what fits together, one starts per CPU reading (at least a minute) if memory allows.
+  If memory allows, one more starts per CPU reading (at least a minute).
 - **Optional limits** in machine.json
   - `"pressure": {"memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).

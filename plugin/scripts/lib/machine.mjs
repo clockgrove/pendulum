@@ -923,7 +923,20 @@ export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(
  */
 const startsWithPace = (carried, newer, spare) => (spare !== null && spare < 1 ? 0 : Math.max(carried, newer > 0 ? 0 : 1));
 
-const estimate = (use, slot) => use.byStage?.get(stageKey(slot)) ?? use;
+/**
+ * Serve can hand work's slot to review, except when only collecting a stopped stage.
+ * Named commands release it between stages. Keep the current stage's threads and the
+ * larger average peak with its variance. Waiting peers are always serve starts.
+ */
+function estimate(use, { repo, stage, cmd = "serve", collect }) {
+  const history = (kind) => use.byStage?.get(stageKey({ repo, stage: kind })) ?? use;
+  const current = history(stage);
+  const review = stage === "work" && cmd === "serve" && !collect ? history("review") : null;
+  const heavier = review && review.bytes.mean > current.bytes.mean;
+  const memory = heavier ? review : current;
+  const source = memory === use ? null : { repo, stage: heavier ? "review" : stage };
+  return { threads: current.threads, bytes: memory.bytes, source, specific: current !== use || memory !== use };
+}
 
 /** Unidentified slots count at the machine estimate. */
 function occupied(use, holders, count, field) {
@@ -970,8 +983,7 @@ function capacity({ use, threads, bytes, mine }, next, holders, held, newer) {
   const full = machine.spare === 0 ? "memory" : ownSpare === 0 ? "limit" : null;
   const by = own !== null && own < more ? "limit" : machine.more < byThreads ? "memory" : "threads";
   const peak = (full ?? by) === "limit" ? group.peak : machine.peak;
-  const source = cost === use ? null : { repo: next.repo, stage: next.stage };
-  return { starts, carried, by, full, own, spare: machine.spare, ownSpare, peak, source };
+  return { starts, carried, by, full, own, spare: machine.spare, ownSpare, peak, source: cost.source, specific: cost.specific };
 }
 
 /**
