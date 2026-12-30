@@ -17,7 +17,7 @@ GitHub's documentation calls Copilot coding agent "Copilot cloud agent" too; the
 - **Agent Merge:** "To get started, select Watch and fix in your pull request's merge box." ([changelog, 2026-10-28](https://github.blog/changelog/2026-10-28-agent-merge-watches-and-fixes-pull-requests-in-the-cloud/))
 - **claude-code-action:** `label_trigger` is "The label name that triggers the action when applied to an issue" ([docs/usage.md](https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md)); the same page covers `@claude` mentions and assignment.
 - **OpenHands:** "label an issue with `openhands` or add a message starting with `@openhands`" ([GitHub installation](https://docs.openhands.dev/openhands/usage/cloud/github-installation)).
-- **Pendulum:** the `pendulum:objective` label ([How it works](../README.md#how-it-works)).
+- **Pendulum:** the `pendulum:objective` label ([Glossary](USAGE.md#glossary)).
 
 ## Review
 

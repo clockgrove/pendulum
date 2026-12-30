@@ -1,6 +1,6 @@
 # Using Pendulum
 
-How to write an Objective, follow it, and act on its Blocks and Questions. [INSTALL.md](INSTALL.md) covers setup.
+How to have an Objective written, follow it, and act on its Blocks and Questions. [INSTALL.md](INSTALL.md) covers setup.
 
 ## Glossary
 
@@ -21,27 +21,29 @@ How to write an Objective, follow it, and act on its Blocks and Questions. [INST
 
 ## Write an Objective
 
-An Objective is a feature or epic, delivered in one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue:
+Your coding agent writes it with you: say "File a Pendulum Objective: ..." (the pendulum-file skill). It files and starts on your yes. Before several start, a fresh agent checks them against the code.
 
-- **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
-- **File it with both `pendulum:objective` and `pendulum:draft`.**
-- **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. It starts once its blockers close, or early on its last open blocker's ready, green PR: its own PR, a draft naming that one, is rebased and reviewed after the blocker closes, and the finish card gives the time run early beside the rebase's cost. One added after the start stops it as Draft does until all close; it then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
-- **Say what you have decided.** Otherwise the worker takes the simplest reading and records it as an assumption.
-- **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
-- **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
-- **To run it locally,** label it `pendulum:local`. With no Action running Objectives, `pendulum serve` takes and labels every one ([LOCAL.md](LOCAL.md), Routing).
+An Objective is one outcome, a feature, bug or task, useful alone. Small changes in the same code go together; a trivial fix is better as a direct PR. Its rules:
+
+- **It states the goal and the acceptance entries,** listed under a heading exactly `Acceptance`, at any level. Lists under sub-headings count too, so out-of-scope notes go elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
+- **Filed with `pendulum:objective` and `pendulum:draft`.**
+- **Its order after another issue** is a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. It starts once its blockers close, or early on its last open blocker's ready, green PR: its own PR, a draft naming that one, is rebased and reviewed after the blocker closes, and the finish card gives the time run early beside the rebase's cost. One added after the start stops it as Draft does until all close; it then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
+- **It holds your decisions.** Otherwise the worker takes the simplest reading and records it as an assumption.
+- **Whoever wrote it can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
+- **It keeps to one repository** ([Questions before any code](#questions-before-any-code)).
+- **To run locally,** it is labelled `pendulum:local`. With no Action running Objectives, `pendulum serve` takes and labels every one ([LOCAL.md](LOCAL.md), Routing).
 
 ```markdown
 ## Goal
 
-`mytool list` can print its records as JSON, so scripts can use them without parsing the table.
+`mytool list` can print its records as JSON. Scripts can then use them without parsing the table.
 
 ## Acceptance
 
 - `mytool list --format json` prints a JSON array with one object per record, holding the fields the table shows, and exits 0.
 - `mytool list` and `mytool list --format table` print the table as before.
 - An unknown format exits 2 with an error that names the accepted values.
-- Tests cover each case, and the README documents the option.
+- The README documents the option.
 
 ## Context
 
