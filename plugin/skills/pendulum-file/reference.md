@@ -20,17 +20,19 @@ A label name is at most 50 characters: 35 for the model id of `pendulum:model:<i
 
 An Objective's sandboxes reach GitHub, the npm and Yarn registries and the hosts the repository allows for every Objective. When the work needs one more (a model hub, a vendor's API), offer a `pendulum:host:<host>` label per host (`pendulum:host:huggingface.co`, or `pendulum:host:*.hf.co` for subdomains): it opens that host to this Objective's sandboxes alone, and counts only when someone who can push applies it. A host name only: no scheme, port, path, IP address or `localhost`, and at most 36 characters. `*.` is refused over a top-level name (`*.com`) and over any name the Public Suffix List holds as a public suffix, or holds one below (`*.co.uk`, `*.github.io`, `*.amazonaws.com`). The check is on the name alone: a name that resolves to a loopback or link-local address is not refused. Offer the narrowest host the work needs.
 
+## Acceptance and Context
+
+A rule for choosing what to keep, delete or change rests on the fact the goal is about, and the issue gives that fact. If the goal is a faster test run, "delete the tests that repeat another" can remove a hundred quick ones and keep the slow one: name the slow tests and their times.
+
+Put what you found in `## Context` (file and line, measurements, failing test). Take long measurements before filing and give the numbers here. Never ask the worker for a long before-and-after run.
+
+In `## Acceptance`, leave out what Pendulum checks on every pull request: the checks pass, a test fails without its fix (a test of behaviour that stays the same passes both ways). Never ask for a list in the pull request: find the places yourself and name them.
+
 ## Sizing
 
-The unit is one outcome that merges on its own and that one review pass can judge, however many lines it takes. The draft is several Objectives when:
+Group small faults by the area of code their fixes change. If a module mistakes a string for a list and stores names it cannot read back, give each fault its own entry in the same Objective. Each separate Objective costs its own build, review and merge. Before you file many that follow one new pattern (the same clean-up in every folder), have one of them built: a mistake in the pattern then costs one build.
 
-- its acceptance entries cover outcomes that stand apart, such as a new capability and the further places that adopt it (one entry can hide several: "works in the editor, the API and the mobile app");
-- its entries need different kinds of proof, or a different maintainer step;
-- the title needs an "and";
-- its parts could merge in any order, or each would be useful alone, unless they are small and in the same code;
-- the worker would have to split it into sequential PRs.
-
-Keep the set as small as those allow. Each Objective has its own plan, review and merge, and side-by-side ones that change the same code wait for each other. A piece nobody uses by itself (storage, a limit, a label) goes with the first outcome that needs it; small outcomes in the same code go together; and the further places that adopt something are one Objective, unless that one is too big for one review pass.
+One Objective delivers an outcome that merges on its own. The limit is what one careful review can judge. Split off independent outcomes in other areas, and split an outcome too big for one review where its parts change different code. A piece nobody uses alone goes with the first outcome that needs it. Group further places that adopt a capability if they fit one review.
 
 Parts of one Objective run one after another, one PR at a time, and whatever waits on the Objective waits on every part. Separate Objectives run side by side unless one blocks another. The worker's own split into sequential PRs is the fallback for what the author could not foresee, not the plan.
 
@@ -64,7 +66,7 @@ A change of mind is an edit of the parent's list: a reworded line counts as a ne
 
 Speed matters as much as cost: how long the result takes to use, and how much time, processor and memory it takes to build and check. Tune it once most of the project is built, since before that nobody can measure where the time goes, and what was tuned may still be replaced.
 
-- **Give it a line and a place.** The parent's list has one line a reviewer can check: the limit the user gave, else one number that stands for what people wait for, measured on the whole at the start and lower at the end (or shown to have no cause worth its code), with what must not get worse. One Objective of the set delivers that line, blocked by the ones that build the main pieces, and stops there. Its measurement is the one test of the whole that is a sub-issue's (step 4).
+- **Give it a line and a place.** The parent's list has one line a reviewer can check: the limit the user gave, else one number that stands for what people wait for, measured on the whole at the start and lower at the end (or shown to have no cause worth its code), with what must not get worse. One Objective of the set delivers that line, blocked by the ones that build the main pieces, and stops there. Its measurement is the one test of the whole that is a sub-issue's (step 4). When measuring the whole takes long, do it before filing and give the numbers.
 - **File no tuning before that**, unless something is too slow to use or holds up the other Objectives. Then file that one thing, with its measurement.
 - **A limit the user states** (an answer within a second) is an acceptance entry of the Objective it is about, from the start.
 
