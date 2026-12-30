@@ -148,7 +148,7 @@ The [finish card](USAGE.md#the-finish-card) stores its figures below `<!-- pendu
 | --- | --- |
 | `v`, `pendulum`, `issue` | Version, the Pendulum release that posted the card, the issue |
 | `started`, `merged`, `wallMs` | The card's clock and its wall time; `wallMs` is null with no recorded activation |
-| `workMs`, `waitMs`, `waits` | The wall time's parts, and its recorded waits, oldest first: `{kind, why, start, end, blockers}`. `kind` is `blocked-by`, `paused`, `blocked` or `question`. `why` is `blocked-by`, `usage-limit`, `outage`, `you` or null. `blockers` names the blocking issues. No time is in two waits |
+| `workMs`, `waitMs`, `waits` | Work, waiting and recorded waits `{kind, why, start, end, blockers}`, oldest first. `kind` is `blocked-by`, `paused`, `blocked`, `question` or `draft`. `why` is `blocked-by`, `usage-limit`, `outage`, `you` or null. `blockers` names the blocking issues. Overlaps count once |
 | `prs`, `commits`, `additions`, `deletions`, `files` | The merged PRs and their change, summed over a split |
 | `checks`, `reviews` | `{passed, failed, required}` of the gating checks; `{count, findings}` of Pendulum's reviews |
 | `stageCounts` | `{work, rebase, review}`; a build and a split part are `work` |
@@ -183,13 +183,13 @@ Each work stage records its wall time in parts, `time`, from its harness stream 
 
 ## Where an Objective's time went
 
-The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-time.mjs`), each moment in the first covering it, adding up to `wallMs`:
+The finish card's `parts` sum to `wallMs`. Each moment goes to the first applicable part.
 
 1. A harness pass by ledger label: `build` (work), `conflict`, `review`, `answer`, `fix`.
 2. In a stage: `validation` (a command running), `checks` (waiting on GitHub's checks), else `stage`.
-3. The card's waits: `blocked`, `onHold` (paused, a Question), `blockedBy`; `mergeQueue`.
+3. `draft` takes precedence over `blocked`, `onHold`, `blockedBy` and `mergeQueue`. Consecutive Draft toggles by one actor within a Block or Question count as a resume.
 4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (after a review), `queued` (after work).
-5. `starting` before the first stage, else `between`.
+5. `starting` covers remaining time before the first stage, `between` the rest.
 
 The `<!-- pendulum:steps {...} -->` marker records `commands` (command, span, outcome and local measurements), `waits` (spans) and `fixes` (time and check). Oldest entries drop past 8,000 characters (`more`). The roll-up groups overlapping commands by kind and text, with `fixes`, `rounds` per PR and `unsplit` stages missing steps.
 

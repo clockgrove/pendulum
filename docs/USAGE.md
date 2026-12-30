@@ -238,7 +238,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 **Every figure comes from a record, never an estimate.** The card trusts only Pendulum's own markers: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). Anyone else's stage comment, a writer's or another App's, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
-- **Waits** run from a Block, Question or pause (usage, outage, memory pressure) to the next stage. Repeated [stage memory overflows](LOCAL.md#one-machine-one-budget) Block. Before work, dependencies count until closed or removed. Overlaps count once and unrecorded gaps never count.
+- **Waits** include time back in Draft. Blocks, Questions and pauses (usage, outage, memory pressure) count until work resumes. Repeated [stage memory overflows](LOCAL.md#one-machine-one-budget) Block. Before work, dependencies count until closed or removed. Overlaps count once, unrecorded gaps never.
 - **Stage time** includes harness activity and the three slowest commands. Local checks compare wall time, CPU and peak memory with the previous merge's matching full run on the same machine type. Whole reruns after fixes count. Single tests and path checks stay separate.
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, consecutive like stages fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; else unknown. Rows round to cents adding up to the total. CI minutes are excluded.

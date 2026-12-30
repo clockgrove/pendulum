@@ -10,14 +10,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
 import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, transientError, upsertComment } from "./github.mjs";
-import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
+import { DRAFT_LABEL, RESTART_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { MEMORY_LIMIT, MEMORY_NOTE } from "./stage-memory.mjs";
 import { PAUSE_SIGNAL, STAGE_MEMORY } from "./proc.mjs";
 import { drive } from "./steps.mjs";
 import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, knownWriter, learnPendulumApp, marker, ownRecord, pendulumAppBotKnown, pendulumAppId, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
-export { DRAFT_LABEL };
+export { DRAFT_LABEL, RESTART_LABEL };
 
 /** How often a running stage reads its issue for a stop. */
 export const STOP_POLL_MS = 60_000;
@@ -37,8 +37,6 @@ export const STOP_TIDY_MS = 45_000;
  */
 export const STOP_GRACE_MS = 10 * 60_000;
 
-/** The label a person applies to restart an Objective from its issue's current text, in any state. */
-export const RESTART_LABEL = "pendulum:restart";
 /** Its colour and description, as setup makes it and `pendulum restart` makes it where the repository lacks it. */
 export const RESTART_LABEL_SPEC = Object.freeze({ color: "5319E7", description: "Restart this Objective from the issue's current text (any state)" });
 const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));

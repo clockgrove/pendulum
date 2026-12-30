@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
+import { objectiveTime } from "../scripts/lib/objective-time.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { setSelf, spendMarker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { COMMENT_MAX, cardEnd, endCard, finishCardBody, finishData, finishEndOf, finishMarker, finishSummary, blockersToRead, finishTotals, readSummary, renderFinishCard, summaryMarker } from "../scripts/lib/finish-card.mjs";
@@ -379,6 +381,42 @@ test("finish card (#614): waits that overlap share no time: each is cut to the p
   // A notice hold wholly inside an earlier wait adds nothing.
   const inside = withEnv(ZONE, () => finishData({ ...o, comments: [notice, ...o.comments], blockers: [{ repo: "acme/app", number: 420, state: "closed", closed_at: "2026-11-18T09:12:03Z" }] }));
   assert.deepEqual(inside.holds.map((x) => x.kind), ["blocked-by", "paused"]);
+});
+
+test("Draft cuts dependencies and pauses in either order while a resume leaves the Block whole", () => {
+  const minute = 60_000;
+  const origin = Date.parse("2026-11-18T00:00:00Z");
+  const at = (min, sec = 0) => new Date(origin + min * minute + sec * 1000).toISOString();
+  const actor = { id: 1, type: "User" };
+  const draft = (event, created_at) => ({ event, created_at, label: { name: DRAFT_LABEL }, actor });
+  const blocked_by = { number: 2 };
+  const timeline = [
+    { event: "labeled", label: { name: "pendulum:objective" }, created_at: at(0) },
+    draft("labeled", at(1)),
+    { event: "blocked_by_added", blocked_by, created_at: at(2) },
+    draft("unlabeled", at(3)),
+    draft("labeled", at(4)), draft("unlabeled", at(7)),
+    { event: "blocked_by_removed", blocked_by, created_at: at(9) },
+    draft("labeled", at(60)), draft("unlabeled", at(300)),
+    draft("labeled", at(319)), draft("unlabeled", at(319, 1)),
+  ];
+  const comments = [
+    F.stage(1, "work", "1", at(10), at(50), null, { usd: 0, limitPaused: true, exit: "paused" }),
+    F.stage(1, "review", "2", at(301), at(310), null, { usd: 0 }),
+    F.notice(1, "blocked", "2", at(310)),
+    F.stage(1, "work", "3", at(320), at(330), null, { usd: 0 }),
+  ];
+  const d = data(() => ({ repo: "owner/repo", issue: { number: 1 }, timeline, comments, end: { kind: "closed", at: at(330) } }));
+  const summary = finishSummary(d);
+  const minutes = (t) => (Date.parse(t) - origin) / minute;
+  assert.deepEqual(summary.waits.map((w) => [w.kind, minutes(w.start), minutes(w.end)]), [
+    ["draft", 1, 3], ["blocked-by", 3, 4], ["draft", 4, 7], ["blocked-by", 7, 9],
+    ["paused", 50, 60], ["draft", 60, 300], ["paused", 300, 301], ["blocked", 310, 320],
+  ]);
+  const { draft: held, blockedBy, onHold, blocked } = summary.time.parts;
+  assert.deepEqual([held, blockedBy, onHold, blocked], [245 * minute, 3 * minute, 11 * minute, 10 * minute]);
+  assert.equal(held + blockedBy + onHold + blocked, summary.waitMs);
+  assert.deepEqual(objectiveTime({ ...d, holds: d.holdEvents }).parts, summary.time.parts);
 });
 
 test("finish card (#614): a blocking issue is read in the repository its event names, never as this repository's issue of the same number; a managed user's owner name is taken", () => {
