@@ -4,7 +4,6 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { REASON_MAX, maskCredentials, redactSecrets, withoutLocalPaths } from "./inputs.mjs";
 import { gb, ownGroup } from "./machine.mjs";
-import { COMMAND_SCORE } from "./proc.mjs";
 
 export const scopeCommand = (limit, command) => limit
   ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `MemoryMax=${limit}`, "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--", ...command]
@@ -12,7 +11,7 @@ export const scopeCommand = (limit, command) => limit
 
 // Check the files the host will actually use, including that one kill leaves the rest of the scope alive.
 function probeScope() {
-  // The same page-aligned limit the integration test exercises, so memory.max can be compared exactly.
+  // Page-aligned, so memory.max can be compared exactly.
   const limit = 200 * 2 ** 20;
   const [cmd, ...args] = scopeCommand(limit, ["/bin/sh", "-ec", `
     while IFS=: read -r id controllers path; do
@@ -23,7 +22,7 @@ function probeScope() {
         test "$(cat memory.oom.group)" = 0
         test -r memory.events
         test -r cgroup.procs
-        echo ${COMMAND_SCORE} > /proc/self/oom_score_adj
+        score=$(cat /proc/self/oom_score_adj); echo "$score" > /proc/self/oom_score_adj
         exit 0
       fi
     done < /proc/self/cgroup

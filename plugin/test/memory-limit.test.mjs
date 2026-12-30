@@ -8,12 +8,13 @@ import { test } from "node:test";
 import { machineChecks } from "../scripts/doctor.mjs";
 import { machineFile, ownGroup } from "../scripts/lib/machine.mjs";
 import { LOOK_MS, MEMORY_NOTE, scopeCommand, scopeProblem, stageMonitor } from "../scripts/lib/stage-memory.mjs";
-import { COMMAND_SCORE } from "../scripts/lib/proc.mjs";
+import { commandScore } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_RECORD, launchStage } from "../scripts/stage-host.mjs";
 
 const temp = () => mkdtempSync(join(tmpdir(), "limit-"));
 const GB = 2 ** 30;
-const limit = 200 * 2 ** 20;
+// Large enough that a command's higher score (a tenth of it) outweighs the host and the stage, as at a real limit.
+const limit = GB;
 const text = (file) => readFileSync(file, "utf8");
 const lib = (file) => JSON.stringify(new URL(`../scripts/lib/${file}.mjs`, import.meta.url).href);
 
@@ -37,7 +38,7 @@ function group(t) {
   const read = stageMonitor(6 * GB, { root, cgroups: root });
   return (oom, killed, processes) => {
     t.mock.timers.tick(LOOK_MS);
-    for (const [pid, { gb = 0, args, parent = 1, score = COMMAND_SCORE, init = false }] of Object.entries(processes)) {
+    for (const [pid, { gb = 0, args, parent = 1, score = 300, init = false }] of Object.entries(processes)) {
       const dir = join(root, pid);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "status"), `PPid:\t${parent}\nNSpid:\t${pid}\t${init ? 1 : pid}\nRssAnon:\t${gb * 1024 ** 2} kB\n`);
@@ -151,7 +152,7 @@ function overflowStage(dir) {
   return launchStage({ script, home: dir, env, usageDir: dir, prefix: "[memory]", payload: { card: { stageTmp: dir } } });
 }
 
-test("two real command OOMs in a 200 MiB scope leave the agent alive through the first and end the stage on the second", { skip: scopeProblem(limit) ?? false }, async (t) => {
+test("two real command OOMs in a scope leave the agent alive through the first and end the stage on the second", { skip: scopeProblem(limit) ?? false }, async (t) => {
   const dir = temp();
   const host = await overflowStage(dir);
   const read = (file) => text(join(dir, file));
@@ -176,7 +177,7 @@ test("two real command OOMs in a 200 MiB scope leave the agent alive through the
   assert.deepEqual([runtime, bus], [dir, null]);
   assert.deepEqual([ownGroup("/proc", stage), ownGroup("/proc", agentPid)], [group, group]);
   const score = (pid) => Number(text(`/proc/${pid}/oom_score_adj`));
-  assert.deepEqual([score(host.pid), score(stage), Number(read("score"))], [score("self"), score("self"), COMMAND_SCORE]);
+  assert.deepEqual([score(host.pid), score(stage), Number(read("score"))], [score("self"), score("self"), commandScore()]);
   assert.equal(Number(read("first")), 137);
   await release(2);
   assert.equal(ownGroup("/proc", agentPid), group);

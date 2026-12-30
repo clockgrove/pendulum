@@ -709,16 +709,17 @@ export const withChildPids = (pids, run) => childPids.run(pids, run);
 export const STAGE_MEMORY = { bytes: 0, note: "" };
 
 /**
- * The kernel's bias (oom_score_adj) towards ending a command before Pendulum's own processes. What Chromium gives its
- * renderers (services/resource_coordinator OOM scores): above it, a small process would go before a runaway page.
+ * The kernel's bias (oom_score_adj) towards ending a command before Pendulum's own processes: a tenth of the limit
+ * above their own, which differs by machine. No more, or a small process would go before a browser's runaway page,
+ * whose score the browser sets itself.
  */
-export const COMMAND_SCORE = 300;
+export const commandScore = () => Math.min(1000, Number(readFileSync("/proc/self/oom_score_adj", "utf8")) + 100);
 
 function spawnTracked(cmd, args, options) {
   // After the sandbox start mark has been installed. Keep a missing srt's ENOENT for exec's reinstall wait.
   // Only the harnesses and sandbox commands inherit this score. The host and stage keep their own.
   const mark = STAGE_MEMORY.bytes && (options.detached || cmd === "srt") && (cmd !== "srt" || whichSync(cmd, options.env));
-  const child = mark ? spawn("/bin/sh", ["-c", `echo ${COMMAND_SCORE} > /proc/$$/oom_score_adj; exec "$@"`, "sh", cmd, ...args], options) : spawn(cmd, args, options);
+  const child = mark ? spawn("/bin/sh", ["-c", `echo ${commandScore()} > /proc/$$/oom_score_adj; exec "$@"`, "sh", cmd, ...args], options) : spawn(cmd, args, options);
   const pids = childPids.getStore();
   if (pids && child.pid) {
     pids.push(child.pid);
