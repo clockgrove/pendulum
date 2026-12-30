@@ -195,7 +195,7 @@ const presentEntries = (dir) => PRIVATE_ENTRIES.filter((n) => {
 });
 
 /** A copy filter: regular files and directories only (no link, socket or device). */
-const plainOnly = (src) => {
+export const plainOnly = (src) => {
   const st = lstatSync(src, { throwIfNoEntry: false });
   return !!st && (st.isFile() || st.isDirectory());
 };
@@ -272,13 +272,18 @@ export function markMasked(dir, name, bytes = null) {
  * Whether `file` (by default `name` in `dir` itself; prepareUpload's copy of it) is the file `name` in `dir` was marked
  * masked as (markMasked): no mark, or another file, is unmasked.
  */
-export function isMarked(dir, name, file = join(dir, name)) {
+export const isMarked = (dir, name, file) => readMarked(dir, name, file) !== null;
+
+/** The marked bytes themselves, so local cleanup can keep exactly what it checked without reopening the file. */
+export function readMarked(dir, name, file = join(dir, name)) {
   const mark = join(dir, markOf(name));
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return false;
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return null;
   try {
-    return JSON.parse(readFileSync(mark, "utf8"))?.sha256 === fileDigest(file);
+    const sha256 = JSON.parse(readFileSync(mark, "utf8"))?.sha256;
+    const bytes = readFileSync(file);
+    return sha256 === digest(bytes) ? bytes : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

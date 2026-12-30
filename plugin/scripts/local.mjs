@@ -25,16 +25,16 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { constants as osConstants, cpus, homedir, hostname, platform, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, commentHold, dispatch } from "./dispatch.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { defaultClone, layResults, refreshResults, refreshSource, resultCache, resultHead } from "./lib/result-cache.mjs";
-import { laySeed, seedCaches } from "./lib/seed.mjs";
+import { laySeed, plainDir, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CONTENT, OUTAGE, causeCode, githubWaitText, isGithubOrigin, limitText, lostText, minutesText, probe as probeHost, quotaWakeAt, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
@@ -43,7 +43,7 @@ import { githubStatus } from "./lib/adapters/github-status.mjs";
 const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, handoverFollow, installCommand, installDeps, installTools, runnerFileEnv, runValidation, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
@@ -70,7 +70,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
-import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
+import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -82,7 +82,8 @@ import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
 import { firstRuns, firstRunsText, landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
-import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
+import { dropOwned, privateTmp, removeTree, writeOwn } from "./lib/fsafe.mjs";
+import { MASKED_FILES, plainOnly, readMarked } from "./lib/seal.mjs";
 import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { referenceReader } from "./lib/uses.mjs";
@@ -1485,6 +1486,53 @@ export function reapLeftRuns(ws) {
 }
 
 export { STAGE_RECORD, liveStage };
+
+const TRANSCRIPT_KEEP_MS = 14 * 24 * 3600_000;
+
+/** Every serve clears expired sessions for the whole machine, even when no Objective closed in its own checkout. */
+function sweepTranscripts(home, harness, cutoff) {
+  const root = join(pendulumKeyDir(home), "transcripts");
+  // Every sandbox denies ~/.config/pendulum by its literal path, outside the harness's own login.
+  if (!plainDir({ root: home, parts: relative(home, root).split("/") })) throw new Error(`a link leads to ${root}`);
+  const exposed = keyDirExposedBy(harness, process.env, home);
+  if (exposed) throw new Error(`${root} is inside the harness home ${exposed}`);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  chmodSync(root, 0o700);
+  for (const name of readdirSync(root)) {
+    const dir = join(root, name);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (st?.isDirectory() && st.mtimeMs <= cutoff) removeTree(dir);
+  }
+  return root;
+}
+
+/** stageRelay redacts stage.log on write. saveTranscript publishes all harnesses' sessions only after masking. */
+async function keepTranscripts(root, repo, ws, closedAt) {
+  let kept;
+  try {
+    for (const usage of usageDirs(ws)) {
+      if (!lstatSync(usage, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const dest = (name) => {
+        // One archive per close: a cleanup that could not remove the folder copies over its own files the next time.
+        kept ??= join(root, `${repo.owner}.${repo.name}-${basename(ws)}-${closedAt.getTime()}`);
+        const dir = join(kept, basename(usage));
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        return join(dir, name);
+      };
+      const logFile = join(usage, "stage.log");
+      if (lstatSync(logFile, { throwIfNoEntry: false })?.isFile()) copyFileSync(logFile, dest("stage.log"));
+      const transcript = join(usage, "transcript");
+      if (lstatSync(transcript, { throwIfNoEntry: false })?.isDirectory()) await cp(transcript, dest("transcript"), { recursive: true, filter: plainOnly });
+      for (const name of MASKED_FILES) {
+        const bytes = readMarked(usage, name);
+        if (bytes) writeOwn(dest(name), bytes);
+      }
+    }
+  } finally {
+    // Even a partial copy ages from the issue's close, however long serve was stopped.
+    if (kept) utimesSync(kept, closedAt, closedAt);
+  }
+}
 
 /** Whether a stage running `script` with this env relays the gateway key: the work and review stages that opt it in. */
 export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => RELAYED_NAMES.includes(e.name));
@@ -4486,9 +4534,8 @@ export class Local {
   }
 
   /**
-   * Remove the Objective directories (clone, caches, stage logs and sessions) of Objectives that are closed: done or
-   * abandoned, nothing will resume them. Open ones stay, Blocked included, for a human re-label to pick up where they
-   * stood. Not while running here, and never on a failed lookup.
+   * Remove only closed Objectives' directories. Open ones stay, Blocked included, so a re-label can resume them.
+   * Never remove one while running here or on a failed lookup.
    */
   async cleanup(running) {
     const root = join(this.dev, ".pendulum");
@@ -4496,30 +4543,43 @@ export class Local {
     try {
       names = readdirSync(root).filter((n) => /^\d+$/.test(n));
     } catch {
-      return;
+      names = [];
     }
     // Those the last tick's listing showed open are left unread; the rest are read a few at a time.
-    const closed = new Set();
+    const closed = new Map();
     await pooled(names.map(Number).filter((n) => !running.has(n) && !this.listing?.issues.has(n)), RELATION_READS, async (n) => {
       const data = await getIssue(this.repo, n, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }).catch(() => null);
-      if (data?.state === "closed") closed.add(n);
+      if (data?.state === "closed") closed.set(n, data.closed_at);
     });
-    for (const name of names) {
-      const issue = Number(name);
-      if (!closed.has(issue)) continue;
+    await this.cleanupClosed(closed);
+  }
+
+  /** Keep each Objective's sessions and logs for two weeks from its GitHub closed_at, then remove them too. */
+  async cleanupClosed(closed, now = githubNow()) {
+    const cutoff = now - TRANSCRIPT_KEEP_MS;
+    let root;
+    try {
+      root = sweepTranscripts(this.machinePlaces().home, this.harness, cutoff);
+    } catch (e) {
+      log(`transcript cleanup: ${e.message}`);
+    }
+    for (const [issue, closedAt] of closed) {
+      const ws = this.ws(issue);
+      if (!lstatSync(ws, { throwIfNoEntry: false })?.isDirectory()) continue;
       // A harness a dead stage left goes first: its record is in the directory removed below. A stage still running is left.
       this.reapHere(issue);
-      const live = liveStage(join(root, name));
+      const live = liveStage(ws);
       if (live) {
         log(`${liveStageLine(issue, live)}; the closed Objective's directory stays until then`);
         continue;
       }
-      // Of .pendulum only <issue>/claude-project (claudeProjectLink) and <issue>/codex-sessions (codexStageSessions) are writable from a sandbox; rmSync removes a link, never its target, so nothing planted there is followed.
-      rmSync(join(root, name), { recursive: true, force: true });
+      const at = new Date(closedAt);
+      if (root && at > cutoff) await keepTranscripts(root, this.repo, ws, at).catch((e) => log(`#${issue}: could not keep its transcripts: ${e.message}`));
+      rmSync(ws, { recursive: true, force: true });
       // And the link to its Claude Code project, if a stage made one (lib/local.mjs claudeProjectLink).
       // In every Claude Code folder on the machine: a stage may have run on any of them.
-      for (const l of harnessLogins(homedir(), process.env).filter((x) => x.harness === "claude")) dropClaudeProjectLink(join(root, name, "repo"), { CLAUDE_CONFIG_DIR: l.dir });
-      log(`#${issue}: closed; removed its local directory .pendulum/${name}`);
+      for (const l of harnessLogins(homedir(), process.env).filter((x) => x.harness === "claude")) dropClaudeProjectLink(join(ws, "repo"), { CLAUDE_CONFIG_DIR: l.dir });
+      log(`#${issue}: closed; removed its local directory .pendulum/${issue}`);
     }
   }
 

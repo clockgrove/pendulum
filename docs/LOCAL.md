@@ -213,10 +213,10 @@ The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review`
 
 ### Each Objective's clone
 
-Each Objective's git-excluded clone in `.pendulum/<issue>/` lasts until `serve` sees the issue closed.
-Package caches copy `.pendulum/seed/`, populated by fetch-only first installs.
+`serve` deletes git-excluded `.pendulum/<issue>/` on closure, keeping transcripts and stage logs, known secrets masked, in `~/.config/pendulum/transcripts/` for 14 days.
+Fetch-only installs seed caches via `.pendulum/seed/`.
 
-Installed dependencies carry over between stages.
+Dependencies persist between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
 - committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage bundles it privately, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
