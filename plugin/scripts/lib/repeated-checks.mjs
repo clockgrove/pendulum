@@ -39,7 +39,7 @@ function covers(all, part) {
 }
 
 async function repeatedTests(files, commands) {
-  const groups = Map.groupBy(commands.filter(testRun), (c) => JSON.stringify([c.cwd, c.words[0]]));
+  const groups = Map.groupBy(commands.filter(testRun), (c) => JSON.stringify([c.cwd, c.env, c.words[0]]));
   const warnings = [];
   for (const calls of groups.values()) {
     const runs = calls.map((c) => ({ ...c, key: JSON.stringify(c.words), files: selection(c) }));
@@ -79,23 +79,22 @@ async function workflowRuns(files, file) {
     const text = await files.read(file);
     const locations = new WeakMap();
     const doc = parseYaml(text, { locations });
-    const events = workflowEvents(doc).filter((e) => ["pull_request", "merge_group", "schedule"].includes(e));
+    const pr = (doc.on ?? doc.true)?.pull_request;
+    const events = workflowEvents(doc).filter((e) => e === "schedule" || e === "merge_group" || (e === "pull_request" && !Object.keys(pr ?? {}).length));
     if (!events.length) return [];
     const steps = [];
     for (const job of Object.values(doc.jobs ?? {})) {
-      if (job?.if != null || job?.strategy?.matrix || !Array.isArray(job?.steps)) continue;
-      const setup = [];
-      for (const step of job.steps) {
-        if (step?.uses) {
-          if (step.if != null) break;
-          setup.push([step.uses, step.with, step.env]);
-          continue;
-        }
-        if (typeof step?.run !== "string" || step.if != null) continue;
-        const options = { ...doc.defaults?.run, ...job.defaults?.run, ...step };
+      if (!Array.isArray(job?.steps) || "if" in job || "needs" in job || job.strategy?.matrix) continue;
+      const defaults = { ...doc.defaults?.run, ...job.defaults?.run };
+      for (const [index, step] of job.steps.entries()) {
+        if ("if" in step) break;
+        if (step.uses) continue;
+        if (typeof step.run !== "string") break;
+        const options = { ...defaults, ...step };
         if (options.shell && !["sh", "bash"].includes(options.shell)) continue;
-        // Freeze the setup at this step. Identical expressions can yield different values on each event.
-        const context = canonicalize([doc.env, job.env, step.env, job["runs-on"], job.container, job.services, setup, job.with, step.with, options.shell]);
+        // Compare all preceding steps verbatim. Expressions can differ by event even when the text matches.
+        const context = canonicalize([doc.env, job.env, step.env, job["runs-on"], job.container, job.services,
+          defaults, job.steps.slice(0, index), job.with, step.with, options.shell]);
         if (context.includes("${{")) continue;
         const cwd = relativeTo(".", options["working-directory"] ?? ".");
         const node = locations.get(step)?.get("run", true);
@@ -116,22 +115,15 @@ async function scheduledTests(files) {
   const names = (await files.entries(workflows)).files.filter((name) => [".yml", ".yaml"].includes(path.extname(name)));
   const runs = (await Promise.all(names.map((name) => workflowRuns(files, path.join(workflows, name))))).flat();
   const warnings = [];
-  for (const calls of Map.groupBy(runs, (c) => JSON.stringify([c.context, c.cwd, c.words])).values()) {
-    const scheduled = calls.find((c) => c.events.some((event) => event === "schedule"));
-    const pr = calls.find((c) => c.events.some((e) => e === "pull_request"));
-    const merge = calls.find((c) => c.events.some((e) => e === "merge_group"));
-    if ((!pr && !merge) || !scheduled) continue;
-    const matches = [...new Set([pr, merge, scheduled].filter(Boolean))];
-    const locations = matches.map((c) => c.location);
-    const events = [...new Set(matches.flatMap((c) => c.events))];
-    const at = ({ file, line }) => `${file}:${line}`;
-    const test = scheduled.text;
-    const detail = `\`${test}\` runs on ${events.join(", ")} (${locations.map(at).join(", ")})`;
-    const fullSuiteOn = merge ? "merge_group" : "pull_request";
-    const fix = fullSuiteOn === "merge_group"
-      ? `run the full suite on \`${fullSuiteOn}\` and the fast checks on pull requests`
-      : "the scheduled run repeats what each pull request ran, so you can remove the scheduled copy";
-    warnings.push({ repeat: "scheduled", name: "scheduled tests", events, locations, test, fullSuiteOn, detail, fix });
+  for (const calls of Map.groupBy(runs, (c) => JSON.stringify([c.context, c.cwd, c.env, c.words])).values()) {
+    const events = [...new Set(calls.flatMap((c) => c.events))];
+    if (!events.includes("pull_request") || !events.includes("schedule")) continue;
+    const locations = calls.map((c) => c.location);
+    const sites = calls.map(({ events, location }) => `${events.join(", ")} (${location.file}:${location.line})`);
+    const test = calls[0].text;
+    const detail = `\`${test}\` runs on ${sites.join(" and ")}`;
+    const fix = "compare coverage and consider running slow tests only on the schedule";
+    warnings.push({ repeat: "scheduled", name: "scheduled tests", events, locations, test, detail, fix });
   }
   return warnings;
 }

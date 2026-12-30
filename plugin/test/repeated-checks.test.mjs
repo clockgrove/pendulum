@@ -41,9 +41,16 @@ test("a command with a type check cannot become a named test runner", async () =
   assert.deepEqual(rows.map((r) => [r.named, r.edit]), [[null, mixed]]);
 });
 
-test("Yarn follows the test script", async () => {
-  const files = checkFiles(fixture({ "package.json": { scripts: { test: "pytest" } } }));
-  assert.deepEqual((await checkCommands(files, "yarn test")).map((c) => c.words), [["pytest"]]);
+test("only matching test environments repeat", async () => {
+  const run = "NODE_ENV=test jest";
+  const rows = await scan({}, ["NODE_ENV=development jest", run, run]);
+  assert.deepEqual(rows.map((r) => r.commands), [[run, run]]);
+});
+
+test("Yarn follows a declared check script", async () => {
+  const yarn = (scripts) => checkCommands(checkFiles(fixture({ "package.json": { scripts } })), "yarn check");
+  assert.deepEqual((await yarn({ check: "yarn test", test: "pytest" })).map((c) => c.words), [["pytest"]]);
+  assert.deepEqual(await yarn({}), []);
 });
 
 test("Bun runs a package script through run", async () => {
@@ -77,26 +84,45 @@ test("step-by-step setup shows the proposed validation once", async () => {
   assert.deepEqual(results.map((rows) => rows.map((row) => row.test)), [["pytest"], []]);
 });
 
-test("a scheduled suite and an unconditional merge check cite the actual run lines", async () => {
-  const pr = ".github/workflows/check.yml", schedule = ".github/workflows/long.yaml";
-  const rows = await scan({
-    [pr]: "on: [merge_group]\njobs:\n  a:\n    steps:\n      - if: false\n        run: npm test\n      - run: |\n          echo tests\n          npm test",
-    [schedule]: "on:\n  schedule:\n    - cron: '0 0 * * *'\njobs:\n  a:\n    steps:\n      - run: node --test",
-    "package.json": { scripts: { test: "node --test" } },
-  });
-  assert.deepEqual(rows.map((r) => r.locations), [[{ file: pr, line: 9 }, { file: schedule, line: 7 }]]);
-});
-
 const check = { scripts: { check: "tsc --noEmit" } };
 
 const ci = ".github/workflows/ci.yml";
+const later = ".github/workflows/later.yaml";
 const suite = { run: "node --test" };
 const workflow = (on, job = {}, env) => ({ on, env, jobs: { tests: { steps: [suite], ...job } } });
 const both = ["pull_request", "schedule"];
+const sameSteps = (...steps) => scan({ [ci]: workflow(both, { steps }) });
 
 function scheduled(job, env) {
-  return scan({ [ci]: workflow("pull_request"), ".github/workflows/later.yml": workflow("schedule", job, env) });
+  return scan({ [ci]: workflow("pull_request"), [later]: workflow("schedule", job, env) });
 }
+
+test("only unfiltered pull requests count", async () => {
+  const scanWith = (pull_request) => scan({ [ci]: workflow({ pull_request, merge_group: null, schedule: [{ cron: "0 0 * * *" }] }) });
+  assert.deepEqual(await scanWith({ paths: ["src/**"] }), []);
+  assert.deepEqual((await scanWith({})).map((r) => r.test), [suite.run]);
+});
+
+test("both jobs must be independent", async () => {
+  assert.deepEqual(await scheduled({ needs: "build" }), []);
+  assert.equal((await scheduled({})).length, 1);
+});
+
+test("only earlier conditions matter", async () => {
+  const conditional = { if: false, run: "npm ci" };
+  assert.deepEqual(await sameSteps(conditional, suite), []);
+  assert.equal((await sameSteps(suite, conditional)).length, 1);
+});
+
+test("matching setup commands let the suite cite both run lines", async () => {
+  const compareSetup = (run) => scan({
+    [ci]: "on: pull_request\njobs:\n  a:\n    steps:\n      - run: npm ci\n      - run: |\n          npm test",
+    [later]: workflow("schedule", { steps: [{ run }, suite] }),
+    "package.json": { scripts: { test: suite.run } },
+  });
+  assert.deepEqual(await compareSetup("npm install"), []);
+  assert.deepEqual((await compareSetup("npm ci")).map((r) => r.locations), [[{ file: ci, line: 7 }, { file: later, line: 1 }]]);
+});
 
 test("a workflow environment can select another suite", async () => {
   assert.deepEqual(await scheduled({}, { FULL_SUITE: 1 }), []);
@@ -124,34 +150,28 @@ test("a different service is independent coverage", async () => {
 
 test("setup action inputs determine the runtime before a test", async () => {
   const job = (version) => ({ steps: [{ uses: "actions/setup-node@v4", with: { "node-version": version } }, suite] });
-  assert.deepEqual(await scan({ [ci]: workflow("pull_request", job(22)), ".github/workflows/later.yml": workflow("schedule", job(24)) }), []);
+  assert.deepEqual(await scan({ [ci]: workflow("pull_request", job(22)), [later]: workflow("schedule", job(24)) }), []);
 });
 
 test("an event-dependent environment splits a single test step", async () => {
   const env = { FULL_SUITE: "${{ github.event_name == 'schedule' }}" };
-  assert.deepEqual(await scan({ [ci]: workflow(both, { steps: [{ ...suite, env }] }) }), []);
+  assert.deepEqual(await sameSteps({ ...suite, env }), []);
 });
 
 test("an earlier action can read the event to select test inputs", async () => {
   const setup = { uses: "actions/checkout@v4", with: { ref: "${{ github.event.pull_request.head.sha }}" } };
-  assert.deepEqual(await scan({ [ci]: workflow(both, { steps: [setup, suite] }) }), []);
+  assert.deepEqual(await sameSteps(setup, suite), []);
 });
 
 test("a selection of literal test files is not a scheduled suite", async () => {
-  assert.deepEqual(await scan({ [ci]: workflow(both, { steps: [{ run: "node --test a.js b.js" }] }) }), []);
+  assert.deepEqual(await sameSteps({ run: "node --test a.js b.js" }), []);
 });
 
-test("without a queue the suite stays on pull requests", async () => {
-  const rows = await scan({ [ci]: workflow(both) });
-  assert.deepEqual(rows.map((r) => r.fullSuiteOn), ["pull_request"]);
-});
-
-test("one test step on three events has one location", async () => {
-  const file = ".github/workflows/ci.yml";
-  const rows = await scan({
-    [file]: "on:\n  pull_request:\n  merge_group:\n  schedule: [{cron: '0 0 * * *'}]\njobs:\n  a:\n    steps:\n      - run: node --test",
-  });
-  assert.deepEqual(rows.map((r) => [r.events, r.locations, r.fullSuiteOn]), [[["pull_request", "merge_group", "schedule"], [{ file, line: 8 }], "merge_group"]]);
+test("a queue alone cannot replace a pull request", async () => {
+  const split = ["merge_group", "schedule"];
+  assert.deepEqual(await scan({ [ci]: workflow(split) }), []);
+  const rows = await scan({ [ci]: workflow(["pull_request", ...split]) });
+  assert.deepEqual(rows.map((r) => [r.events, r.locations]), [[["pull_request", ...split], [{ file: ci, line: 1 }]]]);
 });
 
 const shared = { files: ["../shared.ts"] };
@@ -205,33 +225,28 @@ test("a referenced project unable to emit declarations leaves the consumer out",
   assert.deepEqual(rows, []);
 });
 
-test("an unfiltered workspace task groups files from the same shared setting", async () => {
+function turboTasks(words) {
   const files = checkFiles(fixture({
-    "package.json": { workspaces: ["a", "b"] }, "turbo.json": { tasks: { check: {} } },
+    "package.json": { workspaces: ["a", "b"] }, "turbo.json": { tasks: { lint: {}, check: {} } },
     "a/package.json": check, "b/package.json": check,
     "a/tsconfig.json": { extends: "../base" }, "b/tsconfig.json": { extends: "../base" },
     "base.json": { include: ["shared/**/*.ts"] }, "shared/x.ts": "", "shared/sub/y.ts": "",
   }));
-  const rows = await configuredChecks(files, [{ cwd: ".", words: ["turbo", "run", "check", "--cache-dir=.build"] }], null);
-  assert.deepEqual(rows.map((r) => r.packages), [["a", "b"]]);
-});
-
-function turboTasks(words) {
-  const pkg = { scripts: { typecheck: "tsc" } };
-  const files = checkFiles(fixture({
-    "package.json": { workspaces: ["a", "b"] }, "turbo.json": { tasks: { lint: {}, typecheck: {} } },
-    "a/package.json": pkg, "b/package.json": pkg,
-    "a/tsconfig.json": shared, "b/tsconfig.json": shared, "shared.ts": "",
-  }));
   return configuredChecks(files, [{ cwd: ".", words }], null);
 }
 
-test("Turbo accepts a task without run", async () => {
-  assert.deepEqual((await turboTasks(["turbo", "typecheck"])).map((r) => r.source), ["shared.ts"]);
+test("an unfiltered workspace task groups files from the same shared setting", async () => {
+  const rows = await turboTasks(["turbo", "run", "check", "--cache-dir=.build"]);
+  assert.deepEqual(rows.map((r) => r.packages), [["a", "b"]]);
+});
+
+test("npx can start the Turbo task selecting both compilers", async () => {
+  assert.deepEqual(await turboTasks(["echo", "turbo", "check"]), []);
+  assert.deepEqual((await turboTasks(["npx", "turbo", "check"])).map((r) => r.packages), [["a", "b"]]);
 });
 
 test("Turbo can select a compiler after another task", async () => {
-  assert.deepEqual((await turboTasks(["turbo", "run", "lint", "typecheck"])).map((r) => r.source), ["shared.ts"]);
+  assert.deepEqual((await turboTasks(["turbo", "run", "lint", "check"])).map((r) => r.packages), [["a", "b"]]);
 });
 
 function dependency(entry) {
@@ -253,12 +268,13 @@ test("a workspace dependency exposes TypeScript source through its root export",
   assert.deepEqual(rows.map((r) => [r.source, r.packages]), [["lib/src/index.ts", ["a", "b"]]]);
 });
 
-test("a composite project's build info is relative to the base that sets it", async () => {
-  const files = checkFiles(fixture({
-    "tsconfig.json": { extends: "./options/base", compilerOptions: { composite: true } },
-    "options/base.json": { compilerOptions: { tsBuildInfoFile: "./cache/info" } },
-  }));
-  assert.deepEqual((await configuredChecks(files, [], [])).map((r) => r.dir), ["options/cache"]);
+test("build info is reusable only while inherited noEmit is in effect", async () => {
+  const project = (noEmit) => scan({
+    "tsconfig.json": { extends: "./options/base", compilerOptions: { composite: true, noEmit } },
+    "options/base.json": { compilerOptions: { noEmit: true, tsBuildInfoFile: "./cache/info" } },
+  }, [], {}, true);
+  assert.deepEqual(await project(false), []);
+  assert.deepEqual((await project()).map((r) => r.dir), ["options/cache"]);
 });
 
 test("two selected packages inherit an external include relative to its declaring config", async () => {
@@ -288,34 +304,28 @@ test("two package scripts resolve their workspace dependency to source, a refere
   assert.deepEqual(rows.map((r) => [r.source, r.locations.map((l) => l.file)]), [["p/lib/index.ts", ["p/a/tsconfig.json", "p/b/tsconfig.json"]]]);
 });
 
-test("a local cache warning names the configured folder outside the workflow's listed paths", async () => {
-  const rows = await scan({
-    "turbo.json": '{\n "cacheDir": ".build/results", "tasks": {"build":{"cache":true}}}',
-    "nx.json": { cacheDirectory: "other/cache", targetDefaults: { build: { cache: true } } },
-    "tsconfig.json": { compilerOptions: { incremental: false, tsBuildInfoFile: "skip/file" } },
-  }, [], { PENDULUM_LOCAL_CACHE_PATHS: ".builder, ./other/" }, true);
+test("only a Turbo call warrants its configured cache", async () => {
+  const files = { "turbo.json": '{\n "cacheDir": ".build/results"}', "check.mjs": "console.log('turbo')" };
+  assert.deepEqual(await scan(files, ["node check.mjs", "node missing.mjs"], {}, true), []);
+  const rows = await scan(files, ["pnpm turbo build"], { PENDULUM_LOCAL_CACHE_PATHS: ".builder" }, true);
   assert.deepEqual(rows.map((r) => [r.status, r.dir, r.locations]), [["WARN", ".build/results", [{ file: "turbo.json", line: 2 }]]]);
 });
 
-test("the default Turbo cache belongs to the local clone", async () => {
-  const rows = await scan({ "turbo.json": {} }, [], {}, true);
+test("Turbo defaults apply only to actual calls", async () => {
+  assert.deepEqual(await scan({ "turbo.json": {} }, [], {}, true), []);
+  const rows = await scan({}, ["yarn turbo run check"], {}, true);
   assert.deepEqual(rows.map((r) => [r.setting, r.dir]), [["PENDULUM_LOCAL_CACHE_PATHS", ".turbo/cache"]]);
 });
 
-test("the default Nx cache belongs to the local clone", async () => {
-  const rows = await scan({ "nx.json": {} }, [], {}, true);
-  assert.deepEqual(rows.map((r) => r.dir), [".nx/cache"]);
+test("Nx has no cache advice", async () => {
+  assert.deepEqual(await scan({ "nx.json": {} }, ["nx build"], {}, true), []);
 });
 
-test("a Turbo cache flag overrides the configured path", async () => {
-  const rows = await scan({ "turbo.json": { tasks: { check: {} }, cacheDir: "elsewhere" } }, ["turbo run check --cache-dir=.turbo/cache"], {}, true);
-  assert.deepEqual(rows.map((r) => r.dir), [".turbo/cache"]);
-});
-
-test("a Turbo script can supply the cache directory as a separate word", async () => {
-  const scripts = { check: "turbo run check --cache-dir .custom --concurrency=2" };
-  const rows = await scan({ "package.json": { scripts } }, ["npm run check"], {}, true);
-  assert.deepEqual(rows.map((r) => [r.dir, r.locations]), [[".custom", [{ file: "package.json", line: 1 }]]]);
+test("wrapped Turbo flags override cacheDir per command", async () => {
+  const scripts = { check: "pnpm exec turbo run check --cache-dir .custom --concurrency=2" };
+  const files = { "package.json": { scripts }, "turbo.json": { cacheDir: "elsewhere" } };
+  const rows = await scan(files, ["npm run check", "npm exec -- turbo check --cache-dir=.other"], {}, true);
+  assert.deepEqual(rows.map((r) => [r.dir, r.locations]), [[".custom", [{ file: "package.json", line: 1 }]], [".other", []]]);
 });
 
 test("an unrecognized Turbo invocation cannot establish the configured cache path", async () => {
@@ -328,17 +338,17 @@ test("the shell cache list replaces the workflow list", async (t) => {
   process.env.PENDULUM_LOCAL_CACHE_PATHS = "one\n./result/";
   t.after(() => { delete process.env.PENDULUM_LOCAL_CACHE_PATHS; });
   const config = { cacheDir: "result/tasks", tasks: { check: {} } };
-  assert.deepEqual(await scan({ "turbo.json": config }, [], { PENDULUM_LOCAL_CACHE_PATHS: "other" }, true), []);
+  assert.deepEqual(await scan({ "turbo.json": config }, ["turbo check"], { PENDULUM_LOCAL_CACHE_PATHS: "other" }, true), []);
 });
 
 test("setup evaluates the proposed cache list", async () => {
   const checkout = fixture({ "turbo.json": { tasks: { check: {} }, cacheDir: ".results" } });
   const args = { local_cache_paths: ".results" };
-  assert.deepEqual(await setupWarnings({ steps: ["workflow"], checkout, inputs: { route: "local" }, args }), []);
+  assert.deepEqual(await setupWarnings({ steps: ["workflow"], checkout, inputs: { route: "local", validation: ["turbo check"] }, args }), []);
 });
 
 test("listing the build info file itself covers that cache", async () => {
-  const compilerOptions = { incremental: true, tsBuildInfoFile: "out/build.info" };
+  const compilerOptions = { incremental: true, noEmit: true, tsBuildInfoFile: "out/build.info" };
   const files = checkFiles(fixture({ "tsconfig.json": { compilerOptions } }));
   assert.deepEqual(await configuredChecks(files, [], [compilerOptions.tsBuildInfoFile]), []);
 });
@@ -347,13 +357,10 @@ test("guards exclude uncertain checks and stop at the checkout and script cycle"
   const checkout = fixture({ "package.json": { scripts: { check: "pytest && npm run check" } } });
   symlinkSync(fixture({ "outside.json": "{}" }), join(checkout, "link"), "dir");
   const files = checkFiles(checkout);
-  const guards = [
-    ["matrix", scan({ [ci]: workflow(both, { strategy: { matrix: { node: [22, 24] } } }) }), []],
-    ["job if", scan({ [ci]: workflow(both, { if: "github.event_name == 'schedule'" }) }), []],
-    ["symlink", files.read("link/outside.json"), null],
-    ["cycle", checkCommands(files, "npm run check").then((calls) => calls.map((c) => c.words)), [["pytest"]]],
-    ["cacheKnown", repeatedChecks({ checkout: fixture({ "nx.json": { cacheDirectory: "cache", targetDefaults: { build: { cache: true } } } }), inputs: {}, local: true, cacheKnown: false }), []],
-    ["ciChecks", repeatedChecks({ checkout, inputs: { validation: ["pytest", "pytest"], ciChecks: ["test"] }, local: false }), []],
-  ];
-  for (const [name, value, expected] of guards) assert.deepEqual(await value, expected, name);
+  assert.deepEqual(await scan({ [ci]: workflow(both, { strategy: { matrix: { node: [22, 24] } } }) }), []);
+  assert.deepEqual(await scan({ [ci]: workflow(both, { if: "github.event_name == 'schedule'" }) }), []);
+  assert.equal(await files.read("link/outside.json"), null);
+  assert.deepEqual((await checkCommands(files, "npm run check")).map((c) => c.words), [["pytest"]]);
+  assert.deepEqual(await repeatedChecks({ checkout, inputs: { validation: ["turbo check"] }, local: true, cacheKnown: false }), []);
+  assert.deepEqual(await repeatedChecks({ checkout, inputs: { validation: ["pytest", "pytest"], ciChecks: ["test"] } }), []);
 });

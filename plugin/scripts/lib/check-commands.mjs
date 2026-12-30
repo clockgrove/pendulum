@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { posix as path } from "node:path";
 import { parse } from "../../vendor/unbash/dist/parser.js";
 import { commandRefs, jsonObject, workspaceDeclarations, workspaceMember } from "./logic.mjs";
-import { literalText, PM_RECURSIVE } from "./shell.mjs";
+import { literalText, PM_RECURSIVE, TEST_TOOLS } from "./shell.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 function memo(read) {
@@ -70,23 +70,24 @@ async function matchingDirs(entries, dir, [part, ...rest], seen) {
 
 const operand = (w) => literalText(w) ?? (w.type === "Word" && w.parts?.every((p) => p.type === "Literal" || p.type === "Glob") ? w.value : null);
 
-// A successful pass visits each && arm. Alternatives, assignments and computed words prove no duplicate.
+// A successful pass visits each && arm. Keep literal assignments on direct test calls for comparison.
 function calls(text, cwd, extra) {
   const tree = parse(text);
-  if (tree.errors?.length || tree.shebang) return [];
+  if (tree.errors?.length || tree.shebang || text.includes("${{")) return [];
   const out = [];
   for (const { command, background } of tree.commands) {
     if (background || (command.type === "AndOr" && command.operators.some((op) => op !== "&&"))) return [];
     for (const c of command.type === "AndOr" ? command.commands : [command]) {
-      if (c.type !== "Command" || !c.name || c.prefix.length || c.suffix.some((w) => w.type !== "Word")) return [];
+      if (c.type !== "Command" || !c.name || c.suffix.some((w) => w.type !== "Word")) return [];
       const words = [c.name, ...c.suffix].map(operand);
-      if (words.includes(null) || words.some((w) => w.includes("${{"))) return [];
+      if (words.includes(null)) return [];
+      if (c.prefix.length && (!TEST_TOOLS.has(words[0]) || c.prefix.some((a) => a.type !== "Assignment" || literalText(a.value) === null))) return [];
       if (words[0] === "cd") {
         cwd = words.length === 2 && words[1][0] !== "-" && relativeTo(cwd, literalText(c.args[0]));
         if (!cwd) return [];
       } else {
         if (["exit", "exec", "return", "source", ".", "eval", "pushd", "popd", "export", "unset"].includes(words[0])) return [];
-        out.push({ cwd, words, text: text.slice(c.pos, c.end), line: text.slice(0, c.pos).split("\n").length });
+        out.push({ cwd, words, env: c.prefix.map((a) => a.text), text: text.slice(c.pos, c.end), line: text.slice(0, c.pos).split("\n").length });
       }
     }
   }
@@ -131,6 +132,7 @@ function scriptCall({ words, text, cwd }) {
   else if (manager === "npm" && operands[0] !== "test") return null;
   const [name, ...forwarded] = operands;
   if (!name || (recursive && selectors.length)) return null;
+  if (manager === "yarn" && args.length === 1 && name === "check") text = "yarn run check";
   const refs = commandRefs(text, { cwd: cwd === "." ? "" : cwd });
   const [ref] = refs.scripts;
   if (!ref || ref.lifecycle || ref.name !== name || refs.unresolved.length) return null;
@@ -157,7 +159,11 @@ export async function checkCommands(files, command, cwd = ".") {
     for (const call of commands) {
       if (--remaining < 0) throw new Error("too many calls");
       const single = alone && commands.length === 1;
-      const script = scriptCall(call);
+      let script = scriptCall(call);
+      if (call.words[1] === "turbo" && ["pnpm", "yarn"].includes(call.words[0])) {
+        if (!Object.hasOwn((await files.manifest(call.cwd))?.scripts ?? {}, "turbo")) script = null;
+        else if (!script) continue;
+      }
       if (!script) {
         out.push({ ...call, ...parent, single });
         continue;
