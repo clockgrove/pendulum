@@ -22,6 +22,7 @@ An implementer sees only its brief: give it the item, the files it owns, the con
 ## What the change should be
 
 - Use the official SDK or a maintained library whose licence fits for a protocol, file format, codec or provider's API, because hand-written ones miss cases. Write it by hand only when none fits, and say why under Assumptions.
+- Speed matters as much as cost, but tune it only where an entry asks or a measurement shows the need: a cache, a pool or a clever algorithm for a cost nobody has measured is more to maintain. Plain waste is never fine: work done again on input that has not changed, one request per item where one brings them all, independent reads one after another.
 - Leave out scaffolding: temporary tests, debug output, answered TODOs.
 - Comment code only where it cannot explain itself.
 - Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
