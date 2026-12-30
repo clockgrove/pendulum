@@ -10,7 +10,7 @@ import { refusalExit, stageReadsFile } from "./local.mjs";
 import { protectedPaths } from "./logic.mjs";
 import { OUTAGE, isGithubOrigin, unreachable, waitOutages } from "./network.mjs";
 import { SRT_GONE, onCommandActivity } from "./proc.mjs";
-import { leaseOf, leaseVerdict } from "./reconcile.mjs";
+import { leaseOf, leaseVerdict, takeLease } from "./reconcile.mjs";
 import { stageSealKey } from "./seal.mjs";
 import { deadline, outageExit, usageLimitExit } from "./session.mjs";
 
@@ -95,12 +95,19 @@ class LeaseLost extends Error {}
 export function stagePush({ repo, issue, token, progress, stage }, st, listComments, running) {
   return async () => {
     const comments = await listComments(repo, issue, { ...token, fresh: true });
-    const lease = leaseOf(comments, issue, githubNow());
-    if (leaseVerdict(lease, st.leased.holder) !== "mine") {
-      progress.lost(lease);
-      throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
+    let lease = leaseOf(comments, issue, githubNow());
+    for (;;) {
+      const verdict = leaseVerdict(lease, st.leased.holder);
+      if (verdict !== "mine" && verdict !== "renew") {
+        progress.lost(lease);
+        throw new LeaseLost(`the ${stage} stage could not confirm its lease before pushing`);
+      }
+      // The push can beat the first heartbeat after an outage. Even the stop check can outlast a live lease.
+      await running?.();
+      if (verdict === "mine" && githubNow() < lease.expires) return;
+      const took = await takeLease(repo, issue, { ...st.leased, action: stage }, token, { recover: true });
+      lease = took.lease ?? took.other;
     }
-    await running?.();
   };
 }
 

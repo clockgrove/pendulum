@@ -410,14 +410,16 @@ export async function mergeUpdate(job, number, { outbox, defaultBranch, rebase, 
   }
 }
 
-/** A conflict found while validating a pushed head. updateToTested may already have fetched and built its draft. */
-export async function conflictUpdate(outbox, { draft, last }) {
-  if ((await outbox.passRefs()).head !== outbox.expected() || await trackedChanges(outbox)) return null;
+/** An update of a pushed head. Before an answer a clean merge can wait if moving the checkout would discard work. */
+export async function conflictUpdate(outbox, { draft, last, beforeAnswer = false }) {
+  if ((await outbox.passRefs()).head !== outbox.expected()) return null;
   const base = draft?.onto ?? await outbox.refresh();
   if (base === last || await outbox.carried() || !(await outbox.updateOwed())) return null;
   const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
   const target = up.sha || up.draft.sha;
-  if (target && (await untrackedAdded(outbox, target)).length) return null;
+  if (await trackedChanges(outbox) || (target && (await untrackedAdded(outbox, target)).length)) {
+    return beforeAnswer && !up.draft.stages.size ? { skipped: true } : null;
+  }
   return up;
 }
 

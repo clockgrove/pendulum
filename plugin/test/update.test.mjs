@@ -642,6 +642,16 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   return { r, box, head, main: tip, merge };
 }
 
+test("a clean update before an answer skips the move when the install changed a tracked file", async () => {
+  const box = {
+    expected: () => "head", passRefs: async () => ({ head: "head" }),
+    refresh: async () => "base", carried: async () => null, updateOwed: async () => true,
+    update: async () => ({ sha: "merge", draft: { stages: new Map() } }),
+    agentGit: async () => ({ code: 0, stdout: " M lockfile" }),
+  };
+  assert.equal((await conflictUpdate(box, { beforeAnswer: true }))?.skipped, true);
+});
+
 test("a conflict that now merges cleanly keeps the pushed branch as its first parent", async () => {
   const { box, head, main } = await movedMain();
   const up = await conflictUpdate(box, {});

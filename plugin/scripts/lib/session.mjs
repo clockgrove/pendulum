@@ -2166,6 +2166,11 @@ export async function validationLoop(args, run = validationPasses) {
     const out = { ...r, passes, usage, ...(given.length ? { given } : {}) };
     // Review may still have a reader on the checkout. It handles the draft once that reader ends.
     if (!r.conflict || args.deferConflict) return validationEnd(args, out, kept);
+    // Required checks already pushed the fix. Commands alone can leave this loop's fix or a previous round's
+    // (`handed`) only in the checkout. The merge starts from the pushed head.
+    if (args.onConflict && !args.checks && (r.usage.length || args.handed) && !(await args.outbox.push())) {
+      return { green: false, passes, usage, given, command: "push", pushRefused: args.outbox.error };
+    }
     const result = await args.onConflict?.(r.draft);
     if (!result) {
       log(`${args.label || "validation"} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);

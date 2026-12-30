@@ -5276,9 +5276,9 @@ export class Local {
         if (!decision) return;
         const events = facts.events ?? (await keptTimeline(this.repo, (this.kept ??= new Map()), data, cached, () => timelineOf(this.repo, issue, cached)));
         if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) {
-          // The listing does not say whether a PR conflicts with its base, and a review of one that does ends at once: read
-          // here, so no start goes to it. This loop still owes it (`waits`: heldHere) while the dispatcher sends it back or
-          // holds it in the merge order. One that cannot be read waits a tick. `since`: when its review label went on.
+          // The listing omits conflicts. With no stage running, a conflicting PR stays with the dispatcher for a
+          // send-back or a wait in the merge order. This loop still owes it (`waits`: heldHere). An unread PR waits
+          // a tick. `since` is when its review label went on.
           const [now, since] = await Promise.all([getPr(this.repo, pr.number, this.opts).catch(() => null), timelineOf(this.repo, pr.number, cached).then((list) => labeledAtIn(list || [], REVIEW_LABEL), () => null)]);
           const waits = !now ? "GitHub to answer for it" : reviewAsked(facts, now) ? null : now.mergeable_state === "dirty" ? "its rebase" : "the next read of it";
           due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null, since: since ?? pr.created_at ?? null, waits };

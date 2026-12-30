@@ -2156,8 +2156,9 @@ async function reviewUpdate(job, st, tree, on, { draft, beforeAnswer = false } =
   if (merge.stopped() || (draft && draft.from !== outbox.expected())) return null;
   const taken = outbox.taken.length;
   await installed.pending();
-  const up = await conflictUpdate(outbox, { draft, last: rebase.base });
+  const up = await conflictUpdate(outbox, { draft, last: rebase.base, beforeAnswer });
   if (!up || merge.stopped()) return null;
+  if (up.skipped) return up;
   const end = async (decision) => {
     log(decision.reason);
     await on.block(decision);
@@ -2760,7 +2761,7 @@ async function main() {
   const updateOrEnd = async (args) => {
     const result = await update(args);
     if (!result) await conflictEnd();
-    return result?.resolved;
+    return result?.resolved || result?.skipped;
   };
   const recordValidation = async (pre) => {
     records.push(...pre.usage);

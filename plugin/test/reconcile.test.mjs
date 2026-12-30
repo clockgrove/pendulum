@@ -857,6 +857,12 @@ test("the lease is the oldest unexpired holder's: a later writer reads the other
   assert.deepEqual(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW, { writersKnown: false }), { unread: true });
 });
 
+test("a push after an outage must renew the stage's own expired lease", () => {
+  const stage = { holder: "run:1:work:7", route: "actions", action: "work" };
+  const expired = leaseOf([leased(1, stage, 0)], 7, NOW + LEASE_MS);
+  assert.equal(leaseVerdict(expired, stage.holder), "renew");
+});
+
 test("two holders race for one Objective's lease: each writes, then reads back, and the oldest unexpired lease wins for both", () => {
   // GitHub's comment list is the one order both read. Each pass saw no lease, so each wrote its own.
   const a = leased(11, { holder: "run:1", route: "actions", action: "merge" }, 0);

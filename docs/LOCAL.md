@@ -379,8 +379,8 @@ Other settings and your shell's variables wait for a restart; `serve` logs each 
 Every pass that changes an Objective first takes its lease: one comment under `<!-- pendulum:<n>:lease -->` naming its holder.
 `serve` holds it for each stage and merge, and releases it once the stage's exit record reads back.
 
-- **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes expires.
-  The renewal is stamped from GitHub's clock.
+- **Expiry** comes after 15 minutes on GitHub's clock. Stages renew every five minutes.
+  If all leases expire and the newest is still its own, the stage retakes it and confirms ownership before pushing.
 - **Two passes at once:** the oldest unexpired holder wins; the other withdraws.
   A dead loop's lease on this machine is taken over at once, keeping its start.
 - **A stage that ends without an exit record** (killed, crashed) keeps its lease, and the lapse check decides whether `serve` resumes it.

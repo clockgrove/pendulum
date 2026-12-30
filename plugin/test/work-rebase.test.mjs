@@ -54,6 +54,15 @@ test("a conflict appearing during local checks interrupts hand-off on that head"
   assert.equal(result.finished, true);
 });
 
+test("without CI checks the conflict pass sees the pushed fix", async () => {
+  let head = openPr.head.sha;
+  const outbox = { expected: () => head, push: async () => { head = "fixed"; return true; } };
+  const readPr = async () => ({ ...openPr, head: { sha: head } });
+  const onConflict = async () => ({ finished: true, sha: outbox.expected() });
+  const result = await validationLoop({ outbox, readPr, onConflict }, () => ({ green: true, usage: [{}], passes: 2 }));
+  assert.equal(result.sha, "fixed");
+});
+
 test("unread blockers skip before the branch moves", async () => {
   const { st, tree, calls, on, outbox } = stage();
   outbox.carried = async () => "abc";

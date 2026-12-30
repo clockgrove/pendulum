@@ -248,12 +248,12 @@ It counts no human actions or added tests.
 
 ## Siblings that touch the same files
 
-Work, rebase and review stages resolve conflicts in place and validate the merge. Review includes the resolution, even at stage start. After an answer, the same stage judges open findings on the new head. Each new base can get another pass without counting toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept. Without a queue, a PR merely behind gets update-branch.
+Work, rebase and review stages resolve conflicts in place and validate the merge. Review includes the resolution, even at stage start. If a clean update would overwrite local edits, the answer pass uses the current checkout. After an answer, the stage judges open findings on the new head. Each new base can get another pass without counting toward `rebase_limit`. Adjacent JSON keys and Markdown sections keep both. `pendulum accept-merge` always refuses because no failed merge is kept.
 
 An Objective's known files are its open PR's and plan.json items' `files`; before its plan, none. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 
 - **Starting:** every Queued Objective starts as slots allow; a comment names active siblings sharing its files.
-- **Review:** every PR is reviewed when ready, conflicts or not.
+- **Review** starts despite conflicts with siblings. Between stages, the dispatcher handles conflicts with the default branch.
 
 ### The merge order
 
