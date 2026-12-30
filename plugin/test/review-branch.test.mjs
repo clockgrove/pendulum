@@ -7,7 +7,7 @@ import { commandsDigest } from "../scripts/lib/commands-resume.mjs";
 import { leaseBody } from "../scripts/lib/reconcile.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { commitAuthor } from "../scripts/lib/session.mjs";
-import { InstallBlocked, reviewBranch, reviewInstall } from "../scripts/review.mjs";
+import { InstallBlocked, reviewBranch, reviewInstall, reviewUpdates } from "../scripts/review.mjs";
 
 const ahead = { phase: "built", on: 3, pr: 30, head: "b".repeat(40) };
 const comment = { id: 1, user: { login: "pendulum[bot]", type: "Bot" }, body: aheadBody(7, ahead) };
@@ -26,7 +26,7 @@ function stage() {
   };
   const preparing = { step: { checkout: true }, onProgress: () => {}, end: () => { calls.push("end"); } };
   const outbox = {
-    base: "def", carried: async () => null, expected: () => "abc",
+    git: async () => ({ code: 0, stdout: "" }), base: "def", carried: async () => null, expected: () => "abc",
     putOn: async (ref, { feed }) => { calls.push(feed, ref); return { code: 0, error: "" }; },
     lfsSetup: async () => lfs,
   };
@@ -46,6 +46,52 @@ function stage() {
   };
   return { job, st, tree, calls, on };
 }
+
+test("#1933 review catches up a named runner in the selected workspace and checks the merge", async () => {
+  const { job, st, on, tree: { outbox } } = stage();
+  job.inputs.validation = ["true", "named: npm run unit --workspace @scope/lib"];
+  outbox.trunk = outbox.base;
+  outbox.updateOwed = async () => true;
+  outbox.treeIo = (rev) => {
+    const files = {
+      "package.json": { workspaces: ["modules/*"], scripts: { unit: "true" } },
+      "modules/one/package.json": { name: "@scope/lib", scripts: rev === "abc" ? {} : { unit: "true" } },
+    };
+    return { list: () => Object.keys(files), read: (path) => JSON.stringify(files[path]) ?? null };
+  };
+  const { rebase } = await reviewBranch(job, st, on);
+  assert.equal(rebase.scripts?.behind, true);
+  outbox.expected = () => "merged";
+  await rebase.scripts.recheck();
+  assert.equal(rebase.scripts.behind, false);
+});
+
+test("#1933 review updates a mergeable head before checking its validation", async () => {
+  const { st, tree } = stage();
+  const scripts = { behind: true };
+  let head = tree.outbox.expected();
+  tree.outbox.expected = () => head;
+  await reviewUpdates(st, { ...tree, rebase: { scripts } }, () => false, () => {
+    scripts.behind = false;
+    head = "merged";
+    return { resolved: true };
+  });
+  assert.equal(tree.outbox.expected(), "merged");
+});
+
+test("#1933 local review waits for the merge to supply setup before installing", async () => {
+  const { job, st, on, tree } = stage();
+  job.inputs.setup = "npm run prepare";
+  const ran = [];
+  on.runSetup = async () => { ran.push(tree.outbox.expected()); return { ok: true }; };
+  on.runnerFileEnv = () => ({});
+  on.allowAgentEnv = () => {};
+  on.installDeps = async () => { ran.push(job.inputs.install); return { ok: true }; };
+  const { installed } = await reviewInstall(job, st, { ...tree, rebase: { scripts: { behind: true, setup: true } } }, on);
+  tree.outbox.expected = () => "merged";
+  await installed();
+  assert.deepEqual(ran, ["merged", job.inputs.install]);
+});
 
 test("a review starts checkout even when its unvalidated head conflicts", async () => {
   const { job, st, on, calls, tree } = stage();

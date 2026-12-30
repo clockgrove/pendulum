@@ -900,7 +900,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (protectedTouched(changed, protectedList).length) return null;
     const guard = await box.setupFiles();
     if (guard) {
-      const links = await guardLinks(guard.files, await treeIo(head));
+      const links = await guardLinks(guard.files, await box.treeIo(head));
       if (guard.unresolved.length || links.unresolved.length) return null;
       if (changed.some((path) => [...guard.files, ...links.paths].some((entry) => guardCovers(entry, path)))) return null;
       if ((await scriptsMoved(changed, anchor, head, guard.scripts)).length) return null;
@@ -2242,9 +2242,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
 
   const commandNamedHas = (guards, f) => guards.some((g) => g.named.includes(f));
-  // The setup guard's view of a commit (logic.mjs setupGuard `io`), from one listing of its tree.
-  const treeIo = async (rev) => {
-    const ls = await git(["ls-tree", "-r", "-z", "--full-tree", rev]);
+  // The setup guard and validation script checks read regular files from the mirror, never through checkout links.
+  box.treeIo = async (rev, paths = []) => {
+    const ls = await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths]);
     const entries = new Map();
     const dirs = new Set();
     if (ls.code === 0) {
@@ -2269,6 +2269,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         return e.mode === "100644" || e.mode === "100755" ? blob(e.sha) : undefined;
       },
       exists: (p) => ls.code !== 0 || entries.has(p) || dirs.has(p),
+      isFile: (p) => ls.code !== 0 || (entries.has(p) && entries.get(p).mode !== "160000"),
       list: (name) => [...entries.keys()].filter((p) => p.split("/").at(-1) === name),
       link: async (p) => (entries.get(p)?.mode === "120000" ? blob(entries.get(p).sha) : null),
     };
@@ -2293,7 +2294,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   };
   box.setupFiles = async () => {
     if (!setup) return null;
-    guardAtBase ??= setupGuard(setup, await treeIo(box.trunk));
+    guardAtBase ??= setupGuard(setup, await box.treeIo(box.trunk));
     return guardAtBase;
   };
 
@@ -2662,7 +2663,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       const mb = await git(["merge-base", base, head]);
       const fork = mb.code === 0 ? mb.stdout.trim() : null;
       const at = new Map();
-      for (const rev of new Set([fork, base, start, box.trunk].filter(Boolean))) at.set(rev, await setupGuard(setup, await treeIo(rev)));
+      for (const rev of new Set([fork, base, start, box.trunk].filter(Boolean))) at.set(rev, await setupGuard(setup, await box.treeIo(rev)));
       const guards = [...at.values()];
       // What cannot be named where the branch left counts only while it still cannot at the stage's start: a script the
       // default branch has fixed since (taken in by a catch-up merge) no longer refuses the push.
@@ -2671,7 +2672,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       if (unresolved.length) return refuse(setupGuardReason([], unresolved), { kind: "protected" });
       // Every guarded path with the pushed tree's symlinks followed too: a link the branch made along it leads elsewhere.
       const covered = [...new Set(guards.flatMap((g) => g.files))];
-      const linked = await guardLinks(covered, await treeIo(head));
+      const linked = await guardLinks(covered, await box.treeIo(head));
       if (linked.unresolved.length) return refuse(setupGuardReason([], linked.unresolved), { kind: "protected" });
       covered.push(...linked.paths);
       // A change to pnpm-workspace.yaml's packages list alone stays the branch's (logic.mjs membershipOnly), though a

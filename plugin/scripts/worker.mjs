@@ -40,7 +40,7 @@ import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
-import { jobChecks } from "./doctor.mjs";
+import { jobChecks, stageScripts } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, objectiveTrusted, planGate, startTime, trustedIssue } from "./lib/objective-trust.mjs";
@@ -538,7 +538,9 @@ export async function workLfs({ repo, token, deadlineAt }, st, { preparing, bran
 export async function workRebase({ inputs, repo, issue, token }, st, { preparing, defaultBranch, branch, outbox, openPr, stacked, relationsUnread, aheadNow, aheadPhase }, on) {
   // Rebase mode: the dispatcher sent an In-review PR back because its branch fell behind the default
   // branch (no merge queue). Pendulum rebases in its own mirror, with no model; only a conflict goes to the harness.
-  const rebase = { mode: false, start: outbox.start, conflict: false, rebasedTo: null, onto: null, resolutions: 0 };
+  const scripts = await stageScripts(inputs, outbox, on, st.checkout);
+  if (!scripts) return null;
+  const rebase = { scripts, mode: false, start: outbox.start, conflict: false, rebasedTo: null, onto: null, resolutions: 0 };
   const regenerateAt = () => rebase.base || outbox.base;
   // Local mode keeps the machine's record of greens by tree (regenerated.mjs, #1222); a runner keeps none.
   const regeneration = inputs.regenerate ? on.stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
@@ -612,7 +614,7 @@ export async function workRebase({ inputs, repo, issue, token }, st, { preparing
     }
     if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
     if (since && !updated.took) await aheadPhase("landed", updated.how);
-    return true;
+    return !scripts.behind || scripts.recheck();
   };
   return { rebase, regenerateAt, regeneration, prComments, sentBack, protectedConflict, since, takeRebase };
 }
@@ -625,7 +627,7 @@ export async function workSendBack(job, st, { defaultBranch, branch, outbox, bot
       rebase.mode = true;
       rebasing = true;
       if (job.local) on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});
-      const up = await outbox.update(botWho);
+      const up = await outbox.update(botWho, { mergeOnly: rebase.scripts.behind });
       rebase.rebasedTo = up.sha;
       rebase.conflict = !rebase.rebasedTo;
       // A refused update is no clean rebase on the stage card either.
@@ -649,24 +651,6 @@ export async function workSendBack(job, st, { defaultBranch, branch, outbox, bot
 }
 
 export async function workResume({ inputs, local, usageDir }, st, { defaultBranch, branch, childBase, outbox, resumed, botWho, entry, continued, rebase, protectedConflict, takeRebase }, on) {
-  // #1206: a work pass on a branch the default branch has moved past starts on it brought up to date by Pendulum
-  // (outbox.mjs update, pushed), never by the agent, which runs no git history command. A conflict gets Pendulum's
-  // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
-  // one no edit of a text file resolves, is a person's (protectedConflict). Not on a continued pass's kept checkout or a
-  // restored source.
-  if (!rebase.mode && resumed && !continued && !entry?.source && (await outbox.updateOwed())) {
-    const up = await outbox.update(botWho);
-    if (up.sha) {
-      if (!(await takeRebase(up))) return null;
-      if (!outbox.took) log(`${branch} updated with ${defaultBranch} to ${outbox.head.slice(0, 7)} (${up.how}) before the pass`);
-    } else if (await protectedConflict(up.draft)) return null;
-    else {
-      rebase.firstDraft = up.draft;
-      // No work source while the draft, with its markers, is checked out (continue.mjs), as for a send-back's.
-      if (local) on.recordSourceAttempt(join(usageDir, ".."), usageDir, {});
-      log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(up.draft))}: Pendulum's merge goes to ${up.draft.conflicts.length ? "a conflict pass" : "its lockfile regeneration"} before the work pass`);
-    }
-  }
   const recovered = await restoreWorkSource(entry?.source, rebase.mode, async (head) => {
     const moved = await outbox.putOnFromMirror("qualification-source", head);
     if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
@@ -674,6 +658,25 @@ export async function workResume({ inputs, local, usageDir }, st, { defaultBranc
     log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
   });
   if (entry?.source && rebase.mode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
+  // #1206: a work pass on a branch the default branch has moved past starts on it brought up to date by Pendulum
+  // (outbox.mjs update, pushed), never by the agent, which runs no git history command. A conflict gets Pendulum's
+  // draft merge and a conflict pass before the work pass (#1321, `firstDraft`); one in a protected or read-only path, or
+  // one no edit of a text file resolves, is a person's (protectedConflict). A paused or restored
+  // checkout with work to push keeps it. validatePushed takes any update still owed after the push.
+  const kept = continued || recovered;
+  if (!rebase.mode && resumed && (kept ? rebase.scripts.behind : await outbox.updateOwed())) {
+    const up = kept ? await conflictUpdate(outbox, { beforePass: true }) : await outbox.update(botWho, { mergeOnly: rebase.scripts.behind });
+    if (up?.sha) {
+      if (!(await takeRebase(up))) return null;
+      if (!outbox.took) log(`${branch} updated with ${defaultBranch} to ${outbox.head.slice(0, 7)} (${up.how}) before the pass`);
+    } else if (up?.draft) {
+      if (await protectedConflict(up.draft)) return null;
+      rebase.firstDraft = up.draft;
+      // No work source while the draft, with its markers, is checked out (continue.mjs), as for a send-back's.
+      if (local) on.recordSourceAttempt(join(usageDir, ".."), usageDir, {});
+      log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(up.draft))}: Pendulum's merge goes to ${up.draft.conflicts.length ? "a conflict pass" : "its lockfile regeneration"} before the work pass`);
+    }
+  }
   const written = await on.installPlugin(st.checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await on.holdIfStopped();
@@ -690,7 +693,8 @@ export async function workSetup({ repo, issue, token, inputs, tmp, deadlineAt },
   const resumedBy = rebase.mode ? null : (exitsOf(await on.listComments(repo, issue, token).catch(() => []), issue).records ?? []).at(-1);
   if (resumedBy?.kind === "resumed" && resumeReason(resumedBy.cause)) await st.progress(resumeReason(resumedBy.cause), { step: "setup", resumeCause: resumedBy.cause });
   if (first) await st.progress(`first-time setup: cloned in ${Math.round(firstMs / 1000)} s`, { step: "setup", first: true, start: Date.now() - firstMs, end: Date.now() });
-  if (inputs.setup) {
+  if (!inputs.setup) return { first };
+  const setup = async () => {
     log(`setup: ${inputs.setup}`);
     const setupStep = { step: "setup", span: true };
     await st.progress("setup", setupStep);
@@ -708,11 +712,14 @@ export async function workSetup({ repo, issue, token, inputs, tmp, deadlineAt },
     const wrote = on.runnerFileEnv(childBase); // PATH and env the setup wrote for the steps after it
     Object.assign(childBase, wrote);
     on.allowAgentEnv(Object.keys(wrote));
-  }
-  return { first };
+    return true;
+  };
+  // A local setup needs the branch's own files. A draft or a kept checkout may still lack them.
+  if (!st.access.agent && rebase.scripts?.setup) return { first, afterMerge: setup };
+  return await setup() ? { first } : null;
 }
 
-export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st, { stacked, defaultBranch, childBase, outbox, resumed, entry, continued, rebaseDraft, firstDraft, first }, on) {
+export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st, { stacked, defaultBranch, childBase, outbox, resumed, entry, continued, rebaseDraft, firstDraft, first, afterMerge }, on) {
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = st.access.agent ? pendulumTree : st.checkout;
   const install = installCommand(installTree, inputs.install);
@@ -726,8 +733,8 @@ export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st,
   let installNote = "";
   // The install failed on the branch's own tree with Pendulum's merge waiting for its conflict pass (installEnd `later`,
   // #1499): it runs again on the resolved merge (installOnMerge), before anything that runs on that merge's install.
-  let deferredInstall = false;
-  if (install) {
+  let deferredInstall = !!afterMerge;
+  if (install && !afterMerge) {
     log(`install: ${install}`);
     const installStep = { step: "setup", first, span: true };
     await st.progress(first ? "install (first time on this machine)" : "install", installStep);
@@ -778,15 +785,33 @@ export async function workInstall({ inputs, tmp, deadlineAt, pendulumTree }, st,
 
 /** The work stage still owns the checkout. A declined update leaves the PR to the dispatcher. */
 export async function workConflict(job, st, { outbox, defaultBranch, stacked, rebase, protectedConflict, takeRebase }, on, draft) {
-  if (stacked || !st.pr || on.stopped()) return null;
-  const up = await conflictUpdate(outbox, { draft, last: rebase.base });
+  const required = rebase.scripts.behind;
+  if (!required && (stacked || !st.pr)) return null;
+  const stop = (harness) => required ? { mergeStopped: true, harness } : null;
+  const before = on.stopped();
+  if (before) return stop(before);
+  const up = await conflictUpdate(outbox, { draft, last: rebase.base, required });
   if (!up || up.current || up.skipped) return up;
-  if (on.stopped()) return null;
+  if (up.refused) return { mergeStopped: true, unresolved: up.refused };
+  const after = on.stopped();
+  if (after) return stop(after);
   if (st.rebaseStage) st.rebaseStage.conflict = true;
   const beforeDraft = () => {
     if (job.local && job.inputs.harness === "codex") on.recordSourceAttempt(join(job.usageDir, ".."), job.usageDir, {});
   };
-  return mergeUpdate(job, st.pr.number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, { ...on, beforeDraft }, up);
+  return mergeUpdate(job, st.pr?.number, { outbox, defaultBranch, rebase, protectedConflict, takeRebase }, { ...on, beforeDraft }, up);
+}
+
+/** A kept checkout can take its update once the pass has pushed. That push may itself supply the script. */
+export async function validatePushed(scripts, args, rounds, installOnMerge) {
+  const setupOwed = scripts.setup;
+  if (scripts.behind && !(await scripts.recheck())) return { finished: true };
+  if (setupOwed && !scripts.behind && !(await installOnMerge())) return { finished: true };
+  if (scripts.behind) {
+    const update = await args.onConflict();
+    if (!update.resolved) return { green: false, passes: 0, usage: [], ...update };
+  }
+  return workValidation(args, rounds);
 }
 
 export function workResolution(rebase, outbox, head) {
@@ -794,9 +819,12 @@ export function workResolution(rebase, outbox, head) {
   return { from: rebase.start, to: head };
 }
 
-export function mergeInstallers({ inputs, deadlineAt }, st, { install, installTree, childBase }, on) {
+export function mergeInstallers({ inputs, deadlineAt }, st, { install, installTree, childBase, afterMerge }, on) {
   let installed;
   const run = async () => {
+    if (afterMerge && !(await afterMerge())) return { finished: true };
+    afterMerge = null;
+    if (!install) return {};
     const step = { step: "setup", span: true };
     await st.progress("install on Pendulum's merge", step);
     const i = await on.installDeps(st.checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
@@ -805,8 +833,8 @@ export function mergeInstallers({ inputs, deadlineAt }, st, { install, installTr
   };
   const mergeInstall = () => (installed ??= run());
   const installOnMerge = async () => {
-    if (!install) return true;
     const ended = await mergeInstall();
+    if (ended.finished) return false;
     if (!ended.block) return true;
     await on.block({ reason: ended.block, cause: "setup", commands: commandsDigest(inputs), stage: "install" });
     await on.finish("blocked", ended.block);
@@ -826,6 +854,14 @@ function workChecks({ inputs, repo, issue, token }, st, { branch, outbox, regene
     ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => dispatch({ workflow, checks }, kind) })
     : null;
   return { cross, paths };
+}
+
+/** The short continuation belongs only to a session the harness actually resumes. */
+export function workAttempt({ attempt, session, restored, rebaseConflict, resumedPrompt, conflictPrompt, workPrompt, brief }) {
+  const resume = (attempt > 1 || restored?.id) && session.canResume ? session.id : null;
+  const freshPrompt = rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt;
+  const prompt = !resume ? freshPrompt : attempt === 1 ? resumedPrompt : rebaseConflict ? conflictPrompt : "Your previous process died. Continue the Objective from where the branch and $PENDULUM_OUT/plan.md stand; do not redo finished items.";
+  return { resume, prompt, freshPrompt, full: !resume };
 }
 
 async function main() {
@@ -1170,13 +1206,13 @@ async function main() {
   if (!update) return;
   const { rebase, regenerateAt, regeneration, prComments, since } = update;
   if (!(await workSendBack(job, st, { ...tree, ...update, continued, openPr, planned }, { recordSourceAttempt, recordOnPr }))) return;
-  const resume = await workResume(job, st, { ...tree, ...update, entry, continued }, { recordSourceAttempt, installPlugin, holdIfStopped });
+  const resume = await workResume(job, st, { ...tree, ...update, entry, continued }, { ...ends, recordSourceAttempt, installPlugin, holdIfStopped });
   if (!resume) return;
   const { recovered } = resume;
   const { conflict: rebaseConflict, rebasedTo, draft: rebaseDraft, firstDraft } = rebase;
   const setup = await workSetup(job, st, { childBase, outbox, rebase }, { ...ends, listComments, runSetup, runnerFileEnv, allowAgentEnv });
   if (!setup) return;
-  const installed = await workInstall(job, st, { ...tree, stacked, entry, continued, rebaseDraft, firstDraft, first: setup.first }, { ...ends, installDeps, keepStore, keepSeed });
+  const installed = await workInstall(job, st, { ...tree, stacked, entry, continued, rebaseDraft, firstDraft, ...setup }, { ...ends, installDeps, keepStore, keepSeed });
   if (!installed) return;
   const { installTree, install, scratch, installNote } = installed;
 
@@ -1508,13 +1544,15 @@ async function main() {
     pending ??= await prepareHandover({ validation: st.validation ?? { mergeStopped: true } }, splitOnPr());
     await drive(workExitSteps(st, pending), handoverStep(repo, token));
   };
-  const installs = mergeInstallers(job, st, { install, installTree, childBase }, { ...ends, installDeps });
-  const { mergeInstall, installOnMerge, blockedOnMerge } = installs;
+  const installs = mergeInstallers(job, st, { install, installTree, childBase, afterMerge: setup.afterMerge }, { ...ends, installDeps });
+  const { mergeInstall, blockedOnMerge } = installs;
+  const installOnMerge = async () => (!rebase.scripts.behind || await rebase.scripts.recheck()) && installs.installOnMerge();
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {
     // One that fails again is the stage's install Block (blockedOnMerge), not the generated files'.
-    if (install && (await mergeInstall()).block) return "the install on Pendulum's merge failed";
+    const ended = await mergeInstall();
+    if (ended.block || ended.finished) return "the install on Pendulum's merge failed";
     const g = await validationLoop({ onPhase: st.progress, progress: st.progress, outbox, checkout: st.checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     st.passes += g.passes || 0;
@@ -1682,7 +1720,7 @@ async function main() {
         planStop.abort();
       });
     const live = liveActivity(st.progress, { harness: inputs.harness, model: inputs.model, tick, drift: drift?.watch({ stage: `work-${attempt}`, goal: GOALS.work, root: st.checkout, plan: io.plan }) });
-    const full = !(attempt === 1 && restored?.id) && (attempt === 1 || !session.id);
+    const { full, ...call } = workAttempt({ attempt, session, restored, rebaseConflict, resumedPrompt, conflictPrompt, workPrompt, brief });
     // Recorded before the run: a comment posted while it works is unread, and the review's answer pass applies it.
     // Only the decisions that fit the card are recorded; those cut for length stay unread.
     // A continued session's resumed pass reads them all again from $PENDULUM_IN/decisions.md (continue.mjs decisionsFed).
@@ -1698,11 +1736,8 @@ async function main() {
       harness: inputs.harness,
       model: inputs.model,
       effort: efforts.work,
-      prompt: attempt === 1 && restored?.id ? resumedPrompt : full || rebaseConflict ? (rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt) : "Your previous process died. Continue the Objective from where the branch and $PENDULUM_OUT/plan.md stand; do not redo finished items.",
-      // A resume the provider refuses for the session alone runs fresh with the whole card (harness.mjs runHarness).
-      freshPrompt: (attempt === 1 && restored?.id && !continued) || rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt,
+      ...call,
       maxUsd: attempt === 1 && !firstDraft ? passCap() : budgetLeft(),
-      resume: (attempt > 1 || restored?.id) && session.canResume ? session.id : null,
       cwd: st.checkout,
       env: harnessEnv,
       timeoutMs: remainingMs(deadlineAt),
@@ -1715,7 +1750,7 @@ async function main() {
     records.push(rec);
     if (rec.sessionId) session.id = rec.sessionId;
     // The restored session ran fresh instead (harness.mjs runHarness: the provider refused its resume, or it could not start).
-    if (rec.resumeRefused && attempt === 1 && restored?.id) {
+    if (rec.resumeRefused && attempt === 1 && call.resume) {
       restored = { ...restored, id: null, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
       st.reentry = { ...st.reentry, resumed: false, from: restored.from ?? null, reason: restored.reason };
     }
@@ -1774,7 +1809,7 @@ async function main() {
       break;
     }
     // A resumed session the CLI could not continue falls back to a fresh run with the full prompt.
-    if (attempt === 1 && restored?.id) {
+    if (attempt === 1 && call.resume) {
       log(`resumed session ${restored.id.slice(0, 8)} failed (${rec.error}); running fresh`);
       await st.progress("re-entry: resume failed; running fresh", { step: "work", freshAfterFail: true, pass: false });
       restored = { ...restored, id: null, reason: "resume failed" };
@@ -1942,7 +1977,7 @@ async function main() {
     const { cross, paths } = workChecks(job, st, { branch, outbox, regenerateAt });
     const toReview = await handsToReview({ ok: rec.ok, pr: st.pr, rebase: rebase.mode, cross: cross?.skip() ? null : cross, keeps: keepsReview });
     const beforeValidation = outbox.expected();
-    validation = await workValidation({
+    validation = await validatePushed(rebase.scripts, {
       usageDir,
       regeneration,
       onPhase: st.progress,
@@ -1957,7 +1992,7 @@ async function main() {
       model: inputs.model,
       budget: () => ({ maxUsd: passCap(), spentUsd: sumSpend(records).usd }),
       onValidated: recordValidation,
-      onConflict: (draft) => workConflict(job, st, { ...tree, ...update, stacked }, { ...installs, stopped, resolve: resolveDraft, recordSourceAttempt, recordOnPr }, draft),
+      onConflict: (draft) => workConflict(job, st, { ...tree, ...update, stacked }, { ...installs, installOnMerge, stopped, resolve: resolveDraft, recordSourceAttempt, recordOnPr }, draft),
       readPr: st.pr ? () => getPr(repo, st.pr.number, token) : null,
       session,
       taskCard: prompt,
@@ -1984,7 +2019,7 @@ async function main() {
       stopOnConflict: !!rec.ok,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
       handoverLeg: handover, scratch,
-    }, { cross, paths });
+    }, { cross, paths }, installOnMerge);
     if (validation.finished) return;
     if (validation.mergeStopped) unresolved = validation.unresolved;
     if (validation.died) death(validation.harness);
