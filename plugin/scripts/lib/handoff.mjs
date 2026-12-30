@@ -1319,7 +1319,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   const validated = new Map();
   const result = (text, at = head()) => {
     const v = validated.get(text);
-    return !at || v?.at === at ? v?.record : null;
+    return !at || v?.at.includes(at) ? v?.record : null;
   };
   // Each hand-over text's references that could not be looked up, for its record.
   const unchecked = new Map();
@@ -1381,7 +1381,8 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
       const at = fields.head || head();
       const had = result(text, at);
       if (fields.skipped && (had?.passed.length || had?.failed) && had.patch === patchId(patch)) return;
-      validated.set(text, { at, record: handoverValidated(patch, { ...fields, unchecked: unchecked.get(text) ?? [] }) });
+      // A pass can validate a checkout older than the branch, and the push after it can merge that branch in.
+      validated.set(text, { at: [at, head()], record: handoverValidated(patch, { ...fields, unchecked: unchecked.get(text) ?? [] }) });
     },
     /** Whether the newest hand-over was held back from a publish and has no record of the patch it goes out as yet. */
     held: () => !!held && !(seen.get(held)?.at === head() && result(held)?.patch === patchId(seen.get(held).checked.patch)),
@@ -1416,7 +1417,9 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         if (!checked.patch) return failed ? undefined : settle("");
         if (await carriedBy(checked)) return undefined;
         // A record of another patch than the one going out (the branch moved under it) is no record of this one.
-        const had = result(text);
+        // A pass that ended green stands for its own patch, whatever its push merged in.
+        const passed = !skipped && (end?.validation?.green || end?.validation?.handedOff);
+        const had = result(text) ?? (passed ? validated.get(text)?.record : null);
         const v = had && had.patch === patchId(checked.patch) ? had : null;
         if (failed && !v) return undefined;
         if (hold && !v) {

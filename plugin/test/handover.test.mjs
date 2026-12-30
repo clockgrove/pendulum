@@ -772,6 +772,19 @@ test("#1925: a Question on the merged head cannot reuse a passing hand-over from
   assert.deepEqual(handover.validation.passed, []);
 });
 
+test("#1925: a passing hand-over goes out from an older checkout, and after its own push merged the branch", async () => {
+  const sent = async (validatedAt, at, end) => {
+    let head = "branch";
+    const checker = handoverChecker(() => "edit", { expected: () => head, handover: async () => ({ ok: true, patch: exitPatch, files: [] }) });
+    checker.record("edit", { head: validatedAt, passed: ["check"] }, exitPatch);
+    head = at;
+    return (await checker.now({ hold: true, end }))?.validation?.passed;
+  };
+  assert.deepEqual(await sent("older", "branch", null), ["check"]);
+  assert.deepEqual(await sent("fix", "merged", { validation: { green: true } }), ["check"]);
+  assert.equal(await sent("fix", "merged", null), undefined);
+});
+
 test("#1925: review posts the answer's passing hand-over even when a red check Blocks the stage", async () => {
   const checker = exitChecker();
   const passed = ["test"];
