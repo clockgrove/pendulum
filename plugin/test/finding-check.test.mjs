@@ -942,7 +942,7 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
     const runTest = async () => ({ failed: true, head: "f8f8118f8f8118", run: "node scripts/test.mjs test/store.test.mjs", code: 1, output });
     const { result: out } = await checked(w, { findings: await list(w), repliesText: replies, check: sure("fixed").check, runTest, diffOf });
     // The review stage's exit: open findings and a conflict (review.mjs passes `sendBack: conflict`).
-    assert.match(reviewSrc, /if \(decision\.findingsOpen && !publishRefused && !st\.overBudget && decideExit\(/);
+    assert.match(reviewSrc, /if \(decision\.findingsOpen && !st\.publishRefused && !st\.overBudget && decideExit\(/);
     assert.match(reviewSrc, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy \}/);
     const d = await exitOn(null, { open: await list(w), found: out.found, sendBack: true });
     assert.deepEqual(d.result, { exit: "delivered", rerun: false, reason: `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (test failed: \`node scripts/test.mjs test/store.test.mjs\` exited 1 on f8f8118)); the review after the rebase answers them (round 1 of ${ANSWER_ROUNDS})` });
@@ -1147,8 +1147,8 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     assert.deepEqual([r.names, wrote(r.steps)[0].map((a) => a[1])], [["answers"], ["not-fixed"]]);
     atHeadClean(repo);
   });
-  // The review stage counts a before as green only with its validated marker and when it is no held red.
-  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, st\.pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
+  // The review stage counts a before as green with a green result here or its validated marker, and only when it is no held red.
+  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| validated\.has\(sha\) \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, st\.pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout: st\.checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
 });
 
 // ------------------------------------------------------------------ #546: each finding's outcome as data

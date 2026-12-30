@@ -334,6 +334,16 @@ test("#1525: the finding check judges beside the wait for the required checks; a
   }
 });
 
+test("#1925: a PR refused while recording the answer's validation cannot go on to a conflict pass", async () => {
+  const st = {};
+  const { validation } = await judgeBesideValidation({
+    st, validate: () => ({ conflict: true }),
+    recordValidation: () => { st.publishRefused = "closes 12"; },
+    onConflict: () => ({ finished: true }),
+  });
+  assert.deepEqual(validation, { conflict: true });
+});
+
 test("a stale conflict that interrupted checks still owes their result", async () => {
   const checks = [{ conflict: true }, { green: true }];
   const { validation } = await judgeBesideValidation({ validate: () => checks.shift(), onConflict: () => ({ current: true }) });

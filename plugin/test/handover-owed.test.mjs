@@ -305,7 +305,7 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   // One fix pass, handed the hand-over's red (the branch alone was green), then the hand-over passed on that head.
   const asked = readFileSync(prompts, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual([asked.length, asked[0].includes(HANDOVER_RED)], [1, true]);
-  assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
+  assert.deepEqual(recorded, [["one two three four five six seven\n", { head, failed: budget }], ["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
 });
@@ -447,7 +447,7 @@ test("#1105: beside a harness no hand-over's command runs: its validation is an 
   assert.deepEqual([after.green, recorded, lines()], [true, [{ head, passed: args.commands }], ["validation", "handover", "slow"]]);
 });
 
-test("#1105: a hand-over held back unvalidated Blocks only a stage whose validation ran and passed; one that ran none leaves the posted one standing", async () => {
+test("#1105: a missing hand-over result Blocks only a stage whose validation ran and passed", async () => {
   const text = `diff --git a/${A} b/${A}\n`;
   const h = handoverChecker(async () => text, { handover: async () => ({ ok: true, patch: text, files: [A] }) }, () => null, async () => text);
   assert.equal(await h.now({ hold: true }), undefined);

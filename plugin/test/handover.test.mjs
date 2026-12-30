@@ -10,17 +10,21 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
+import { branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
 import { serverBase } from "../scripts/lib/lfs.mjs";
 import { handoverOrder } from "../scripts/lib/owed.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
+import { logTo } from "../scripts/lib/inputs.mjs";
 import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
 import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
-import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
-import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
+import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, validationOf, withoutHandoverLine } from "../scripts/lib/handover.mjs";
+import { OUT_FILES, appliedFrom, carriedHandover, finishHandover, refusedExit, handoverExit, handoverChecker, handoverKept, handoverLabel, handoverOutcome, inFiles, parsePrText, prFooter, prPublication, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
-import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock } from "../scripts/lib/session.mjs";
+import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock, validationLoop } from "../scripts/lib/session.mjs";
+import { workExitSteps } from "../scripts/worker.mjs";
+import { preReviewExit, reviewExitSteps } from "../scripts/review.mjs";
+import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
@@ -577,9 +581,6 @@ test("hand-over: a line or paragraph separator never makes a name: the patch is 
   const text = handoverText({ issue: 7, pr: 70, patch: phantom, files: [".github/workflows/ci.yml"] });
   assert.doesNotMatch(text.split("\n")[0], /e\.example|@someone/);
   assert.match(text.split("\n")[0], /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`\./);
-  const src = readFileSync(join(PLUGIN_ROOT, "scripts", "lib", "handoff.mjs"), "utf8");
-  assert.match(src, /handoverText\(\{ issue, pr: existing\?\.number \?\? true, patch, files: current\.files, defaultBranch: base, validation: current\.validation \}\)/);
-  assert.match(src, /handoverLine\(\{ issue, url: [^\n]*, files: current\.files, applied: label === null \}\)/);
 });
 
 test("hand-over: $PENDULUM_IN carries the published patch, and the PR body without Pendulum's line", () => {
@@ -673,6 +674,52 @@ test("hand-over: the commit hook names the hand-over when it refuses a protected
   assert.equal(commit(".agents/skills/review/SKILL.md"), "pendulum: refusing commit on protected path(s): .agents/skills/review/SKILL.md\npendulum: Pendulum never pushes a protected path; keep the change out of your commits: make it under $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr)");
 });
 
+test("#1925: a Question releases the answer's checked patch with its own skip record, acknowledged only when posted", async () => {
+  const state = { current: "old", candidate: "edit" };
+  const read = () => handoverOutcome(state, { ok: true, patch: state.candidate });
+  const h = handoverChecker(read, { handover: async () => ({ ok: true, patch: "new", files: [] }) }, () => handoverKept(state));
+  h.record("old", { passed: ["npm test"] });
+  assert.equal(await h.now({ hold: true }), undefined);
+  const next = await h.now({ hold: true, end: { question: true } });
+  assert.equal(next?.patch, "new");
+  assert.ok(next.validation.skipped);
+  assert.deepEqual(next.validation, handoverValidated("new", { skipped: next.validation.skipped }));
+  assert.equal(state.current, "old");
+  h.written()(next.patch);
+  assert.equal(state.current, "edit");
+});
+
+test("#1925: a new review takes the hand-over left by the pass applying decisions", async () => {
+  const h = handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: "new", files: [] }) });
+  await h.now();
+  const next = await h.now({ hold: true, end: { applyingDecisions: true } });
+  assert.ok(next?.validation.skipped);
+});
+
+test("#1925: work that spent its budget can leave a hand-over even with no prior publish", async () => {
+  const h = handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: "new", files: [] }) });
+  const next = await h.now({ hold: true, end: { harness: { ok: false, budgetExceeded: true } } });
+  assert.ok(next?.validation.skipped);
+});
+
+test("#1925: a plan-time Question can hand over work from the pass Pendulum stopped", async () => {
+  const h = handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: "new", files: [] }) });
+  const next = await h.now({ hold: true, end: { harness: { ok: false, stopped: true }, planHeld: true, question: true } });
+  assert.ok(next?.validation.skipped);
+});
+
+test("#1925: handing running CI checks to review preserves the hand-over's own validation", async () => {
+  const h = handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: "new", files: [] }) });
+  h.record("edit", { passed: ["npm test"] }, "new");
+  const next = await h.now({ hold: true, end: { validation: { green: false, handedOff: "abc1234" } } });
+  assert.deepEqual(next?.validation, handoverValidated("new", { passed: ["npm test"] }));
+});
+
+test("#1925: a failed pass cannot withdraw the posted hand-over", async () => {
+  const h = handoverChecker(() => "", {});
+  assert.equal(await h.now({ hold: true, end: { harness: { ok: false } } }), undefined);
+});
+
 test("#1858: a session can discard its hand-over only once the comment holds its patch", async () => {
   let edit = "edited";
   const checker = handoverChecker(() => edit, { handover: async () => ({ ok: true, patch: "checked", files: [] }) });
@@ -708,28 +755,157 @@ test("#1855: a refused push keeps the PR's text and the posted hand-over", () =>
   assert.equal(prPublication({ ...pass, outbox: { failed: false } }).prText, pass.prText);
 });
 
-test("hand-over: every route's work stage says the plan's need as it is written, and every publish carries the checked hand-over (worker, review's answer pass)", () => {
-  // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
-  const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
-  const worker = src("worker.mjs");
-  assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
-  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
-  assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !st\.pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
-  assert.match(worker, /if \(\(decision\.handoverOnly && handoverLeft\) \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
-  const review = src("review.mjs");
-  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\), referenceReader\(repo, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
-  // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.
-  const handoff = src("lib/handoff.mjs");
-  assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
-  assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
-  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: \(validating \|\| owing\) && validation\.green \}\),/);
-  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch \}\)/g) || []).length, 1, "the reviewer's shared prompt gets the published patch");
+// Drive the stages up to their actual comment and PR writes, giving each step the data it reads.
+const exitPatch = "diff --git a/.github/x b/.github/x\n+new\n";
+const exitChecker = () => handoverChecker(() => "edit", { handover: async () => ({ ok: true, patch: exitPatch, files: [".github/x"] }) });
+const pendingFor = (checker, validation) => finishHandover({ full: "owner/repo" }, { checker, issue: 7, end: { validation } });
+const published = (patch) => ({ patch, text: handoverText({ issue: 7, patch, validation: handoverValidated(patch, { passed: ["check"] }) }) });
+const posting = (steps, answers) => stepsOf(steps, inOrder(answers, (s) => s.read ?? s.write));
+
+test("#1925: a Question on the merged head cannot reuse a passing hand-over from before the merge", async () => {
+  let head = "before";
+  const checker = handoverChecker(() => "edit", { expected: () => head, handover: async () => ({ ok: true, patch: exitPatch, files: [] }) });
+  checker.record("edit", { head, passed: ["check"] }, exitPatch);
+  head = "merged";
+  const { handover } = await pendingFor(checker, { question: true });
+  assert.ok(handover.validation.skipped);
+  assert.deepEqual(handover.validation.passed, []);
+});
+
+test("#1925: a passing hand-over goes out from an older checkout, and after its own push merged the branch", async () => {
+  const sent = async (validatedAt, at, end) => {
+    let head = "branch";
+    const checker = handoverChecker(() => "edit", { expected: () => head, handover: async () => ({ ok: true, patch: exitPatch, files: [] }) });
+    checker.record("edit", { head: validatedAt, passed: ["check"] }, exitPatch);
+    head = at;
+    return (await checker.now({ hold: true, end }))?.validation?.passed;
+  };
+  assert.deepEqual(await sent("older", "branch", null), ["check"]);
+  assert.deepEqual(await sent("fix", "merged", { validation: { green: true } }), ["check"]);
+  assert.equal(await sent("fix", "merged", null), undefined);
+});
+
+test("#1925: review posts the answer's passing hand-over even when a red check Blocks the stage", async () => {
+  const checker = exitChecker();
+  const passed = ["test"];
+  checker.record("edit", { passed }, exitPatch);
+  const st = { pr: { number: 8 } };
+  const pending = await pendingFor(checker, { green: false, unchanged: { sha: "abc1234" } });
+  const { asked, error } = await posting(reviewExitSteps(st, pending), { handover: published("old\n"), label: null, comment: { html_url: "url" }, pr: st.pr });
+  assert.ifError(error);
+  const text = asked.find((s) => s.write === "comment")?.text;
+  assert.equal(handoverOf(text), exitPatch);
+  assert.deepEqual(validationOf(text, exitPatch)?.passed, passed);
+});
+
+test("#1925: a worker capped after the hand-over's own red posts its failed command", async () => {
+  const r = repos();
+  const checker = handoverChecker(() => r.patch, await openBox(r), undefined, () => r.patch);
+  const command = "test ! -f .github/workflows/release.yml";
+  const validation = await validationLoop({ checkout: r.work, handoverLeg: checker, handoverOnly: true, commands: [command], env, maxUsd: 1, spentUsd: 1, deadlineAt: Date.now() + 120_000 });
+  assert.equal(validation.harness?.budgetExceeded, true);
+  const { asked, error } = await posting(workExitSteps({ pr: null }, await pendingFor(checker, validation)), { handover: null, label: null, comment: {} });
+  assert.ifError(error);
+  const text = asked.find((s) => s.write === "comment")?.text;
+  const record = validationOf(text, handoverOf(text));
+  assert.deepEqual([record?.failed, record?.skipped], [command, undefined]);
+  assert.ok(text.split("\n```diff\n")[0].includes(command));
+});
+
+test("#1925: a failed hand-over cannot replace an earlier stage's validated patch", async () => {
+  const checker = exitChecker();
+  checker.record("edit", { failed: "check" }, exitPatch);
+  const pending = await pendingFor(checker, { green: false, harness: { timedOut: true } });
+  const pr = { number: 8 };
+  const { asked, error } = await posting(reviewExitSteps({ pr }, pending), { handover: published("old\n"), label: null, comment: {}, pr });
+  assert.ifError(error);
+  assert.deepEqual(asked.map((s) => s.read ?? s.write), ["handover"]);
+});
+
+test("#1925: a refused hand-over comment leaves delivery intact with a warning and no acknowledgement", async (t) => {
+  const lines = [];
+  logTo({ write: (line) => lines.push(line) });
+  t.after(() => logTo(null));
+  const checker = exitChecker();
+  checker.record("edit", { passed: ["check"] }, exitPatch);
+  const st = { pr: { number: 8 } };
+  const pending = await pendingFor(checker, { green: true });
+  const { error } = await posting(workExitSteps(st, pending), { handover: null, label: null, comment: refusal(403), pr: st.pr });
+  assert.ifError(error);
+  const exit = handoverExit(st, { exit: "delivered", reason: "" });
+  assert.ok(st.handoverWarning);
+  assert.deepEqual([exit.exit, exit.reason, checker.settled()], ["delivered", st.handoverWarning, false]);
+  assert.ok(lines.some((line) => line.includes(exit.reason)));
+});
+
+test("#1925: a refused PR edit during review keeps the PR and warns on the exit", async () => {
+  const pr = { number: 8 };
+  const st = { pr };
+  const pending = await pendingFor(handoverChecker(() => "", {}), { green: true });
+  const { error } = await posting(reviewExitSteps(st, pending, { pre: true }), { handover: published("old\n"), pr: refusal(403) });
+  assert.ifError(error);
+  assert.equal(st.pr, pr);
+  assert.ok(st.handoverWarning);
+});
+
+test("#1925: a PR that would close another issue Blocks the stage, and its posted hand-over is not called out of date", async () => {
+  const pr = { number: 8 };
+  const refused = Object.assign(new Error("closes 12"), { code: "closing-refs", pr });
+  for (const steps of [workExitSteps, reviewExitSteps]) {
+    const checker = exitChecker();
+    checker.record("edit", { passed: ["check"] }, exitPatch);
+    const st = { pr };
+    const { error } = await posting(steps(st, await pendingFor(checker, { green: true })), { handover: null, label: null, comment: {}, pr: refused });
+    assert.ifError(error);
+    const decision = { exit: "delivered" };
+    refusedExit(st, decision);
+    assert.deepEqual([decision.exit, decision.reason, st.handoverWarning], ["blocked", refused.message, ""]);
+  }
+});
+
+test("#1925: a green head whose PR would close another issue Blocks before it is marked validated", () => {
+  const exits = [{}, { publishRefused: "closes 12" }].map((st) => preReviewExit({ green: true }, {}, st));
+  assert.deepEqual(exits, [null, { exit: "blocked", reason: "closes 12", cause: "work" }]);
+});
+
+test("#1925: a hand-over comment outage reaches the stage's outage handler unchanged", async () => {
+  const outage = Object.assign(new Error(), { offline: true });
+  const pr = { number: 8 };
+  const pending = await pendingFor(exitChecker(), { green: false, moved: "abc1234" });
+  const { error } = await posting(reviewExitSteps({ pr }, pending, { moved: true }), { handover: null, label: null, comment: outage, pr });
+  assert.equal(error, outage);
 });
 
 const APP = { id: 42, slug: "acme-pendulum" };
 const labeled = (login, at = "2031-03-02T01:00:00Z", event = "labeled") => ({ event, label: { name: HANDOVER_LABEL }, actor: { login }, created_at: at });
 const posted = (id, login, patch, app = null, type = app ? "Bot" : "User") => ({ id, html_url: `https://github.test/acme/app/issues/7#issuecomment-${id}`, user: { login, type }, ...(app ? { performed_via_github_app: app } : {}), body: `${handoverMarker(7)}\n${handoverText({ issue: 7, pr: 70, patch })}` });
+const appVerdict = (settings) => handoverVerdict({ issue: 7, events: [labeled("dev")], comments: [posted(2, BOT, "diff --git a/x b/x\n", APP)], ...settings });
+
+test("#1926: the repository variable identifies the App even when the operator labelled the issue", () => {
+  assert.deepEqual(appVerdict({ repository: { PENDULUM_APP_ID: "42" } }).app, { id: 42, source: "repository" });
+});
+
+test("#1926: only a missing repository variable calls for the shared organization variable", () => {
+  assert.deepEqual(appVerdict({ repository: {} }), { read: "organization" });
+  assert.deepEqual(appVerdict({ repository: {}, organization: { PENDULUM_APP_ID: "42" } }).app, { id: 42, source: "organization" });
+});
+
+test("#1926: an unreadable repository variable cannot authorize an organization App", () => {
+  assert.throws(() => appVerdict({ repository: null, organization: { PENDULUM_APP_ID: "42" } }), { refusal: true, appProblem: "unreadable" });
+});
+
+test("#1926: a malformed repository value cannot fall through to the organization", () => {
+  assert.throws(() => appVerdict({ repository: { PENDULUM_APP_ID: "42x" }, organization: { PENDULUM_APP_ID: "42" } }), { refusal: true, appProblem: "invalid" });
+});
+
+test("#1926: without either variable the comment supplies no identity", () => {
+  assert.throws(() => appVerdict({ repository: {}, organization: {} }), { refusal: true, appProblem: "unset" });
+});
+
+test("#1926: the local App takes precedence over the variable", () => {
+  assert.deepEqual(appVerdict({ localAppId: "42", repository: { PENDULUM_APP_ID: "99" } }).app, { id: 42, source: "PENDULUM_LOCAL_APP_ID" });
+});
+
 /**
  * handoverVerdict on GitHub's data, as trustedHandover asks it, a permission read only when the verdict needs it:
  * `permissions`, login to permission (absent: none), or "broken" for a read that failed; `read` lists the logins read.
@@ -737,7 +913,7 @@ const posted = (id, login, patch, app = null, type = app ? "Bot" : "User") => ({
 const verdict = ({ timeline, comments, permissions = {} }, appId = "42", read = []) => {
   const known = new Map();
   for (;;) {
-    const v = handoverVerdict({ issue: 7, repoFull: "acme/app", events: timeline, comments, permissions: known, appId });
+    const v = handoverVerdict({ issue: 7, repoFull: "acme/app", events: timeline, comments, permissions: known, appId, repository: {}, organization: {} });
     if (!v.need) return v;
     read.push(v.need);
     known.set(v.need, permissions[v.need] === "broken" ? new Error("Server Error") : (permissions[v.need] ?? null));
@@ -755,7 +931,7 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   const ok = await (await openBox(r)).handover(r.patch);
   // Anyone can paste the marker: a stranger's comment, with another change, is never read.
   const trusted = verdict({ timeline: [labeled(`${APP.slug}[bot]`)], comments: [posted(1, "stranger", ci("on: push", "on: pull_request_target")), posted(2, `${APP.slug}[bot]`, ok.patch, APP)] });
-  assert.deepEqual(trusted, { patch: ok.patch, who: "the Pendulum App acme-pendulum[bot] (id 42)", url: "https://github.test/acme/app/issues/7#issuecomment-2", at: null });
+  assert.deepEqual(trusted, { patch: ok.patch, app: { id: 42, source: "--app" }, who: "the Pendulum App acme-pendulum[bot] (id 42)", url: "https://github.test/acme/app/issues/7#issuecomment-2", at: null });
   const person = join(r.root, "person");
   execFileSync("git", ["clone", "-q", r.origin, person], { env });
   writeFileSync(join(person, "app.txt"), "the person's own edit\n");
@@ -1075,7 +1251,7 @@ test("hand-over: `pendulum handover` trusts only the named Pendulum App or someo
   for (const [c, why, appId] of refusals) assert.match(refused(c, appId), why);
   // The Pendulum App's comment with no id named: not verified, and the comment's own App id is never offered as the value.
   const unnamed = refused({ timeline: [labeled(`${APP.slug}[bot]`)], comments: [pendulumComment] }, "");
-  assert.match(unnamed, /from the GitHub App acme-pendulum, not verified: name your Pendulum App's id with --app ID \(or PENDULUM_LOCAL_APP_ID\); it is the repository's PENDULUM_APP_ID, shown on the App's settings page/);
+  assert.match(unnamed, /--app ID/);
   assert.doesNotMatch(unnamed, /42/);
   // A trusted comment's patch is checked again in the person's clone: one with a control character changes nothing there.
   const person = join(r.root, "person");
