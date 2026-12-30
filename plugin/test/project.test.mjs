@@ -80,7 +80,7 @@ test("#1962: a parent with an open PR waits again for a sub-issue filed for its 
 });
 
 test("#1962: adding a sub-issue while the parent's PR is open leaves it started between stages", () => {
-  const shown = parentShows({ total: 2, completed: 1, pr: pull });
+  const shown = parentShows({ total: 2, completed: 1, pr: { ...pull, draft: true }, exits: [{ kind: "delivered", stage: "work", pr: pull.number }] });
   assert.equal(shown.phase, "started");
 });
 
