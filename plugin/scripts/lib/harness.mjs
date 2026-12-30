@@ -2112,28 +2112,30 @@ function rememberSessionTotal(reported, rec, prior, totals, stoppedTranscript) {
   else SESSION_TOTALS.delete(sessionId);
 }
 
-/** Read the session's main transcript or its sub-agent transcripts from the same copy a resume uses. */
+/** Read the session's main transcript or its sub-agent transcripts from the same copy a resume uses.
+ * Null for a main transcript that cannot be read: it says nothing of the session's total. */
 async function claudeTranscript(id, runner, captured, env, subagents) {
-  if (!plainThread(id)) return "";
+  const unread = subagents ? "" : null;
+  if (!plainThread(id)) return unread;
   try {
     if (runner) {
       const main = captured?.find((rel) => rel.split("/").at(-1) === `${id}.jsonl`);
-      if (!main) return "";
+      if (!main) return unread;
       const files = subagents ? ["--wildcards", "--no-wildcards-match-slash", "--", `${dirname(main)}/${id}/subagents/*.jsonl`] : ["--", main];
       const t = await exec("tar", ["-xOf", "-", ...files], { env, input: capturedSession(id).tar, timeoutMs: THREAD_READ_MS });
-      return t.code !== 0 || t.timedOut || t.truncated ? "" : t.stdout;
+      return t.code !== 0 || t.timedOut || t.truncated ? unread : t.stdout;
     }
     const { sessionRoot, sessionFiles } = await import("./session.mjs");
     const root = sessionRoot("claude", env);
     const [main, side] = sessionFiles("claude", root, id);
-    if (!main || !lstatSync(join(root, main)).isFile()) return "";
+    if (!main || !lstatSync(join(root, main)).isFile()) return unread;
     if (!subagents) return readFileSync(join(root, main), "utf8");
-    if (!side || !lstatSync(join(root, side)).isDirectory()) return "";
+    if (!side || !lstatSync(join(root, side)).isDirectory()) return unread;
     const dir = join(root, side, "subagents");
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return "";
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return unread;
     return readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && extname(f.name) === ".jsonl").map((f) => readFileSync(join(dir, f.name), "utf8")).join("\n");
   } catch {
-    return "";
+    return unread;
   }
 }
 

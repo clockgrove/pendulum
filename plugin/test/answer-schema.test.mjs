@@ -81,6 +81,11 @@ test("#1953: a session stopped after the grace keeps its spend and resumes from 
   assert.deepEqual([rec.sessionTotal, next.usd, next.tokens.output], [undefined, 0.75, 150]);
 });
 
+test("#1953: a stopped session whose transcript cannot be read keeps the total it reported", async (t) => {
+  const result = { type: "result", subtype: "success", session_id: "44444444-4444-4444-4444-444444444444", structured_output: ANSWER, total_cost_usd: 0.25, usage: usage(100, 2) };
+  assert.equal((await held(t, { result })).rec.sessionTotal.usd, 0.25);
+});
+
 test("#1953: without a result, an accepted answer counts this pass's main and sub-agent messages once", async (t) => {
   const sid = "33333333-3333-3333-3333-333333333333";
   const agents = join(project, sid, "subagents");
