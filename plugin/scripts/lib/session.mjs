@@ -2315,8 +2315,13 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
       return null;
     });
     if (!h) return null;
+    // Remember the exact change before a fix pass can edit it or hit a cap without running again.
+    const failed = (red) => {
+      handoverLeg.record(h.text, { head: red.head, failed: red.failed.plain ?? red.failed.command }, h.patch);
+      return red;
+    };
     // A `uses:` reference of its that does not resolve (#1580): no command could tell, so it is red before any runs.
-    if (h.faults?.length) return referencesRed(h.faults, await checkoutHead());
+    if (h.faults?.length) return failed(referencesRed(h.faults, await checkoutHead()));
     // No command to run it on: the repository's validation is its required checks (never run on a hand-over, which
     // Pendulum never pushes), its regeneration check (which reads the branch's own generated files), or both. A
     // hand-over that may set the first validation commands in the workflow file (#1369) goes on to its run, which
@@ -2333,7 +2338,7 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
     // Hand-over runs have no individual command rows on the card.
     if (onPhase) for (const f of r.red?.failures ?? []) if (f.hungMs) await onPhase(`${f.command} ${commandEnd(f)}`);
-    return r.red ?? null;
+    return r.red ? failed(r.red) : null;
   };
   // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).

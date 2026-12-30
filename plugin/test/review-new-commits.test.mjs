@@ -506,7 +506,7 @@ test("#350: a review's steps are joined in their order (its stage wiring)", () =
   assert.match(src, /const alreadyReviewed = scope\.covered;/);
   assert.match(src, /postReview\(repo, st\.pr\.number, \{ body: post\.body, comments, commitId: read\.head \}, token\)/);
   assert.ok(src.indexOf("await headMovedFrom(") < src.indexOf("commitId: read.head"), "the head is checked before the review goes up");
-  assert.match(src, /await headMovedFrom\(\{[^\n]*before: \(\) => beforeExit\?\.\(\) \}\)/);
+  assert.match(src, /await headMovedFrom\(\{[^\n]*before: beforeMove \}\)/);
   assert.ok(src.indexOf("await settleCover({") < src.indexOf("let stoppedAtMerge = null;"));
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
