@@ -146,7 +146,28 @@ function aliases({ paths, baseUrl }, dependencies) {
   return mapped;
 }
 
-async function externalSources(files, { dir, file }, members) {
+// A root export can be a string or conditional. If different conditions select different
+// files, or a separate types entry exists, the manifest alone cannot identify the source.
+function rootExport(value) {
+  if (typeof value === "string") return value;
+  if (!object(value) || Object.keys(value).some((name) => name[0] === ".")) return null;
+  const choices = new Set(Object.values(value).map(rootExport));
+  return choices.size === 1 ? [...choices][0] : null;
+}
+
+async function packageSource(files, dir, pkg) {
+  const key = Object.hasOwn(pkg, "exports") ? "exports" : "main";
+  const entry = key === "exports" ? rootExport(pkg.exports?.["."] ?? pkg.exports) : pkg.main;
+  if (!entry || !pkg.name) return null;
+  const source = relativeTo(dir, entry);
+  if ([pkg.types, pkg.typings].some((name) => name && relativeTo(dir, name) !== source)) return null;
+  if (!source || !inside(path.join(dir, "src"), source) || !sourceFile(source) || !await exists(files, source)) return null;
+  const file = path.join(dir, "package.json");
+  const { config, location } = document(file, await files.read(file));
+  return { source, dependency: pkg.name, field: key, location: location(config, key) };
+}
+
+async function externalSources(files, { dir, file }, members, entries) {
   const config = await loadProject(files, file);
   if (config.noCheck) return [];
   const refs = await Promise.all((config.references ?? []).map(async (ref) => {
@@ -156,26 +177,53 @@ async function externalSources(files, { dir, file }, members) {
   }));
   const found = await roots(files, config);
   const { paths } = config;
-  if (paths && !config.noResolve && found.size) {
+  if (!config.noResolve && found.size) {
     const pkg = members.get(dir);
     const dependencies = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
-    for (const [name, source] of aliases(config, dependencies)) {
+    const mapped = paths ? aliases(config, dependencies) : [];
+    for (const [name, source] of mapped) {
       if (!await exists(files, source)) return [];
       if (!sourceFile(source) || found.has(source) || !Object.hasOwn(dependencies, name)) continue;
       if ([...members].some(([owner, m]) => m.name === name && inside(owner, source))) found.set(source, { location: paths.location, dependency: name });
+    }
+    for (const entry of entries) {
+      if (!Object.hasOwn(dependencies, entry.dependency) || mapped.some(([name]) => name === entry.dependency)) continue;
+      if (!found.has(entry.source)) found.set(entry.source, entry);
     }
   }
   return [...found].filter(([source, evidence]) => evidence.location && !inside(dir, source) && !refs.some((d) => inside(d, source)));
 }
 
+// Both cache placement and compiler selection depend on the same literal Turbo invocation.
+function turboCall(call) {
+  if (call.cwd !== ".") return null;
+  const args = call.words.slice(1);
+  if (args[0] === "run") args.shift();
+  const tasks = [];
+  let cacheDir;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const flag = word.split("=")[0];
+    if (flag === "--cache-dir" || flag === "--concurrency") {
+      const value = word.includes("=") ? word.slice(word.indexOf("=") + 1) : args[++i];
+      if (!value || value[0] === "-") return null;
+      if (flag === "--concurrency") continue;
+      if (cacheDir !== undefined) return null;
+      cacheDir = value;
+    } else if (word[0] === "-") return null;
+    else tasks.push(word);
+  }
+  return tasks.length ? { ...call, tasks, cacheDir } : null;
+}
+
 // An unfiltered root Turbo task selects the matching workspace scripts. Do not infer runs from a task graph,
 // a filter or a cache hit. Only the script's compiler settings are evidence here.
-async function compilers(files, commands, members) {
+async function compilers(files, commands, members, turbo) {
   const calls = commands.map(compilerCall).filter(Boolean);
-  for (const { cwd, words: [bin, run, task, ...flags] } of commands) {
-    if (cwd !== "." || bin !== "turbo" || run !== "run" || !task || flags.some((f) => f.split("=")[0] !== "--cache-dir")) continue;
-    const text = await files.read("turbo.json") ?? await files.read("turbo.jsonc");
-    if (!text || !object(document("turbo.json", text).config.tasks?.[task])) continue;
+  const text = turbo.length && (await files.read("turbo.json") ?? await files.read("turbo.jsonc"));
+  const tasks = text && document("turbo.json", text).config.tasks;
+  for (const task of new Set(turbo.flatMap((call) => call.tasks))) {
+    if (!object(tasks?.[task])) continue;
     const scripts = await Promise.all([...members].map(async ([dir, pkg]) => {
       if (typeof pkg.scripts?.[task] !== "string") return [];
       const nested = await checkCommands(files, pkg.scripts[task], dir);
@@ -186,13 +234,16 @@ async function compilers(files, commands, members) {
   return calls.filter((c) => members.has(c.dir));
 }
 
-async function sharedSources(files, commands) {
+async function sharedSources(files, commands, turbo) {
   const groups = await Promise.all(["npm", "pnpm"].map(files.workspaces));
   const members = new Map(groups.flat().map(({ dir, pkg }) => [dir, pkg]));
   if (members.size < 2) return [];
-  const calls = await compilers(files, commands, members);
+  const calls = await compilers(files, commands, members, turbo);
   if (new Set(calls.map((c) => c.dir)).size < 2) return [];
-  const sources = await Promise.all(calls.map((c) => externalSources(files, c, members).catch(() => [])));
+  const packagesByName = Map.groupBy(members, ([, pkg]) => pkg.name);
+  const unique = [...packagesByName.values()].filter((group) => group.length === 1);
+  const exposed = (await Promise.all(unique.map(([member]) => packageSource(files, ...member).catch(() => null)))).filter(Boolean);
+  const sources = await Promise.all(calls.map((c) => externalSources(files, c, members, exposed).catch(() => [])));
   const owners = new Map();
   for (const [i, entries] of sources.entries()) {
     for (const [source, evidence] of entries) {
@@ -209,10 +260,11 @@ async function sharedSources(files, commands) {
     const sites = [...new Set(locations.map(at))];
     const key = JSON.stringify(sites);
     if (warnings.get(key)?.packages.length >= dirs.length) continue;
-    const { dependency } = packages.get(dirs[0]);
-    if (!dirs.every((d) => packages.get(d).dependency === dependency)) continue;
+    const { dependency, field } = packages.get(dirs[0]);
+    if (!dirs.every((d) => packages.get(d).dependency === dependency && packages.get(d).field === field)) continue;
     const group = dirs.length === 2 ? dirs.join(" and ") : `${dirs.length} packages including ${dirs[0]} and ${dirs[1]}`;
-    const detail = `${group} ${dependency ? `map their dependency ${dependency} to` : "include"} ${source} (${sites.join(", ")})`;
+    const relation = field ? `depend on ${dependency}, whose ${field} points to` : dependency ? `map their dependency ${dependency} to` : "include";
+    const detail = `${group} ${relation} ${source} (${sites.join(", ")})`;
     const fix = "build the shared project once and use its declarations through TypeScript project references";
     warnings.set(key, { repeat: "shared", name: "shared TypeScript source", source, packages: dirs, locations, detail,
       fix: dependency ? `if checks are slow, confirm the overlap with \`tsc --listFilesOnly\` in each package, then ${fix}` : `if checks are slow, ${fix}` });
@@ -220,39 +272,74 @@ async function sharedSources(files, commands) {
   return [...warnings.values()];
 }
 
-const cacheConfigs = ["turbo.json", "turbo.jsonc", "nx.json", "angular.json", "tsconfig.json"];
-function cacheKey(file, config) {
-  if (file === "nx.json" && Object.values(config.targetDefaults ?? {}).some((task) => task?.cache === true)) return ["cacheDirectory"];
-  if (file === "angular.json" && config.cli?.cache?.enabled === true) return ["cli", "cache", "path"];
-  if (["turbo.json", "turbo.jsonc"].includes(file) && Object.values(config.tasks ?? {}).some((task) => task && typeof task === "object" && !Array.isArray(task) && (task.cache === undefined || task.cache === true))) return ["cacheDir"];
-  return null;
+function cacheWarning(listed, dir, where, detail) {
+  if (dir === "." || listed.some((base) => inside(base, dir))) return [];
+  const setting = "PENDULUM_LOCAL_CACHE_PATHS";
+  detail ??= `${at(where)} puts the cache in \`${dir}\` inside each local clone`;
+  const fix = `if the cache is untracked, unprotected and keyed by all inputs, add \`${dir}\` to \`${setting}\``;
+  return [{ repeat: "cache", name: "local build cache", locations: where ? [where] : [], dir, setting, detail, fix }];
+}
+
+function configuredCache(listed, file, doc, owner, key, fallback) {
+  if (owner[key] === undefined && fallback) {
+    const tool = file === "nx.json" ? "Nx" : "Turbo";
+    return cacheWarning(listed, fallback, null, `${tool} defaults to \`${fallback}\` inside each local clone (${file})`);
+  }
+  return cacheWarning(listed, target(".", owner[key]), doc.location(owner, key));
+}
+
+function cacheable(tasks) {
+  return !tasks.length || tasks.some((task) => object(task) && (task.cache === undefined || task.cache === true));
+}
+
+async function turboCaches(files, file, listed, runs) {
+  const doc = file && document(file, await files.read(file));
+  const tasks = doc?.config.tasks ?? {};
+  const active = runs.filter((run) => cacheable(run.tasks.map((name) => tasks[name] ?? {})));
+  const byPath = new Map();
+  for (const run of active) {
+    if (run.cacheDir === undefined) continue;
+    const dir = relativeTo(".", run.cacheDir);
+    if (!dir || wildcard(dir) || dir.includes(":") || byPath.has(dir)) continue;
+    const where = await files.scriptLocation(run);
+    const detail = where ? null : `\`${run.text ?? run.words.join(" ")}\` uses \`${dir}\` inside each local clone`;
+    byPath.set(dir, cacheWarning(listed, dir, where, detail));
+  }
+  if (doc && cacheable(Object.values(tasks)) && (!runs.length || active.some((run) => run.cacheDir === undefined))) {
+    for (const row of configuredCache(listed, file, doc, doc.config, "cacheDir", ".turbo/cache")) byPath.set(row.dir, [row]);
+  }
+  return [...byPath.values()].flat();
 }
 
 async function cacheCheck(files, file, listed) {
-  let dir, where;
   if (file === "tsconfig.json") {
     const { incremental, composite, tsBuildInfoFile: info } = await project(files, file);
     if (!(incremental ?? composite) || !info) return [];
-    dir = path.dirname(target(info.dir, info.value));
-    where = info.location;
-  } else {
-    const { config, location } = document(file, await files.read(file));
-    const keys = cacheKey(file, config);
-    if (!keys) return [];
-    const owner = keys.slice(0, -1).reduce((v, k) => v[k], config);
-    const key = keys.at(-1);
-    dir = target(".", owner[key]);
-    where = location(owner, key);
+    const output = target(info.dir, info.value);
+    if (listed.includes(output)) return [];
+    return cacheWarning(listed, path.dirname(output), info.location);
   }
-  if (dir === "." || listed.some((base) => inside(base, dir))) return [];
-  const detail = `${at(where)} sets a cache path inside the local clone (${dir})`;
-  return [{ repeat: "cache", name: "local build cache", locations: [where], dir, detail, fix: "check for cache misses in fresh clones before setting up cache reuse" }];
+  const doc = document(file, await files.read(file));
+  const { config } = doc;
+  if (file === "nx.json" && cacheable(Object.values(config.targetDefaults ?? {}))) {
+    return configuredCache(listed, file, doc, config, "cacheDirectory", ".nx/cache");
+  }
+  if (file === "angular.json" && config.cli?.cache?.enabled === true) return configuredCache(listed, file, doc, config.cli.cache, "path");
+  return [];
 }
 
 export async function configuredChecks(files, commands, cachePaths) {
-  const configs = cachePaths ? (await files.entries(".")).files.filter((name) => cacheConfigs.includes(name)) : [];
-  const listed = cachePaths?.map((dir) => relativeTo(".", dir)).filter(Boolean);
-  const checks = configs.map((file) => cacheCheck(files, file, listed));
-  if (commands.some((c) => c.words[0] === "turbo" || compilerCall(c))) checks.push(sharedSources(files, commands));
+  const invocations = commands.filter((c) => c.words[0] === "turbo");
+  const turbo = invocations.map(turboCall).filter(Boolean);
+  const checks = [];
+  if (cachePaths) {
+    const listed = cachePaths.map((dir) => relativeTo(".", dir)).filter((dir) => dir && dir !== ".");
+    const names = (await files.entries(".")).files;
+    const file = names.find((name) => ["turbo.json", "turbo.jsonc"].includes(name));
+    // An unknown flag can change or disable the cache. Use the config alone only in the absence of a command.
+    if (turbo.length || (file && !invocations.length)) checks.push(turboCaches(files, file, listed, turbo));
+    for (const name of names) if (["nx.json", "angular.json", "tsconfig.json"].includes(name)) checks.push(cacheCheck(files, name, listed));
+  }
+  if (turbo.length || commands.some(compilerCall)) checks.push(sharedSources(files, commands, turbo));
   return (await Promise.all(checks.map((check) => check.catch(() => [])))).flat();
 }

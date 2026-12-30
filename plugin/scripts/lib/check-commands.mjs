@@ -42,6 +42,10 @@ export function checkFiles(root) {
     const { scripts } = parseYaml(text, { locations });
     return new Map(locations.get(scripts)?.items.map(({ key }) => [key.value, text.slice(0, key.range[0]).split("\n").length]));
   });
+  const scriptLocation = async ({ script, entry }) => {
+    const line = script && await scriptLines(script).then((lines) => lines.get(entry)).catch(() => null);
+    return line ? { file: script, line } : null;
+  };
   const workspaces = memo(async (manager) => {
     const file = manager === "pnpm" ? "pnpm-workspace.yaml" : "package.json";
     const [workspace] = workspaceDeclarations("", { [file]: await read(file) });
@@ -50,7 +54,7 @@ export function checkFiles(root) {
     const members = [...dirs].filter((d) => workspaceMember(workspace, path.join(d, "package.json")));
     return (await Promise.all(members.map(async (dir) => ({ dir, pkg: await manifest(dir) })))).filter((m) => m.pkg);
   });
-  return { entries, read, manifest, scriptLines, workspaces, directories };
+  return { entries, read, manifest, scriptLocation, workspaces, directories };
 }
 
 async function matchingDirs(entries, dir, [part, ...rest], seen) {
@@ -98,7 +102,9 @@ function calls(text, cwd, extra) {
 // are certain here. A filter is one exact package name or directory, never all packages.
 function scriptCall({ words, text, cwd }) {
   const [manager, ...args] = words[0] === "corepack" ? words.slice(1) : words;
-  if (!["npm", "pnpm"].includes(manager)) return null;
+  if (!["npm", "pnpm", "yarn", "bun"].includes(manager)) return null;
+  const workspaceFlags = { npm: ["-w", "--workspace"], pnpm: ["--filter", "-F"] };
+  const dirFlags = { npm: ["--prefix"], pnpm: ["--dir", "-C"], yarn: ["--cwd"], bun: ["--cwd"] };
   const operands = [], selectors = [];
   let extra = [];
   let recursive = false;
@@ -110,18 +116,18 @@ function scriptCall({ words, text, cwd }) {
     }
     const [flag, value] = word.split("=");
     if (PM_RECURSIVE.has(word)) {
-      if ((manager === "pnpm") !== ["-r", "--recursive"].includes(word)) return null;
+      if (!workspaceFlags[manager] || (manager === "pnpm") !== ["-r", "--recursive"].includes(word)) return null;
       recursive = true;
-    } else if ((manager === "pnpm" ? ["--filter", "-F"] : ["-w", "--workspace"]).includes(flag)) selectors.push(value ?? args[++i]);
-    else if ((manager === "pnpm" ? ["--dir", "-C"] : ["--prefix"]).includes(flag)) {
+    } else if (workspaceFlags[manager]?.includes(flag)) selectors.push(value ?? args[++i]);
+    else if (dirFlags[manager].includes(flag)) {
       if (value === undefined) i++;
     } else if (!["--if-present", "--silent", "-s"].includes(word)) {
       if (word[0] === "-") return null;
       operands.push(word);
     }
   }
-  if (["run", "run-script"].includes(operands[0])) operands.shift();
-  else if (operands[0] === "exec") return null;
+  if (operands[0] === "run" || (workspaceFlags[manager] && operands[0] === "run-script")) operands.shift();
+  else if (operands[0] === "exec" || manager === "bun") return null; // bun test is the built-in runner.
   else if (manager === "npm" && operands[0] !== "test") return null;
   const [name, ...forwarded] = operands;
   if (!name || (recursive && selectors.length)) return null;
@@ -141,22 +147,37 @@ async function targets(files, { manager, pkg, selectors, recursive }) {
   return members.filter((m) => selectors.some((s) => s && (s === m.pkg.name || ((manager === "npm" || s[0] === ".") && relativeTo(".", s) === m.dir))));
 }
 
-export async function checkCommands(files, command, cwd = ".", seen = new Set(), extra = []) {
-  try {
-    const commands = calls(command, cwd, extra);
-    return (await Promise.all(commands.map(async (call) => {
+// A script calling the next twice exhausted 4 GiB at depth 22. Walk one branch at a time
+// and discard the entire expansion if the calls across all branches exceed the budget.
+export async function checkCommands(files, command, cwd = ".") {
+  const out = [], seen = new Set();
+  let remaining = 1000;
+  async function visit(text, dir, extra, parent, alone) {
+    const commands = calls(text, dir, extra);
+    for (const call of commands) {
+      if (--remaining < 0) throw new Error("too many calls");
+      const single = alone && commands.length === 1;
       const script = scriptCall(call);
-      if (!script) return [call];
+      if (!script) {
+        out.push({ ...call, ...parent, single });
+        continue;
+      }
       const selected = await targets(files, script);
-      const nested = await Promise.all(selected.map(async ({ dir, pkg }) => {
+      for (const { dir, pkg } of selected) {
         const key = JSON.stringify([dir, script.name]);
         const body = pkg?.scripts?.[script.name];
-        if (seen.has(key) || typeof body !== "string") return [];
-        const next = await checkCommands(files, body, dir, new Set(seen).add(key), script.extra);
-        return next.map((c) => ({ ...c, line: call.line, script: c.script ?? path.join(dir, "package.json"), entry: c.entry ?? script.name }));
-      }));
-      return nested.flat();
-    }))).flat();
+        if (seen.has(key) || typeof body !== "string") continue;
+        seen.add(key);
+        const source = { line: parent?.line ?? call.line, script: path.join(dir, "package.json"), entry: script.name };
+        const hooks = pkg.scripts[`pre${script.name}`] || pkg.scripts[`post${script.name}`];
+        await visit(body, dir, script.extra, source, single && selected.length === 1 && !hooks);
+        seen.delete(key);
+      }
+    }
+  }
+  try {
+    await visit(command, cwd, [], null, true);
+    return out;
   } catch {
     return [];
   }

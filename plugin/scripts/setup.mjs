@@ -1356,7 +1356,9 @@ export function probeAfter(argv, { firstWorkflow = false } = {}) {
 /** On a step-by-step setup only the workflow step knows the proposed commands, including local overrides. */
 export function setupWarnings({ steps, checkout, inputs, args, before }) {
   if (!steps.some((step) => step === "workflow")) return [];
-  return repeatedChecks({ checkout, inputs, wf: before?.env, override: args.local_validation });
+  const wf = { ...before?.env };
+  if (args.local_cache_paths !== undefined) wf.PENDULUM_LOCAL_CACHE_PATHS = args.local_cache_paths;
+  return repeatedChecks({ checkout, inputs, wf, override: args.local_validation });
 }
 
 async function protectionCandidates(repo, args, workflows) {
