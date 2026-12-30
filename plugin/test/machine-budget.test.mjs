@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, addUse, carries, cpuFits, cpuReading, cpuRoom, cpuWindow, groupMemory, groupPressure, machineRoom, noteUrgent, placeTaken, placesBeside, readCpu, readPressure, saveCpu, slotHolders, slotsDir, stageTakes, stageUse, takeSlot, takenSince, tally, treeUse, urgentElsewhere, useFile, windowBase, working } from "../scripts/lib/machine.mjs";
 import { STAGE_IDLE, STAGE_RECORD } from "../scripts/stage-host.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId, processRecord, processStopped } from "../scripts/lib/proc.mjs";
@@ -564,6 +564,16 @@ test("#1916: a light stage fits beside its own work where a heavy stage does not
   assert.equal(cpuFits(room, cpu.from)([{ ...heavy, since: new Date(0).toISOString() }]), false);
 });
 
+test("a stage above its own average peak leaves no credit toward another stage's peak", () => {
+  const next = { repo: "o/heavy", stage: "work" };
+  const light = { threads: { mean: 1, variance: 0 }, bytes: { mean: GB, variance: 0 } };
+  const use = { ...light, byStage: new Map([["o/heavy:work", { ...light, bytes: { mean: 7.6 * GB, variance: 0 } }]]) };
+  const holders = [{ ...next, use: { threads: 1, bytes: 31 * GB, at: 0 } }];
+  const memory = { available: 5.5 * GB, keep: 4 * GB };
+  const room = cpuRoom({ busy: 1, idle: 23, from: 0, at: CPU_WINDOW_MS }, 1, 0, { use, next, cpus: 24, holders, memory });
+  assert.equal(room.starts, 0);
+});
+
 test("#1784: as many stages start as the threads, the memory and the loop's own limit carry; with nothing measured, one per reading", () => {
   // Sixteen of them take 16 threads, and 8 more in their worst minutes; one that never varies is carried 24 times.
   assert.deepEqual([carries(24, { mean: 1, variance: 1 }), carries(24, { mean: 1, variance: 0 }), carries(0, { mean: 1, variance: 1 }), carries(-5, { mean: 1, variance: 1 })], [16, 24, 0, 0]);
@@ -601,6 +611,13 @@ test("an empty machine starts one stage even when the reserve leaves less than i
   assert.equal(small.room, 1);
   assert.equal(cpuFits(small.cpu, 0)([]), true);
   assert.equal(empty(3 * GB).room, 1, "even below the reserve");
+});
+
+test("an idle loop gets its first stage under its own memory limit while another loop runs", () => {
+  const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: 2 * GB, variance: 0 } };
+  const mine = { running: 0, left: GB, files: new Set() };
+  const room = cpuRoom({ busy: 1, idle: 23, from: 0, at: CPU_WINDOW_MS }, 1, 0, { use, cpus: 24, mine });
+  assert.equal(room.starts, 1);
 });
 
 test("#1833: past what fits at once, a stage starts only while memory holds each at the average of the most one held; short of threads alone, one per reading", () => {
@@ -723,6 +740,11 @@ test("#1917: a full CPU cannot hide memory pressure from a P0", (t) => {
   assert.equal(a.slots.take(1, { urgent: [P0] }), 0);
 });
 
+test("#1917: an idle loop can start its P0 beside a full CPU and a full budget", () => {
+  const cpu = cpuRoom({ busy: 24, idle: 0, from: 0, at: CPU_WINDOW_MS }, 1, 0);
+  assert.deepEqual(pick(machineRoom({ running: 0, cap: 1, budget: 1, held: 1, pressure: calm, cpu, urgent: true })), [1, true]);
+});
+
 test("#1917: even light stages cannot claim a second slot on a full CPU reading", () => {
   const use = { threads: { mean: 1, variance: 0 }, bytes: { mean: GB, variance: 0 } };
   const cpu = { busy: 20, idle: 4, from: 0, at: CPU_WINDOW_MS };
@@ -737,21 +759,22 @@ test("#1917: ordinary work cannot reuse a refused P0 rebase's place on a full CP
   assert.equal(pick({ issue: 6, kind: "work", priority: 1 }), 0);
 });
 
-test("#1917: a chained review waits its turn as a P0 under its existing lease", async (t) => {
-  const { a, b } = fullCpu(t);
-  b.loop.sayReady([P0], b.slots);
-  a.loop.lastStart = Date.now();
-  a.loop.ranks = new Map([[6, { priority: 0 }]]);
-  let waiting;
-  a.loop.pause = () => {
-    waiting = b.slots.look().waiting.map((x) => x.issue);
-    b.loop.sayReady();
-    a.loop.pause = assert.fail;
-  };
-  const slot = await a.loop.holdSlot({ issue: 6, stage: "review", cmd: "serve" });
-  assert.deepEqual(waiting, [6]);
-  assert.deepEqual(b.slots.look().waiting, []);
-  slot.release();
+test("a chained review keeps its work slot at the review's estimate", async () => {
+  const { a, dir } = twoLoops(1, { "o/a": 1, "o/b": 0 });
+  const file = a.loop.stagesHere.get(1).slot.file;
+  await a.loop.inFlightAs(1, "review", 5);
+  const [held] = slotHolders(dir);
+  assert.deepEqual([held.file, held.stage], [file, "review"]);
+});
+
+test("a waiting heavy stage keeps its turn as memory frees for lighter stages", () => {
+  const dir = slotsDir(home());
+  const light = { threads: { mean: 1, variance: 0 }, bytes: { mean: 2 * GB, variance: 0 } };
+  const use = { ...light, byStage: new Map([["o/a:work", { ...light, bytes: { mean: 8 * GB, variance: 0 } }]]) };
+  const cpu = cpuRoom({ busy: 1, idle: 23, from: 0, at: CPU_WINDOW_MS }, 1, 0, { use, cpus: 24, memory: { available: 6 * GB, keep: 0 } });
+  noteUrgent({ dir, repo: "o/a", stages: ["work"], issues: [5], until: Date.now() + CPU_WINDOW_MS });
+  const waiting = urgentElsewhere({ dir, repo: "o/b", cpu });
+  assert.equal(placesBeside({ room: cpu.starts, cpu, waiting, held: 1, budget: 4 }, 0, null, 0).open, 0);
 });
 
 test("#1874: a quick loop leaves the next paced start to a ready loop whose tick spans more than a reading", (t) => {
@@ -925,5 +948,5 @@ test("#1839: what a stage let go of since its last measure is no room for anothe
     }
     return a.loop.machineBox(0).cpu.spare;
   };
-  assert.deepEqual([spare(6), spare(1), spare(null)], [2, 0, 0]);
+  assert.deepEqual([spare(6), spare(1), spare(null)], [1, 0, 0]);
 });

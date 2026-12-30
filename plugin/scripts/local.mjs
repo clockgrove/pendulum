@@ -2821,7 +2821,7 @@ export class Local {
       left.ran = true;
       return left.end ?? this.awaitStage(left.usageDir, left.rec, null, left.handle);
     }
-    const slot = this.solo ? await this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
+    const slot = this.solo ? this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
     if (slot) (this.stagesHere ??= new Map()).set(issue, { issue, stage: name, since: Date.now(), slot });
     // A stage is set up with one set of settings: from its harness's choice to its env. A change the workflow brings
     // meanwhile waits for every set-up under way to end (refreshSettings).
@@ -4590,19 +4590,14 @@ export class Local {
    * flightName) as the `stage` that runs in it now, on PR `pr`: a review chained after its work, a work stage taken up
    * or a resume is a review from the review's start (#1163). Changed in place: the slot that ends drops its own entry.
    */
-  async inFlightAs(issue, stage, pr = null) {
+  inFlightAs(issue, stage, pr = null) {
     const h = this.stagesHere?.get(issue);
     if (!h || h.stage === stage) return;
     delete h.wait;
     delete h.kind;
     delete h.sendBack;
     Object.assign(h, { stage, since: Date.now(), pr: pr ?? h.pr ?? null });
-    if (!h.slot) return;
-    // A chained review or a resume that changed kind needs its own estimate.
-    h.slot.release();
-    h.idle = true;
-    h.slot = (await this.holdSlot({ issue, stage, cmd: "serve" })) ?? h.slot;
-    h.idle = false;
+    h.slot?.assign({ stage });
   }
 
   /**
@@ -4611,7 +4606,7 @@ export class Local {
    */
   async review(issue, prNumber, { wait = false, reruns = 0, left = null, lease = null } = {}) {
     await lease?.act("review");
-    await this.inFlightAs(issue, "review", prNumber);
+    this.inFlightAs(issue, "review", prNumber);
     const review = await this.stage(issue, "review", "review.mjs", ["--pr", String(prNumber)], { left });
     log(`#${issue} review of PR #${prNumber}: ${stageEndText(review)}`);
     // Waiting for a third-party reviewer (third-party-review.mjs): serve's dispatcher ticks put the label back. `run` and
@@ -4957,7 +4952,6 @@ export class Local {
     const live = liveStage(this.ws(issue));
     if (live) throw new Error(`${liveStageLine(issue, live)}, then run again`);
     const data = await retried(`reading issue #${issue}`, () => gh.getIssue(this.repo, issue, this.opts), { waitMs });
-    this.namedPriority = priorityOf(data ?? {});
     if (data?.state === "closed") throw new Error(`#${issue} is closed; nothing to run`);
     // Before any lease: a draft is never run (lib/stop.mjs).
     if (isDraft(data)) throw draftRefusal(issue, "nothing to run");
@@ -5018,7 +5012,6 @@ export class Local {
   async reviewToEnd(prNumber, { wait = false, resumeWith = "" } = {}) {
     const issue = await this.reviewIssueOf(prNumber);
     const data = await getIssue(this.repo, issue, this.opts);
-    this.namedPriority = priorityOf(data ?? {});
     await checkDraftRelease(this.repo, issue, this.objectiveLabel(), this.opts, data, "nothing to review");
     return this.toEnd(issue, this.withLease(issue, "review", (lease) => this.review(issue, prNumber, { wait, lease })), { wait, resumeWith, parts: false });
   }
@@ -5197,7 +5190,7 @@ export class Local {
    * `wait`: a run a person named, followed to its merge.
    */
   async work(issue, { wait = false, left = null, lease = null } = {}) {
-    await this.inFlightAs(issue, "work");
+    this.inFlightAs(issue, "work");
     // The stage only rejects before its process starts: a failed start (runObjective).
     const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)], { left }).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
@@ -5767,7 +5760,7 @@ export class Local {
   /** The last dispatch's rank, raised by the Objective's current priority. */
   startRank(n, issue = this.listing?.issues.get(n) ?? {}) {
     const rank = this.ranks?.get(n);
-    return { ...rank, priority: Math.min(priorityOf(issue), rank?.priority ?? this.namedPriority ?? Infinity) };
+    return { ...rank, priority: Math.min(priorityOf(issue), rank?.priority ?? Infinity) };
   }
 
   /** A paused Objective gets one turn, even when its review is also due. */
@@ -5802,21 +5795,16 @@ export class Local {
     const able = this.stopping ? [] : stageOrder(this.ableStarts(stages));
     const stage = startKind(able[0]);
     const box = able.length ? slots.look(stage) : null;
-    this.noteReady(able, box, tickMs);
-  }
-
-  noteReady(able, box, tickMs, lease = null) {
     const ready = Math.min(able.length, box?.capLeft ?? able.length);
-    this.writeUrgent({ lease, stages: able.slice(0, ready).map(startKind), issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
+    this.writeUrgent({ stages: able.slice(0, ready).map(startKind), issues: urgentOf(able).slice(0, ready).map((x) => x.issue), ready, own: box?.cpu?.own ?? null, ownSpare: box?.cpu?.ownSpare ?? null }, tickMs);
   }
 
   /** The waiting starts and the P0s among them, for the other loops (machine.mjs noteUrgent). */
   writeUrgent(said, tickMs = RESUME_POLL_MS) {
     // Taking some places during dispatch updates the count without extending the turn.
-    const notice = { ...said, until: said.until ?? Date.now() + tickMs };
-    if (!said.lease) this.urgentSaid = notice;
+    this.urgentSaid = { ...said, until: said.until ?? Date.now() + tickMs };
     try {
-      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, last: this.lastStart, ...notice });
+      noteUrgent({ dir: this.machinePlaces().dir, repo: this.repoFull, last: this.lastStart, ...this.urgentSaid });
     } catch (e) {
       this.slotTrouble(e);
     }
@@ -5963,7 +5951,7 @@ export class Local {
         task().finally(() => {
           running.delete(n);
           if (stages.get(n) === mine) stages.delete(n);
-          mine.slot.release();
+          slot.release();
         }),
       );
     };
@@ -6115,32 +6103,11 @@ export class Local {
     return lines.join("; ");
   }
 
-  /** A named run or a change of stage already holds its lease. Wait here for a slot of the right kind. */
-  async holdSlot(holder) {
-    const slots = this.takeSlots(null, this.stagesHere ?? new Map());
-    let said;
-    while (!this.stopping && !this.lost?.has(holder.issue)) {
-      const order = [{ issue: holder.issue, kind: holder.stage, ...this.startRank(holder.issue) }];
-      const urgent = urgentOf(order);
-      const open = slots.left(order);
-      const box = slots.box();
-      if (box.why && box.why !== said) log(`#${holder.issue}: ${box.why}`);
-      said = box.why;
-      const slot = open && this.slotFor(box, false, { ...holder, cap: box.cap });
-      if (slot) {
-        this.lastStart = Date.now();
-        if (box.cpuOnly && urgent.length) log(besideCpu(holder.issue));
-        return slot;
-      }
-      const ms = Math.min(RESUME_POLL_MS, Math.max(0, (box.opens ?? Infinity) - Date.now()));
-      if (urgent.length) this.noteReady(urgent, box, ms, holder.issue);
-      try {
-        await this.pause(ms);
-      } finally {
-        if (urgent.length) this.writeUrgent({ lease: holder.issue, issues: [] });
-      }
-    }
-    return null;
+  /** A named run or review holds only its own stage. Take its slot even when the machine would hold a serve start. */
+  holdSlot(holder) {
+    const box = this.machineBox(0, holder.stage);
+    if (box.why) log(`#${holder.issue}: ${box.why}`);
+    return this.slotFor(box, true, holder);
   }
 
   /**
