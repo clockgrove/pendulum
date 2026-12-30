@@ -31,12 +31,12 @@ Link several; show the set ([reference.md](reference.md), Sizing). Those serving
 
 ## Check it
 
-- **Doable now, here;** another repository's is its own Objective.
+- **Doable now, here,** from the default branch; another repository's is its own Objective.
 - **Provable before the merge.** What only a later run proves (a deployed server) is a linked `--untracked` task ([reference.md](reference.md), Proof after the merge).
 - **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts and blockers: [reference.md](reference.md).
 - **Trust.** Its author and last editor must have push access or be maintainers the workflow names: unless `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, a maintainer files it.
 - **Nothing private.** No token, key or secret. No link its readers can't open: write out what it decides.
-- **Checked by a fresh agent.** Before several drafts start, one checks their texts against the code; you decide on its changes ([reference.md](reference.md#a-fresh-check)).
+- **Checked by a fresh agent,** before several start, against the code; you decide on its changes ([reference.md](reference.md#a-fresh-check)).
 
 ## Create it
 
