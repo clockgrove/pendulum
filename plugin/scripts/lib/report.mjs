@@ -38,6 +38,8 @@ import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.
 import { labelsVouched } from "./objective-trust.mjs";
 import { spread } from "./spread.mjs";
 import { timeRead } from "./stage-time.mjs";
+import { checkCells, checkTrends, stageChecks } from "./check-costs.mjs";
+import { stepsOf } from "./objective-time.mjs";
 import { faultsSection } from "./faults.mjs";
 import { updateLinesOf } from "./updates.mjs";
 import { exitRecordsIn, exitsRetire } from "./reconcile.mjs";
@@ -1546,9 +1548,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
   const objectives = [];
   // The faults section's records (#1110, faults.mjs faultsSection): the period's stage comments of Pendulum's own, read
   // whole even for an Objective read from its summary, and each Objective's exit records.
-  const faultStages = [];
-  const faultExits = [];
-  const faultUpdates = [];
+  const faultStages = [], faultExits = [], faultUpdates = [];
+  const checkChanges = [];
   // Review findings (#546): by reviewer and by review stage, beside the review stages' dollars.
   const findingRows = new Map();
   const findingStages = [];
@@ -2055,6 +2056,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     // PR's, whichever is later; and the wall clock between them. Null with why (`clockWhy`) where no record gives one.
     const card = lastCard(n, ownAll);
     row.time = card?.time ?? null;
+    checkChanges.push({ issue: n, runs: summary ? summary.stages.flatMap((s) => s.checks ?? []) : stages.flatMap((s) => stageChecks(stepsOf(s.body))) });
     // What its early start saved (#1729, finish-card.mjs aheadTime): how long its stages ran while the blocker it was
     // built on was still open, beside its `restack` churn rows; null for one not built ahead, or with no card.
     row.ahead = card?.ahead ?? null;
@@ -2096,7 +2098,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
   const byKey = (map, order) => [...order.filter((k) => map.has(k)), ...[...map.keys()].filter((k) => !order.includes(k))].map((k) => [k, map.get(k)]);
   // Cost per model minute on each model's row: over the priced harness passes of the stages the row counts.
   const modelRows = views.model.rows().map((r) => ({ ...r, usdPerModelMinute: perModelMinute(modelPriced.get(r.key) ?? { minutes: 0, passes: 0, cost: zeroCost() }) }));
-  const report = {
+  return {
     schema: REPORT_SCHEMA,
     repository: repo.full,
     generatedAt: now,
@@ -2137,6 +2139,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       ...(by.includes("account") ? { account: views.account.rows() } : {}),
     },
     objectives,
+    checkCosts: checkTrends(checkChanges),
     findings: {
       outcomes: [...FINDING_OUTCOMES],
       totals: findingTotals,
@@ -2162,7 +2165,6 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     rates: rates ? rateRatios(mixes.rows(), rates, tables, { at: now }) : null,
     source: sourceOf(source, trust, missing, read, summariesUsed),
   };
-  return report;
 }
 
 /**
@@ -2746,6 +2748,8 @@ const COST_HEAD = ["API", "Subscription (API-equivalent)", "Copilot AI credits",
 const cell = (s) => String(s ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 
+const inert = (t) => codeSpan(stripVTControlCharacters(String(t)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() || "(empty)");
+
 /** The report as plain Markdown, for a terminal or CI: the same figures as the JSON, none added. */
 export function renderReport(r) {
   const s = r.scope;
@@ -2788,6 +2792,7 @@ export function renderReport(r) {
     if (r.totals.churn.length) out.push("", table(["Churn Pendulum caused", "Stages", ...COST_HEAD], r.totals.churn.map((x) => [x.row, x.stages, ...rowCells(x)])));
   }
   if (r.totals.ahead?.objectives) out.push("", `Built ahead: ${many(r.totals.ahead.objectives, "Objective")} ran ${durationText(r.totals.ahead.ms)} of stages while a blocker was still open; the \`restack\` rows are what moving them onto the default branch cost.`);
+  if (r.checkCosts.length) out.push("", "## Local checks", "", "Last full pass per change, oldest first within each command. Commands are ranked by latest wall time.", "", table(["Command", "Day (UTC)", "Issue", "Wall", "CPU", "Peak"], r.checkCosts.flatMap(({ command, runs }) => runs.map((run) => [inert(command), new Date(run.at).toISOString().split("T")[0], `#${run.issue}`, ...checkCells(run)]))));
   // Per merged Objective: each measure's median (p25..p75, n, left out).
   const p = r.totals.perMerged;
   if (p.n) {
@@ -2821,8 +2826,7 @@ export function renderReport(r) {
   if (h.blockedStages.unrecorded.length) out[out.length - 1] += `; not recorded (a stage whose records do not say how it ended): ${h.blockedStages.unrecorded.map((n) => `#${n}`).join(", ")}`;
   list("Spend in Objectives that ended Blocked or closed unmerged", h.blockedOrUnmergedSpend.items, (x) => `#${x.issue} ${x.outcome}, ${x.stages} stage(s): ${COST_KINDS.filter((k) => x.cost.usd[k]).map((k) => `${money(x.cost.usd[k])} ${k}`).join(", ") || "$0.00"}${x.cost.unknownRuns ? ` plus ${x.cost.unknownRuns} run(s) of unknown cost` : ""}`);
   // What repeats across stages and Objectives (#1110), from the stages' faults records and the exit records.
-  const fs = r.faults;
-  const issues = (list) => list.map((n) => `#${n}`).join(", ");
+  const fs = r.faults, issues = (list) => list.map((n) => `#${n}`).join(", ");
   out.push("", "## Faults", "", "From the stages' faults records, the Objectives' exit records and Pendulum's lines on PRs it updated again; ranked by exact counts, nothing flagged against a threshold.");
   list("Faults by kind", fs.repeated.items, (x) => `${x.kind}: ${x.stages} stage(s) of ${x.objectives.length} Objective(s) (${issues(x.objectives)})${x.first ? `, first ${x.first}, last ${x.last}` : ""}${x.unjudged ? `; ${x.unjudged} stage(s) not judged` : ""}`);
   if (fs.repeated.unrecorded) out[out.length - 1] += `; ${fs.repeated.unrecorded} stage(s) with no faults record`;
@@ -2839,7 +2843,6 @@ export function renderReport(r) {
 function renderFindings(list) {
   if (!list) return [];
   const link = (text, url) => (url ? `[${text}](${url})` : text);
-  const inert = (t) => codeSpan(stripVTControlCharacters(String(t)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() || "(empty)");
   const answer = (x) => (x.answer ? `${inert(x.answer.text)} ${link("answer", x.answer.url)}${x.answerWhy ? `; any later one not read (${x.answerWhy})` : ""}` : x.answerWhy ? `not read (${x.answerWhy})` : "—");
   const out = ["", "## Findings of merged Objectives", "", `${list.items.length} finding(s) over ${list.objectives} merged Objective(s)${list.unnamed ? `, and ${list.unnamed} more no record names one by one` : ""}${list.noRecord.length ? `; no findings record: ${list.noRecord.map((n) => `#${n}`).join(", ")}` : ""}. The text is each reviewer's own, untrusted.`];
   if (list.items.length) out.push("", table(["PR", "Finding", "Entry", "Outcome", "Text", "Answer"], list.items.map((x) => [x.pr ? link(`#${x.pr.number}`, x.pr.url) : "not recorded", link(inert(x.path ? `${x.path}${x.line === null ? "" : `:${x.line}`}` : x.id), x.url), x.entry === null ? "—" : inert(x.entry), x.outcome, x.text === null ? `not read (${x.textWhy})` : inert(x.text), answer(x)])));

@@ -226,20 +226,20 @@ A run's end posts one text-only summary on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
-- **Body:** who did what, a Mermaid timeline, the stage table, where the time went ([REPORT.md](REPORT.md#where-an-objectives-time-went)) and the money went, and Run details.
+- **Body** includes the timeline, stages, [time breakdown](REPORT.md#where-an-objectives-time-went), spending and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
 <img src="../assets/screenshots/objective-finish-card.png" width="720" alt="A merged Objective's finish card: headline, timeline chart, stage table, time breakdown.">
 
 On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop does not.
 
-**One card per Objective,** rewritten whenever the run ends again; a merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
+**One card per Objective.** Each new ending replaces it until merge. For closed Objectives the local loop writes it for `pendulum:local`, the Action otherwise. No stage or PR means no card.
 
 **Every figure comes from a record, never an estimate.** The card trusts only Pendulum's own markers: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). Anyone else's stage comment, a writer's or another App's, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit, outage or memory, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts twice; an unrecorded gap is no wait.
-- **Stage time:** Run details splits each work stage's harness time by kind, with its three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
+- **Stage time** includes harness activity and its three slowest commands. Local checks compare wall time, CPU and sampled peak memory with the same passing full command on the previous recorded merge. Single tests, base runs and fixes stay separate.
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, consecutive like stages fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; else unknown. Rows round to cents adding up to the total. CI minutes are excluded.
 - **Where the money went:** shown for a split Objective, overhead, or an answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other, overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).

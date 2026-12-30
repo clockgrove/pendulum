@@ -10,12 +10,14 @@
 //   it says the Objective waited on until its next stage, then the time before its first stage (`starting`: no record
 //   says what held it); else `between`. The parts add up to the clock.
 import { FINDINGS_MAX, lastRecord, recordLine } from "./logic.mjs";
+import { checkFields } from "./check-costs.mjs";
 import { passKind } from "./usage.mjs";
 
 /** The parts of an Objective's clock, in the order a moment is given to the first that covers it. */
 export const TIME_PARTS = Object.freeze(["build", "conflict", "review", "answer", "fix", "validation", "checks", "stage", "blocked", "onHold", "blockedBy", "mergeQueue", "defaultBranch", "outsideReview", "ready", "queued", "starting", "between"]);
-/** The longest command text a steps line keeps (a repository's own validation command, as configured). */
+/** Bound display names. Local checks keep the configured text for exact comparisons. */
 export const STEP_COMMAND_CHARS = 200;
+const commandName = (command, kind) => kind ? command : command.slice(0, STEP_COMMAND_CHARS);
 /** The longest steps line, in characters: a findings line's bound (logic.mjs FINDINGS_MAX). */
 export const STEPS_MAX = FINDINGS_MAX;
 
@@ -27,8 +29,8 @@ const span = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b >= a ? [a,
 /** The validation commands this stage ran, as each ended (noteCommandRun). */
 const RUNS = [];
 /** Record that validation command `command` ran from `start` to `end` (ms) and passed (`ok`) or not. */
-export const noteCommandRun = (command, start, end, ok) => {
-  if (typeof command === "string" && command && span(start, end)) RUNS.push({ command: command.slice(0, STEP_COMMAND_CHARS), start, end, ok: ok === true });
+export const noteCommandRun = (command, start, end, ok, check = null) => {
+  if (typeof command === "string" && command && span(start, end)) RUNS.push({ command: commandName(command, check?.kind), start, end, ok: ok === true, ...check });
 };
 /** The validation commands noted so far, oldest first. */
 export const stageCommandRuns = () => RUNS.map((r) => ({ ...r }));
@@ -36,13 +38,13 @@ export const stageCommandRuns = () => RUNS.map((r) => ({ ...r }));
 /**
  * The stage's steps record (pure), from its progress lines (`lines`, [t, text, step] as the reporter keeps them) and the
  * commands it ran (`runs`, stageCommandRuns), each at or after the stage's `since` (its start): `commands`
- * `[{command, ms: [start, end], ok}]`, `waits` `[[start, end]]` (each `ci` wait step that has its end: from its own start,
+ * `[{command, ms: [start, end], ok, ...checkFields}]`, `waits` `[[start, end]]` (each `ci` wait step that has its end: from its own start,
  * else its line, to that end), `fixes` `[{at, check}]` (each `fix` step that names its check, at its line's time), and
  * `clone` `[start, end]` when a `setup` step marked `first` (worker.mjs: a local stage's first clone on the machine, which
  * ran before the stage's first line) has its span.
  */
 export function stepsRecord(lines = [], runs = [], since = -Infinity) {
-  const commands = runs.filter((r) => r.start >= since).map((r) => ({ command: r.command, ms: [r.start, r.end], ok: r.ok }));
+  const commands = runs.filter((r) => r.start >= since).map((r) => ({ command: r.command, ms: [r.start, r.end], ok: r.ok, ...checkFields(r) }));
   const waits = [];
   const fixes = [];
   let clone = null;
@@ -75,7 +77,10 @@ export function stepsOf(body) {
   const v = lastRecord(body, "steps");
   if (!v) return null;
   const list = (x) => (Array.isArray(x) ? x : []);
-  const commands = list(v.commands).filter((c) => typeof c?.command === "string" && c.command && Array.isArray(c.ms) && span(c.ms[0], c.ms[1])).map((c) => ({ command: c.command.slice(0, STEP_COMMAND_CHARS), ms: [c.ms[0], c.ms[1]], ok: c.ok === true }));
+  const commands = list(v.commands).filter((c) => typeof c?.command === "string" && c.command && Array.isArray(c.ms) && span(c.ms[0], c.ms[1])).map((c) => {
+    const fields = checkFields(c);
+    return { command: commandName(c.command, fields.kind), ms: [c.ms[0], c.ms[1]], ok: c.ok === true, ...fields };
+  });
   const waits = list(v.waits).filter((w) => Array.isArray(w) && span(w[0], w[1])).map((w) => [w[0], w[1]]);
   const fixes = list(v.fixes).filter((f) => Number.isFinite(f?.at) && typeof f.check === "string" && f.check).map((f) => ({ at: f.at, check: f.check.slice(0, STEP_COMMAND_CHARS) }));
   const clone = Array.isArray(v.clone) ? span(v.clone[0], v.clone[1]) : null;
@@ -126,7 +131,7 @@ function partition(from, to, layers) {
  *  queue    its PRs' merge queue entries: {start, end}
  *  exits    its exit records (reconcile.mjs), oldest first: each one's wait runs from its time to the next stage's start
  * Returns {started, ended, wallMs, parts (ms per TIME_PARTS, adding up to wallMs), commands ({command, runs, failed, ms}:
- * each validation command's own time, its runs summed; commands run side by side overlap, so these do not add up to
+ * each validation command's own time, summed by kind and text; commands run side by side overlap, so these do not add up to
  * `parts.validation`), fixes ({stage, check, ms}: each fix pass and the check its fix step names, null for none), rounds
  * ({pr, reviews}: review stages per PR, from the exit records in the clock), unsplit (the stages with no steps line: their validation
  * and checks waits are in `stage`)}.
@@ -155,11 +160,12 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
   const within = (s) => (s ? Math.max(0, Math.min(s[1], to) - Math.max(s[0], from)) : 0);
   const commands = new Map();
   for (const c of stages.flatMap((s) => s.steps?.commands ?? [])) {
-    const row = commands.get(c.command) ?? { command: c.command, runs: 0, failed: 0, ms: 0 };
+    const key = JSON.stringify([c.kind, c.command]);
+    const row = commands.get(key) ?? { command: c.command, ...(c.kind ? { kind: c.kind } : {}), runs: 0, failed: 0, ms: 0 };
     row.runs += 1;
     row.failed += c.ok ? 0 : 1;
     row.ms += within(span(c.ms[0], c.ms[1]));
-    commands.set(c.command, row);
+    commands.set(key, row);
   }
   // A fix pass's check: the last fix step of its stage written at or before the pass started.
   const fixes = passes.filter((x) => x.part === "fix").map((x) => ({ stage: x.stage.key ?? null, check: (x.stage.steps?.fixes ?? []).filter((f) => x.ms && f.at <= x.ms[0]).at(-1)?.check ?? null, ms: within(x.ms) }));
@@ -187,7 +193,7 @@ export function timeRollupRead(v) {
   const parts = Object.fromEntries(TIME_PARTS.map((p) => [p, v.parts[p]]));
   if (!TIME_PARTS.every((p) => count(parts[p])) || TIME_PARTS.reduce((s, p) => s + parts[p], 0) !== v.wallMs) return null;
   const list = (x) => (Array.isArray(x) ? x : null);
-  const commands = list(v.commands)?.filter((c) => typeof c?.command === "string" && c.command.length <= STEP_COMMAND_CHARS && count(c.runs) && count(c.failed) && count(c.ms));
+  const commands = list(v.commands)?.filter((c) => typeof c?.command === "string" && (c.kind === undefined ? c.command.length <= STEP_COMMAND_CHARS : checkFields(c).kind) && count(c.runs) && count(c.failed) && count(c.ms));
   const fixes = list(v.fixes)?.filter((f) => (f?.stage === null || typeof f?.stage === "string") && (f?.check === null || typeof f?.check === "string") && count(f?.ms));
   const rounds = list(v.rounds)?.filter((r) => Number.isSafeInteger(r?.pr) && r.pr > 0 && count(r.reviews));
   if (!commands || commands.length !== v.commands.length || !fixes || fixes.length !== v.fixes.length || !rounds || rounds.length !== v.rounds.length || !count(v.unsplit)) return null;
@@ -196,7 +202,7 @@ export function timeRollupRead(v) {
     ended: v.ended,
     wallMs: v.wallMs,
     parts,
-    commands: commands.map((c) => ({ command: c.command, runs: c.runs, failed: c.failed, ms: c.ms })),
+    commands: commands.map((c) => ({ command: c.command, ...(c.kind ? { kind: c.kind } : {}), runs: c.runs, failed: c.failed, ms: c.ms })),
     fixes: fixes.map((f) => ({ stage: f.stage, check: f.check, ms: f.ms })),
     rounds: rounds.map((r) => ({ pr: r.pr, reviews: r.reviews })),
     unsplit: v.unsplit,

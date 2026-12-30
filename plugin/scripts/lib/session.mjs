@@ -2308,7 +2308,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
   const runCommands = async (part = commands, before = null, signal = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, checkKind: skipNow ? "retry" : passes > 1 || handed ? "fix" : "full", onCommand: localStep, ...(signal ? { signal, group: true } : {}) });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
   // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
@@ -3282,7 +3282,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   const left = timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs;
   // Without the hand-over, with what its run ran (#1369): the files are all that differ. A setup or install it took that
   // fails without it leaves nothing to compare: the red stands as its own.
-  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install: r.ran.install, tools: r.ran.tools, setup: r.ran.setup, media, env, timeoutMs: left });
+  const plain = await scratchRun(checkout, { sha: r.base, checkKind: "control", commands: r.failures.map((f) => f.plain), install: r.ran.install, tools: r.ran.tools, setup: r.ran.setup, media, env, timeoutMs: left });
   if (plain.step && r.taken.length) {
     log(`${label}: the ${plain.step} it takes from the hand-over fails on ${r.base.slice(0, 7)} without it, so nothing can be compared: its red stands`);
     return red(r.failures);
