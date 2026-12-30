@@ -16,7 +16,7 @@ import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { QUESTION_CAUSE, decideExit, pushRefusal, setupPaths, unpushedRef, workflowScopeReason } from "../scripts/lib/logic.mjs";
 import { logName } from "../scripts/lib/inputs.mjs";
 import { exitFromOut } from "../scripts/lib/handoff.mjs";
-import { adviceSaid, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
+import { adviceSaid, conflictUpdate, droppedRedoBlock, exitSince, pushUpdate, redOnUpdate, resolveMerge, sameFailedChecks, updateToTested } from "../scripts/lib/update.mjs";
 import { SAFETY_MERGE, answerApplied, resolutionBrief, reviewerPrompt } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
@@ -641,6 +641,13 @@ async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "
   };
   return { r, box, head, main: tip, merge };
 }
+
+test("a conflict that now merges cleanly keeps the pushed branch as its first parent", async () => {
+  const { box, head, main } = await movedMain();
+  const up = await conflictUpdate(box, {});
+  const parents = await box.git(["rev-list", "--parents", "-1", up.sha]);
+  assert.deepEqual(parents.stdout.trim().split(" ").slice(1), [head, main]);
+});
 
 async function stagedAnswer(opts = {}) {
   const t = await movedMain({ ...opts, outbox: { sandboxed: true, ...opts.outbox } });

@@ -3085,8 +3085,8 @@ export function staleDecision({ pr, rebases = 0, stuck = null, queue = false, re
 const ONTO_FILES = 30;
 
 /**
- * The worker's record of a send-back rebase that conflicted, one line of the PR's records comment, made `at`: the head
- * it started `from`, the default branch's `base` it rebased onto, and the `files` that conflicted. A record whose `from` is no longer the PR's head
+ * The worker records each conflicting merge on the PR with its starting head, base and files.
+ * A record whose `from` is no longer the PR's head
  * belongs to a pass that pushed; the dispatcher compares its base with the default branch now (staleDecision "stuck").
  */
 export function ontoRecord(issue, { from, base, files = [], defaultBranch = "main", at }) {
@@ -3099,7 +3099,7 @@ export const noteLine = (mark, record, text) => `${mark.replace(/ -->$/, "")} ${
 
 /**
  * Pendulum's notes of `kind` on Objective `issue`'s PR among its own `comments`, oldest first: `rebase`, a send-back
- * (session.mjs rebaseNotice), or `onto`, a rebase that conflicted (ontoRecord). Each is a line of the PR's records
+ * (session.mjs rebaseNotice), or `onto`, a merge that conflicted (ontoRecord). Each is a line of the PR's records
  * comment (session.mjs recordOnPr) that carries its own time, or a comment of its own, whose time is its posting.
  * `{key, at, data}`: what its marker names after the kind, when, and its record, `{}` for none.
  */

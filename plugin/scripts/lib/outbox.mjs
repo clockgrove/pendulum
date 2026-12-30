@@ -442,12 +442,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * again, its bound started afresh. `networkOrigin`: the host probed, the remote's own (none for a path).
    */
   const remoteOrigin = networkOrigin;
-  const net = async (what, args, { ref = null, landed = null } = {}) => {
+  const net = async (what, args, { ref = null, landed = null, pushing = !!ref } = {}) => {
     let end = Math.min(RETRY.now() + GIT_RETRY.maxWaitMs, stageEnd());
     // When a try first got no final answer (gitTransport), on OUTAGE's clock: an outage's start, should the push's
     // refusal path find GitHub not answering once the tries are spent.
     let failingSince = null;
     for (let n = 1; ; n += 1) {
+      // A retry after an outage or a lease race is another push.
+      if (pushing) {
+        await holdIfStopped();
+        await box.beforePush?.();
+      }
       const r = await git(args, NET);
       if (gitTransport(r, ref)) failingSince ??= OUTAGE.now();
       r.failingSince = failingSince;
@@ -618,8 +623,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   const written = new Set();
   // New-branch conflicts with the default branch seen so far (catchUp): the second is refused.
   let conflicts = 0;
-  // The catch-up merges (catchUp) this outbox pushed, by commit id: a validated head that is one of them is Pendulum's
-  // own merge, not the agent's change (box.caughtUp).
+  // The merges this outbox pushed itself. A red on one is new (box.caughtUp).
   const catchUps = new Set();
   // A merge of Pendulum's the checkout could not take (box.synced false): {from: the agent's head it was made from, to:
   // the merge pushed}. The next push builds on that merge instead of making a fresh one that would replace it.
@@ -1001,12 +1005,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * (#1729) is counted from the commit it is built on, worked out here (builtOnOf) and by no caller: the rebase
    * replays, and the merge merges, only what the branch changed after it. A stage that runs on that commit moves nothing off it.
    */
-  box.update = async (who) => {
+  box.update = async (who, { mergeOnly = false } = {}) => {
     const on = stack ? { sha: null, unsure: false } : await builtOnAt(expected);
     const since = on.sha;
     // Which commits are the branch's own is not known: it is not moved, and the caller ends where a person sees it.
     if (on.unsure) throw Object.assign(new Error(`history does not say which commits of ${branch} before ${since.slice(0, 7)} are its own and which its blocker's pull request's, so nothing is moved onto ${defaultBranch}`), { code: "built-on-unsure" });
-    if (!(await box.holdsMerge({ since }))) {
+    if (!mergeOnly && !(await box.holdsMerge({ since }))) {
       const sha = await box.rebase(who, { since });
       if (sha) return { sha, how: "rebase", draft: null };
     }
@@ -1199,6 +1203,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return r.stdout.split("\0").filter(Boolean);
   };
   box.result = async (draft) => {
+    // A fix pass's fence ends at the pushed head. The merge has its own checks.
+    if (draft.from === expected) fence = null;
     const first = await buildOn(draft, draft.conflicts.length ? null : []);
     if (first.problem) return first;
     const on = await box.putOn(first.sha);
@@ -1920,7 +1926,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * Pendulum merges in its own mirror (git merge-tree, no worktree, no hooks) with its own identity. Returns {head} (no
    * change), {head, merged} (the merge commit) or {head, conflict} (the merge conflicts; head unchanged). A branch already on
    * GitHub that conflicts takes the default branch only up to its last workflow change where that merges cleanly (#1667):
-   * its workflow files are then the newest, and the conflict is left to the PR's next rebase. A default
+   * its workflow files are then the newest, and validation can still meet the conflict. A default
    * branch that cannot be read or merged changes nothing: the push goes as it would have.
    */
   const catchUp = async (head) => {
@@ -2547,10 +2553,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
    * box.error set, and the outbox refuses every later push.
    */
   box.push = async ({ sha = null } = {}) => {
-    // A stopped stage pushes nothing more (stop.mjs holdIfStopped), nor one whose Objective was stopped or restarted
-    // since its watch last read it (`box.beforePush`, the stage's last read of its issue).
+    // A stopped stage pushes nothing more. net checks the stage again at each send.
     await holdIfStopped();
-    await box.beforePush?.();
     if (box.failed) return false;
     // What this push did, never an earlier one's: Pendulum's merge, a conflict, whether the checkout took it, a person's
     // push it took (#1348).
@@ -2596,7 +2600,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
     // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass finishes it and
-    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused. An existing branch goes with what catchUp could merge, and its PR's conflict takes the send-back path.
+    // the merge Pendulum builds from what it chose is pushed (#1206, update.mjs resolveMerge); a second conflict is refused.
     const caught = await catchUp(head).catch(() => ({ head }));
     // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
     // Pendulum's draft merge of it, so its media is in the checkout's store first.
@@ -2682,7 +2686,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       for (let k = 0; k < media.objects.length; k += 100) {
         // An upload of objects GitHub already holds sends nothing, so a batch goes again whole.
         const batch = media.objects.slice(k, k + 100);
-        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)]);
+        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)], { pushing: true });
         if (up.code !== 0) {
           // The cause from GitHub's Git LFS batch API, asked for the same upload: its status and object codes
           // (lfsQuotaOf), else the decision model on its message (lfsCheck): lfsRefusal. A refusal of the API's own stays a
@@ -2780,7 +2784,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!expected) await dropUnpushed();
     expected = head;
     if (head !== took?.to) written.add(head);
-    if (caught.merged) catchUps.add(head);
+    if (caught.merged || (!took && head === builtMerge)) catchUps.add(head);
     await git(["update-ref", `refs/remotes/origin/${branch}`, head]);
     box.took = took;
     if (took) {
@@ -2859,7 +2863,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     return expected && (await git(["merge-base", "--is-ancestor", now, expected])).code === 0 ? null : now;
   };
 
-  /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */
+  /** Whether `sha` is a merge this outbox made and pushed: Pendulum's own commit, never the agent's. */
   box.caughtUp = (sha) => catchUps.has(sha);
 
   /** The branch as pushed: its commits beyond the default branch and the paths this stage changed (protected check). */

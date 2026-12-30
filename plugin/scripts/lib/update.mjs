@@ -1,6 +1,4 @@
-// #1206, #1595: a branch brought up to date with a default branch it conflicts with, as one Pendulum-owned transaction
-// every call site goes through (a send-back's conflict pass, the conflict before a resumed work pass, the catch-up
-// conflict of a new branch, the review stage's update before its answer pass): resolveMerge. Pendulum merges in its
+// Every stage that resolves a conflict with the default branch goes through resolveMerge. Pendulum merges in its
 // mirror and commits a draft with git's conflict markers in the conflicted files (outbox.mjs draft); the conflict pass
 // finishes the merge in the checkout, changing any file it needs; Pendulum builds the merge commit from what the pass
 // chose (its changes to tracked files, the new files it staged) and checks exact facts only (outbox.mjs result). Whether the resolution is right is judged once, where changes
@@ -338,22 +336,38 @@ export async function pushUpdate(outbox, { sha, how }, onto) {
  * checks ran on. {} when none is owed; {dirty} when the checkout holds uncommitted changes to tracked files, or an
  * untracked file at a path the update adds, which moving it would discard (the pass then runs as before); {updated: {sha, how, onto, took}}, `took` the person's push the update
  * met (outbox.mjs push, #1348), which the checkout is on instead, the update not pushed; {conflict: draft, onto} when the
- * update conflicts, which ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and
- * conflict pass); {refused} when the push was refused.
+ * update conflicts, handed to the stage like a conflict on the PR; {refused} when the push was refused.
  */
-export async function updateToTested({ outbox, prNumber, red }) {
+export async function updateToTested({ outbox, prNumber, red, resolveConflicts = false }) {
   const tested = await testedBaseOwed({ outbox, prNumber, red, refresh: false });
   if (!tested) return {};
-  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
-  if (status.code !== 0 || String(status.stdout).trim()) return { dirty: status.code !== 0 ? `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})` : "the checkout holds uncommitted changes to tracked files", onto: tested.onto };
+  const dirty = await trackedChanges(outbox);
+  if (dirty) return { dirty, onto: tested.onto };
   if ((await outbox.refresh().then(() => true, (e) => unread(e, "the default branch could not be fetched again"))) === null) return {};
   const up = await outbox.update(outbox.author);
-  if (!up.sha) return { conflict: up.draft, onto: tested.onto };
+  if (!up.sha || (resolveConflicts && up.draft?.stages.size)) return { conflict: up.draft, onto: tested.onto };
   // An untracked file the checkout holds at a path the update adds (a pass's own, the files #1353 is about) would be
   // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
   const clash = await untrackedAdded(outbox, up.sha);
   if (clash.length) return { dirty: `the checkout holds untracked ${clash.length > 1 ? "files" : "a file"} at ${conflictFiles(clash)}, which the default branch adds`, onto: tested.onto };
   return pushUpdate(outbox, up, tested.onto);
+}
+
+async function trackedChanges(outbox) {
+  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
+  if (status.code !== 0) return `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})`;
+  return String(status.stdout).trim() ? "the checkout holds uncommitted changes to tracked files" : "";
+}
+
+/** A conflict found while validating a pushed head. updateToTested may already have fetched and built its draft. */
+export async function conflictUpdate(outbox, { draft, last }) {
+  if ((await outbox.passRefs()).head !== outbox.expected() || await trackedChanges(outbox)) return null;
+  const base = draft?.onto ?? await outbox.refresh();
+  if (base === last || await outbox.carried() || !(await outbox.updateOwed())) return null;
+  const up = draft ? { draft } : await outbox.update(outbox.author, { mergeOnly: true });
+  const target = up.sha || up.draft.sha;
+  if (target && (await untrackedAdded(outbox, target)).length) return null;
+  return up;
 }
 
 /**

@@ -2,15 +2,28 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prNotes, setSelf } from "../scripts/lib/logic.mjs";
-import { rebaseNotice } from "../scripts/lib/session.mjs";
+import { rebaseNotice, validationLoop } from "../scripts/lib/session.mjs";
 import { pushUpdate } from "../scripts/lib/update.mjs";
-import { workRebase, workResume, workSendBack } from "../scripts/worker.mjs";
+import { mergeInstallers, workConflict, workRebase, workResolution, workResume, workSendBack } from "../scripts/worker.mjs";
 
 const job = { repo: { full: "o/r" }, issue: 7, inputs: { harness: "codex" } };
 const openPr = { number: 8, head: { sha: "abc" }, mergeable_state: "dirty" };
-const draft = { from: "abc", onto: "def", handover: [], person: [], conflicts: ["src/a"] };
+const draft = { from: "abc", onto: "def", handover: [], person: [], conflicts: ["src/a"], stages: new Map([["src/a", {}]]) };
 const clean = { sha: "fed", how: "rebase", draft: null };
 const protectedDraft = { ...draft, handover: [".github/a"] };
+
+test("validation continues on the head the conflict pass pushed", async () => {
+  let head = draft.from;
+  const onConflict = async () => {
+    head = "fed";
+    return { resolved: true };
+  };
+  const validate = () => head === draft.from
+    ? { conflict: true, passes: 1, usage: [] }
+    : { green: true, sha: head, passes: 1, usage: [] };
+  const v = await validationLoop({ onConflict }, validate);
+  assert.deepEqual([v.green, v.sha, v.passes], [true, "fed", 2]);
+});
 
 function stage() {
   const calls = [];
@@ -34,6 +47,12 @@ function stage() {
   };
   return { calls, st, tree, on, outbox };
 }
+
+test("a conflict appearing during local checks interrupts hand-off on that head", async () => {
+  const handOff = () => ({ handedOff: openPr.head.sha, usage: [], passes: 1 });
+  const result = await validationLoop({ readPr: async () => openPr, onConflict: async () => ({ finished: true }) }, handOff);
+  assert.equal(result.finished, true);
+});
 
 test("unread blockers skip before the branch moves", async () => {
   const { st, tree, calls, on, outbox } = stage();
@@ -74,6 +93,59 @@ function refuse(outbox) {
     return false;
   };
 }
+
+async function validating() {
+  const { st, tree, outbox, on } = stage();
+  const notes = [];
+  const installs = [];
+  let head = draft.from;
+  outbox.start = head;
+  outbox.taken = [];
+  outbox.expected = () => head;
+  outbox.passRefs = async () => ({ head });
+  outbox.agentGit = async () => ({ code: 0, stdout: "" });
+  outbox.refresh = async () => draft.onto;
+  outbox.update = async () => ({ draft: { ...draft, from: head } });
+  outbox.putOnDraft = async () => ({ code: 0 });
+  outbox.push = async () => { head += "a"; return true; };
+  const update = await workRebase(job, st, tree, on);
+  const install = mergeInstallers({ inputs: { install: "fetch" }, deadlineAt: Infinity }, { progress: async () => {} }, { install: "fetch" }, {
+    installDeps: async () => { installs.push(update.regenerateAt()); return { ok: true }; },
+  });
+  const actions = {
+    ...install,
+    recordOnPr: async (_repo, _number, issue, body) => notes.push(...prNotes([{ body }], issue, "onto")),
+    stopped: () => null,
+    resolve: async () => { await install.mergeInstall(); return ""; },
+  };
+  const onConflict = (d) => workConflict(job, st, { ...tree, ...update }, actions, d);
+  return { st, outbox, update, onConflict, notes, installs };
+}
+
+test("validation leaves a repeated conflict on the same base to the dispatcher", async () => {
+  const { onConflict, notes } = await validating();
+  const validate = () => ({ conflict: notes.length <= 1, passes: 1, usage: [] });
+  const v = await validationLoop({ onConflict }, validate);
+  assert.deepEqual([v.conflict, v.passes, notes.map((n) => n.key)], [true, 2, ["abc:def"]]);
+});
+
+test("each resolution installs once and regenerates against its own base", async () => {
+  const { onConflict, installs, outbox } = await validating();
+  await onConflict();
+  await onConflict({ ...draft, from: outbox.expected(), onto: "fed" });
+  assert.deepEqual(installs, [draft.onto, "fed"]);
+});
+
+test("a rebase reports the whole resolution even when another merge changed its latest base", async () => {
+  const { st, outbox, update, onConflict, notes } = await validating();
+  update.rebase.mode = true;
+  st.rebaseStage = { conflict: true };
+  await onConflict();
+  const from = outbox.expected();
+  await onConflict({ ...draft, from, onto: "fed" });
+  assert.deepEqual(notes.map((n) => n.key), ["abc:def", `${from}:fed`]);
+  assert.deepEqual(workResolution(update.rebase, outbox, outbox.expected()), { from: draft.from, to: outbox.expected() });
+});
 
 test("a refused send-back push ends before the rebase card", async () => {
   const { st, tree, calls, on, outbox, update } = await sent(clean);
