@@ -215,12 +215,13 @@ test("#1964: the parent builds what was left even after a comparison removed the
   const left = linesLeft({ entries, record, children: kids });
   assert.deepEqual(left, [{ ...entries[0], issue: 11, why: returned.why[E1] }, { ...entries[2], issue: 11, why: "" }]);
   assert.ok(projectCardNote(kids.length, left).includes(JSON.stringify(left)));
+  assert.deepEqual(linesLeft({ entries, record: { ...record, holds: [E1] }, children: kids }), left, "a reader who finds the line true already settles nothing");
 });
 
 test("#1964: a parent with no commit names the line and its sub-issue in the whole Question", () => {
   const line = { ...entries[0], issue: 11, why: returned.why[E1] };
   const decision = decideExit({ harness: { ok: true }, pr: null, commits: 0, record: { exit: "delivered" }, parent: true, projectLines: [line] });
-  assert.deepEqual([decision.whole, decision.reason.includes(line.text), decision.reason.includes(`#${line.issue}`)], [true, true, true]);
+  assert.deepEqual([decision.whole, ...[line.text, `#${line.issue}`, line.why].map((v) => decision.reason.includes(v))], [true, true, true, true]);
 });
 
 test("#1964: the lines record keeps the review's evidence for an unmet line without held secrets", () => {

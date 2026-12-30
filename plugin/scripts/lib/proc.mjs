@@ -3,12 +3,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { appendOwn } from "./fsafe.mjs";
 import { log } from "./inputs.mjs";
 import { readFile, readdir, readlink, stat } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 // ------------------------------------------------------------------ the agent uid
@@ -1469,7 +1469,10 @@ function trackGroup(pid, tag, recordDir) {
   if (record) {
     try {
       const owner = processRecord();
-      writeFileSync(record, JSON.stringify({ pid, start: startTime(pid), tag, owner: owner.pid, ownerStart: owner.start, boot: owner.boot }), { mode: 0o600 });
+      // Renamed into place, so nobody reads half of one.
+      const temp = join(dirname(record), `new-${basename(record)}`);
+      writeFileSync(temp, JSON.stringify({ pid, start: startTime(pid), tag, owner: owner.pid, ownerStart: owner.start, boot: owner.boot }), { mode: 0o600 });
+      renameSync(temp, record);
     } catch {
       // no record: the trap (execOnce) still stops it
     }

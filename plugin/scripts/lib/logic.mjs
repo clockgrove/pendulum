@@ -1859,7 +1859,7 @@ function wholeQuestion(record, answered, projectLines) {
   const settled = new Set((answered || []).map(entryKey));
   const unseen = (record.unproven || []).filter((u) => !settled.has(entryKey(u.entry)));
   const look = unseen.map((u) => ` Check the latest \`${u.check}\` run on the default branch for line "${clip(u.entry, UNPROVEN_CLIP)}".`).join("");
-  const left = projectLines.map(({ id, text, issue }) => `line ${id} ("${clip(text, UNPROVEN_CLIP)}") left unfinished by #${issue}`).join(", ");
+  const left = projectLines.map(({ id, text, issue, why }) => `line ${id} ("${clip(text, UNPROVEN_CLIP)}") left unfinished by #${issue}${why ? ` (${clip(why, UNPROVEN_CLIP)})` : ""}`).join(", ");
   const first = left ? ` Please check ${left} first.` : "";
   return { exit: "question", whole: true, reason: `Is this project done? The sub-issues have closed.${look} This run found ${unseen.length ? "the other lines" : "every line"} true on the default branch.${first} If you agree, close this issue as completed. Otherwise say what is missing in a comment here to start another run.` };
 }

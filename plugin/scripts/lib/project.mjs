@@ -391,7 +391,7 @@ export async function moreLines(call, label) {
 
 /** What the parent must still build. A later home that proved the line supersedes an earlier miss. */
 export function linesLeft({ entries, record, children }) {
-  return lineStates({ entries, record, children }).filter((l) => l.state === "none").flatMap(({ id, key, text }) => leftBy(children, key).map((c) => ({ id, text, ...c })));
+  return lineStates({ entries, record, children }).filter((l) => l.state !== "proved").flatMap(({ id, key, text }) => leftBy(children, key).map((c) => ({ id, text, ...c })));
 }
 
 /** The parent proves the whole and builds what its closed sub-issues left unfinished. */
@@ -415,7 +415,7 @@ export const linesFor = (issue, record, entries = []) => entries.filter((e) => r
 /** The reviewer's brief for those lines (`lines`, linesFor) of parent `parent`, or "". */
 export function linesBrief(parent, lines = []) {
   if (!lines.length) return "";
-  return `This Objective is part of project #${parent}, whose own list of what the whole must do counts on this Objective for the lines below. Judge each in \`lines\`, by its id: \`met\` is true only when this PR and the code it builds on deliver everything the line's words ask, and \`evidence\` says where, or what is missing. The Objective's own entries may ask for less than a line does: a line they do not deliver whole is not met, and its \`evidence\` quotes the words not delivered and says what was built instead. Write no comment for it: Pendulum raises it.\n${lines.map((l) => `- ${l.id}: ${l.text}`).join("\n")}`;
+  return `This Objective is part of project #${parent}, whose own list of what the whole must do counts on this Objective for the lines below. Judge each in \`lines\`, by its id: \`met\` is true only when this PR and the code it builds on deliver everything the line's words ask, and \`evidence\` says where, or what is missing. The Objective's own entries may ask for less than a line does: a line they do not deliver whole is not met, and its \`evidence\` quotes the words not delivered and says what was built instead. Write no comment for work that is missing: Pendulum raises it. A defect in what this PR changes is a comment as any other.\n${lines.map((l) => `- ${l.id}: ${l.text}`).join("\n")}`;
 }
 
 /**
