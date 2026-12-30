@@ -5986,8 +5986,8 @@ export class Local {
       if (!read.emptyRefresh) return null;
       empty ??= read.emptyRefresh();
       if (empty.room) return empty;
-      if (!plan.said) log(`validation cache: refresh of ${plan.sha} cannot fit even with no stages running (${empty.why})`);
-      plan.said = true;
+      if (this.cacheSaid !== plan.sha) log(`validation cache: refresh of ${plan.sha} takes no turn, only spare room, for now (${empty.why})`);
+      this.cacheSaid = plan.sha;
       return null;
     };
     const refreshAhead = (room) => room.waiting?.find((w) => w.now && w.stage === "refresh")?.repo ?? (turn(room) ? this.repoFull : null);

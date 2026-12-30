@@ -44,6 +44,7 @@ import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { jobCheckName } from "./lib/triage.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
+import { repeatedChecks, warningLine } from "./lib/repeated-checks.mjs";
 import { workflowFiles } from "./lib/workflows.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -1352,6 +1353,14 @@ export function probeAfter(argv, { firstWorkflow = false } = {}) {
   return !names.length || names.includes("all") || firstWorkflow;
 }
 
+/** On a step-by-step setup only the workflow step knows the proposed commands, including local overrides. */
+export function setupWarnings({ steps, checkout, inputs, args, before }) {
+  if (!steps.some((step) => step === "workflow")) return [];
+  const wf = { ...before?.env };
+  if (args.local_cache_paths !== undefined) wf.PENDULUM_LOCAL_CACHE_PATHS = args.local_cache_paths;
+  return repeatedChecks({ checkout, inputs, wf, override: args.local_validation });
+}
+
 async function protectionCandidates(repo, args, workflows) {
   const opts = { token: null };
   const repoInfo = await getRepo(repo, opts).catch(() => null);
@@ -1441,12 +1450,16 @@ async function main() {
     "default-token": null,
     workflow: `write ${args.out || ".github/workflows/pendulum.yml"} from workflow-template.yml${args.preset ? ` with the ${args.preset} preset (${Object.entries(PRESETS[args.preset]).map(([k, v]) => `${k} ${v}`).join(", ")}; a flag beside it wins)${presetNote}` : ""}${args.sandbox ? ` with launch jobs for the ${args.sandbox} sandbox (secrets VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID)` : ""}${localRoute(args.route) ? " on the local route (PENDULUM_ROUTE local: workflow_dispatch and issues closed, a wake only, of its triggers; every Objective runs on a local serve)" : ""}${before ? `, keeping the settings the existing file states unless a flag gives one` : ""}${accountsLine ? `; ${accountsLine}` : ""}`,
   };
+  const finish = async () => {
+    const rows = await setupWarnings({ steps, checkout, inputs, args, before });
+    for (const row of rows) process.stdout.write(warningLine(row));
+  };
   if (!yes) {
     // The default token's line reads which workflows the change reaches, as the user's own gh login (it needs admin).
     if (steps.includes(DEFAULT_TOKEN_STEP)) plan["default-token"] = await defaultTokenPlan(repo, { token: null }, workflows);
     process.stdout.write(`Dry run for ${repo.full}. Pass --yes to apply:\n`);
     for (const s of steps) process.stdout.write(`  ${s}: ${plan[s] || "unknown step"}\n`);
-    return;
+    return finish();
   }
   for (const s of steps) {
     let note;
@@ -1461,6 +1474,11 @@ async function main() {
     process.stdout.write(`${s}: ${note}\n`);
   }
   process.stdout.write(`done; run node ${join(PLUGIN_ROOT, "scripts/doctor.mjs")} --repo ${repo.full} to confirm\n`);
+  await afterSetup({ checkout, steps, firstWorkflow, repo });
+  await finish();
+}
+
+async function afterSetup({ checkout, steps, firstWorkflow, repo }) {
   // A .pendulum/ already in this clone is listed in info/exclude, so it never goes in with `git add -A` (pendulumDir).
   if (existsSync(join(checkout, ".pendulum")) && existsSync(join(checkout, ".git"))) {
     try {

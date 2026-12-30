@@ -32,6 +32,7 @@ import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
 import { doctorBlock } from "./lib/session.mjs";
 import { fixedSelection } from "./lib/test-scope.mjs";
+import { repeatedChecks, warningLine } from "./lib/repeated-checks.mjs";
 import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
@@ -3665,6 +3666,7 @@ async function main() {
   const varsToken = ownToken || token;
   const workflows = workflowFiles(repo, { token });
   const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, workflows, varsToken, committed: found, local });
+  const repeats = own ? repeatedChecks({ checkout: own, inputs, local, wf, override: stage.PENDULUM_LOCAL_VALIDATION, cacheKnown: !committed?.error }) : [];
   const results = [defaultsCheck(inputs), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
@@ -3719,10 +3721,15 @@ async function main() {
       results.push(FAIL("probe", `the sandbox probe could not run: ${String(e?.message || e).slice(0, 300)}`, "fix what it names (the sandbox rows above say whether srt starts here), then run doctor --probe again"));
     }
   }
+  results.push(...await repeats);
+  printResults(results, repo, args.json, probe);
+}
+
+function printResults(results, repo, json, probe) {
   const fails = results.filter((r) => r.status === "FAIL").length;
-  if (args.json) process.stdout.write(`${JSON.stringify({ ready: fails === 0, failures: fails, checks: results, ...(probe ? { probe } : {}) }, null, 2)}\n`);
+  if (json) process.stdout.write(`${JSON.stringify({ ready: fails === 0, failures: fails, checks: results, ...(probe ? { probe } : {}) }, null, 2)}\n`);
   else {
-    for (const r of results) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
+    for (const r of results) process.stdout.write(r.repeat ? warningLine(r) : `${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
     process.stdout.write(doctorFooter(results, repo));
   }
   process.exit(fails ? 1 : 0);

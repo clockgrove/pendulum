@@ -76,7 +76,7 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 `serial:` runs one command alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML), replies can use `pnpm test` with a file or filter. It never runs whole, even for plan proofs. A whole command or required check must cover those tests. Doctor rejects all-`named:` lists.
 
-Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge_group`. With a queue, doctor warns (`ci split`) on workflows lacking `if:`.
+Run fast `pull_request` checks and full `merge_group` suites. Doctor flags missing `if:` guards (`ci split`). Doctor and setup flag duplicate tests, shared TypeScript inputs and clone-local caches. Compare scheduled and PR coverage. Require full suites before merging.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
 

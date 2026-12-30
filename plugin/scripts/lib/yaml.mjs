@@ -18,7 +18,7 @@ const unsupported = (what, line) => {
  * The document as plain JS (`aliases: false`: an alias throws), or a throw naming what is not supported. `typed`: a
  * plain scalar the YAML 1.2 core schema reads as a boolean or a number comes back as one (as GitHub Actions reads it).
  */
-export function parseYaml(text, { aliases = true, typed = false } = {}) {
+export function parseYaml(text, { aliases = true, typed = false, locations } = {}) {
   const src = String(text);
   const doc = parseDocument(src, { version: "1.2", merge: false, uniqueKeys: false });
   // The line of a node, worked out only for a refusal (counting per node would cost the length of the file each time).
@@ -65,6 +65,7 @@ export function parseYaml(text, { aliases = true, typed = false } = {}) {
         }),
       );
     } else fail("a node", node);
+    if (locations && isMap(node)) locations.set(v, node);
     if (node.anchor) anchors.set(node.anchor, v);
     return v;
   };
