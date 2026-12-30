@@ -73,7 +73,7 @@ import { decidedEntries } from "./lib/proofs.mjs";
 import { BLOCKER_EVENT, builtOnName } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { RECHECK_VERDICTS, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck, settleOwed } from "./lib/finding-check.mjs";
+import { RECHECK_VERDICTS, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck, openFocusedTestCheck, settleOwed } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -3471,10 +3471,9 @@ async function main() {
     const head = outbox.expected() || st.pr.head.sha;
     // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
     // ended green on it (validatedHead, or the wait beside the judging: headGreen), and it is no red the stage held
-    // (heldRed), which the answer pass may have fixed beside the finding. The finding's commit counts as the code without
-    // the fix only then; a red of the named test on a head known green is its arguments', not a failed fix (#927).
+    // (heldRed), which the answer pass may have fixed beside the finding. This covers only commands run whole (#927).
     const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, st.pr.number, issue, sha, token)));
-    const runTest = namedTestRunner({ checkout: st.checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
+    const runTest = namedTestRunner({ checkout: st.checkout, commands: inputs.validation, env: passEnv, head, knownGreen, focused: openFocusedTestCheck({ inputs, stage: decisionStage }), timeoutMs: () => remainingMs(deadlineAt) });
     const handoverText = await handoverNow();
     return { head, handover: handoverText, args: { repo, issue, prNumber: st.pr.number, findings: await projectFacts(findings, head), repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: st.pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
   };

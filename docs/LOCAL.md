@@ -452,7 +452,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 
 **Validation order.**
 - With required checks, the work stage pushes, runs commands alongside CI and hands off when they pass. Review awaits the checks. `PENDULUM_REVIEW_VALIDATION: local` also runs commands each round.
-- Commands run together in separate sandboxes. `serial:` runs one alone in order. `named:` reserves a runner for single tests in finding replies. Keep a whole command and quote the YAML value (`PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`).
+- Commands run together in separate sandboxes. `serial:` runs one alone in order. `named:` reserves a runner for single tests in replies. A whole command or required check must run the same tests. Quote the YAML value (`PENDULUM_LOCAL_VALIDATION: 'pnpm check, named: pnpm test'`).
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; failure lines lead each tail.
 - A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves, and flaky ones passing there rerun once. It skips Git LFS repositories and reds in the Objective's change or goal.
 - `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.

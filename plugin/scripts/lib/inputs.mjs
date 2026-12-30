@@ -780,14 +780,20 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
 /** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
 export const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
 
-/** Only a leading validation mark has meaning. Other colons belong to the command (e.g. npm run test:unit). */
+/** Read all leading marks. Only whole commands can run serially. Other colons belong to the command (e.g. npm run test:unit). */
 export function validationEntry(command) {
-  const raw = String(command);
-  const colon = raw.indexOf(":");
-  const mark = colon < 0 ? "" : raw.slice(0, colon);
-  const serial = mark === "serial";
-  const named = mark === "named";
-  return { serial, named, text: serial || named ? raw.slice(colon + 1).trimStart() : raw };
+  let text = String(command);
+  let serial = false, named = false;
+  for (;;) {
+    const colon = text.indexOf(":");
+    if (colon < 0) break;
+    const mark = text.slice(0, colon);
+    if (mark === "named") named = true;
+    else if (mark === "serial") serial = true;
+    else break;
+    text = text.slice(colon + 1).trimStart();
+  }
+  return { serial: serial && !named, named, text };
 }
 
 /** The command a finding can name, without its validation mark. */

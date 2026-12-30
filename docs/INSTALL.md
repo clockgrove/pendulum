@@ -74,13 +74,13 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 `validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists commands separated by commas or newlines. Local mode prefers `PENDULUM_LOCAL_VALIDATION`. The agent runs tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs validation commands together. Review waits for required checks by default (`review_validation: checks`). Set `review_validation: local` to run commands too.
 
-Prefix a command with `serial:` to run it alone in order. If `pnpm check` includes tests, use `'pnpm check, named: pnpm test'` (quote the whole YAML value). Replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, so plans cannot cite it as a command proof. Doctor rejects lists containing only `named:` entries.
+Prefix a command with `serial:` to run it alone in order. In `'pnpm check, named: pnpm test'` (quote the YAML value), replies can name `pnpm test` with a file or filter. Pendulum never runs it whole, even in plan proofs. A whole command or required check must run the same tests. Doctor rejects lists containing only `named:` entries.
 
 Keep PR CI light. Run fast checks on `pull_request` and the full suite on `merge_group`. With a queue, doctor warns (`ci split`) on workflows lacking `if:`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) runs last. Failure starts a fix pass.
 
-A named test resolves a finding by failing before the fix and passing on the head. Doctor warns about runners that cannot select one test.
+A test resolves a finding by failing before the fix and passing on the head. For `named:`, the head output must show that only the requested tests ran and passed. Doctor warns about runners that cannot select one test.
 
 ## Generated files
 

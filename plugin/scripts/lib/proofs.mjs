@@ -97,15 +97,19 @@ export function proofFacts({ validation = [], ciChecks = [], withChecks = false,
 /** Whether a maintainer decision answered where `proof`'s entry is proved (`facts.decided`): it is proved there, whatever `by` the plan wrote. */
 const decidedOf = (proof, facts) => (facts.decided || []).some((d) => entryKey(d.entry) === entryKey(proof.entry));
 
+/** The starting-commit run takes the test command as written, even on an entry a maintainer answered. */
+const bareRunner = (proof, facts) => proof.test && facts.named.includes(sameCommand(proof.test.command)) ? proof.test.command : null;
+
 /**
  * Why `proof` (one of plan.json's, as parsePlan reads it) names what a stage with `facts` (proofFacts) does not run,
  * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a runner reserved for single
  * tests (`named`), a check not among its required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
  * records one, whichever comment it cites), an `unrun` command Pendulum runs here, and a `stage` proof with no `hosts`
  * (`no-hosts`, #1203). The plan's wording, never the
- * issue's: put back to the agent (ledger.mjs planExit), never a Question. An entry a decision answered names nothing amiss.
+ * issue's: put back to the agent (ledger.mjs planExit), never a Question. A decision settles the proof but cannot make a bare runner a focused test.
  */
 export function misnamedWhy(proof, facts) {
+  if (bareRunner(proof, facts)) return "named";
   if (decidedOf(proof, facts)) return null;
   if (proof.by === "command") {
     if (facts.commands.includes(proof.command)) return null;
@@ -202,7 +206,7 @@ export function proofRule(facts) {
  */
 export function misnamedText(list, facts) {
   const why = {
-    named: (u) => `its proof names ${tick(u.proof.command)}, marked \`named:\` for single tests only. Pendulum never runs it whole`,
+    named: (u) => `its proof names ${tick(bareRunner(u.proof, facts) ?? u.proof.command)}, marked \`named:\` for single tests only. Pendulum never runs it whole`,
     command: (u) => `its proof names the command ${tick(u.proof.command)}, not a validation command Pendulum runs here`,
     check: (u) => `its proof names the check ${tick(u.proof.check)}, not a required check here`,
     decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no maintainer decision answered Pendulum's Question about this entry`,
