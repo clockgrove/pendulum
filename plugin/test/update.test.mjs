@@ -649,6 +649,11 @@ test("#1933 an update required for validation reports why it cannot replace a ke
   assert.ok(up?.refused);
 });
 
+test("#1933 a required update says why a second merge of the same base cannot help", async () => {
+  const box = { expected: () => "pushed", passRefs: async () => ({ head: "pushed" }), refresh: async () => "base", updateOwed: async () => true };
+  assert.ok((await conflictUpdate(box, { last: "base", required: true }))?.refused);
+});
+
 test("an answer keeps a checkout whose head differs from the pushed head", async () => {
   const box = { expected: () => "pushed", passRefs: async () => ({ head: "local" }) };
   assert.deepEqual(await conflictUpdate(box, { beforePass: true }), { skipped: true });

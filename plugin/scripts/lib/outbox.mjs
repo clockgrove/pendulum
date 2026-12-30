@@ -2269,6 +2269,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
         return e.mode === "100644" || e.mode === "100755" ? blob(e.sha) : undefined;
       },
       exists: (p) => ls.code !== 0 || entries.has(p) || dirs.has(p),
+      isFile: (p) => entries.has(p),
       list: (name) => [...entries.keys()].filter((p) => p.split("/").at(-1) === name),
       link: async (p) => (entries.get(p)?.mode === "120000" ? blob(entries.get(p).sha) : null),
     };

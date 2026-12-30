@@ -2360,7 +2360,13 @@ export async function stageScripts(inputs, outbox, on, checkout) {
     const absent = (await scriptFindings(outbox, head, runs)).filter((c) => c.why !== null);
     const base = !absent.length || head === outbox.base ? absent : await scriptFindings(outbox, outbox.base, absent);
     const failures = base.filter((c) => c.why);
-    if (failures.length) return block(failures.map(({ row, command, why }) => scriptFailure(row, command, why)));
+    if (failures.length) {
+      const onTrunk = outbox.trunk && outbox.trunk !== outbox.base ? await scriptFindings(outbox, outbox.trunk, failures) : [];
+      const late = new Set(onTrunk.filter((c) => c.why === null).map((c) => c.command));
+      return block(failures.map(({ row, command, why }) => late.has(command)
+        ? FAIL(row, `${command}: ${why}`, "bring the branch this one is built on up to date with the default branch, which has the script")
+        : scriptFailure(row, command, why)));
+    }
     const supplied = base.filter((c) => c.why === null);
     scripts.behind = supplied.length > 0 && await outbox.updateOwed();
     scripts.setup = scripts.behind && supplied.some((c) => c.setup);
@@ -2654,7 +2660,7 @@ export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(
   if (install.length) out.push(WARN("install files", `the install command runs ${listed(install)}, which Pendulum cannot resolve to repository files, so a fix pass may change no file its scope does not name`, "name each file literally in the install command, or move the command into a script file"));
   if (!inputs.setup) return out;
   const guard = io && await setupGuard(inputs.setup, io);
-  const runs = guard ? { guard, files: guard.named.filter(io.exists) } : await setupRuns(inputs.setup, checkout, env);
+  const runs = guard ? { guard, files: guard.named.filter(io.isFile) } : await setupRuns(inputs.setup, checkout, env);
   return setupFileRows(runs, list, out);
 }
 

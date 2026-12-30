@@ -169,6 +169,12 @@ test("#1933 a resumed branch cannot take a validation script its blocker lacks",
   const result = await workRebase(work, st, { ...tree, stacked: true }, on);
   assert.equal(result, null);
   assert.equal(calls[0].cause, "setup");
+  // The way on differs where the default branch has the script: the blocker's branch takes it from there.
+  const { fix } = calls[0];
+  calls.length = 0;
+  outbox.treeIo = () => ({ read: (path) => path === "package.json" ? "{}" : null });
+  await workRebase(work, st, { ...tree, stacked: true }, on);
+  assert.notEqual(calls[0].fix, fix);
 });
 
 test("unread blockers skip before the branch moves", async () => {

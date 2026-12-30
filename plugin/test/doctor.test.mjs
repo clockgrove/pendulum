@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commandCheck, jobRepositoryChecks, stageScripts, actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, githubChecks, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
+import { setupFilesCheck, commandCheck, jobRepositoryChecks, stageScripts, actionsReadCheck, ciSplitCheck, sameOnPrAndQueue, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, githubChecks, jobTokenCheck, linuxRunner, mergeTickCheck, namedTestChecks, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText, LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
 import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
@@ -52,7 +52,7 @@ function scriptTrees() {
     base: "base", trunk: "base", expected: () => "branch", updateOwed: () => true,
     git: ([cmd]) => ({ code: 0, stdout: cmd === "ls-tree" ? ".gitattributes\0output\0" : "output\0pendulum-generated\0set\0output\0pendulum-check\0unit\0" }),
     treeIo: (rev) => ({
-      exists: (path) => path === "package.json",
+      isFile: (path) => path === "package.json",
       read: (path) => path === "package.json" ? JSON.stringify({ scripts: rev === "base" ? { verify: "true" } : {} }) : null,
     }),
   };
@@ -62,6 +62,17 @@ const checkedScripts = (inputs) => stageScripts({ pathChecks: "unit: true", ...i
 
 test("#1933 a directory created during install needs no script verdict or merge", async () => {
   const scripts = await checkedScripts({ validation: ["pnpm --dir generated run x"] });
+  assert.equal(scripts?.behind, false);
+});
+
+test("#1933 a setup that names a folder needs no protected path for it", async () => {
+  const io = { read: () => null, link: () => null, list: () => [], exists: () => true, isFile: () => false };
+  const rows = await setupFilesCheck({ inputs: { setup: "pip install -e ./backend" }, checkout: tmpdir(), list: [], io });
+  assert.deepEqual(rows.filter((r) => r.status === "FAIL"), []);
+});
+
+test("#1933 a branch that holds the whole base and took the script out owes no update", async () => {
+  const scripts = await stageScripts({ pathChecks: "unit: true", validation: ["npm run verify"] }, { ...scriptTrees(), updateOwed: () => false }, {}, tmpdir());
   assert.equal(scripts?.behind, false);
 });
 
@@ -137,7 +148,6 @@ test("#1914: the independent checks start before any answer and keep row order w
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {
-  const { setupFilesCheck } = await import("../scripts/doctor.mjs");
   const { protectSetup } = await import("../scripts/setup.mjs");
   const dir = mkdtempSync(join(tmpdir(), "pendulum-setup-files-"));
   mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
