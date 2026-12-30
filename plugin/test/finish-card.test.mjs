@@ -73,8 +73,12 @@ test("finish card: filing labels and issue type can arrive separately before act
     assert.deepEqual([d.started, d.time.wallMs, d.time.parts.draft, d.holds], [release.created_at, Date.parse(d.merged) - Date.parse(release.created_at), 0, []]);
     assert.equal(labelTime(issue, [draft, { ...filed, created_at: draft.created_at }, release]), release.created_at);
     assert.equal(labelTime(issue, [filed, { ...draft, actor: { ...filed.actor, id: 1, login: "another-writer" } }, release]), filed.created_at);
-    const running = { ...priority, label: { name: "pendulum:running" }, actor: bot };
-    assert.equal(labelTime(issue, [filed, running, draft, release]), filed.created_at);
+    // Links made while filing are part of it. Pendulum's own label says the clock was already running.
+    const links = ["parent_issue_added", "blocked_by_added"].map((event) => ({ ...type, event }));
+    assert.equal(labelTime(issue, [filed, ...links, draft, release]), release.created_at);
+    for (const name of ["pendulum:running", "pendulum:queued"]) {
+      assert.equal(labelTime(issue, [filed, { ...priority, label: { name } }, draft, release]), filed.created_at);
+    }
   }));
 // A stage's spend line (logic.mjs spendMarker), as a local or cloud sandbox stage writes it into its progress comment.
 const spendLine = (v) => `<!-- pendulum:spend ${JSON.stringify(v)} -->`;

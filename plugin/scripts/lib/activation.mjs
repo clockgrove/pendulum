@@ -1,4 +1,5 @@
 import { STATE_LABELS } from "./logic.mjs";
+import { PR_STATUS } from "./pr-status.mjs";
 
 export const DRAFT_LABEL = "pendulum:draft";
 /** The label a person applies to restart an Objective from its issue's current text, in any state. */
@@ -50,13 +51,14 @@ export function resumePair(timeline, added, removed) {
   return removed?.event === "unlabeled" && sameActor(added.actor, removed.actor) && timeline[timeline.indexOf(added) + 1] === removed;
 }
 
-/** GitHub stamps the filer's labels and other creation events separately. Only filing metadata may precede Draft. */
+/** GitHub stamps the filer's labels and other creation events separately. Only filing metadata may precede Draft:
+ * a state or status label says Pendulum had already taken the Objective up. */
 function draftFiledTogether(events, issue, objective, draft) {
   if (!sameActor(issue?.user, objective.actor) || !sameActor(issue.user, draft.actor)) return false;
   const ordered = events.filter((e) => Number.isFinite(Date.parse(e?.created_at))).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return ordered.slice(0, ordered.indexOf(draft)).every((e) =>
-    ["assigned", "milestoned", "added_to_project", "issue_type_added"].includes(e.event) ||
-    (e.event === "labeled" && !Object.hasOwn(STATE_LABELS, e.label?.name) && e.label?.name !== RESTART_LABEL));
+    ["assigned", "milestoned", "added_to_project", "issue_type_added", "parent_issue_added", "blocked_by_added"].includes(e.event) ||
+    (e.event === "labeled" && !Object.hasOwn(STATE_LABELS, e.label?.name) && !Object.hasOwn(PR_STATUS, e.label?.name) && e.label?.name !== RESTART_LABEL));
 }
 
 /**

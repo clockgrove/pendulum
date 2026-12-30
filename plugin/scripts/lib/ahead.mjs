@@ -6,9 +6,9 @@
 // stage reads its base from it, reconcile reads the hold it lifts, and people read what the Objective waits for.
 import { prComment, rest } from "./github.mjs";
 import { lastRecord, marker, recordLine } from "./logic.mjs";
+import { BUILT_AHEAD_LABEL } from "./pr-status.mjs";
 
-/** The status label of an Objective built ahead whose draft PR waits for its blocker to close (reconcile.mjs PR_STATUS). */
-export const BUILT_AHEAD_LABEL = "pendulum:built-ahead";
+export { BUILT_AHEAD_LABEL };
 /** The event of the wait a stage built ahead ends in (its `waiting` exit record), and of reconcile's wait on it. */
 export const BLOCKER_EVENT = "blocker";
 
