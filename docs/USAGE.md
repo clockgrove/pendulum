@@ -70,7 +70,7 @@ Several Objectives that deliver one goal are a project. Its parent is an Objecti
 - **Lines:** a sub-issue's review judges the parent's lines that count on it; one not delivered is a finding. `pendulum status` names the lines planned nowhere.
 - **Deletions:** a sub-issue whose PR deletes a file an open line of its parent needs is blocked by the open sibling delivering the line. With none, a review finding: keep the file; take the line out and say so on the parent; or file an Objective for it and mark the PR ready once the parent's compare names it. Edits and moves never are. A compared project's first PR deleting files is listed again: anything unasked is a finding.
 - **Removals:** every review names removed behaviour; an unasked loss is a finding.
-- **Speed:** tuned last, by one Objective that measures the whole.
+- **Speed:** tuned last, by one Objective that improves one measured number.
 - **Prove:** the parent shows Waiting while a sub-issue is open; once none is, it proves every line on the whole and builds a small missing piece; only taking a line out of the list drops it.
 
 Objectives linked by dependencies, with no parent, are read together once; nothing waits or asks. If they serve one goal, a comment drafts the parent to file with them as sub-issues; `pendulum status` shows it.

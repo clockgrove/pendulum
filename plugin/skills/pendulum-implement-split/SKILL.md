@@ -28,6 +28,18 @@ An implementer sees only its brief: give it the item, the files it owns, the con
 - Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
 - Commit as you go on `pendulum/<issue>`, naming the checklist item.
 
+## Making something faster
+
+When an entry asks for speed or lower cost, climb towards one number:
+
+1. **Pick the number** somebody waits or pays for, and one command that measures it on input of real size. On a busy machine, processor time or a count (queries, requests) is steadier than the clock.
+2. **Measure first**, several times: the spread between runs is the smallest gain you can claim. List what must not get worse: results, tests, memory, other waits.
+3. **Profile, then change one thing**, the biggest cause first.
+4. **Measure again.** Keep the change only if it gains more than the spread and nothing listed got worse; else take it out. Note every try.
+5. **Repeat** from the profile: the biggest cause has moved. Stop at the entry's limit, or when the next gain is not worth its code.
+
+Never win by measuring less (smaller input, skipped tests, a warm cache users will not have). Check the result on input you did not tune on. Keep the measuring command in the repository; pr.md gives the first number, the last and the tries.
+
 ## Parts
 
 Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix each `Finding:` line in the design note, in this part's code and theirs. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json.
