@@ -250,6 +250,9 @@ export function toolchainFile(path, paths = []) {
   return paths.some((rule) => protectedCovers(rule, p));
 }
 
+/** Names the fix-pass fence reads from a plan, including a manifest that puts its adjacent lockfile in scope. */
+export const fenceFile = (path, { toolchain, toolchainPaths } = {}) => toolchainFile(path, toolchainPaths) || MANIFESTS.has(fileName(path)) || !!toolchain?.paths.includes(path);
+
 // Dependency lists an install command reads (`pip install -r requirements.txt`): a fix pass adding a dependency changes
 // one, so commandPaths leaves them out. Lockfiles stay toolchain through toolchainFile. A list is a `.txt` or `.in` file
 // named requirements or constraints (`requirements-dev.txt`, `dev-requirements.txt`, `test_constraints.in`) or under a
@@ -892,7 +895,7 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
 /**
  * The toolchain files (toolchainFile) a fix pass changed that its scope does not reach; outbox.mjs fences the pass with
  * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path in `scoped` (the files the
- * plan's items list in plan.json as the plan comment recorded them before the first fix pass, ledger.mjs planFilesOf, and the files of the review
+ * plan comment records before the first fix pass, and the files of the review
  * comments the pass answers, GitHub's `path`: never a path someone's or the model's prose names), and a lockfile beside
  * one of its own manifests (LOCK_PAIRS) that is in scope: changed before, scoped, or changed by this pass too (a manifest is not toolchain, so a pass adding a
  * dependency may change it, and its lockfile follows). A workspace's root lockfile (`workspaces`, from

@@ -3,11 +3,13 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { doneIn, ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, partsBlock, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
-import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
+import { doneIn, ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, partsBlock, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles, planJsonListing } from "../scripts/lib/ledger.mjs";
+import { FILES_MAX } from "../scripts/lib/overlap.mjs";
+import { fenceChanges } from "../scripts/lib/outbox.mjs";
+import { COMMENT_MAX, inFiles, planEdits, planOf, planScope, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
-import { acceptanceEntries, entryKey, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
+import { acceptanceEntries, entryKey, fixScopeRefused, mergeChecked, setupPaths, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
 import { closingBook, ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
@@ -171,32 +173,121 @@ test("the plan comment never passes GitHub's limit: the plan text is cut, the le
   assert.match(exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX + 1 }, (_, n) => long(n)) }) }).fault, /split the Objective/);
 });
 
-test("a plan whose items name more files than the plan comment can record Blocks; the most that stand still fit it", () => {
+const paths = (n, dir = "src") => Array.from({ length: n }, (_, k) => `${dir}/${k}.mjs`);
+const comment = (body) => ({ id: 1, user: { login: "pendulum[bot]" }, body });
+
+test("#1986: 409 deletions beside eleven smaller items leave room for the plan on delivery", () => {
   setSelf("pendulum[bot]");
-  const path = (n) => `src/${"d".repeat(50)}/${n}.mjs`;
-  const planned = (n) => text({ items: [{ ...item("i1", ["1", "2", "B"]), files: Array.from({ length: n }, (_, k) => path(k)) }] });
-  const at = (n) => exitOf({ planText: planned(n) });
-  let [lo, hi] = [1, 2000];
-  while (hi - lo > 1) [lo, hi] = at((lo + hi) >> 1).fault ? [lo, (lo + hi) >> 1] : [(lo + hi) >> 1, hi];
-  // One more file than the most that stand, and nothing else, is the plan's fault.
-  assert.deepEqual([at(lo).fault, at(hi).kind, hi], ["", "plan", lo + 1]);
-  // The most that stand: their files line and the ledger written with a plan text past the limit, within it.
-  const posted = planWrite([], 7, planEdits.sync("é".repeat(70_000), null, planJsonFiles(planned(lo)))).body;
-  const body = planWrite([{ id: 1, user: { login: "pendulum[bot]" }, created_at: "2026-12-04T00:00:00Z", body: posted }], 7, planEdits.ledger(at(lo).ledger)).body;
-  assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
-  assert.deepEqual([planFilesOf(body)?.length, ledgerIn(body)], [lo, at(lo).ledger]);
+  const files = paths(409, `engine/${"d".repeat(48)}`);
+  const smaller = Array.from({ length: 11 }, (_, n) => ({ ...item(`i${n + 2}`, ["2", "B"]), files: paths(12, `lib/part${n}`), ...(n < 9 ? { done: 39 } : {}) }));
+  const planText = text({ items: [{ ...item("i1", ["1"]), files }, ...smaller] });
+  const end = exitOf({ planText, issue: 7, merged: { 39: { merged: true, head: "pendulum/7" } } });
+  assert.deepEqual([end.fault, end.delivers], ["", ["i1"]]);
+  const prose = "p".repeat(30_000);
+  const posted = planWrite([], 7, planEdits.sync(prose, null, planText));
+  const { body } = planWrite([comment(posted.body)], 7, planEdits.ledger(end.ledger));
+  assert.equal(planOf([comment(body)], 7).text.length, prose.length);
+  assert.equal(ledgerIn(body).items.flatMap((i) => i.files).length, FILES_MAX);
+  assert.equal(body.split(files[0]).length - 1, 1);
 });
 
-test("a booked item whose done the session took off counts its files: what revise lets stand, the plan comment holds", () => {
+test("#1986: escaped paths that exceed the record room are counted and left out", () => {
+  const files = paths(FILES_MAX, "<".repeat(100));
+  const end = exitOf({ planText: text({ items: [{ ...item("i1", ["1", "2", "B"]), files }] }) });
+  assert.equal(end.fault, "");
+  const [i] = end.ledger.items;
+  assert.ok(i.files.length > 0 && i.files.length < files.length);
+  assert.equal(i.files.length + i.filesOmitted, files.length);
+  assert.ok(Buffer.byteLength(ledgerLine(end.ledger)) <= COMMENT_MAX - 2048);
+});
+
+test("#1986: the fence's named files come first, then other open files, then merged files", () => {
+  const toolchain = setupPaths({ setup: "sh scripts/prepare.sh", install: "sh scripts/install.sh" });
+  const pathsToKeep = ["Cargo.lock", ".nvmrc", ".circleci/config.yml", "tools/pin", "web/package.json", ...toolchain.paths];
+  const files = [...paths(FILES_MAX), ...pathsToKeep];
+  const planText = text({ items: [PLAN.items[0], { ...item("i2", ["2", "B"]), files }], drop: [{ id: "i3", reason: "included in i2" }] });
+  const end = exitOf({ ledger: first(), planText, claim: ["i2"], parts: 1, toolchain, toolchainPaths: ["tools/"] });
+  const [merged, open] = end.ledger.items;
+  assert.deepEqual([merged.files, merged.filesOmitted, open.files.length], [[], 1, FILES_MAX]);
+  const { files: scoped } = planFilesOf(ledgerLine(end.ledger));
+  assert.deepEqual(fixScopeRefused([...pathsToKeep, "web/package-lock.json", ".npmrc"], { scoped, extra: toolchain.paths, paths: ["tools/"] }), [".npmrc"]);
+});
+
+test("#1986: a booked item stays out of the live plan even when the session takes its done off", () => {
+  assert.deepEqual(planJsonFiles(text(PLAN), first()), ["src/i2.mjs", "src/i3.mjs"]);
+});
+
+test("#1986: eleven small open lists fit whole beside 409 deletions, at sync and at exit", () => {
+  const small = Array.from({ length: 11 }, (_, n) => ({ ...item(`i${n + 2}`, ["2", "B"]), files: paths(12, `lib/${n}`) }));
+  const planText = text({ items: [{ ...PLAN.items[0], files: paths(409) }, ...small] });
+  const live = planWrite([], 7, planEdits.sync("plan", null, planText));
+  const [large, ...rest] = exitOf({ planText }).ledger.items;
+  assert.deepEqual(rest.map((i) => i.files), small.map((i) => i.files));
+  assert.deepEqual(large.files, paths(FILES_MAX - 11 * 12));
+  assert.deepEqual(planFilesOf(live.body).files, [...large.files, ...small.flatMap((i) => i.files)]);
+});
+
+const largeLedger = () => exitOf({ planText: text({ items: [{ ...item("i1", ["1", "2", "B"]), files: paths(409) }] }) }).ledger;
+
+test("#1986: the exit counts omissions from the hand-over even when a sync displaces another path", () => {
+  const ledger = largeLedger();
+  const plan = JSON.parse(planIn(ledger));
+  plan.items[0].files.push("Dockerfile");
+  const synced = ledgerIn(withLedger("plan", ledger, planJsonListing(text(plan), ledger)));
+  assert.equal(synced.items[0].filesOmitted, 210);
+  const end = exitOf({ ledger: synced, planText: text(plan) });
+  assert.equal(end.ledger.items[0].filesOmitted, 210);
+});
+
+test("#1986: a whole replacement list drops the omissions of the list it replaces", () => {
+  const ledger = largeLedger();
+  const plan = JSON.parse(planIn(ledger));
+  plan.items[0].files = ["src/replacement.mjs"];
+  delete plan.items[0].filesOmitted;
+  const end = exitOf({ ledger, planText: text(plan) });
+  assert.equal(end.ledger.items[0].filesOmitted, undefined);
+});
+
+test("#1986: a live plan and its ledger share one allowance even when the open files change", () => {
+  const ledger = first();
+  const files = ["src/i2.mjs", ...paths(FILES_MAX), "Dockerfile"];
+  const body = withLedger("plan", ledger, { files });
+  const { files: stored } = planFilesOf(body);
+  assert.equal(stored.length, FILES_MAX);
+  assert.equal(stored.at(-1), "Dockerfile");
+  assert.equal(body.split("src/i2.mjs").length - 1, 1);
+  assert.deepEqual(planFilesOf(withLedger("plan", ledger, { files: [] })).files, []);
+});
+
+function shortScope() {
   setSelf("pendulum[bot]");
-  const files = (tag, n) => Array.from({ length: n }, (_, k) => `src/${"d".repeat(50)}/${tag}${k}.mjs`);
-  const was = book(exitOf({ planText: text({ items: [item("i1", ["1"]), item("i2", ["2", "B"])] }) }).ledger, 40, ["i1"]);
-  for (const n of [300, 400]) {
-    const planText = text({ items: [{ ...item("i1", ["1"]), files: files("a", n) }, { ...item("i2", ["2", "B"]), files: files("b", n) }] });
-    const out = planExit({ ledger: was, planText, entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
-    if (out.fault) continue;
-    assert.doesNotThrow(() => withLedger("é".repeat(70_000), out.ledger, planJsonFiles(planText)), `${n} files each stood`);
-  }
+  const { body } = planWrite([], 7, planEdits.ledger(largeLedger()));
+  return planScope(planOf([comment(body)], 7), null);
+}
+
+test("#1986: an outside red cannot rule out an ordinary file missing from a short plan", () => {
+  const scope = shortScope();
+  const { notOwn } = fenceChanges(["src/408.mjs", ".nvmrc"], { ...scope, own: new Set(scope.planFiles) });
+  assert.deepEqual(notOwn, [".nvmrc"]);
+});
+
+test("#1986: an unresolved install still fences named commands when the plan is short", () => {
+  const toolchain = setupPaths({ setup: "sh scripts/setup.sh", install: "bash $INSTALLER" });
+  const scope = shortScope();
+  const { files } = fenceChanges(["src/408.mjs", "scripts/setup.sh"], scope, { toolchain });
+  assert.deepEqual(fixScopeRefused(files, { scoped: scope.planFiles, extra: toolchain.paths, unknown: toolchain.unresolved }), ["scripts/setup.sh"]);
+});
+
+test("#1986: a live list cut before the first ledger tells the fence it is short", () => {
+  setSelf("pendulum[bot]");
+  const planText = text({ items: [{ ...PLAN.items[0], files: paths(FILES_MAX + 1) }] });
+  const { body } = planWrite([], 7, planEdits.sync("plan", null, planText));
+  assert.equal(planScope(planOf([comment(body)], 7), null).planShort, true);
+});
+
+test("#1986: item texts alone can still exceed the record room", () => {
+  const items = Array.from({ length: ITEMS_MAX }, (_, n) => ({ ...item(`i${n + 1}`, ["1", "2", "B"]), text: "<".repeat(300), files: [] }));
+  assert.equal(exitOf({ planText: text({ items }) }).kind, "plan");
 });
 
 test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {

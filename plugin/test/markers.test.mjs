@@ -13,6 +13,7 @@ const OWNERS = {
   answer: ["lib/answers.mjs"],
   "asked-again": ["lib/answer-check.mjs"],
   block: ["lib/logic.mjs"],
+  "bug-miss": ["lib/finish-card.mjs", "lib/handoff.mjs"],
   "decision-spend": ["lib/logic.mjs"],
   "decisions-read": ["lib/logic.mjs"],
   exits: ["lib/reconcile.mjs"],

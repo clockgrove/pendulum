@@ -8,11 +8,12 @@
 // two heads conflict is a trial merge of the two (git merge-tree in a scratch mirror, siblingTrials), never a count of
 // shared files. A start beside a sibling that shares files says so on the issue. Files come only from structure
 // Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
-// plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
+// plan.json's items (ledger.mjs planFilesOf), never the plan's prose. An Objective with neither (a first run before
 // its plan) has unknown files: it overlaps nothing at its start.
 import { getCommit, getIssue, githubNow, inMergeQueue, labelRequest, listComments, listIssuesByLabel, listReviews, listTimeline, onDefaultBranch, openPrStates, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
+import { FILES_MAX } from "./ledger.mjs";
 import { PRIORITIES } from "./issue-meta.mjs";
 import { sameRepo, HOLD_LABEL, REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, lastRecord, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, priorityOf, quietRef, recordLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
@@ -23,8 +24,7 @@ import { drive } from "./steps.mjs";
 import { waitOut } from "./moment.mjs";
 import { noteWait } from "./tick-reads.mjs";
 
-/** At most this many paths are kept per Objective: a plan or a PR past it is read as its first ones. */
-export const FILES_MAX = 200;
+export { FILES_MAX };
 /**
  * The new trial merges one PR's judgement computes at most (a merge order's check): a pair of heads already merged in
  * this process is read from its cache and counts nothing, and each PR has its own bound, so early PRs never use up a

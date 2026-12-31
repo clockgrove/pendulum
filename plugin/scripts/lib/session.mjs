@@ -3257,13 +3257,11 @@ async function validationPasses({ kept, checkKind = "full", usageDir = null, che
     }
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
-    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's items list in plan.json (handoff.mjs scope `planFiles`).
-    const scope = io?.scope?.() ?? { plan: "", planFiles: [], decisions: [] };
     // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
     // command's red with no job lines, its output's end.
     // A red outside the change (#1223) fences the pass to the Objective's own files: its diff and the plan's.
     const outside = allOutside(v);
-    const fenced = { plan: scope.plan, planFiles: scope.planFiles ?? [], decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
+    const fenced = { ...io?.scope?.(), lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: fixFrom, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside, awaits };
     given.push(tail);
@@ -4136,7 +4134,7 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   // A Block on the account's usage limit or quota with no reset reported (Copilot's always; Codex's with no snapshot in its
   // rollout): the provider's structured refusal on a pass (usage.mjs noResetLimit), never its prose. Automatic account
   // choice passes that account over for a while. A bug pass cannot cause the Block.
-  const spent = exit === "blocked" && !usageLimit ? records.find((r) => !BUG_CALLS.includes(r?.label) && noResetLimit(r?.refusal))?.refusal : null;
+  const spent = exit === "blocked" && !usageLimit ? records?.find((r) => !BUG_CALLS.includes(r?.label) && noResetLimit(r?.refusal))?.refusal : null;
   const runs = (records || []).filter((r) => r && !r.decision);
   // Each harness's reading for its own account (#1077): the stage's, and a review's reviewer's on its own harness apart.
   const quota = stageQuota(records, reviewer?.harness ? harness : null);
@@ -4156,7 +4154,7 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   const result = {
     harness,
     harnessVersion,
-    model: ranSeen?.reviewer ?? merged.model ?? model ?? null,
+    model: mergeUsage(records?.filter((r) => !BUG_CALLS.includes(r?.label)))?.model ?? merged.model ?? model ?? null,
     // The Objective's three models as this stage ran them (choice.mjs ranWith), the harness, model and host labels that
     // chose them (none: the repository's defaults), the hosts its host labels opened, the worker's, the sub-agents' and the
     // reviewer's reasoning effort (null: the model's own), the reviewer's harness where it is not the work's (#1050) and the Pendulum
