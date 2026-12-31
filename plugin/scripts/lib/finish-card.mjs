@@ -21,7 +21,7 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
+import { checkRuns, getPr, issueTimeline, listComments, listReviewComments, ownHeadPrs, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr, upsertComment } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
@@ -1801,10 +1801,10 @@ const cardIo = (repo, n, opts, records) => async (step) => {
     case "comments":
       return listComments(repo, n, opts);
     case "timeline":
-      return (await rest(`repos/${repo.full}/issues/${step.number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+      return issueTimeline(repo, step.number, opts);
     case "pull": {
-      const [pr, t, reviews, reviewComments] = await Promise.all([getPr(repo, step.number, opts), rest(`repos/${repo.full}/issues/${step.number}/timeline?per_page=100`, { ...opts, paginate: true }), rest(`repos/${repo.full}/pulls/${step.number}/reviews?per_page=100`, { ...opts, paginate: true }), listReviewComments(repo, step.number, opts)]);
-      return { pr, timeline: t || [], reviews: reviews || [], reviewComments };
+      const [pr, t, reviews, reviewComments] = await Promise.all([getPr(repo, step.number, opts), issueTimeline(repo, step.number, opts), rest(`repos/${repo.full}/pulls/${step.number}/reviews?per_page=100`, { ...opts, paginate: true }), listReviewComments(repo, step.number, opts)]);
+      return { pr, timeline: t, reviews: reviews || [], reviewComments };
     }
     case "checks":
       return checkRuns(repo, step.sha, opts, { all: true });

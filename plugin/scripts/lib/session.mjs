@@ -59,6 +59,7 @@ import {
   ownComment,
   listReviewComments,
   listReviews,
+  issueTimeline,
   listTimeline,
   branchState,
   prComment,
@@ -882,13 +883,13 @@ export async function unreadNow(repo, { issue, prNumber, self }, opts, alsoRead 
 export async function answeredDuringJob(repo, { issue, prNumber, self, readAt, startedAt }, opts, jobRead = {}) {
   const { decisions, unread } = await unreadNow(repo, { issue, prNumber, self }, opts, jobRead);
   const writers = new Set(decisions.map((d) => String(d.author).toLowerCase()));
-  const events = (await rest(`repos/${repo.full}/issues/${prNumber}/timeline?per_page=100`, { ...opts, paginate: true }).catch(() => [])) || [];
+  const events = await issueTimeline(repo, prNumber, opts).catch(() => []);
   return answerDuring({ unread, writers, events, readAt, startedAt, self, local: backend().name === "local" });
 }
 
 /** When the PR last became a Question: its latest conversion to draft, else its creation (a Question opens as a draft). */
 export async function questionRaisedAt(repo, pr, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${pr.number}/timeline?per_page=100`, { ...opts, paginate: true }).catch(() => [])) || [];
+  const events = await issueTimeline(repo, pr.number, opts).catch(() => []);
   const drafted = events.filter((e) => e.event === "convert_to_draft").map((e) => e.created_at).sort();
   return drafted.at(-1) || pr.created_at;
 }

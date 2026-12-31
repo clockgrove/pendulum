@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
-import { addLabels, listComments, primeSelf, prComment, repoOf, rest } from "./github.mjs";
+import { addLabels, issueTimeline, listComments, primeSelf, prComment, repoOf } from "./github.mjs";
 import { isSelf, ownRecord, marker, protectedTouched, selfLogin, sameRepo } from "./logic.mjs";
 import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
@@ -38,7 +38,6 @@ export const pendulumCodeDirs = (home = homedir()) => [releasesDir(home), dirnam
 
 /** The routing label: an Objective carrying it belongs to a developer's local loop, and the Actions path leaves it alone. */
 export const LOCAL_LABEL = "pendulum:local";
-const issueTimeline = (repo, n, opts) => rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true });
 /** The marker of Pendulum's mark of the `labeled pendulum:local` event `id` on issue `n` (localRouteEvent, markLocalRoute). */
 export const localRouteMarker = (n, id) => marker(n, "local-route", String(id));
 

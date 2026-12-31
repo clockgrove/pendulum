@@ -10,7 +10,7 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
+import { CHECKS_APPEAR_MS, callEnd, contentOpen, labelsNow, blockedByRelations, findPr, findProject, getIssue, getPr, issueTimeline, listTimeline, moveCard, rest, listComments, primeWriters, githubNow, sharesReads, verifyAuthors } from "./github.mjs";
 import { withStageSections, BLOCK_NEXT, RESUME_REASONS, blockReasonOf, dependenciesRefused, knownWriter, marker, openBlockersOf, openChildrenOf, ownRecord, unverifiedApp, pinnedMaintainer, restartedAt, reviewRequestOf, selfLogin, spendParts, staleDecision, prQuestion } from "./logic.mjs";
 import { displayIO, displaySteps } from "./labels.mjs";
 import { drive } from "./steps.mjs";
@@ -1263,7 +1263,7 @@ export function sweepReview(facts, decision) {
 
 /** A PR's review cue for both the dispatcher and the launcher, from its current label and GitHub's timeline. */
 export async function reviewRequest(repo, pr, opts) {
-  const events = await rest(`repos/${repo.full}/issues/${pr.number}/timeline?per_page=100`, { ...opts, paginate: true });
+  const events = await issueTimeline(repo, pr.number, opts);
   return { pr: pr.number, draft: pr.draft, labelled: pr.review, ...reviewRequestOf(events, { labelled: pr.review }) };
 }
 

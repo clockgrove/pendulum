@@ -9,7 +9,7 @@
 // Objective that now says another. An edit by people who vouch for it is judged once per new text by the edit check
 // (edit-check.mjs): a wording-only edit keeps the plan; an edit anyone else made is never judged.
 import { createHash } from "node:crypto";
-import { collaboratorPermission, getIssue, graphql, issueTextChangedAt, labelersOf, primeSelf, rest } from "./github.mjs";
+import { collaboratorPermission, getIssue, graphql, issueTextChangedAt, issueTimeline, labelersOf, primeSelf } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { keptLine } from "./edit-check.mjs";
 import { activationEvents } from "./activation.mjs";
@@ -216,7 +216,7 @@ export async function startTime(events, label, trusted, issue) {
 
 /** When the issue's Objective was last started (startTime), read from its timeline: the label time a work stage plans by. */
 export async function startedAt(repo, issue, label, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${issue}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const events = await issueTimeline(repo, issue, opts);
   return startTime(events, label, goTrust(events, issue, labelTrust(repo, opts)));
 }
 
@@ -527,7 +527,7 @@ export async function routeAccountCheck({ repo, issue, harness, labels = [], env
  */
 export async function trustedRoutePin(repo, issue, opts, gh = {}) {
   const read = { permission: collaboratorPermission, ...gh };
-  const events = ((await (gh.timeline ?? ((r, n, o) => rest(`repos/${r.full}/issues/${n}/timeline?per_page=100`, { ...o, paginate: true })))(repo, issue, opts)) || [])
+  const events = ((await (gh.timeline ?? issueTimeline)(repo, issue, opts)) || [])
     .filter((e) => (e.event === "labeled" || e.event === "unlabeled") && typeof e.label?.name === "string" && e.label.name.toLowerCase().startsWith(ACCOUNT_LABEL_PREFIX))
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   const vouchedBy = new Map();
