@@ -22,8 +22,8 @@ function github(t, total, { refuse = false } = {}) {
   const asked = { rest: 0, graphql: 0 };
   const all = Array.from({ length: total }, (_, i) => ({ i, event: i % 2 ? "unlabeled" : "labeled", name: `l${i}` }));
   const actor = { login: "dev", id: 5, type: "User" };
-  const events = all.slice(0, SHOWN).map((e) => ({ id: e.i + 1, node_id: nodeId(e.i), url: `https://api.github.com/repos/o/r/issues/events/${e.i + 1}`, event: e.event, created_at: time(e.i), label: { name: e.name }, actor }));
-  const timeline = [...events, { id: 1, event: "commented", url: "https://api.github.com/repos/o/r/issues/comments/1", created_at: time(total + 2), user: actor, body: "x" }];
+  const events = all.slice(0, SHOWN).map((e) => ({ id: e.i + 1, node_id: nodeId(e.i), commit_url: null, event: e.event, created_at: time(e.i), label: { name: e.name }, actor }));
+  const timeline = [...events, { id: 1, event: "commented", created_at: time(total + 2), user: actor, body: "x" }];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const answer = (data, headers = {}) => new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json", ...headers } });
     if (!String(url).endsWith("/graphql")) {

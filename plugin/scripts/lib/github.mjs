@@ -2385,7 +2385,8 @@ async function eventsAfter(repo, number, since, opts) {
  */
 export async function issueTimeline(repo, number, opts) {
   const shown = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
-  const events = shown.filter((e) => e.url?.includes("/issues/events/"));
+  // An issue event names a commit or null; a comment, a review, a cross-reference and a commit have no such field.
+  const events = shown.filter((e) => e.commit_url !== undefined);
   if (events.length < EVENTS_SHOWN) return shown;
   const have = new Set(events.map((e) => e.node_id));
   const later = (await eventsAfter(repo, number, Date.parse(events.at(-1).created_at), opts)).filter((e) => !have.has(e.node_id));
