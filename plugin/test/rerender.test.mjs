@@ -302,7 +302,7 @@ test("findProject pages a recorded board's linked repositories until this one sh
   const owner = await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([{ id: "X", title: "other" }]), "owner projects": { id: "Q" } }, (s) => s.read));
   assert.deepEqual(owner.value, { id: "Q", repositoryId: "R_1" });
   assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refusal(502) }, (s) => s.read))).value, null, "an owner-side read that fails is no board");
-  // #1980: GitHub shows a token that may not see the boards an empty list, and refuses only the owner's side.
+  // #1980: GitHub may show a token that can't see the boards an empty list, and refuse only the owner's side.
   const refused = new GitHubError("graphql: m", 0, { errors: [{ type: "FORBIDDEN", message: "m" }] });
   assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refused }, (s) => s.read))).error, refused);
 });

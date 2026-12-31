@@ -3429,7 +3429,7 @@ export const NOT_FINE_GRAINED = "the local token must be a fine-grained token li
  */
 export const variablesRefusedLine = (status) => `the local token cannot read this repository's variables (HTTP ${status}), so its PENDULUM_* repository variables do not apply on this machine and the workflow's values stand; give the token Variables: read (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart`;
 /** What local mode says when its token cannot see the organization's Projects (dispatch.mjs boardOf). */
-export const boardRefusedLine = "the local token cannot read the project board, so its cards do not move and labels carry each Objective's state; to move them, give the token Organization permissions, Projects: Read and write (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart";
+export const boardRefusedLine = "the local token cannot read the project board, so its cards do not move and labels carry each Objective's state; to move them, on an organization's repository, give the token Organization permissions, Projects: Read and write (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart";
 /** How long a read refused for want of a permission stands before it is asked again with the same token (#1020). */
 const REFUSED_MS = 60 * 60_000;
 /** Whether a loop keeps a refusal without asking: the same token, refused less than REFUSED_MS ago. */
