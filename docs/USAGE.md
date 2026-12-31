@@ -262,9 +262,9 @@ An Objective's known files are its open PR's and plan.json items' `files`; befor
 
 With `auto_merge`, Pendulum orders its PRs by priority (P0, P1, P2, none), then first review request.
 
-- **Conflicts** make a finished PR wait only for a sibling ahead that can merge now. A lower priority waits outside the queue for a conflicting P0 that's ready or queued. A send-back waits for active conflicting siblings ahead and any about to merge. An unfinished PR keeps its place and its rebase is uncounted. After `rebase_limit` counted send-backs in 24 hours, Pendulum Blocks.
+- **Conflicts** make a finished PR wait only for a sibling ahead that can merge now. A lower priority waits outside the queue for a conflicting P0 that's ready or queued. A rebase waits only for conflicting siblings that can merge now, never for one in work or review. A PR that others merge ahead of keeps its place, its rebase uncounted. After `rebase_limit` counted send-backs in 24 hours, Pendulum Blocks.
 - **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge singly; the turn-holder gets update-branch when behind.
-- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head; a merge's wait also when it goes back to work, a rebase's when that sibling's own rebase waits. Never on a timer.
+- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, gets a new head or goes back to work. Never on a timer.
 - **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
 Without `auto_merge`, send-backs skip the order. Progress comments give each rebase's cost. For Objectives sharing an area, add a dependency or `max_concurrent: 1`.

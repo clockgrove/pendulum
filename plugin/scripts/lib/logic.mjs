@@ -3061,8 +3061,7 @@ function acceptanceRead(body) {
 // ------------------------------------------------------- no-queue fallback
 
 /** Send-backs for a rebase one Objective gets in REBASE_WINDOW_MS before it Blocks, by default (the rebase_limit setting):
- * a batch of five parallel Objectives on one area has at most four siblings merging ahead of it, plus one merge from
- * outside the batch. */
+ * those of a PR that others merged ahead of count nothing (act.mjs `overtaken`), so these are a finished PR's own. */
 export const REBASE_LIMIT = 5;
 export const REBASE_WINDOW_MS = 24 * 3600_000;
 

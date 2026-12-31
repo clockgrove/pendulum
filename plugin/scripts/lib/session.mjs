@@ -5843,7 +5843,7 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
  * the worker rebases it, and which of the `limit` send-backs in 24 h (rebase_limit) this is (`recent`, rebaseMarkers:
  * the ones before it that pushed), also in the marker's record `{at, n, limit, on, after}` (`at` when it was sent back;
  * `on` what the PR waited on: "conflict" or "behind"; `after` the sibling the merge order held it for until now, `{issue, pr}`, overlap.mjs orderWaitOn; `overtaken`
- * when the PR was not finished at that head, overlap.mjs finishedAt: it counts toward no limit, #1657), which
+ * when the PR was not finished at that head, overlap.mjs finishedAt, or the merge order held it: it counts toward no limit, #1657, #1977), which
  * `pendulum status` and the count of Pendulum's updates of the PR read (updates.mjs sendBacksOf).
  */
 export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null, overtaken = false, restack = false) {
@@ -5852,7 +5852,7 @@ export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after 
   // Built ahead (#1729): every issue that blocked it has closed, and its own commits go onto the default branch. No
   // rebase of the rebase limit's: nothing fell behind.
   if (restack) return line({ n: recent, limit, on: "blocker", overtaken: true }, `every issue that blocked this one has closed; sending the branch, built ahead on its blocker's pull request, to the worker to put its own commits onto ${base} and validate them there. Then its review starts (this counts toward no rebase limit).`);
-  const count = overtaken ? "other PRs merged while this one was not ready to, so it does not count toward the rebase limit" : `rebase ${recent + 1} of at most ${limit} in 24 h`;
+  const count = overtaken ? "other PRs merged first, so it does not count toward the rebase limit" : `rebase ${recent + 1} of at most ${limit} in 24 h`;
   const dirty = pr.mergeable_state === "dirty";
   return line({ n: recent + (overtaken ? 0 : 1), limit, on: dirty ? "conflict" : "behind", ...(after ? { after } : {}), ...(overtaken ? { overtaken } : {}) }, `the branch ${dirty ? "conflicts with" : "is behind"} ${base} after other PRs merged; sending it back to the worker to rebase and revalidate (${count}; the issue's progress comments show each rebase's cost).`);
 }
