@@ -16,16 +16,15 @@ import { HOLD_MAX_MS } from "./holds.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { COPILOT_CREDIT_USD } from "./usage.mjs";
 
-const opus = { model: "claude-opus-5-6", effort: "xhigh" };
-
 /**
- * The first pass uses the resolved reviewer settings. Claude's bug pass and fallback share one pin.
+ * The first pass uses the resolved reviewer settings. Claude's bug pass has a pin of its own: `high` finds about
+ * 85% of what `xhigh` does at 60% of its cost (bench/review-replay.mjs --bug).
  * Each reviewer call passes its effort directly. Codex defaults to its reviewer agent's high effort.
  * An Opus reviewer defaults to xhigh (reviewerEffortOf). Fable and Copilot keep the CLI default.
  * The implementer's effort is pinned in the agent file (checkout.mjs pinEffort).
  */
 export const MODEL_DEFAULTS = {
-  claude: { model: "claude-opus-5-6", subagent_model: "claude-sonnet-5-6", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: opus.model, reviewer_fallback_effort: opus.effort, bug: opus, effort: "medium" },
+  claude: { model: "claude-opus-5-6", subagent_model: "claude-sonnet-5-6", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-6", reviewer_fallback_effort: "xhigh", bug: { model: "claude-opus-5-6", effort: "high" }, effort: "medium" },
   codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };

@@ -86,7 +86,7 @@ test("a trusted label changes the instructions of the same call", () => {
 
 test("Claude uses the bug model and effort even with another reviewer selected", () => {
   const { model, effort } = bugRequest(brief, inputs);
-  assert.deepEqual([model, effort], ["claude-opus-5-6", "xhigh"]);
+  assert.deepEqual([model, effort], ["claude-opus-5-6", "high"]);
 });
 
 test("a checkout cannot overwrite Claude's bug model with the first pass's", () => {

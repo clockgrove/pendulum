@@ -1,6 +1,6 @@
 # The bug pass
 
-On the first review of every PR, give the `bug-reviewer` agent the same inputs and absolute reviewer skill path as the first pass. Have it follow only "Bug pass" in `<plugin root>/skills/pendulum-review-pr/reference.md`. When `pendulum issue` confirms `pendulum:foundation`, ask it to include "Foundation review" in that pass. Never give it the first pass's answer. Claude uses `claude-opus-5-6` at `xhigh`. Codex and Copilot use the reviewer's model and effort.
+On the first review of every PR, give the `bug-reviewer` agent the same inputs and absolute reviewer skill path as the first pass. Have it follow only "Bug pass" in `<plugin root>/skills/pendulum-review-pr/reference.md`. When `pendulum issue` confirms `pendulum:foundation`, ask it to include "Foundation review" in that pass. Never give it the first pass's answer. Claude uses `claude-opus-5-6` at `high`. Codex and Copilot use the reviewer's model and effort.
 
 Put the answer under `bug` in the first pass's JSON.
 
