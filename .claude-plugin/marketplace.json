@@ -12,7 +12,7 @@
         "source": "git-subdir",
         "url": "https://github.com/clockgrove/pendulum.git",
         "path": "plugin",
-        "ref": "v1.6.18"
+        "ref": "v1.6.19"
       },
       "description": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want: it writes and files a GitHub issue. Say start and walk away: an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
       "category": "development",

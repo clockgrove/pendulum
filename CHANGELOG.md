@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.19](https://github.com/clockgrove/pendulum/releases/tag/v1.6.19) · 2026-12-31
+
+- **A PR that needs a rebase no longer waits for one that can't merge yet** ([#1977](https://github.com/clockgrove/pendulum/issues/1977)). It waits only for a conflicting PR that can merge now, as a merge does, so it gets its rebase and its review while the other one is still in work. When others merge first, the extra rebase never counts toward `rebase_limit`.
+- **The README and guide say how Objectives get written** ([#1975](https://github.com/clockgrove/pendulum/issues/1975)): you tell your agent what you want, it writes and files the Objective, and you say start.
+
 ### [1.6.18](https://github.com/clockgrove/pendulum/releases/tag/v1.6.18) · 2026-12-30
 
 - **Drafts are checked against the code before several start** ([#1972](https://github.com/clockgrove/pendulum/issues/1972)). `pendulum-file` has a fresh agent read a batch's texts with the code and the writing rules open. It suggests new wording, joins and splits, each with the line behind it, and the session that wrote the texts decides. It costs about 25 cents an Objective.
