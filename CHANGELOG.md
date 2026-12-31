@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.6
 
+### [1.6.20](https://github.com/clockgrove/pendulum/releases/tag/v1.6.20) · 2026-12-31
+
+- **A long issue no longer hides its newest labels** ([#1982](https://github.com/clockgrove/pendulum/issues/1982)). GitHub shows the local loop's token and the App only an issue's oldest 310 events, so on a long one a `pendulum:restart` by someone who can push was refused. Pendulum now reads the newer ones too, and a label whose event it can't find yet waits for the next tick.
+- **A project board the local loop can't read is said once, with the fix** ([#1980](https://github.com/clockgrove/pendulum/issues/1980)). `pendulum doctor` now checks the board with the loop's own token, where it passed before on yours.
+
 ### [1.6.19](https://github.com/clockgrove/pendulum/releases/tag/v1.6.19) · 2026-12-31
 
 - **A PR that needs a rebase no longer waits for one that can't merge yet** ([#1977](https://github.com/clockgrove/pendulum/issues/1977)). It waits only for a conflicting PR that can merge now, as a merge does, so it gets its rebase and its review while the other one is still in work. When others merge first, the extra rebase never counts toward `rebase_limit`.
