@@ -286,7 +286,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * - `running`: {stage, kind, rebase, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since;
  *   kind and rebase: progressNowOf's, a rebase's `sendBack` the PR's newest send-back count, sendBackOf: `f.sendBack`);
  * - `waiting-on`: {issue, issues, why, since, url, wait, on}: a sibling's PR ahead in the merge order that Pendulum's
- *   overlap note records (`wait` its kind: rebasewait, queuewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
+ *   overlap note records (`wait` its kind: rebasewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
  *   PR), an open dependency (blocked by), or the blocker an Objective is built ahead on (`builtAhead`, ahead.mjs); each
  *   issue named as blockers are;
  * - `base-waiting`: {jobs, branch, sha, commands, outside?, shared?, pr, url, stuck, passes, command}: a red outside the change or the
@@ -330,8 +330,7 @@ const orderWait = (w) => WAIT_KINDS.includes(w?.kind) && !!w.on;
 const sibling = (w) => `#${w.on}${w.pr ? ` (PR #${w.pr})` : ""}`;
 /** What each merge-order wait holds, in words (Pendulum's overlap note records it). */
 const ORDER_WHY = {
-  rebasewait: (w) => `its rebase waits for ${sibling(w)}, ahead of it in the merge order, which its change conflicts with (Pendulum's overlap note)`,
-  queuewait: (w) => `its rebase waits for ${sibling(w)}, which is merging and which its change conflicts with (Pendulum's overlap note)`,
+  rebasewait: (w) => `its rebase waits for ${sibling(w)}, which can merge now and which its change conflicts with (Pendulum's overlap note)`,
   mergewait: (w) => `its merge waits for ${sibling(w)}, ahead of it in the merge order, which its change conflicts with (Pendulum's overlap note)`,
   turnwait: (w) => `it waits its turn behind ${sibling(w)}: the default branch requires up-to-date branches and has no merge queue (Pendulum's overlap note)`,
 };
