@@ -103,14 +103,15 @@ test("#277: an Objective's planned files are its plan.json open items' `files`, 
   // Prose a model may write about files, a `Files:` line and a table included: none of it is a file list.
   const prose = "## Plan\n1. Parser\n   Files: src/other.ts\n\n| File |\n| --- |\n| src/table.ts |";
   const comment = (body) => ({ id: 1, user: { login: SELF, type: "Bot" }, created_at: "2026-12-14T00:00:00Z", body });
-  const posted = planWrite([], 7, planEdits.sync(prose, null, planJsonFiles(planJson))).body;
+  const posted = planWrite([], 7, planEdits.sync(prose, null, planJson)).body;
   assert.deepEqual(planOf([comment(posted)], 7).files, ["src/parse.ts", "docs/usage.md", "test/fixtures/env.ts"], "an item marked done is delivered; [] names none");
   assert.equal(planOf([comment(posted)], 7).text, prose, "the files line is no part of the plan text");
   assert.deepEqual(planOf([comment(planWrite([], 7, planEdits.sync(prose, null)).body)], 7).files, [], "plan.md alone names no file");
   // A plan.json that does not read keeps what the comment recorded; one that reads replaces it.
   assert.equal(planJsonFiles("{"), null);
-  assert.equal(planWrite([comment(posted)], 7, planEdits.sync(prose, null, planJsonFiles("{"))), null, "nothing to write");
-  assert.deepEqual(planOf([comment(planWrite([comment(posted)], 7, planEdits.sync(prose, null, [])).body)], 7).files, []);
+  assert.equal(planWrite([comment(posted)], 7, planEdits.sync(prose, null, "{")), null, "nothing to write");
+  const empty = JSON.stringify({ items: [item("i1", [])] });
+  assert.deepEqual(planOf([comment(planWrite([comment(posted)], 7, planEdits.sync(prose, null, empty)).body)], 7).files, []);
   // What reads them: the overlap joins them with the PR's changed files; the fix-pass fence takes them with the plan it
   // hands, and none when it hands no plan (another text's).
   assert.deepEqual(filesKnown(["src/parse.ts", "README.md"], [comment(posted)], 7), ["src/parse.ts", "README.md", "docs/usage.md", "test/fixtures/env.ts"]);

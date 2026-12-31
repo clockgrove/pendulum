@@ -2159,7 +2159,7 @@ async function main() {
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
         const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
-        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebase.mode, pr: st.pr.number, issue, merged: await donePrs(repo, planText, ledger, token), followed: mergedPartsOf(exits), facts: rebase.mode ? null : facts, held: decision.unprovenEntries });
+        return planExit({ ledger, planText, entries, claim, ...outbox.planFence(), exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebase.mode, pr: st.pr.number, issue, merged: await donePrs(repo, planText, ledger, token), followed: mergedPartsOf(exits), facts: rebase.mode ? null : facts, held: decision.unprovenEntries });
       };
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: st.checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       const reask = async (prompt) => {
