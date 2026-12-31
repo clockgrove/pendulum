@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { graphqlRefused, CHECKS_APPEAR_MS, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, labelScope, labelsNow, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment, contentHeld } from "./lib/github.mjs";
+import { graphqlRefused, CHECKS_APPEAR_MS, ownComment, issueTimeline, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, labelScope, labelsNow, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment, contentHeld } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { contentHold } from "./lib/content-hold.mjs";
@@ -1334,7 +1334,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     for (const issue of restarts) {
       const n = issue.number;
       const ev = await labeledBy(repo, n, RESTART_LABEL, opts).catch(() => undefined);
-      if (ev === undefined) {
+      // The label is on, so an event put it there: none found is one not seen, never someone who may not restart.
+      if (!ev) {
         restarting[n] = "restarting: its restart's label event is unread; next tick";
         retry(`#${n}'s restart time`);
         continue;
@@ -1342,14 +1343,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       // Who may restart (mayGo): a person who can push, or a pinned maintainer. A permission read that fails for now is no
       // answer ("unread": the restart waits for the next tick); a Bot or App, a person GitHub does not know (404) or one
       // below write is refused.
-      const allowed = dryRun || (await mayGo(ev?.actor));
+      const allowed = dryRun || (await mayGo(ev.actor));
       if (allowed === "unread") {
         restarting[n] = "restarting: who applied the restart could not be checked; next tick";
         retry(`#${n}'s restart permission`);
         continue;
       }
       if (!allowed) {
-        const who = ev?.actor?.login || "someone";
+        const who = ev.actor?.login || "someone";
         log(`  #${n}: ${RESTART_LABEL} by ${who}, who cannot push and is no maintainer the workflow names: ignored, the label taken off`);
         const note = restartRefusedNote(n, ev);
         await upsertComment(repo, n, note.key, note.body, opts).catch((e) => log(`  #${n}: restart refusal note: ${String(e?.message || e).slice(0, 120)}`));
@@ -1357,7 +1358,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
         continue;
       }
-      const since = ev?.at || new Date().toISOString();
+      const since = ev.at;
       if (restartWaits(since, Date.now()) && mayRun(issue)) {
         restarting[n] = "restarting: its running stage stops first";
         due(n, "retry", Date.now() + RETRY_WAKE_MS);
@@ -2935,8 +2936,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
                     const exits = exitsOf(comments, number).records;
                     const whole = wholeStands(exits);
                     if (whole || !pr?.merged_at) return { pr, whole };
-                    const events = await rest(`repos/${repo.full}/issues/${number}/events?per_page=100`, { ...opts, paginate: true });
-                    return { pr, followed: followedOf(exits), reopened: (events || []).filter((e) => e.event === "reopened").map((e) => e.created_at) };
+                    const events = await issueTimeline(repo, number, opts);
+                    return { pr, followed: followedOf(exits), reopened: events.filter((e) => e.event === "reopened").map((e) => e.created_at) };
                   },
                 },
               }).then((open) => (open ? upsertComment(repo, number, closedMark(number), closedNote(open, { closed: issue.closed_at, plain: sanitize }), opts) : null));

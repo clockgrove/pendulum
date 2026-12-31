@@ -12,7 +12,7 @@ import { activePr } from "./active.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { outageMet } from "./network.mjs";
 import { drive } from "./steps.mjs";
-import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
+import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, issueTimeline, listComments, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine, handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isPlaceholder, ownRecord, marker, personAnswer, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
@@ -1584,7 +1584,7 @@ export const HANDOVER_WRITERS = new Set(["admin", "maintain", "write"]);
  */
 export async function handoverApplied(repo, issue, opts) {
   const self = String(selfLogin() || "").toLowerCase();
-  const events = await rest(`repos/${repo.full}/issues/${issue}/timeline?per_page=100`, { ...opts, paginate: true }).catch(() => null);
+  const events = await issueTimeline(repo, issue, opts).catch(() => null);
   if (!Array.isArray(events) || !self) return false;
   // The permission, read now, of each person (no bot) other than Pendulum's login who took the label off; null unread.
   const takers = new Set(events.filter((e) => e.event === "unlabeled" && e.label?.name === HANDOVER_LABEL && e.actor?.type !== "Bot").map((e) => String(e.actor?.login || "")).filter((l) => l.toLowerCase() !== self));

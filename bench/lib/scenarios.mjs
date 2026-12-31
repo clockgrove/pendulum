@@ -3424,14 +3424,14 @@ export const SCENARIOS = [
   },
   {
     name: "stop-restart",
-    issues: "#1459",
+    issues: "#1459, #1982",
     minutes: 100,
-    proves: "`pendulum stop` and `pendulum restart`, run as the operator with `--json`, act through the labels every pass reads: stop puts Draft on and keeps the PR; `restart --check` names the PR and the `pendulum/<issue>` branch at its head and writes nothing; restart applies `pendulum:restart`, which waits for Draft's removal; `pendulum start` removes Draft, naming who vouches for the issue's text; the dispatcher's restart record then names the same PR and head, and the restarted Objective merges and closes through a new PR",
+    proves: "`pendulum stop` and `pendulum restart`, run as the operator with `--json`, act through the labels every pass reads, on an issue with more events than GitHub shows an App (#1982): stop puts Draft on and keeps the PR; `restart --check` names the PR and the `pendulum/<issue>` branch at its head and writes nothing; restart applies `pendulum:restart`, which waits for Draft's removal; `pendulum start` removes Draft, naming who vouches for the issue's text; the dispatcher's restart record then names the same PR and head, and the restarted Objective merges and closes through a new PR",
     cost: "two runs of one small Objective (a work stage, a stopped review, then a work and a review stage)",
-    changes: "runs `pendulum stop`, `pendulum restart` and `pendulum start` from this checkout (local.mjs) as the operator's gh login, outside any clone",
-    covers: ["plugin/scripts/lib/stop-restart.mjs"],
+    changes: "runs `pendulum stop`, `pendulum restart` and `pendulum start` from this checkout (local.mjs) as the operator's gh login, outside any clone; puts 30 labels of its own on the stopped Objective and takes them off, six times",
+    covers: ["plugin/scripts/lib/stop-restart.mjs", "plugin/scripts/lib/github.mjs"],
     bases: ["evenDigitsOf"],
-    steps: ["file the Objective; wait for its PR", "run `pendulum stop <issue> --repo OWNER/NAME --json`: assert exit 0, outcome stopped, Draft on", "run `pendulum restart <issue> --repo OWNER/NAME --check --json`: assert outcome checked, its discards name the PR and the branch, and no restart label", "run it without --check: assert outcome restarted and the restart label on", "run `pendulum start <issue> --repo OWNER/NAME --json`: assert exit 0, outcome started, Draft off", "wait for the restart record: assert it names the PR and head the discards named", "assert the Objective merges and closes through a new PR", "sweep"],
+    steps: ["file the Objective; wait for its PR", "run `pendulum stop <issue> --repo OWNER/NAME --json`: assert exit 0, outcome stopped, Draft on", "put 30 labels on the issue and take them off, six times: 360 events", "run `pendulum restart <issue> --repo OWNER/NAME --check --json`: assert outcome checked, its discards name the PR and the branch, and no restart label", "run it without --check: assert outcome restarted and the restart label on", "run `pendulum start <issue> --repo OWNER/NAME --json`: assert exit 0, outcome started, Draft off", "wait for the restart record: assert it names the PR and head the discards named", "assert the Objective merges and closes through a new PR", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1284)\` returns 3 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -3452,6 +3452,9 @@ export const SCENARIOS = [
       const stop = await cli("stop");
       c.evidence.stop = stop.out && { outcome: stop.out.outcome, from: stop.out.from, to: stop.out.to, refused: stop.out.refused };
       if (stop.code !== 0 || stop.out?.outcome !== "stopped" || !(await c.issue(n)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum stop ${n}\` exited ${stop.code}, outcome ${stop.out?.outcome ?? stop.err}, and the Draft label is ${(await c.issue(n)).labels.includes("pendulum:draft") ? "on" : "off"}`);
+      const { labels } = await c.issue(n);
+      const filler = Array.from({ length: 30 }, (_, i) => `filler-${i}`);
+      for (let i = 0; i < 6; i += 1) for (const set of [[...labels, ...filler], labels]) await c.api(`repos/${c.repo}/issues/${n}/labels`, { method: "PUT", body: { labels: set } });
       const check = await cli("restart", "--check");
       const d = check.out?.discards;
       c.evidence.discards = d ?? null;

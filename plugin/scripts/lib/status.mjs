@@ -7,7 +7,7 @@
 // Issue titles and notice text are untrusted: printed as one plain line each, never followed. Owed hand-overs (owed.mjs,
 // #1102) are listed too, open and closed issues alike, with where each stands on the default branch's head.
 
-import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
+import { Budget, BudgetStop, githubReads, pagedReads, timelineReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
 import { withStageSections, sameRepo, DONE_WINDOW_HOURS, REVIEW_LABEL, WHOLE_ANSWER, STATE_LABELS, acceptanceEntries, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
@@ -609,15 +609,19 @@ function* getOne(budget, read, path, { on404, onRefused } = {}) {
     return { unknown: `${read} unreadable (${httpWhy(e)})` };
   }
 }
-/** A paged GET (pagedReads) as getOne. */
-function* getPages(budget, read, path, extra = {}) {
+/** What the steps of `read` return, or unknown where GitHub refused one, as getOne. */
+function* orUnknown(read, steps) {
   try {
-    return yield* pagedReads(path, budget, read, { read: { read, ...extra } });
+    return yield* steps;
   } catch (e) {
     if (!refused(e)) throw e;
     return { unknown: `${read} unreadable (${httpWhy(e)})` };
   }
 }
+/** A paged GET (pagedReads) as getOne. */
+const getPages = (budget, read, path, extra = {}) => orUnknown(read, pagedReads(path, budget, read, { read: { read, ...extra } }));
+/** An issue's or PR's whole timeline (timelineReads) as getOne. */
+const getTimeline = (budget, repo, n) => orUnknown("timeline", timelineReads(repo, n, budget, "timeline"));
 
 /** A commit's check runs (github.mjs checkRunSteps, `lacks` the view's own) as getPages. */
 function* getChecks(budget, read, repo, sha, { lacks, all = false }) {
@@ -686,7 +690,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       const ok = Array.isArray(cs);
       if (o.state === "Running") f.progress = ok ? progressNowOf(cs, n, own) : cs;
       // The current Question's notices only: those since its label (the timeline), as the answer check reads them.
-      const events = ok && o.state === "Question" ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n }) : null;
+      const events = ok && o.state === "Question" ? yield* getTimeline(budget, repo, n) : null;
       if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
       if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
       if (ok && o.state !== "Question") f.paused = pausedNowOf(cs, n, own);
@@ -719,7 +723,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       // A record for another head is one the tick ends (the PR's head moved), and one older than the review label's
       // last application is one a stage took up since (the tick's stale rule, baseWaitState): neither is a wait now,
       // and the checks on this head are the line.
-      const events = wait && wait.head === p.head.sha ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${p.number}/timeline`, { issue: p.number }) : null;
+      const events = wait && wait.head === p.head.sha ? yield* getTimeline(budget, repo, p.number) : null;
       const labelled = Array.isArray(events) ? labeledAtIn(events, REVIEW_LABEL) : null;
       if (!Array.isArray(pcs)) f.baseWait = pcs;
       else if (unread(events)) f.baseWait = events;
@@ -821,14 +825,14 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
   const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, blocked: { names: [], unseen: 0 }, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
   const decision = reconcile(facts);
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
-    const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
+    const events = yield* getTimeline(budget, repo, facts.pr.number);
     if (unread(events)) return null;
     facts.drafted = draftedOf(events, { local: facts.issue.local });
   }
   const a = attentionOf(facts, decision, { repo: repo.full });
   const last = facts.exits.at(-1);
   if (!a || !last || !GO_AFTER.has(last.kind)) return a;
-  const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n });
+  const events = yield* getTimeline(budget, repo, n);
   if (unread(events)) return null;
   const go = activationEvents(events, objectiveLabel, { assumeObjective: true }).at(-1);
   return go && Date.parse(go.created_at) >= Date.parse(last.at) ? null : a;

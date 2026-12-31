@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, ownRecord, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, withStageSections, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed, queueGate } from "./logic.mjs";
+import { actorUser, reviewStands, sameRepo, ACTIONS_APP, ACTIONS_APP_ID, CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, latestByName, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, ownRecord, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, withStageSections, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo, AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed, queueGate } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -2315,9 +2315,109 @@ export async function listReviews(repo, number, opts) {
   return verifyAuthors(repo, (await rest(`repos/${repo.full}/pulls/${number}/reviews?per_page=100`, { ...opts, paginate: true })) || [], opts);
 }
 
+/**
+ * The issue events a timeline read may hold before issueTimeline looks for more. GitHub gives a fine-grained token or an
+ * App only an issue's oldest events (310, measured on two issues in December 2026) and says nothing of the rest: a label
+ * put on after them is not there. Its comments and cross-references all come, and a `gh` login gets everything.
+ */
+const EVENTS_SHOWN = 300;
+/**
+ * The kinds of event read past that cut: the event as REST names it, GraphQL's type, where it occurs (an issue, a PR) and
+ * its own fields. GraphQL has the same cut, over all the kinds one list asks for, so each kind is a list of its own.
+ */
+const LATER_EVENTS = [
+  ["labeled", "LabeledEvent", "both", "label { name }"],
+  ["unlabeled", "UnlabeledEvent", "both", "label { name }"],
+  ["closed", "ClosedEvent", "both", ""],
+  ["reopened", "ReopenedEvent", "both", ""],
+  ["renamed", "RenamedTitleEvent", "both", "previousTitle currentTitle"],
+  ["blocked_by_added", "BlockedByAddedEvent", "Issue", "blockingIssue { number repository { nameWithOwner } }"],
+  ["blocked_by_removed", "BlockedByRemovedEvent", "Issue", "blockingIssue { number repository { nameWithOwner } }"],
+  ["convert_to_draft", "ConvertToDraftEvent", "PullRequest", ""],
+  ["ready_for_review", "ReadyForReviewEvent", "PullRequest", ""],
+  ["added_to_merge_queue", "AddedToMergeQueueEvent", "PullRequest", ""],
+  ["removed_from_merge_queue", "RemovedFromMergeQueueEvent", "PullRequest", ""],
+  ["review_dismissed", "ReviewDismissedEvent", "PullRequest", "previousReviewState review { fullDatabaseId } pullRequestCommit { commit { oid } }"],
+].map(([event, type, on, fields]) => ({ event, type, on: on === "both" ? ["Issue", "PullRequest"] : [on], fields, before: null }));
+
+/** An issue event's number, REST's `id`, from its node id: the last eight bytes. GraphQL gives it nowhere else. */
+const eventNumber = (nodeId) => {
+  const bytes = Buffer.from(nodeId.slice(nodeId.indexOf("_") + 1), "base64url");
+  return Number(bytes.readBigUInt64BE(bytes.length - 8));
+};
+/** A GraphQL timeline event in the shape REST gives it. */
+const asRestEvent = (event, x) => ({
+  id: eventNumber(x.id),
+  node_id: x.id,
+  event,
+  created_at: x.createdAt,
+  actor: x.actor ? actorUser(x.actor) : null,
+  ...(x.label ? { label: { name: x.label.name } } : {}),
+  ...(event === "renamed" ? { rename: { from: x.previousTitle, to: x.currentTitle } } : {}),
+  ...(x.blockingIssue ? { blocked_by: { number: x.blockingIssue.number, repository: { full_name: x.blockingIssue.repository.nameWithOwner } } } : {}),
+  ...(event === "review_dismissed" ? { dismissed_review: { state: x.previousReviewState, review_id: Number(x.review?.fullDatabaseId), dismissal_commit_id: x.pullRequestCommit?.commit.oid ?? null } } : {}),
+});
+
+/** Whether a GraphQL answer's errors are all of blockers this reader may not see: any other may have cut the rest short. */
+// eslint-disable-next-line pendulum/no-text-match -- an error's path is a list of the query's own field names
+export const onlyBlockersUnseen = (body) => !!body?.data && !!body.errors?.length && body.errors.every((x) => x.path?.includes("blockingIssue"));
+
+/**
+ * The issue's or PR's events of LATER_EVENTS from `since` (ms) on, through GraphQL, in REST's shape. Read from the newest
+ * back: GraphQL's own `since` filters a page after it is cut, so a kind with over a hundred events loses its newest.
+ * An event naming a blocker this reader may not see comes back empty with an error, and the rest stand; any other error throws.
+ */
+export async function eventsAfter(repo, number, since, opts) {
+  const found = [];
+  for (let owed = LATER_EVENTS; owed.length; ) {
+    const lists = (on) => owed.filter((k) => k.on.includes(on)).map((k) => `${k.event}: timelineItems(last: 100, before: ${JSON.stringify(k.before)}, itemTypes: [${k.type.replace(/(?<!^)[A-Z]/g, "_$&").toUpperCase()}]) { pageInfo { hasPreviousPage startCursor } nodes { ... on ${k.type} { id createdAt actor { __typename login ... on User { databaseId } ... on Bot { databaseId } } ${k.fields} } } }`);
+    const on = ["Issue", "PullRequest"].map((t) => [t, lists(t)]).filter(([, l]) => l.length).map(([t, l]) => `... on ${t} { ${l.join(" ")} }`);
+    const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ${on.join(" ")} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, { ...opts, anyViewer: true }).catch((e) => (onlyBlockersUnseen(e?.body) ? e.body.data : Promise.reject(e)));
+    const got = d?.repository?.issueOrPullRequest;
+    if (!got) throw new Error(`#${number}'s later events could not be read`);
+    owed = owed.flatMap((k) => {
+      const list = got[k.event];
+      const nodes = (list?.nodes ?? []).filter(Boolean);
+      const wanted = nodes.filter((x) => Date.parse(x.createdAt) >= since);
+      found.push(...wanted.map((x) => asRestEvent(k.event, x)));
+      return list?.pageInfo.hasPreviousPage && wanted.length === nodes.length ? [{ ...k, before: list.pageInfo.startCursor }] : [];
+    });
+  }
+  return found;
+}
+
+/** An issue event names a commit or null; a comment, a review, a cross-reference and a commit have no such field. */
+const issueEvents = (timeline) => timeline.filter((e) => e.commit_url !== undefined);
+/** From when (ms) GitHub may have left events out of timeline `shown` (EVENTS_SHOWN), or null when it is short enough to be whole. */
+export function eventsCutAt(shown) {
+  const events = issueEvents(shown);
+  return events.length < EVENTS_SHOWN ? null : Date.parse(events.at(-1).created_at);
+}
+
+/** Timeline `shown` with the events of `found` (eventsAfter) it does not hold put in their places. */
+export function withLaterEvents(shown, found) {
+  const have = new Set(issueEvents(shown).map((e) => e.id));
+  const later = found.filter((e) => !have.has(e.id)).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+  // What was shown keeps its order: a commit's own date may be older than what stands before it.
+  let at = 0;
+  const placed = shown.map((e) => ({ e, at: (at = Math.max(at, Date.parse(e.created_at ?? e.submitted_at) || 0)) }));
+  return [...placed, ...later.map((e) => ({ e, at: Date.parse(e.created_at) }))].sort((a, b) => a.at - b.at).map((x) => x.e);
+}
+
+/**
+ * An issue's or PR's timeline as REST gives it, oldest first, with the events GitHub keeps from this reader on a long one
+ * (EVENTS_SHOWN). A read of a timeline goes through here, or page by page through report.mjs timelineReads. Throws when
+ * either read fails.
+ */
+export async function issueTimeline(repo, number, opts) {
+  const shown = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const cut = eventsCutAt(shown);
+  return cut === null ? shown : withLaterEvents(shown, await eventsAfter(repo, number, cut, opts));
+}
+
 /** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors, with `opts.authors` as listComments). */
 export async function listTimeline(repo, number, opts) {
-  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], opts?.authors ?? opts);
+  return verifyAuthors(repo, await issueTimeline(repo, number, opts), opts?.authors ?? opts);
 }
 
 /**
@@ -3788,7 +3888,7 @@ export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wak
  * label `labelled(name)` holds for (an Objective's harness and model labels, choice.mjs isChoiceLabel); null when none.
  */
 export async function issueTextChangedAt(repo, number, opts, labelled = () => false) {
-  return textChangedIn((await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], labelled);
+  return textChangedIn(await issueTimeline(repo, number, opts), labelled);
 }
 
 /** issueTextChangedAt on timeline events already read. */
@@ -3803,7 +3903,7 @@ export function textChangedIn(events, labelled = () => false) {
 
 /** When `label` (one name, or any of several) was last applied (a human's recovery re-applies the Objective label), or null. */
 export async function objectiveLabeledAt(repo, number, label, opts) {
-  return labeledAtIn((await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], label);
+  return labeledAtIn(await issueTimeline(repo, number, opts), label);
 }
 
 /** objectiveLabeledAt on timeline events already read. */
@@ -3820,7 +3920,7 @@ export function labeledAtIn(events, label) {
  */
 export async function labelersOf(repo, number, names, opts, event = "labeled") {
   const want = new Set(names);
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const events = await issueTimeline(repo, number, opts);
   const out = {};
   for (const e of events) {
     const n = e.label?.name;
@@ -3832,7 +3932,7 @@ export async function labelersOf(repo, number, names, opts, event = "labeled") {
 
 /** The issue's latest `labeled` event of `label`: {at, actor} (the actor as GitHub gives it), or null when it has none. */
 export async function labeledBy(repo, number, label, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const events = await issueTimeline(repo, number, opts);
   let last = null;
   for (const e of events) if (e.event === "labeled" && e.label?.name === label && (!last || Date.parse(e.created_at) > Date.parse(last.at))) last = { at: e.created_at, actor: e.actor ?? null };
   return last;
@@ -3840,7 +3940,7 @@ export async function labeledBy(repo, number, label, opts) {
 
 /** When `label` last came off the issue (its latest `unlabeled` event), or null when it never did. */
 export async function labelRemovedAt(repo, number, label, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const events = await issueTimeline(repo, number, opts);
   let last = null;
   for (const e of events) if (e.event === "unlabeled" && e.label?.name === label && (!last || Date.parse(e.created_at) > Date.parse(last))) last = e.created_at;
   return last;

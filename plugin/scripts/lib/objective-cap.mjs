@@ -6,7 +6,7 @@
 //     the Objective's known spend since its last start over reaches it, the stage starts no pass and the Objective
 //     Blocks, naming the cap and the total. It is an exact check on known dollars (finish-card.mjs objectiveSpend); a
 //     run of unknown cost adds nothing to it, so unknown spend never stops a stage. Unset (or 0) is no cap.
-import { downloadArtifactResult, listComments, rest } from "./github.mjs";
+import { downloadArtifactResult, issueTimeline, listComments } from "./github.mjs";
 import { objectiveRecords, objectiveSpend, objectiveWindow, pendulumOwn, unlinedStages } from "./finish-card.mjs";
 import { log } from "./inputs.mjs";
 import { logTime } from "./clock.mjs";
@@ -83,7 +83,7 @@ export async function stageStart({ inputs, repo, issue, pr = null, opts, apply, 
   const cap = inputs.maxObjectiveUsd;
   const [comments, timeline] = await Promise.all([
     listComments(repo, n, opts),
-    Number(cap) > 0 ? rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true }) : null,
+    Number(cap) > 0 ? issueTimeline(repo, n, opts) : null,
   ]);
   const afterBlock = rerunAfter(comments, n, { self, mine: pendulumOwn(appId) });
   const token = inputs.githubToken || opts.token;
