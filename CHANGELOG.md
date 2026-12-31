@@ -2,6 +2,15 @@
 
 Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 and its patches), newest first. Each release's notes are as on its [GitHub release](https://github.com/clockgrove/pendulum/releases).
 
+## 1.7
+
+### [1.7.0](https://github.com/clockgrove/pendulum/releases/tag/v1.7.0) · 2026-12-31
+
+- **A second reviewer that only hunts bugs** ([#1987](https://github.com/clockgrove/pendulum/issues/1987)). It runs beside the first on every pull request's first review and looks only for failures in the code that ships. In tests on 16 merged pull requests with 24 known bugs, the usual review caught 6. This pass caught 13 on average, at about $1.30 a pull request. On Claude it runs on Opus 5.6 at high effort. Codex and Copilot use your reviewer's model. It gets at most a third of the review's dollar cap, and if it can't run, the first review posts without it and says so.
+- **A third held answer is read before a person is asked** ([#1985](https://github.com/clockgrove/pendulum/issues/1985)). When the check on answers held three in a row, the Objective Blocked with the last answer unread. It now gets one last review: no findings and it merges, findings and it Blocks naming each place. Resume, and Pendulum answers them.
+- **A plan with very many files no longer Blocks** ([#1986](https://github.com/clockgrove/pendulum/issues/1986)). The plan comment lists at most 200 paths and says how many it left out.
+- **A stopped Objective goes straight back to its review** ([#1991](https://github.com/clockgrove/pendulum/issues/1991)). After `pendulum stop` during a review, `pendulum resume` sometimes started a work stage with nothing to do first.
+
 ## 1.6
 
 ### [1.6.20](https://github.com/clockgrove/pendulum/releases/tag/v1.6.20) · 2026-12-31
