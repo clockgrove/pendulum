@@ -122,6 +122,8 @@ import {
   checkState,
   lastTests,
   openFindingsExit,
+  lastReviewBlock,
+  postedFindings,
   readAnswerRounds,
   validationLoop,
   workValidation,
@@ -557,10 +559,11 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
  * a harness (they share its checkout and, on a runner, its lane): they are returned `owed`, which `validate(args,
  * {owed})` runs once nothing runs beside them (session.mjs workValidation). `validate.pathChecks`: whether any are set.
  */
-export function reviewValidation({ inputs, outbox, dispatch }) {
+export function reviewValidation({ inputs, outbox, dispatch, last = false }) {
   const setting = pathChecks(inputs);
   const paths = setting.checks.length || setting.problem ? openPathChecks({ setting, touched: () => outbox.touched(), attributes: (list) => outbox.attributes(list, CHECK_ATTR), dispatch }) : null;
-  return Object.assign((args, { beside = false, owed = null } = {}) => workValidation({ ...args, deferConflict: true }, { paths, recurFirst: false, beside, owed }), { pathChecks: !!paths });
+  // A last review leaves every fix to a stage on the covered head, even before the first CI reading or on an owed round.
+  return Object.assign((args, { beside = false, owed = null } = {}) => workValidation({ ...args, deferConflict: true, ...(last ? { holdRed: () => true } : {}) }, { paths, recurFirst: false, beside, owed }), { pathChecks: !!paths });
 }
 
 /** A review update uses the work stage's order of stops. Only the conflict itself needs a manual merge. */
@@ -883,9 +886,10 @@ export function rebaseRun(inputs) {
  * check the stage held, a PR check's or the merge queue's run's). With nothing to answer but the red it is a fix pass:
  * its label and its scope hold's are the pre-review loop's own for a fix on its pass `passes` (usage.mjs passKind
  * `fix`, the report's passes.fix), and its step is a `fix`. Any other is the answer pass. Returns `{fix, label,
- * scopeLabel, step}`.
+ * scopeLabel, step}`, or null on the last review of a held answer, which runs neither pass.
  */
-export function answerPass({ comments = 0, thirdParty = 0, decisions = 0, question = false, red = null, passes = 0 }) {
+export function answerPass({ last = false, comments = 0, thirdParty = 0, decisions = 0, question = false, red = null, passes = 0 }) {
+  if (last) return null;
   const sha = red?.sha || null;
   if (red && !comments && !decisions && !question) {
     const n = Math.max(1, passes);
@@ -1410,7 +1414,7 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
  * (`reviewedAt`), up to `head` or, when the answer pass applied maintainers' decisions in new commits, up to `answerFrom`
  * (answerCovered), and what the stage covers (coverAfter). `held`: how many gate holds in a row the commits this stage's
  * review read were (session.mjs coveredHead `held`; 0 when it read none an earlier gate held); its own answer is gated
- * too, and held past HELD_PASSES such passes it is a person's (coverAfter `block`). Under the
+ * too. Past HELD_PASSES the reviewer reads the held answer without a worker pass (coverAfter `last`). Under the
  * safety-only review policy (`policy`) what the stage wrote gets no gate, so no review pass, unless it touches a file a
  * finding among `comments` names (findingWritten). `verdicts`: the finding
  * check's on this stage's answers (answerGate). `{gate, cover}`.
@@ -1526,17 +1530,36 @@ export function* mergeLeft(e) {
 export const readied = async (decision, pr, mark) => (await exitStep(decision, `PR #${pr.number} could not be marked ready`, () => mark(pr))) ?? pr;
 
 /**
- * The most review passes in a row on answers the gate held (coverAfter): the answer rounds' bound (session.mjs
- * ANSWER_ROUNDS). Each such pass reads new commits answering new findings, so only this count bounds the chain.
+ * How many consecutive reviews of held answers may themselves be answered. Each can raise new findings on new
+ * commits, so one last review without an answer bounds the chain.
  */
 export const HELD_PASSES = ANSWER_ROUNDS;
 
+/** A person speaking starts a new chain. A covered head can still owe an answer, but never another last review. */
+export function heldPass(held = 0, { covered = false, review = null, afterPush = [], newDecisions = [], asked = null } = {}) {
+  if (afterPush.length || newDecisions.length || asked) held = 0;
+  if (held > HELD_PASSES + 1) return { held, block: true };
+  if (held <= HELD_PASSES) return { held, last: false };
+  return { held, last: !covered, ...(review ? { posted: review } : {}) };
+}
+
+const heldBlock = (prNumber, reviewedAt, why) => ({
+  exit: "blocked", cause: "work",
+  reason: `The answer gate held another answer after the last review${why ? ` (${why})` : ""}. A person needs to review the commits after ${String(reviewedAt).slice(0, 7)} on PR #${prNumber} before the merge.`,
+});
+
+/** Name the pass the gate requests, whether it runs here or in the next stage. */
+function heldReviewLine(cover, reviewedAt, here = false) {
+  const files = cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : "";
+  const pass = cover.merge ? "" : cover.last ? " (last review, with no answer or fix pass)" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`;
+  return `${cover.why}. The review runs again${here ? " in this stage" : ""} on ${files}the commits after ${String(reviewedAt).slice(0, 7)} before the merge${pass}`;
+}
+
 /**
  * A delivered review stage's exit after the answer gate (`cover`, coverAfter), applied to `decision`: commits that need a
- * review pass put the review back on (`rerun`, returns "review"); an answer held past HELD_PASSES review passes in a row
- * (`cover.block`) Blocks for a person, naming why (returns "block"), as does a held path's covered record that could
- * not be written (`cover.unrecorded`, writeCovered), even beside a rerun. Null when the exit stands (not delivered,
- * already a rerun, or nothing held).
+ * review pass put the review back on (`rerun`, returns "review"). Another held answer after the last review
+ * Blocks for a person. A failed write (`cover.unrecorded`, writeCovered) Blocks even beside a rerun on a held path.
+ * Null when the exit stands (not delivered, already a rerun, or nothing held).
  */
 export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber }) {
   // A held path's record not written (writeCovered) Blocks even beside a rerun: the next stage could not count this hold.
@@ -1548,7 +1571,7 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   }
   if (decision.exit !== "delivered" || decision.rerun || !cover) return null;
   if (cover.block) {
-    Object.assign(decision, { exit: "blocked", cause: "work", reason: `the answer gate held this answer too (${cover.why}), after ${HELD_PASSES} review passes in a row on answers it held; another pass would loop, so a person reviews the commits after ${String(reviewedAt).slice(0, 7)} on PR #${prNumber} before the merge` });
+    Object.assign(decision, heldBlock(prNumber, reviewedAt, cover.why));
     return "block";
   }
   if (!cover.review) return null;
@@ -1556,7 +1579,7 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   decision.reason = cover.taken
     ? `${String(cover.taken).slice(0, 7)} was pushed to the PR's branch during this stage, after the head its review read (${String(reviewedAt).slice(0, 7)}), and taken as the branch's newest state; the review runs again on the commits after that head before the merge`
     : cover.answer
-      ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge${cover.merge ? "" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`}`
+      ? heldReviewLine(cover, reviewedAt)
       : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
   return "review";
 }
@@ -1590,10 +1613,8 @@ function answerValidation({ answering, answerRecord, answerRun, heldQuestion, an
  * coveredTail): how many gate holds in a row they are. That pass's own answer is gated too, on its own new commits only
  * (the gate reads from the head that pass read, so no commits are held twice): held again it gets its own review pass
  * (`held` one more, `held` given here being how many holds in a row this stage's review read: 0 for none), up to
- * HELD_PASSES passes in a row; held after those it is no review pass but a Block for a person (`block` true), the
- * record staying on the head the last pass read, so no gate loops. A second hold,
- * on new commits answering a new finding, is no Block yet. Decisions applied start the count again: a person spoke. A gate that
- * held only how a merge was resolved (`gate.merge`, answerCovered) is no held answer (#1588): its review pass leaves the
+ * HELD_PASSES passes with answers and one last review without an answer or fix pass (`last` true).
+ * A further hold Blocks (`block`). Decisions applied start the count again. A gate that held only how a merge was resolved (`gate.merge`, answerCovered) is no held answer (#1588): its review pass leaves the
  * count as it was and never Blocks; `merge` says so. `record`:
  * the head to record (session.mjs recordCovered) when the review's own commit_id does not already say it, else null.
  * `doubted` (#1120), with the gate's review: `{to, paths, mechanism?}`, the head the gate judged and the files it doubted
@@ -1613,8 +1634,8 @@ export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewe
   if (head && head !== reviewedAt && gate?.review) {
     const doubted = gate.doubted ? { to: head, paths: gate.doubted, ...(gate.mechanism ? { mechanism: gate.mechanism } : {}) } : null;
     if (gate.merge) return { review: true, answer: true, merge: true, held, record: reviewedAt, why: gate.why, doubted };
-    if (held >= HELD_PASSES) return { review: false, block: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why };
-    return { review: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why, doubted };
+    const pass = heldPass(held + 1);
+    return { review: !pass.block, answer: true, ...pass, record: reviewedAt, why: gate.why, doubted };
   }
   return { review: false, answer: false, record: head && head !== reviewedAt ? head : null };
 }
@@ -2894,7 +2915,7 @@ async function main() {
       heldRed = pre.held;
       // Handed to the answer pass: one of the stage's seen reds from here (validationLoop `held.shape`).
       if (pre.held.shape) stageProgress.seen.push(pre.held.shape);
-      log(`required checks red on ${String(pre.held.sha || "").slice(0, 7)}: the answer pass fixes it with the review's comments`);
+      log(`validation red on ${String(pre.held.sha || "").slice(0, 7)}, held for the next worker pass`);
       return true;
     }
     // Green but for the path checks' commands it ran beside a harness (workValidation `owed`): no validated marker on the
@@ -2932,6 +2953,44 @@ async function main() {
     await finish("waiting", reason, null, null, { event: "base", on: `${d.baseWait.jobs.join(", ")} on ${d.baseWait.branch}` });
     return true;
   };
+  // A review and its findings are one GitHub write. A relaunch completes a missing Block before validation.
+  const endHeld = async (decision) => {
+    if (!decision) return false;
+    await block(decision);
+    await finish(decision.exit, decision.reason);
+    return true;
+  };
+  // Decide the pass before validation can start a fix, including when the stage resumes on a covered head.
+  const beginPass = async () => {
+    const startHead = outbox.expected() || st.pr.head.sha;
+    const marks = await headMarks(repo, st.pr.number, issue, startHead, token);
+    // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own
+    // answer and fix passes after it: session.mjs coveredHead), or only a rebase of it, gets no second pass: it is
+    // validated and merged, and only what is still unanswered is answered. Commits written after it (the work stage
+    // answering a Question, a maintainer's push, an answer pass that applied maintainers' decisions) get a pass on the
+    // changes since that head, the default branch's left out; one that cannot be told apart from the rest gets the whole PR.
+    const rescope = (head) => reviewScope(outbox.git, { reviews: carry.reviews, comments: marks.comments, issue, base: outbox.base, head, maxBytes: REVIEW_DIFF_BYTES });
+    const scope = await rescope(startHead);
+    const alreadyReviewed = scope.covered;
+    const count = scope.held ? await heldSince({ reviews: carry.reviews, comments: marks.comments, issue, fallback: scope.held, read: () => readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }) }) : 0;
+    const { held, last, posted, block: past } = heldPass(count, { ...scope, afterPush, newDecisions });
+    if (past) {
+      await endHeld(heldBlock(st.pr.number, scope.since));
+      return null;
+    }
+    if (posted) {
+      const findings = postedFindings(posted, await listReviewComments(repo, st.pr.number, token));
+      if (await endHeld(lastReviewBlock(st.pr.number, findings))) return null;
+    }
+    const validate = reviewValidation({ inputs, outbox, last, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
+    if (alreadyReviewed) log(`PR #${st.pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; no second review: its open findings are answered, then it is validated and merged`);
+    else if (scope.since) log(`PR #${st.pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, ${scope.conflictOnly ? "the send-back's resolution of its conflicts" : "the changes since that head, with the resolution of the conflicts"} in ${conflictFiles(scope.conflicts)}${scope.conflictOnly ? " and its fix passes" : ""}` : ", the changes since that head"}`);
+    // A head already reviewed whose stage applies maintainers' decisions (a Question's answer, a comment no pass had read):
+    // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
+    // they apply the decisions, by the review stage that reviews them.
+    const answerBeside = alreadyReviewed && (newDecisions.length > 0 || afterPush.length > 0);
+    return { startHead, marks, scope, rescope, alreadyReviewed, count, held, last, validate, answerBeside };
+  };
   // The reviewer runs on a head whose validation is green or under way: a head the worker job validated
   // carries the marker; a head the worker handed off with its required checks running, a human pushed or marked ready
   // does not, so Pendulum's own pass runs here. With required checks and a reviewer to run, the reviewer starts at the
@@ -2940,7 +2999,7 @@ async function main() {
   // decisions to answer, starts when the reviewer ends, beside the checks still going; a red after that is the
   // validation's after it (#700). A head known red before the reviewer starts gets its fix passes first, as does any
   // head when no reviewer or answer pass runs beside the wait, or the validation is the commands alone; a red there that
-  // stays red is Blocked before any review.
+  // stays red is Blocked before any review. A last review holds any fix for a new stage on the covered head.
   // Each review pass of this stage (#1527): the first, and each one the answer gate asks for that this stage runs itself
   // (reviewHere) rather than end for a new stage to run it. From here a pass runs as a stage started on its head would.
   pass: for (;;) {
@@ -2948,22 +3007,9 @@ async function main() {
   const passUsd = sumSpend(records).usd;
   restart = false;
   if (!(await reviewUpdates(st, tree, readConflict, updateOrEnd))) return;
-  const startHead = outbox.expected() || st.pr.head.sha;
-  const marks = await headMarks(repo, st.pr.number, issue, startHead, token);
-  // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own
-  // answer and fix passes after it: session.mjs coveredHead), or only a rebase of it, gets no second pass: it is
-  // validated and merged, and only what is still unanswered is answered. Commits written after it (the work stage
-  // answering a Question, a maintainer's push, an answer pass that applied maintainers' decisions) get a pass on the
-  // changes since that head, the default branch's left out; one that cannot be told apart from the rest gets the whole PR.
-  const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: st.pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
-  const scope = await reviewScope(outbox.git, { reviews: carry.reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
-  const alreadyReviewed = scope.covered;
-  if (alreadyReviewed) log(`PR #${st.pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; no second review: its open findings are answered, then it is validated and merged`);
-  else if (scope.since) log(`PR #${st.pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, ${scope.conflictOnly ? "the send-back's resolution of its conflicts" : "the changes since that head, with the resolution of the conflicts"} in ${conflictFiles(scope.conflicts)}${scope.conflictOnly ? " and its fix passes" : ""}` : ", the changes since that head"}`);
-  // A head already reviewed whose stage applies maintainers' decisions (a Question's answer, a comment no pass had read):
-  // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
-  // they apply the decisions, by the review stage that reviews them.
-  const answerBeside = alreadyReviewed && (newDecisions.length > 0 || afterPush.length > 0);
+  const start = await beginPass();
+  if (!start) return;
+  const { startHead, marks, scope, rescope, alreadyReviewed, last, validate, answerBeside } = start;
   // A check of the default branch's head the dispatcher gave this PR's stage for every Objective waiting on a red of the
   // commands there (#1124, base-wait.mjs baseCheckRun): run first, bounded as a red's run there is, so they read it while
   // this stage goes on; this stage's own red reads the same run later. A result that ends some wait ticks the
@@ -3044,7 +3090,7 @@ async function main() {
   const read = await reviewRead({
     scope,
     head: outbox.expected() || st.pr.head.sha,
-    rescope: (head) => reviewScope(outbox.git, { reviews: carry.reviews, comments: marks.comments, issue, base: outbox.base, head, maxBytes: REVIEW_DIFF_BYTES }),
+    rescope,
     wholeDiff: async (head) => {
       const prd = await prDiff(repo, { ...st.pr, base: { ...st.pr.base, sha: outbox.base }, head: { ...st.pr.head, sha: head } }, token, { diffOf: (base, to) => mirrorDiff(outbox.git, base, to, { mergeBase: true, maxBytes: REVIEW_DIFF_BYTES }) });
       if (prd.source !== "history") log(`the PR's diff came from GitHub's files API (Pendulum's mirror: ${prd.historyError})${prd.unlisted ? `; ${prd.unlisted} file(s) are past the API's listing` : ""}`);
@@ -3359,13 +3405,12 @@ async function main() {
   const answer = alreadyReviewed ? reviewRec : reviewAnswer(reviewRec, retryRec, reviewOf);
   if (!answer) {
     await endBug();
-    const reason = reviewRec.refusal && !retryRec ? refusalReason(reviewRec.refusal) : noReviewReason([reviewRec, retryRec], reviewOf);
-    const cause = reviewRec.refusal && !retryRec ? refusalCause(reviewRec.refusal) : [reviewRec, retryRec].filter(Boolean).every(cutOffStands) ? "outage" : "pendulum";
+    const refused = reviewRec.refusal && !retryRec;
+    const reason = refused ? refusalReason(reviewRec.refusal) : noReviewReason([reviewRec, retryRec], reviewOf);
+    const cause = refused ? refusalCause(reviewRec.refusal) : [reviewRec, retryRec].filter(Boolean).every(cutOffStands) ? "outage" : "pendulum";
     log(reason);
-    await dropLabel();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: st.pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
-    await finish("blocked", reason);
-    return;
+    await block({ reason, cause });
+    return finish("blocked", reason);
   }
   if (retryRec && answer === reviewRec) log(`the reviewer's rerun ended in ${reviewCallEnd(retryRec, reviewOf(retryRec))}; posting the first pass's answer`);
   let bugs = keptBug ? bugAnswer(keptBug.structured) : null;
@@ -3454,53 +3499,47 @@ async function main() {
     await finish("delivered", reason);
     return true;
   };
-  let postedAt = null;
   const postRead = async () => {
     if (await movedWhileRead()) return false;
     const posted = await postReview(repo, st.pr.number, { body: post.body, comments, commitId: read.head }, token);
-    postedAt = read.head;
     // The review this stage's reviewer raised its findings in (#546): the report counts them against this stage.
     await progress.findings({ pr: st.pr.number, reviews: [posted.review?.id] });
     log(`posted review with ${placeholder ? "no line findings (placeholder in the body: nothing to answer)" : `${comments.length} comment(s)`}${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}, answered from there` : ""}`);
-    return true;
+    return !last || !(await endHeld(lastReviewBlock(st.pr.number, comments)));
   };
   if (post && !(await postRead())) return;
   // What this stage's review covers as it goes (#350, coverAfter), recorded on the PR (recordCovered): its own answer and
   // fix passes, unless they applied maintainers' decisions in new commits or wrote more than the findings and failures
   // asked or did it by a new mechanism (answerGate); the answer to a pass that read such commits (`scope.answer`), held
-  // again, gets its own pass, up to HELD_PASSES in a row (`scope.held`), and then Blocks (coverExit).
+  // again, gets its own pass, up to HELD_PASSES with answers and one last review without.
   // Where it starts: on a covered PR the head it was found covered at (the fix passes before the answer pass are the
   // stage's own), else the head the review went up on.
-  let reviewedAt = alreadyReviewed ? startHead : (postedAt ?? read.head);
-  // The head a later answer round of this stage starts from (#911), which becomes `reviewedAt`: its review covers what
-  // came before, as a stage started on that head finds (scope.covered). Null in the stage's first round.
-  let roundBase = null;
+  let reviewedAt = alreadyReviewed ? startHead : read.head;
+  let roundHeld = start.held;
   // The finding check's verdict on each answer it judged (#1120, judgeAnswers below), which the gate reads (answerInput).
   const checkVerdicts = [];
-  // The covered record's holds in a row (session.mjs coveredHead `held`), counted only since the Objective's last
-  // activation, restart, Block or PR Question, as the answer rounds are (readAnswerRounds): a person's resume gives them
-  // back. Read once, and only for a stage whose review read held commits; a failed read keeps the count (scope.held).
-  let heldRead = null;
-  const heldNow = () => (heldRead ??= heldSince({ reviews: carry.reviews, comments: marks.comments, issue, fallback: scope.held, read: () => readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }) }));
-  // A held path's covered record not written (writeCovered) ends a stage that would otherwise wait: it Blocks (coverExit).
-  const unrecordedEnd = async (c) => {
-    if (!c.unrecorded) return false;
+  // A failed write of the covered record or a hold past the last review Blocks before a wait or another round.
+  const blockBeforeWait = async (c) => {
+    if (!c?.block) return false;
     const blocked = { exit: "delivered" };
     coverExit(blocked, c, { reviewedAt, answerFrom: reviewedAt, prNumber: st.pr.number });
     log(blocked.reason);
+    if (!blocked.outage) return endHeld(blocked);
     await st.postHandover();
     await finish("blocked", blocked.reason, blocked.outage ?? null);
     return true;
   };
-  const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
+  const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered, asked }) => {
     const head = outbox.failed ? null : outbox.expected();
-    // How many gate holds in a row the commits this stage's review read were: 0 when it read none (heldNow).
-    const held = !roundBase && scope.answer && !alreadyReviewed ? await heldNow() : 0;
+    // A Question already written starts the count again before the gate judges this answer.
+    const { held } = heldPass(roundHeld, { asked });
     // A person's push this stage took after the head its review read (#1348): its commits get a review pass.
     const taken = await outbox.takenSince(reviewedAt);
     const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, taken: taken?.to ?? null, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
+    // Applying a decision clears the old hold even when the review itself already covers this head.
+    if (answerQuestion && start.count && head && !c.record && !c.taken) c.record = reviewedAt;
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
-    const kept = await writeCovered(c, { held, write: () => recordCovered(repo, st.pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
+    const kept = await writeCovered(c, { held: start.count, write: () => recordCovered(repo, st.pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
     if (c.doubted) c.doubted = kept;
     const said = answerGateLine(gate?.review ? { ...gate, doubted: c.doubted?.paths ?? null } : gate, answerAsk);
     if (said) log(said);
@@ -3517,7 +3556,7 @@ async function main() {
   const third = await thirdPartyGate({ repo, issue, pr: st.pr, labels: issueData.labels, names: inputs.thirdPartyReviewers, own: async () => [reviewerLogin, await progress.self()].filter(Boolean), skip: over() || st.overBudget, progress, waitMs: inputs.thirdPartyWaitMs, opts: token, beforeEnd: holdIfStopped });
   if (third.wait) {
     // What this stage covers so far (a fix pass after the reviewer), recorded for the stage that takes the wait up.
-    if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return;
+    if (await blockBeforeWait(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return;
     await st.postHandover();
     if (await refusedEnd()) return;
     const reason = `waiting for ${third.wait.missing.join(", ")} to review ${st.pr.head.sha.slice(0, 7)}, until ${whenText(third.wait.until)}`;
@@ -3673,7 +3712,7 @@ async function main() {
     // green or giving a red its fix pass. A wait that cannot be set up is waited out here, as before.
     const endOnChecks = async () => {
       const sha = overlap.sha();
-      if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return true;
+      if (await blockBeforeWait(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return true;
       // A stop's end stands: no In review label and no handed-off marker after it.
       await holdIfStopped();
       const ended = await waitEnd({ repo, issue, prNumber: st.pr.number, labels: issueData.labels, token: token.token });
@@ -3694,9 +3733,9 @@ async function main() {
     };
     let besideAt = null;
     if (overlap) {
-      if ((toAnswer.length > 0 || answerQuestion) && !(over() || st.overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
+      const answer = !last && (toAnswer.length > 0 || answerQuestion);
+      if (answer && !(over() || st.overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
       else {
-        const answer = toAnswer.length > 0 || answerQuestion;
         // A runner is paid for while it waits, and with its cap spent this stage could not act on a red: both end now. A
         // local stage waits here, its slot free for another meanwhile (STAGE_IDLE), for half the time it has left, so a
         // red still gets its fix pass; checks slower than that are read by a new stage.
@@ -3726,7 +3765,15 @@ async function main() {
     const fromThirdParty = toAnswer.filter((c) => c.from).length;
     const redSaid = heldRed ? `the red required checks on ${String(heldRed.sha || "").slice(0, 7)}${heldRed.queue ? " (the merge queue's run)" : ""}` : "";
     // The pass this is: the answer pass, or a fix pass when the held red is all it is given (answerPass).
-    const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes: st.passes });
+    const afterPass = answerPass({ last, comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes: st.passes });
+    // A clean last review covers this head. A separate stage takes any remaining work, with the usual gate on its commits.
+    const deferWork = async () => {
+      await st.postHandover();
+      if (await refusedEnd()) return;
+      await askReview(repo, st.pr, token);
+      await finish("delivered", `The last review covered ${read.head.slice(0, 7)}. The next review stage takes the outstanding comments or validation failures before the merge.`);
+    };
+    if (answering && !afterPass) return deferWork();
     // A fix pass on the held red alone is not run once another push replaced its head, nor is its Question asked (#1724).
     const redAlone = answering && !!heldRed?.fromChecks && !heldRed.queue && !toAnswer.length && !answerQuestion;
     const pushedBefore = redAlone ? await pushedOver(outbox, "fix run") : null;
@@ -3957,6 +4004,7 @@ async function main() {
         now: async () => ({ head: `${outbox.expected() || st.pr.head.sha} ${await localHead()}`, handover: await handoverNow() }),
       }));
       if (validation.finished || (await refusedEnd())) return;
+      if (last && validation.held) return deferWork();
       owedRounds = null;
     }
     const answerHandover = (harness) => reviewHandover({ validation: validating || owing ? validation : answering ? null : st.validation, harness, question: asking || heldQuestion, applyingDecisions, overBudget: st.overBudget });
@@ -4094,7 +4142,7 @@ async function main() {
         await judgeFindings();
         await resolveNoFinding();
       }
-      cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer });
+      cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer, asked });
     } catch (e) {
       if (!asked) throw e;
       log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
@@ -4117,6 +4165,7 @@ async function main() {
     // Only a conflict left unresolved here defers the round (#677).
     let heldFindings = "";
     if (decision.findingsOpen && !st.publishRefused && !st.overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
+      if (await blockBeforeWait(cover)) return;
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
       // maintainer's comment came meanwhile (a stage started for the round would apply it).
       const here = roundHere({ conflict, cover, overBudget: st.overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
@@ -4134,8 +4183,8 @@ async function main() {
           await holdIfStopped();
         }
         // As a stage started on this head would: its review covers it, its decisions are applied, nothing ran beside it.
-        roundBase = outbox.expected() || st.pr.head.sha;
-        reviewedAt = roundBase;
+        reviewedAt = outbox.expected() || st.pr.head.sha;
+        if (cover.record) roundHeld = 0;
         heldRed = null;
         overlap = null;
         newDecisions = [];
@@ -4144,7 +4193,7 @@ async function main() {
         unjudged.length = 0;
         checkFound.length = 0;
         checkVerdicts.length = 0;
-        await progress(`answer round ${round + 1} in this stage, on ${roundBase.slice(0, 7)}`);
+        await progress(`answer round ${round + 1} in this stage, on ${reviewedAt.slice(0, 7)}`);
         continue;
       }
       if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
@@ -4162,7 +4211,7 @@ async function main() {
         void stopNow(stoppedMeanwhile);
         await holdIfStopped();
       }
-      log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)}${cover.merge ? "" : ` (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`}`);
+      log(heldReviewLine(cover, reviewedAt, true));
       // As a stage started on this head would: the PR and its reviews read again, nothing held or running beside it, no
       // decision unread.
       st.passOwed = true;
@@ -4224,8 +4273,8 @@ async function main() {
       }
       // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
       // #367): no merge before a review pass reads them. The review runs again (the label re-applied) on the changes since
-      // the head this stage covers; an answer held past HELD_PASSES such passes in a row Blocks for a person (coverExit).
-      const covering = conflict && !cover?.unrecorded ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: st.pr.number });
+      // the head this stage covers, including the last review of a held answer (coverExit).
+      const covering = conflict && !cover?.block ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: st.pr.number });
       if (covering) log(decision.reason);
       if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => askReview(repo, st.pr, token));
       // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.

@@ -20,7 +20,7 @@ One review, with two passes on a PR's first review. `<plugin root>` is `${CLAUDE
 Offer two ways, the default first, saying what each writes and spends:
 
 - **In this session (default).** Review here on this session's account; it is posted only on a second yes, once the user has read it (Review, below).
-- **Sandboxed: `pendulum review <pr> --wait`.** Local mode's review stage on this machine, in sandboxes on its harness login: the reviewer posts one review, the worker's answer pass answers it with commits on the PR's branch, and with `auto_merge` on it follows the PR through its checks and the merge queue to merged (without `--wait`, a PR not yet green waits for a running `pendulum serve` or the Action to merge it). The stage stops at `max_usd` (doctor's `settings` row); its spend is booked on the issue toward `daily_usd`. It needs local mode set up (the pendulum-setup skill); if it refuses, relay its message, which names the fix.
+- **Sandboxed with `pendulum review <pr> --wait`.** Local mode uses this machine's harness login. The reviewer posts findings and the worker can commit answers. A third consecutive held answer gets one last review without an answer or fix pass. Findings Block. With `auto_merge` on, Pendulum follows checks and the merge queue through merge. Without `--wait`, a pending PR needs `pendulum serve` or the Action. The stage stops at `max_usd` (doctor's `settings` row) and counts toward `daily_usd`. Local mode requires pendulum-setup. Relay any refusal and its fix.
 
 Either posts a public review as the user (local mode's token, else their `gh` login). Ask which; act only on a yes.
 

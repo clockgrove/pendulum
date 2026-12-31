@@ -15,6 +15,7 @@ import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { runAnswerSummary } from "./answer-summary.mjs";
+import { answerRoundsOf, coveredHead, ownReviewIdsOf } from "../../plugin/scripts/lib/session.mjs";
 import { answersOf } from "../../plugin/scripts/lib/answers.mjs";
 import { runLocalAppRecords, runTwoWriters, writerNeeds, writerSetup } from "./two-writers.mjs";
 import { runGithubFails } from "./github-fails.mjs";
@@ -2195,26 +2196,33 @@ export const SCENARIOS = [
   },
   {
     name: "answer-rounds",
-    issues: "#911",
+    issues: "#911, #1985",
     minutes: 60,
-    // Never selected for a release check (selectScenarios), for safety-only's reason: no Objective text can force a
-    // finding the answer pass leaves open. The decision it proves is tested with plain values: plugin/test/
-    // review-new-commits.test.mjs "#911: a review stage takes the next answer round itself" (review.mjs roundHere).
+    // A finding is a model decision. Run by hand, as for safety-only.
     selectable: false,
-    proves: "a reviewer finding still open after the answer pass gets its next answer round in the same review stage: the PR's answer rounds record lists the round, and pendulum:review-trigger was put on the PR fewer times than once plus once per round",
-    unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding, nor one that outlives the answer pass. This Objective leaves its error case untested on the issue's own say, which reviewers flag; a run with no answer round recorded is not exercised",
-    cost: "one small Objective (a work stage and a review stage with its answer rounds)",
+    proves: "after three consecutive held answers the fourth review covers the merged PR head, with no later commit",
+    unreliable: "Reviewers may skip a boundary case or the worker may add several at once. Fewer than three holds leaves the last review unexercised.",
+    cost: "one small Objective, four reviews and three answers",
+    changes: "turns the decision route off so every answer commit is held and sets a repository rule for the three boundary cases",
+    fresh: {
+      env: { PENDULUM_DECISION_ROUTE: "off" },
+      files: (read) => ({
+        "AGENTS.md": `${read("AGENTS.md")}
+## Boundary tests for the digit spread
+
+The initial implementation tests only the examples and error in the issue. Each review requires one further test in the module's test file, in order. Raise the first missing case as a repository rule finding on that file. Only its answer adds that case. Later cases are due in later reviews.
+- Repeated digits (888 gives 0).
+- A trailing zero (70 gives 7).
+- A negative single digit (-9 gives 0).
+
+Once all three are present this rule is satisfied.
+`,
+      }),
+    },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["digitGap"],
-    steps: ["file the Objective; wait for it to end", "compare the progress card’s stages and spend with the report", "read the answer rounds record on the issue and the PR's pendulum:review-trigger label events", "assert a round was taken without a review label of its own"],
-    objectives: ([fn]) => [{
-      fn,
-      title: `Add ${fn}(n) in its own module`,
-      body: objectiveBody({
-        goal: `Callers can get the spread of an integer's decimal digits (its largest digit minus its smallest) with \`${fn}(n)\` from \`src/${fn}.mjs\`.`,
-        acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, `Tests in \`test/${fn}.test.mjs\` cover the four value cases only: the \`RangeError\` case gets no test in this Objective (recorded decision: a later Objective adds the error-case tests for every digit function at once).`, `No file other than \`src/${fn}.mjs\` and \`test/${fn}.test.mjs\` changes.`],
-      }),
-    }],
+    steps: ["file the Objective and wait for it to end", "compare progress and report totals and check any extra answer rounds", "check the third hold against the third review", "assert four distinct reviewed heads and a merge at the fourth"],
+    objectives: ([fn]) => [mathObjective(fn, "the spread of an integer's decimal digits (largest minus smallest)", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
@@ -2222,18 +2230,25 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       const pr = await c.prOf(n);
       if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
-      // The rounds taken on this PR (session.mjs answerRoundsOf): the record's JSON line on the issue.
-      const head = `<!-- pendulum:${n}:answer-rounds-record `;
       const comments = await c.issueComments(n);
       if (!(await checkProgress(c, n, comments))) return c.fail(`#${n} should have one progress card with every stage and matching report totals`);
-      const line = comments.filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "answer-rounds"))).flatMap((x) => x.body.split("\n")).find((l) => l.startsWith(head) && l.endsWith(" -->"));
-      const rec = line ? JSON.parse(line.slice(head.length, -4)) : null;
-      const rounds = Number(rec?.pr) === pr.number && Array.isArray(rec.rounds) ? rec.rounds.length : 0;
-      const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === "pendulum:review-trigger").length;
-      Object.assign(c.evidence, { pr: pr.number, end, rounds, reviewLabels: labels });
-      if (!rounds) return c.notExercised(`no answer round was taken on PR #${pr.number}: the answer pass settled every finding, or the reviewer raised none`);
-      if (labels >= 1 + rounds) return c.fail(`${rounds} answer round(s) on PR #${pr.number} and pendulum:review-trigger put on ${labels} time(s): every round took a review stage of its own`);
-      return c.pass(`${rounds} answer round(s) on PR #${pr.number} with pendulum:review-trigger put on ${labels} time(s): a round ran in the stage before it`);
+      setSelf(c.appLogin);
+      const rounds = answerRoundsOf(comments, { issue: n, prNumber: pr.number }).rounds.length;
+      const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === REVIEW).length;
+      // A clean read covers by its commit_id, leaving the previous hold in the covered comment.
+      const hold = coveredHead({ issue: n, comments: await c.issueComments(pr.number) });
+      const all = await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`, { paginate: true });
+      const own = ownReviewIdsOf(all, n);
+      const heads = all.filter((r) => own.has(r.id)).map((r) => r.commit_id);
+      const p = await c.pull(pr.number);
+      Object.assign(c.evidence, { pr: pr.number, end, rounds, reviewLabels: labels, held: hold?.held, heads, head: p.head.sha, merged: p.merged });
+      if (rounds && labels >= heads.length + rounds) return c.fail(`each of ${rounds} extra answer round(s) on PR #${pr.number} took a review stage of its own`);
+      if (heads.length > 4 || (heads.length === 4 && heads[3] !== p.head.sha)) return c.fail(`PR #${pr.number} moved past its fourth review`);
+      if ((hold?.held ?? 0) < 3) return c.notExercised(`PR #${pr.number} recorded ${hold?.held ?? 0} consecutive holds`);
+      if (hold.held > 3) return c.fail(`PR #${pr.number} recorded ${hold.held} consecutive holds`);
+      if (hold.sha !== heads[2] || new Set(heads).size !== 4) return c.fail(`PR #${pr.number} lacks four distinct reviews with the third hold after the third review`);
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end} without merging PR #${pr.number} on its fourth review`);
+      return c.pass(`PR #${pr.number} merged at ${p.head.sha}, the fourth reviewed head, after three consecutive holds`);
     },
   },
   {
