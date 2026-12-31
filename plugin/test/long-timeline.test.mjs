@@ -2,7 +2,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { eventsCutAt, withLaterEvents } from "../scripts/lib/github.mjs";
+import { eventsCutAt, onlyBlockersUnseen, withLaterEvents } from "../scripts/lib/github.mjs";
 import { Budget, timelineReads } from "../scripts/lib/report.mjs";
 
 const start = Date.parse("2031-01-01T00:00:00Z");
@@ -20,6 +20,12 @@ test("#1982: a timeline near GitHub's cut may lack every event from its last one
 test("#1982: later events stand in their places, each once, two of one second in the order they were made", () => {
   const got = withLaterEvents([...shown(310), comment(316), comment(330)], [320, 313, 312, 311, 310, 309, 308].map(event));
   assert.deepEqual(ids(got), [...ids(shown(314)), 1, 9320, 1]);
+});
+
+test("#1982: an answer with errors is kept only when each is of a blocker the reader may not see", () => {
+  const blocker = { type: "FORBIDDEN", path: ["repository", "issueOrPullRequest", "blocked_by_added", "nodes", 0, "blockingIssue"] };
+  const verdict = (errors, data = {}) => onlyBlockersUnseen({ data, errors });
+  assert.deepEqual([verdict([blocker]), verdict([blocker, { type: "RESOURCE_LIMITS_EXCEEDED" }]), verdict([]), verdict([blocker], null), onlyBlockersUnseen(undefined)], [true, false, false, false, false]);
 });
 
 test("#1982: the report and the status view read a long timeline's later events too, in their budget; a short one costs nothing more", () => {

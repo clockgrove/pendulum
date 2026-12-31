@@ -2358,20 +2358,23 @@ const asRestEvent = (event, x) => ({
   ...(event === "review_dismissed" ? { dismissed_review: { state: x.previousReviewState, review_id: Number(x.review?.fullDatabaseId), dismissal_commit_id: x.pullRequestCommit?.commit.oid ?? null } } : {}),
 });
 
+/** Whether a GraphQL answer's errors are all of blockers this reader may not see: any other may have cut the rest short. */
+// eslint-disable-next-line pendulum/no-text-match -- an error's path is a list of the query's own field names
+export const onlyBlockersUnseen = (body) => !!body?.data && !!body.errors?.length && body.errors.every((x) => x.path?.includes("blockingIssue"));
+
 /**
  * The issue's or PR's events of LATER_EVENTS from `since` (ms) on, through GraphQL, in REST's shape. Read from the newest
  * back: GraphQL's own `since` filters a page after it is cut, so a kind with over a hundred events loses its newest.
- * An event naming a blocker this reader may not see comes back empty with an error, and the rest stand; a kind GitHub did
- * not answer at all throws.
+ * An event naming a blocker this reader may not see comes back empty with an error, and the rest stand; any other error throws.
  */
 export async function eventsAfter(repo, number, since, opts) {
   const found = [];
   for (let owed = LATER_EVENTS; owed.length; ) {
     const lists = (on) => owed.filter((k) => k.on.includes(on)).map((k) => `${k.event}: timelineItems(last: 100, before: ${JSON.stringify(k.before)}, itemTypes: [${k.type.replace(/(?<!^)[A-Z]/g, "_$&").toUpperCase()}]) { pageInfo { hasPreviousPage startCursor } nodes { ... on ${k.type} { id createdAt actor { __typename login ... on User { databaseId } ... on Bot { databaseId } } ${k.fields} } } }`);
     const on = ["Issue", "PullRequest"].map((t) => [t, lists(t)]).filter(([, l]) => l.length).map(([t, l]) => `... on ${t} { ${l.join(" ")} }`);
-    const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ${on.join(" ")} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, { ...opts, anyViewer: true }).catch((e) => (e?.body?.data?.repository?.issueOrPullRequest ? e.body.data : Promise.reject(e)));
+    const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ${on.join(" ")} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, { ...opts, anyViewer: true }).catch((e) => (onlyBlockersUnseen(e?.body) ? e.body.data : Promise.reject(e)));
     const got = d?.repository?.issueOrPullRequest;
-    if (!got || owed.some((k) => got[k.event] === null)) throw new Error(`#${number}'s later events could not be read`);
+    if (!got) throw new Error(`#${number}'s later events could not be read`);
     owed = owed.flatMap((k) => {
       const list = got[k.event];
       const nodes = (list?.nodes ?? []).filter(Boolean);
