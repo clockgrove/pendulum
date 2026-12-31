@@ -147,6 +147,28 @@ test("#1914: the independent checks start before any answer and keep row order w
   assert.equal(rows[rows.indexOf(dependencies) + 1].status, "FAIL");
 });
 
+test("#1980: in local mode the board is read with the loop's own token, not the login doctor runs with", async () => {
+  const asked = [];
+  const none = async () => [];
+  const read = {
+    getRepo: async () => ({ default_branch: "main", owner: { type: "Organization" } }),
+    workflowTokenChecks: none,
+    mergeChecks: none,
+    labelChecks: none,
+    dependenciesCheck: async () => dependenciesVerdict({}),
+    findProject: async (r, { token }) => {
+      asked.push(token);
+      return null;
+    },
+  };
+  const tree = { repository: { object: { entries: [] } } };
+  const rows = (given) => githubChecks({ inputs: resolveInputs({ env: {} }), repo, token: "login", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(async () => tree), probeRerun: async () => null, ...given }, read);
+  await rows({ local: true, job: false, ownToken: "own" });
+  await rows({ local: true, job: false, ownToken: "" });
+  await rows({ local: false, job: true, ownToken: "own" });
+  assert.deepEqual(asked, ["own", "login", "login"]);
+});
+
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {
   const { protectSetup } = await import("../scripts/setup.mjs");
   const dir = mkdtempSync(join(tmpdir(), "pendulum-setup-files-"));

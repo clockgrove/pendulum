@@ -3415,7 +3415,7 @@ export function repoCheckout({ checkout, repo }, { required = false, requireOrig
  * repository's commit statuses need none. A private one's are asked for whatever its required checks are: a ruleset names
  * a check without saying whether a workflow or a commit status makes it, and one may be added later.
  */
-export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read; on a private repository also Commit statuses read";
+export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read; on a private repository also Commit statuses read; optional: Actions write, to rerun failed jobs, and for an organization's repository Organization permissions, Projects read and write, to move its board's cards";
 /**
  * Whether a local token is fine-grained, the only kind local mode takes (serve's checkToken, doctor's local token row): a
  * classic token or a gh login reaches every repository its person can. GitHub marks a fine-grained token by its prefix.
@@ -3428,6 +3428,12 @@ export const NOT_FINE_GRAINED = "the local token must be a fine-grained token li
  * layer of its settings (inputs.mjs settingLayers) is off on this machine and the workflow's values stand.
  */
 export const variablesRefusedLine = (status) => `the local token cannot read this repository's variables (HTTP ${status}), so its PENDULUM_* repository variables do not apply on this machine and the workflow's values stand; give the token Variables: read (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart or with a new token`;
+/** What local mode says when its token cannot see the organization's Projects (dispatch.mjs boardOf). */
+export const boardRefusedLine = "the local token cannot read the project board, so its cards do not move and labels carry each Objective's state; to move them, give the token Organization permissions, Projects: Read and write (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a new token";
+/** How long a read refused for want of a permission stands before it is asked again with the same token (#1020). */
+const REFUSED_MS = 60 * 60_000;
+/** Whether a loop keeps a refusal without asking: the same token, refused less than REFUSED_MS ago. */
+export const refusalHeld = ({ refused, refusedWith, refusedAt, token, now }) => !!refused && refusedWith === token && now - refusedAt < REFUSED_MS;
 
 /** Pendulum's workflow file in an adopter repository: the settings every route reads from the default branch. */
 export const WORKFLOW_FILE = ".github/workflows/pendulum.yml";

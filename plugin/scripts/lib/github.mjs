@@ -58,6 +58,8 @@ export class GitHubError extends Error {
  * where the App makes this read and only gave no answer now (rest's `appAway`): the App's next answer decides it.
  */
 export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited && !e.appAway;
+/** The same of a GraphQL query (graphqlError, status 0): one of its errors is of GitHub's type FORBIDDEN. */
+export const graphqlRefused = (e) => e?.status === 0 && Array.isArray(e.body?.errors) && e.body.errors.some((x) => x?.type === "FORBIDDEN");
 /**
  * Whether GitHub refused a read because the token lacks `permission` (`checks`, `statuses`, `actions`): such a refusal
  * whose x-accepted-github-permissions header (answerError's `accepts`) names reading it.

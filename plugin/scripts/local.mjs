@@ -70,7 +70,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
-import { SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
+import { refusalHeld, SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
@@ -149,10 +149,6 @@ export const stageModels = (inputs, stage) => (stage === "review" ? [inputs?.rev
 
 /** How long an account automatic choice picked counts as just started in this loop before its stage's start is recorded. */
 const PICK_MS = 60_000;
-/** How long a refused variables read (403, 404) stands before it is asked again with the same token (#1020). */
-const VARIABLES_REFUSED_MS = 60 * 60_000;
-/** Whether readVariables keeps a refusal without asking: the same token, refused less than VARIABLES_REFUSED_MS ago. */
-export const variablesHeld = ({ refused, refusedWith, refusedAt, token, now }) => !!refused && refusedWith === token && now - refusedAt < VARIABLES_REFUSED_MS;
 /** An account in a hold's log line and reason: the harness alone for the one named after it (none declared). */
 const limitName = (harness, account) => (account === harness ? harness : `${harness} account ${account}`);
 /** A reviewer on another harness has its own hold. Account labels always pin the work. */
@@ -5472,11 +5468,11 @@ export class Local {
    * (refreshSettings). A token without Variables: read (403, 404) is said once, with the fix, and the workflow's values
    * stand until a read gets through; any other failure is said once and keeps the last read. Returns `read`, `refused`,
    * `failed` (the error in `variablesError`) or `none` (no repository or token to read with). A refusal is not asked
-   * again for VARIABLES_REFUSED_MS with the same token: it is not kept as a 304 is, so each ask would cost a call (#1020).
+   * again for an hour with the same token (lib/local.mjs refusalHeld): it is not kept as a 304 is, so each ask would cost a call (#1020).
    */
   async readVariables({ now = Date.now() } = {}) {
     if (!this.repo || !this.token) return "none";
-    if (variablesHeld({ refused: this.variablesRefused, refusedWith: this.variablesRefusedToken, refusedAt: this.variablesRefusedAt, token: this.token, now })) return "refused";
+    if (refusalHeld({ refused: this.variablesRefused, refusedWith: this.variablesRefusedToken, refusedAt: this.variablesRefusedAt, token: this.token, now })) return "refused";
     this.variablesCache ??= new Map();
     let r;
     try {
@@ -6885,7 +6881,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) limited.set(issue.number, { issue: issue.number, labels: issue.labels, updatedAt: issue.updated_at ?? null });
           return held;
-        }, localStopped, localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), localSince: (n) => this.runs?.get(n) ?? null, thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), localSince: (n) => this.runs?.get(n) ?? null, thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { started: reviews.map((r) => r.issue), running: running.keys() }), board: (this.board ??= {}), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.

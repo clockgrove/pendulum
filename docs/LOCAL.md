@@ -31,7 +31,7 @@ Use it when your tests need your machine (a database, a toolchain), to bill your
      There GitHub shows fine-grained tokens no other app's check runs: a required one Blocks.
      Without Variables read, `serve` and doctor warn once and the workflow's values stand (INSTALL.md, Settings in layers).
    - **Optional, for the Project board:** on an organization's repository, make the organization the resource owner and add Organization permissions, Projects: Read and write.
-     Without it, labels carry the state.
+     Without it, labels carry the state; `serve` and doctor say so.
 
    Save it with `pendulum token set` in the clone.
    It asks without echo (or reads stdin) and writes owner-only to `~/.config/pendulum/tokens/OWNER/NAME`.

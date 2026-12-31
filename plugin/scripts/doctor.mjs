@@ -1163,7 +1163,8 @@ export async function githubChecks(
   const repository = read.getRepo(repo, { token });
   const workflow = workflowText({ env, read: workflows.text, repository });
   const actions = { token: inputs.githubToken || token };
-  const project = read.findProject(repo, { token, project: inputs.project }).catch(() => null);
+  // A loop reads its board with its own token (`ownToken`), which may see less than the one doctor runs with (#1980).
+  const project = read.findProject(repo, { token: (local && !job && ownToken) || token, project: inputs.project }).catch(() => null);
   const groups = await Promise.all([
     appRows,
     local && !job && ownToken !== null ? localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun }) : [],
