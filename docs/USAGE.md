@@ -202,7 +202,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only review (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
 - **Test proof (local route, not `--here`):** beside the reviewer, changed acceptance tests run on the starting commit. A new behaviour's passing is a finding. A runner's test code could read the reviewer's credential.
-- **On Actions, review waits for work's final spend write** and can overlap CI. The answer pass starts when the review posts. It handles failures known then. Later failures get a fix pass.
+- **On Actions, review waits for work's final spend write** and can overlap CI. An answer pass handles known failures. Later failures get a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
@@ -212,7 +212,9 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until settled, within two more answer rounds in the stage's time and dollars. Settled means fixed, declined with a reason the re-check accepts (not real, or a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment and mark the PR ready to get the rounds back. A decider reads the answer's commits with its re-check verdicts; only files it doubts (beyond the findings, or under its confidence floor) get a second review, in-stage while time and dollars allow.
+With `PENDULUM_REVIEW_POLICY: all` (default), every finding holds the merge until settled. It can be fixed, declined with a reason the re-check accepts, answered by an acceptance entry, rule, maintainer decision or open later plan item, or resolved by a person. After two extra answer rounds, or a late thread's round, unsettled findings raise a PR Question. Comment and mark ready to restore the rounds.
+
+A decider checks answer commits against re-check verdicts. A third consecutive hold gets one last review without answers or fixes. Findings Block with locations. After a clean review, another stage handles remaining comments or failures. Another hold Blocks. Resume to reset the count and let Pendulum answer.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 

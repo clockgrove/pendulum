@@ -10,16 +10,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { answersOf } from "../scripts/lib/answers.mjs";
-import { PLACEHOLDER_MARKER, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, findingLine, reviewBody, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, coveredTail, answerLanded, handsToReview, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
-import { EARLIER_FILE, earlierReview } from "../scripts/lib/handoff.mjs";
+import { blockedLine, coveredHead, coveredTail, lastReviewBlock, postedFindings, answerLanded, handsToReview, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
+import { EARLIER_FILE, earlierReview, reviewPost } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, laterPass, reviewHere, reviewRead, reviewerPrompt, roundHere, writeCovered } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, answerPass, coverAfter, coverExit, headMovedSteps, heldPass, heldSince, laterPass, reviewHere, reviewRead, reviewerPrompt, roundHere, writeCovered } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -511,10 +511,7 @@ test("#350: a review's steps are joined in their order (its stage wiring)", () =
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
-  // The held count since the resume, as readAnswerRounds counts rounds, read only for a stage whose review read held commits.
-  assert.match(src, /heldSince\(\{ reviews: carry\.reviews, comments: marks\.comments, issue, fallback: scope\.held, read: \(\) => readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\) \}\)[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n[^\n]*\n\s+const taken = await outbox\.takenSince\(reviewedAt\);\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, taken: taken\?\.to \?\? null, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\);\n[^\n]*\n\s+const kept = await writeCovered\(c, \{ held, write: \(\) => recordCovered\(repo, st\.pr\.number, issue, c\.record, token, \{ answer: c\.answer, held: c\.held, doubted: c\.doubted \?\? null \}\) \}\);/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
-  assert.match(src, /const covering = conflict && !cover\?\.unrecorded \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: st\.pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
 });
 
@@ -727,7 +724,7 @@ test("a fresh answer to a review pass on held commits gets its own review pass, 
   }
 });
 
-test("held answers in a row are counted on the covered record; past HELD_PASSES review passes the next hold Blocks, and nothing written holds nothing", (t) => {
+test("the covered record counts consecutive held answers until the gate clears an answer or a person intervenes", (t) => {
   const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => x.repeat(40));
   const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
   const recorded = (cover, at) => ({ ...record(cover.record, at), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}\nPendulum: covered.` });
@@ -738,20 +735,13 @@ test("held answers in a row are counted on the covered record; past HELD_PASSES 
   let reviewedAt = a;
   for (const [i, head] of [b, c].entries()) {
     const cover = coverAfter({ answerQuestion: false, answerFrom: reviewedAt, answerTo: head, head, reviewedAt, gate: held, held: count });
-    assert.deepEqual([cover.review, cover.block, cover.held], [true, undefined, i + 1]);
+    assert.deepEqual([cover.review, cover.last, cover.held], [true, false, i + 1]);
     const at = coveredHead({ reviews: [review(reviewedAt, `2026-11-15T1${i}:00:00Z`)], comments: [recorded(cover, `2026-11-15T1${i}:30:00Z`)], issue: 7 });
     assert.deepEqual([at.sha, at.answer, at.held], [reviewedAt, true, i + 1]);
     count = at.held;
     reviewedAt = head;
   }
   assert.equal(count, HELD_PASSES);
-  // The answer to the last such pass, held again: a true loop, a Block for a person.
-  const cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count });
-  assert.deepEqual([cover.review, cover.block, cover.record], [false, true, c]);
-  const decision = { exit: "delivered" };
-  assert.equal(coverExit(decision, cover, { reviewedAt: c, answerFrom: c, prNumber: 20 }), "block");
-  assert.deepEqual([decision.exit, decision.cause], ["blocked", "work"]);
-  assert.equal(decision.reason, `the answer gate held this answer too (${held.why}), after ${HELD_PASSES} review passes in a row on answers it held; another pass would loop, so a person reviews the commits after ${c.slice(0, 7)} on PR #20 before the merge`);
   // Nothing written after the pass's head: nothing gated, nothing held, at any count.
   assert.deepEqual(coverAfter({ answerQuestion: false, answerFrom: c, answerTo: c, head: c, reviewedAt: c, gate: null, held: count }), { review: false, answer: false, record: null });
   // An answer the gate covers ends the chain: its record has no `:answer`, so the next hold is the first again.
@@ -761,15 +751,104 @@ test("held answers in a row are counted on the covered record; past HELD_PASSES 
   assert.equal(coverAfter({ answerQuestion: true, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count }).held, 1);
 });
 
+test("#1985: the third consecutive hold requests the last review, including across a stage boundary", (t) => {
+  setSelf(SELF);
+  t.after(() => setSelf(null));
+  const reviewedAt = "c".repeat(40);
+  const head = "d".repeat(40);
+  const cover = coverAfter({ reviewedAt, head, held: HELD_PASSES, gate: { review: true, doubted: ["a.js"] } });
+  const decision = { exit: "delivered" };
+  assert.equal(coverExit(decision, cover, { reviewedAt, prNumber: 20 }), "review");
+  assert.deepEqual([cover.last, decision.rerun, cover.record, cover.doubted.paths], [true, true, reviewedAt, ["a.js"]]);
+  const comment = { ...record(reviewedAt, "2026-11-15T10:30:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}` };
+  const at = coveredHead({ reviews: [review(reviewedAt)], comments: [comment], issue: 7 });
+  assert.equal(heldPass(at.held).last, true);
+});
+
+/** A submitted review is newer than the covered comment that sent the third held answer to it. */
+function afterLastReview(t, findings = []) {
+  setSelf(SELF);
+  t.after(() => setSelf(null));
+  const from = "c".repeat(40);
+  const head = "d".repeat(40);
+  const comment = { ...record(from, "2026-11-15T09:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(from, { answer: true, held: HELD_PASSES + 1 })}` };
+  const post = reviewPost({ issue: 7, review: { parsed: true, comments: findings }, diff: "" });
+  const posted = { ...review(head), body: reviewBody(post.body, post.comments) };
+  return reviewScope(null, { head, reviews: [posted], comments: [comment], issue: 7 });
+}
+
+test("#1985: a clean last review covers the head without another pass", async (t) => {
+  const scope = await afterLastReview(t);
+  assert.ok(scope.covered);
+  assert.equal(lastReviewBlock(20, postedFindings(scope.review, [])), null);
+});
+
+test("#1985: the stage answering an outside comment after a clean last review Blocks on another hold", async (t) => {
+  assert.equal(answerPass({ last: true, comments: 1, thirdParty: 1 }), null);
+  const scope = await afterLastReview(t);
+  const next = heldPass(scope.held, scope);
+  assert.deepEqual([next.last, next.held], [false, HELD_PASSES + 1]);
+  const cover = coverAfter({ ...next, reviewedAt: scope.head, head: "e".repeat(40), gate: { review: true, why: "new_mechanism" } });
+  const decision = { exit: "delivered" };
+  assert.equal(coverExit(decision, cover, { reviewedAt: scope.head, prNumber: 20 }), "block");
+  assert.deepEqual([decision.exit, decision.cause], ["blocked", "work"]);
+});
+
+test("#1985: a relaunch Blocks on the posted last review's line and body findings alone", async (t) => {
+  const scope = await afterLastReview(t, [{ path: "a.js", line: 4, body: "a" }]);
+  const { posted } = heldPass(scope.held, scope);
+  const recovered = postedFindings(posted, [
+    { pull_request_review_id: 1, body: findingLine({ path: "b.js", line: 9 }), path: "a.js", line: 1 },
+    { pull_request_review_id: 2, path: "other.js", line: 5 },
+  ]);
+  assert.deepEqual(recovered.map(({ path, line }) => [path, line]), [["b.js", 9], ["a.js", 4]]);
+  assert.equal(lastReviewBlock(20, recovered).exit, "blocked");
+});
+
+test("#1985: an unread maintainer decision starts a new chain before validation", () => {
+  const pass = heldPass(HELD_PASSES + 1, { afterPush: [{ key: "issue:7" }] });
+  assert.deepEqual([pass.held, pass.last], [0, false]);
+});
+
+test("#1985: a person's answer to a Question starts a new chain before validation", () => {
+  const pass = heldPass(HELD_PASSES + 1, { newDecisions: [{ key: "pr:20" }] });
+  assert.deepEqual([pass.held, pass.last], [0, false]);
+});
+
+test("#1985: an answer held after its Question was written records hold one", () => {
+  const pass = heldPass(HELD_PASSES, { asked: { exit: "question" } });
+  const cover = coverAfter({ ...pass, reviewedAt: "c", head: "d", gate: { review: true } });
+  assert.equal(cover.held, 1);
+});
+
+test("#1985: last review findings Block at every original place with a way forward", () => {
+  const open = [{ path: "a.js", line: 4 }, { path: "a.js", line: 1, at: { path: "b.js", line: 9 } }];
+  const result = lastReviewBlock(20, open);
+  assert.deepEqual([result.exit, result.cause], ["blocked", "work"]);
+  assert.ok(result.fix);
+  for (const { path, line } of open.map((c) => c.at ?? c)) assert.ok(result.reason.includes(`${path}:${line}`));
+});
+
+test("#1985: locations too long for the exit record stay in the Block notice", () => {
+  const open = [{ path: "src/".repeat(500) + "one.js", line: 4 }, { path: "two.js", line: 8 }];
+  const result = lastReviewBlock(20, open);
+  assert.ok(result.reason.length <= 2000);
+  const line = blockedLine({ issue: 7, stage: "review", ...result });
+  for (const c of open) assert.ok(line.includes(`${c.path}:${c.line}`));
+});
+
+test("#1985: a red check alone cannot start a fix pass on the last review", () => {
+  assert.equal(answerPass({ ...heldPass(HELD_PASSES + 1), red: { sha: "d".repeat(40) } }), null);
+});
+
 test("a person's resume gives the held answers back, from the Objective's own records, as the answer rounds are given back: the next hold gets a review pass", async (t) => {
   const [c, d, e] = ["c", "d", "e"].map((x) => x.repeat(40));
   const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
   setSelf(SELF);
   t.after(() => setSelf(null));
-  // The Blocked stage's covered record: the third hold in a row, written before its Block's exit record.
-  const blocked = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: HELD_PASSES });
-  assert.equal(blocked.block, true);
-  const rec = { ...record(blocked.record, "2026-12-15T20:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(blocked.record, blocked)}\nPendulum: covered.` };
+  // The last review can Block before posting, leaving the third hold on record.
+  const last = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: HELD_PASSES });
+  const rec = { ...record(last.record, "2026-12-15T20:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(last.record, last)}\nPendulum: covered.` };
   const reviews = [review(c, "2026-12-15T19:00:00Z")];
   // The issue as the stage reads it (readRecoveryEpoch with readAnswerRounds' options): the exit records Pendulum
   // wrote, and the timeline with the person's resume, the Objective label applied again after the Block.
@@ -808,9 +887,9 @@ test("an epoch that cannot be read keeps the full count, never 0", async (t) => 
   };
   assert.equal(await heldSince({ reviews: [], comments: [rec], issue: 7, fallback: 2, read, note: (x) => notes.push(x) }), 2);
   assert.equal(notes.length, 1);
-  // So the next hold Blocks, as with no resume at all.
+  // The next hold still gets the last review.
   const cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: "d".repeat(40), head: "d".repeat(40), reviewedAt: c, gate: { review: true, why: "held" }, held: 2 });
-  assert.equal(cover.block, true);
+  assert.equal(cover.last, true);
 });
 
 test("a held path's covered record that cannot be written is tried once more, then Blocks; elsewhere it is only logged", async () => {
@@ -847,7 +926,7 @@ test("a held path's covered record that cannot be written is tried once more, th
   assert.deepEqual([await writeCovered({ review: false, answer: false, record: null }, { held: 2, write: w.write }), w.calls()], [null, 0]);
 });
 
-test("the second opinion is cut at the stage's wall clock; a cut answer leaves the part undecided, a review pass", async () => {
+test("the second opinion is cut at the stage's wall clock; a cut answer leaves the part undecided, a review pass", async (t) => {
   const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
   const unsure = { verdict: "more_than_asked", confidence: 0.26 };
   // A harness that answers only when its signal lets it: here it is cut first.
@@ -861,10 +940,14 @@ test("the second opinion is cut at the stage's wall clock; a cut answer leaves t
       }),
   };
   const ask = answerDecider({ inputs: { triageModel: "test/decider" }, decider: { decide: async () => unsure }, second: slow });
-  const started = Date.now();
-  const g = await answerGate({ diff, ask, deadlineAt: Date.now() + ANSWER_SECOND_MARGIN_MS + 150 });
+  const timer = t.mock.method(AbortSignal, "timeout", () => {
+    const controller = new AbortController();
+    queueMicrotask(() => controller.abort());
+    return controller.signal;
+  });
+  const g = await answerGate({ diff, ask, now: () => 0, deadlineAt: ANSWER_SECOND_MARGIN_MS + 150 });
   assert.deepEqual([g.review, g.verdict, g.confidence, g.again, signals.length, signals[0]?.aborted], [true, "more_than_asked", 0.26, { model: "test/harness", parts: 1 }, 1, true]);
-  assert.ok(Date.now() - started < ANSWER_SECOND_MARGIN_MS, "cut before the stage's end, less the margin");
+  assert.equal(timer.mock.calls[0].arguments[0], 150);
   // No time left past the margin: not asked at all.
   signals.length = 0;
   const g2 = await answerGate({ diff, ask, deadlineAt: Date.now() + ANSWER_SECOND_MARGIN_MS - 1 });
@@ -993,7 +1076,7 @@ test("#1588: an answer after a resolved merge is judged by its own commits; the 
     }
     // An answer the gate holds as well is a held answer, counted, and its files are read with the resolution's.
     const more = await gate(r.reviewed, head, fakeAsk(no).ask);
-    assert.deepEqual([more.merge, more.doubted.sort(), cover(more, r.reviewed, head, HELD_PASSES).block], [undefined, ["app.txt", "fix.txt"], true]);
+    assert.deepEqual([more.merge, more.doubted.sort(), cover(more, r.reviewed, head, HELD_PASSES).last], [undefined, ["app.txt", "fix.txt"], true]);
     // The next answer, after the pass that read the resolution, is judged alone: the merge is not held again.
     r.put("fix.txt", "a later answer\n");
     r.run("commit", "-q", "-m", "answer again");

@@ -61,11 +61,11 @@ Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a G
    <img src="assets/screenshots/objective-issue.png" width="720" alt="An Objective: Goal, Acceptance, then pendulum:draft removed.">
 
 2. **The agent plans, builds and tests.** It proves each Acceptance entry through your tests, and Pendulum opens the PR. If it cannot finish, the issue says why ([Blocked](docs/USAGE.md#blocked-and-question)) or asks you (a Question).
-3. **A second agent reviews,** judging each Acceptance entry. The first answers every comment.
+3. **A second agent reviews,** judging each Acceptance entry, while a third hunts bugs. The first answers every comment.
 
    <img src="assets/screenshots/objective-pr-review.png" width="720" alt="The review judging each Acceptance entry, then the merge.">
 
-4. **Pendulum merges** once findings are settled and your required checks pass. The agent [resolves conflicts](docs/USAGE.md#siblings-that-touch-the-same-files), and each resolution is reviewed.
+4. **Pendulum merges** once findings are settled and required checks pass. The agent [resolves conflicts](docs/USAGE.md#siblings-that-touch-the-same-files), and each resolution is reviewed.
 5. **A [finish card](docs/USAGE.md#the-finish-card)** on the issue gives the run's time and cost.
 
    <img src="assets/screenshots/objective-finish-card.png" width="720" alt="The finish card: time and cost per stage.">
@@ -74,8 +74,8 @@ Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a G
 
 ## Safety
 
-- **Your CI gates the merge:** only the reviewed head merges, once your required checks pass; a merge queue reruns them on the merged result.
-- **The reviewer never approves.** It only comments, and each finding holds the merge until settled.
+- **Your CI gates the merge:** only the reviewed head merges, once required checks pass; a merge queue reruns them on the merged result.
+- **The reviewer never approves.** It only comments; each finding holds the merge until settled.
 - **Only people who can push start work:** whoever wrote, last edited, retitled or started an Objective must have push access or be a named maintainer; otherwise no model reads it. Forks never run the workflow.
 - **The agent cannot write to GitHub.** Pendulum pushes for it, to this repository only and never to `.github/` or another [protected path](docs/USAGE.md#changes-to-protected-paths), which it hands to you.
 - **You can keep the merge:** with `auto_merge` off, reviewed PRs wait for you.

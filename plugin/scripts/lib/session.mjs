@@ -3698,9 +3698,10 @@ const heldAfter = (held, at, since) => (since && !(Date.parse(at) > Date.parse(s
 /**
  * The head Pendulum's review covers (#350): the later, by GitHub's times, of the head its last review read (the
  * review's `commit_id`; reviews from Pendulum or someone who can push, carrying the review marker) and Pendulum's own
- * covered record (recordCovered). `{sha, at, answer, held?, doubted}`, or null with neither. `answer`: the record says
+ * covered record (recordCovered). `{sha, at, answer, held?, review?, doubted}`, or null with neither. `answer`: the record says
  * the commits after it are an answer pass's that the answer gate held for review (review.mjs answerGate): the pass that
- * reads them is that answer's review; `held`, with it, how many gate holds in a row they are (coveredTail), 0 for a
+ * reads them is that answer's review. A later `review` covers its own head but keeps the count until the gate
+ * clears an answer. `held` counts consecutive holds (coveredTail), 0 for a
  * record written before `since` (the Objective's last activation, restart, Block or PR Question: stop.mjs
  * recoveryEpoch, as readAnswerRounds counts), since a person's resume or answer gives the holds back. `doubted`:
  * the record's `{to, paths, mechanism?}` (#1120), the head the gate judged and the files it doubted, or null (a review, or a record
@@ -3709,14 +3710,19 @@ const heldAfter = (held, at, since) => (since && !(Date.parse(at) > Date.parse(s
 export function coveredHead({ reviews = [], comments = [], issue, since = null }) {
   const seen = [];
   for (const r of reviews || []) {
-    if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, answer: false, doubted: null });
+    if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, review: r, answer: false, doubted: null });
   }
   for (const c of comments || []) {
     const m = ownRecord(c) ? COVERED_RE.exec(c.body || "") : null;
     if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: !!m[3], ...(m[3] ? { held: heldAfter(Number(m[3]), c.updated_at || c.created_at, since) } : {}), doubted: m[3] ? doubtOf(m[4]) : null });
   }
   const time = (x) => (Number.isFinite(Date.parse(x.at)) ? Date.parse(x.at) : 0);
-  return seen.sort((a, b) => time(a) - time(b)).at(-1) ?? null;
+  const latest = seen.sort((a, b) => time(a) - time(b)).at(-1);
+  if (!latest?.review) return latest ?? null;
+  // Posting advances coverage even if the stage dies before answering. Only the covered comment counts holds.
+  const { review, ...head } = latest;
+  const held = seen.findLast((s) => !s.review)?.held;
+  return held ? { ...head, held, review } : head;
 }
 
 /**
@@ -3985,7 +3991,7 @@ export async function reviewScope(mgit, { reviews, comments, issue, base, head, 
   const at = coveredHead({ reviews, comments, issue });
   if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false, merges: await mergesSince(mgit, { base, from: base, head }) };
   const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
-  const held = at.answer ? { held: at.held } : {};
+  const held = at.held == null ? {} : { held: at.held, review: at.review };
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
   return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, ...(judged && at.doubted.mechanism ? { mechanism: at.doubted.mechanism } : {}), why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts, conflictOnly: conflictOnly(resolutionOf(comments, issue), at, head) } : {}), merges: await mergesSince(mgit, { base, from: typeof s.diff === "string" ? at.sha : base, head }) };
@@ -4551,6 +4557,9 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ cause, next = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
+// Exit records share one comment. Longer lists belong in the notice.
+const EXIT_REASON_CHARS = 2000;
+
 export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, commands = null, unjudged = false, rebase = false, whole = false, drawn = true, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
@@ -4561,7 +4570,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   // A Block of the repository's own commands (the install, validation) with no fix of its own: the hosts Pendulum's
   // proxy refused them in this stage, as the fix that allows them (backend.mjs refusedFix, #1372).
   if (exit === "blocked" && commands && !fix) fix = backend().sandbox.refusedFix();
-  reason = sanitize(reason || "", { max: 2000 });
+  reason = sanitize(reason || "", { max: EXIT_REASON_CHARS });
   detail = sanitize(detail || "", { max: 4000 });
   const at = mention(notify);
   const postNotice = (what, post) => noticePost({ notice, token, what, post });
@@ -5156,7 +5165,7 @@ export async function postValidated(repo, prNumber, issue, sha, { token }) {
 }
 
 export async function isValidated(repo, prNumber, issue, sha, { token }) {
-  return (await headMarks(repo, prNumber, issue, sha, { token })).validated;
+  return headMarks(repo, prNumber, issue, sha, { token }).then((marks) => marks.validated, () => false);
 }
 
 /** The marker of a head the worker handed to the review stage with its required checks still running (validationLoop handOff). */
@@ -5179,11 +5188,11 @@ export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
 /**
  * What Pendulum recorded on the PR about `sha`, from Pendulum's own comments or those of someone who can push, in one
  * read: `validated` (its validation was green), `handedOff` (the worker handed it to the review with its checks running,
- * after its commands, if any, ran green) and `noProgress` (a stage Blocked on it for no progress). An unreadable list is none. `comments`: the list read, for the other
- * records on it (coveredHead).
+ * after its commands, if any, ran green) and `noProgress` (a stage Blocked on it for no progress). The review needs
+ * `comments` for the hold count (coveredHead), so a failed read cannot stand for an empty list.
  */
 export async function headMarks(repo, prNumber, issue, sha, { token }) {
-  return headMarksOf((await listComments(repo, prNumber, { token }).catch(() => [])) || [], issue, sha);
+  return headMarksOf(await listComments(repo, prNumber, { token }), issue, sha);
 }
 
 /** headMarks from the PR's `comments` as read. */
@@ -6570,6 +6579,26 @@ const listed = (items) => `${items.slice(0, THREADS_NAMED).join("; ")}${items.le
 
 /** The Block cause of a finding check whose re-check gave no verdict, from its code (adapters/decider-harness.mjs runError's, or `no_answer`). */
 export const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limited" || error === "billing" ? "provider-quota" : "outage");
+
+/** The last review's own findings, including those GitHub took in its body or moved to a different line. */
+export function postedFindings(review, lines) {
+  const roots = lines.filter((c) => c.pull_request_review_id === review.id && !c.in_reply_to_id && !isPlaceholder(c.body));
+  const inline = roots.map((c) => {
+    const { mark } = splitFinding(c.body);
+    return mark && Object.hasOwn(mark, "path") ? mark : { path: c.path, line: c.original_line ?? c.line };
+  });
+  return [...inline, ...bodyFindings(review.body)];
+}
+
+/** A last review Blocks on its own findings before any answer round or wait. Long lists go in the notice. */
+export function lastReviewBlock(prNumber, open) {
+  if (!open.length) return null;
+  const places = open.map((c) => placeOf(c.at ?? c)).join(", ");
+  const summary = `The last review of the held answer on PR #${prNumber} raised ${open.length} finding${open.length === 1 ? "" : "s"}`;
+  const reason = sanitize(`${summary} at ${places}.`);
+  const fix = "Resume and Pendulum will answer these findings. Or push a change or edit the issue.";
+  return { exit: "blocked", cause: "work", ...(reason.length <= EXIT_REASON_CHARS ? { reason, fix } : { reason: summary, fix: `${sanitize(places)}. ${fix}` }) };
+}
 
 /**
  * The review stage's exit with findings still open after its answer pass (decideExit's `findingsOpen`; `open`, those
