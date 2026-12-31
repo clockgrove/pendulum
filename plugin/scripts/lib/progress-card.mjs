@@ -182,7 +182,7 @@ export function stepOf(step, t, line = "") {
       Object.assign(e, { files: count(s.files), answer: s.answer === true });
       break;
     case "review":
-      Object.assign(e, { model: modelId(s.model), foundation: s.foundation === true, counts: true });
+      Object.assign(e, { model: modelId(s.model), bug: s.bug === true, counts: true });
       break;
     case "queue":
       Object.assign(e, { state: code(s.state), cancelled: text(s.cancelled), limit: text(s.limit), unsure: !!s.unsure });
@@ -469,7 +469,7 @@ function rowDetail(r, { at, max, data }) {
       break;
     }
     case "review":
-      if (ev.some((e) => e.foundation)) w.push("foundation review");
+      if (ev.some((e) => e.bug)) w.push("bug pass");
       break;
     case "queue": {
       const e = last((e) => e.state);
@@ -827,7 +827,7 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   // Each role's model and reasoning effort as the stage set them (choice.mjs ranWith), the reviewer's as its calls ran
   // (session.mjs writeUsage: each model and effort when a rerun ran another); no effort: the harness's own.
   const one = (id, effort) => `${modelName(id)}${effort ? ` at ${plainText(effort)}` : ""}`;
-  const reviewers = Array.isArray(ran?.reviewers) && ran.reviewers.length > 1 ? ran.reviewers.map((r) => one(r?.model, r?.effort)).join(", then ") : null;
+  const reviewers = Array.isArray(ran?.reviewers) && ran.reviewers.length > 1 ? ran.reviewers.map((r) => one(r?.model, r?.effort)).join(eventsOf(d, "review").some((e) => e.bug) ? " and " : ", then ") : null;
   // The rebase and conflict passes run the worker's model, at their own effort where the repository sets one (rebase_effort).
   const models = ran ? [["worker", ran.worker, ran.effort], ...(ran.rebaseEffort && rebasePassRan(d) ? [["rebase passes", ran.worker, ran.rebaseEffort]] : []), ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);

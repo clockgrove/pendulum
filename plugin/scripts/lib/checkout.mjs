@@ -16,7 +16,7 @@ import { orChain } from "./shell.mjs";
 import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
 import { agentGitCommand, includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, commandFailed, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, bugReviewer, commandFailed, input as settingInput, log, regenerateAfter, settingList, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { measureCheck } from "./check-use.mjs";
@@ -157,12 +157,12 @@ export { CLAUDE_EFFORTS };
 export const AGENT_DIRS = { claude: ".claude/agents", codex: ".codex/agents", copilot: ".github/agents" };
 const AGENT_SOURCE = { claude: "agents/claude", codex: "agents/codex", copilot: "agents/copilot" };
 
-/**
- * The model an agent definition is pinned to from the job's inputs (`models`: subagent, reviewer), or null to keep its
- * file's own: the implementer on the sub-agent model; the reviewer and the foundation pass's agent (review.mjs
- * FOUNDATION_AGENT) on the reviewer model, so both passes of a review run on the one the labels or workflow choose.
- */
-export const agentModel = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, role) ? models[AGENT_MODELS[role].model] : null) || null;
+/** The implementer uses the sub-agent model. Both reviewer roles use the reviewer model except Claude's bug pass. */
+export function agentModel(role, models = {}, harness = null) {
+  if (!Object.hasOwn(AGENT_MODELS, role)) return null;
+  const bug = bugReviewer({ reviewerHarness: harness, reviewerModel: models.reviewer });
+  return { ...models, bug: bug.model }[AGENT_MODELS[role].model] || null;
+}
 /** The reasoning effort an agent definition is pinned to (`models.subagentEffort` for the implementer), or null to keep its file's own. */
 export const agentEffort = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, role) && AGENT_MODELS[role].effort ? models[AGENT_MODELS[role].effort] : null) || null;
 
@@ -288,7 +288,7 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
     if (!existsSync(src)) continue;
     for (const file of readdirSync(src)) {
       const role = file.replace(/\..*$/, "");
-      const model = agentModel(role, models);
+      const model = agentModel(role, models, h);
       const text = readFileSync(join(src, file), "utf8");
       files[join(dir, file)] = { text: pinEffort(model ? pinModel(text, h, model) : text, h, agentEffort(role, models)) };
     }

@@ -41,22 +41,23 @@
       }
     },
     {
-      "name": "foundation-reviewer",
-      "description": "The foundation pass of a Pendulum PR's review, on an Objective labelled pendulum:foundation: checks each shared contract the diff adds or changes against its callers in the repository, and shared test fixtures against isolation, in line-tied comments only. Judges no acceptance entry; no verdict, no approval, no request for changes, no refusal.",
+      "name": "bug-reviewer",
+      "description": "Runs the bug pass on a pull request's first review. Finds failures in shipped code and, when asked, checks shared contracts and fixtures. Returns line comments only.",
       "tools": [
         "Read",
         "Grep",
         "Glob",
         "Bash"
       ],
-      "instructions": "You are the Pendulum reviewer's foundation pass. Load the pendulum-review-pr skill (the SKILL.md at the path you are given, else `$pendulum-review-pr`) and follow its reference.md section \"Foundation review\". Your answer is only the JSON {\"comments\": [{\"path\", \"line\", \"entry\", \"body\"}]}, given as the prompt says: through the answer tool when the prompt names one, else as your final message; the caller posts it. When the prompt says the repository's review policy is safety-only, comment only on what the prompt says that policy raises. Do not post to GitHub, approve, request changes, summarise, recommend blocking or refuse. One pass, then stop.",
+      "instructions": "You are the second reviewer. Follow only \"Bug pass\" in the pendulum-review-pr skill's reference.md, plus \"Foundation review\" when the prompt asks. Use the skill path you are given, else `$pendulum-review-pr`. Return only the JSON the prompt requests. Post nothing.",
       "models": {
-        "claude": "claude-fable-5-2",
+        "claude": "claude-opus-5-6",
         "codex": {
           "model": "gpt-6.3-astra",
           "reasoning_effort": "high"
         },
-        "copilot": null
+        "copilot": null,
+        "claude_effort": "high"
       }
     }
   ],

@@ -35,7 +35,7 @@ async function asSelf(fn) {
 const pull = (pr) => ({ pr, timeline: [], reviews: [], reviewComments: [] });
 
 test("a stage's spend record carries its dollars by pass kind, from the pass labels only, and what it ran again; its spend line keeps both", () => {
-  assert.deepEqual(["work-1", "conflict", "review", "review-retry", "review-foundation-fallback", "answer", "answer-scope", "validation-fix-2", "pre-review-validation-fresh-1", "review-validation-scope-3", "validation-fresh-scope-1", "exit", "decision", "question-check", "fix"].map(passKind), ["work", "conflict", "review", "review", "review", "answer", "answer", "fix", "fix", null, null, null, null, null, null]);
+  assert.deepEqual(["work-1", "conflict", "review", "review-retry", "review-bug-retry", "answer", "answer-scope", "validation-fix-2", "pre-review-validation-fresh-1", "review-validation-scope-3", "validation-fresh-scope-1", "exit", "decision", "question-check", "fix"].map(passKind), ["work", "conflict", "review", "review", "review", "answer", "answer", "fix", "fix", null, null, null, null, null, null]);
   const dir = mkdtempSync(join(tmpdir(), "by-pass-"));
   const records = [
     { harness: "claude", model: "m", label: "work-1", usd: 2, billing: "subscription", tokens: {}, ok: true },

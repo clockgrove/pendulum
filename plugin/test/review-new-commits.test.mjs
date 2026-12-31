@@ -19,7 +19,7 @@ import { EARLIER_FILE, earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, foundationPrompt, headMovedSteps, heldSince, laterPass, reviewHere, reviewRead, reviewerPrompt, roundHere, writeCovered } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, laterPass, reviewHere, reviewRead, reviewerPrompt, roundHere, writeCovered } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -1100,7 +1100,6 @@ test("#1578: every later pass gets the earlier findings, a whole-PR reread inclu
     assert.deepEqual([{ first: true, covered: false }, { first: false, covered: true }, { first: false, covered: false, since: "a", diff: null }].map(laterPass), [false, false, true]);
     const given = { issue: 7, issueTitle: "t", issueBody: "", prBody: "", diff: "", harness: "claude", since: null };
     assert.deepEqual([true, false].map((earlier) => reviewerPrompt({ ...given, earlier }).includes(EARLIER_FILE)), [true, false]);
-    assert.ok(foundationPrompt({ ...given, earlier: text }).includes(text.trimEnd()));
     // #1595: a review whose commits hold a merge that resolved a conflict names that merge, a first review's included.
     const merges = [{ merge: "c".repeat(40), ours: "a".repeat(40), theirs: "b".repeat(40), base: "d".repeat(40) }];
     assert.deepEqual([{ since: "a".repeat(40), merges }, { since: "a".repeat(40) }, { merges }].map((more) => reviewerPrompt({ ...given, ...more }).includes(merges[0].merge)), [true, false, true]);

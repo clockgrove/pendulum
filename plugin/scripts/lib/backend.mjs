@@ -102,7 +102,7 @@ const ACTIONS = {
      */
     apart: false,
     /**
-     * A foundation Objective's two review passes run at once (review.mjs, #906): the foundation pass in an agent lane of
+     * The two passes of a PR's first review run at once (review.mjs, #906): the bug pass in an agent lane of
      * its own (proc.mjs inLane), whose runs are reaped apart from the main lane's and whose harness state is its own (the
      * runner layouts' laneState).
      */
@@ -227,7 +227,7 @@ const LOCAL = {
     },
     /** Each harness run ends alone (its own process group) and nothing is reaped after it: two may overlap (#906). */
     apart: true,
-    /** A foundation Objective's two review passes run at once (#906): every run here is apart. */
+    /** The two passes of a PR's first review run at once (#906): every run here is apart. */
     lanes: true,
     /** A later stage's session comes from the earlier stage directories beside this one on the box. */
     sessions: "stage-dirs",

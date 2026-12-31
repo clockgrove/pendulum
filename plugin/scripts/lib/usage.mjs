@@ -294,9 +294,12 @@ export function addBilling(...maps) {
   return out;
 }
 
+/** The optional review calls share one budget and never hold an account. */
+export const BUG_CALLS = Object.freeze(["review-bug", "review-bug-retry"]);
+
 /**
  * The kinds of harness pass a stage's spend is broken down by (#517), each from the label the pass ran under, never
- * from its words: `work` (the worker's prompt, `work-<n>`), `review` (the reviewer, its retry, fallback and foundation
+ * from its words: `work` (the worker's prompt, `work-<n>`), `review` (the reviewer, its retry, fallback and bug
  * pass), `answer` (the answer pass and its scope hold), `fix` (a validation loop's fix and fresh passes, `<loop>-fix-<n>`
  * and `<loop>-fresh-<n>`, the work stage's cross-OS and path check loops, `cross-os-validation` and `path-check-validation`, included, and the review stage's pass for a
  * red required check alone, review.mjs answerPass) and `conflict` (the work stage's catch-up pass after the default branch changed a workflow, the conflict passes of a send-back, a catch-up and an answer pass, update.mjs resolveMerge).
@@ -309,7 +312,7 @@ export function passKind(label) {
   const l = typeof label === "string" ? label : "";
   if (/^work-\d+$/.test(l)) return "work";
   if (l === "conflict") return "conflict";
-  if (/^review(?:-foundation|-recheck)?(?:-retry|-fallback)?$/.test(l)) return "review";
+  if (BUG_CALLS.includes(l) || /^review(?:-recheck)?(?:-retry|-fallback)?$/.test(l)) return "review";
   if (l === "answer" || l === "answer-scope") return "answer";
   if (/^(?:validation|pre-review-validation|review-validation|cross-os-validation|path-check-validation)-(?:fix|fresh)-\d+$/.test(l)) return "fix";
   return null;
@@ -1521,7 +1524,7 @@ export const IMPLEMENTER_AGENT = "implementer";
 export function copilotRan(records) {
   const seen = { worker: new Set(), subagent: new Set(), reviewer: new Set() };
   for (const r of records || []) {
-    if (!r?.agentModels || r.decision) continue;
+    if (!r?.agentModels || r.decision || BUG_CALLS.includes(r.label)) continue;
     const kind = passKind(r.label);
     const role = kind === "review" ? "reviewer" : kind ? "worker" : null;
     if (role) for (const m of r.agentModels.main ?? []) seen[role].add(m);
@@ -1531,14 +1534,16 @@ export function copilotRan(records) {
 }
 
 /**
- * The models and reasoning efforts a stage's reviewer calls ran on, as their records name them (the review, foundation
+ * The models and reasoning efforts a stage's reviewer calls ran on, as their records name them (the review, bug
  * and recheck passes and their reruns, a fallback rerun included; never a decision call): [{model, effort}], each pair
- * once, in the order it first ran. Empty when no reviewer call ran, or none named its model.
+ * once. Credit the first pass (including a kept review) even when the bug pass finishes first.
  */
-export function reviewerRuns(records) {
-  const out = [];
-  for (const r of records || []) {
-    if (!r || r.decision || passKind(r.label) !== "review" || typeof r.model !== "string" || !r.model) continue;
+export function reviewerRuns(records, kept = null) {
+  const out = kept?.reviewer ? [{ model: kept.reviewer, effort: kept.reviewerEffort || null }] : [];
+  const calls = (records || []).filter((r) => r && !r.decision && passKind(r.label) === "review");
+  const bug = (r) => BUG_CALLS.includes(r.label);
+  for (const r of calls.toSorted((a, b) => Number(bug(a)) - Number(bug(b)))) {
+    if (typeof r.model !== "string" || !r.model) continue;
     const effort = typeof r.effort === "string" && r.effort ? r.effort : null;
     if (!out.some((x) => x.model === r.model && x.effort === effort)) out.push({ model: r.model, effort });
   }

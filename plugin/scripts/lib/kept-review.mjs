@@ -7,31 +7,31 @@ import { earlierStages } from "./continue.mjs";
 import { writeNew } from "./fsafe.mjs";
 import { reviewMissed } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { decisionsSection, reviewOfValue } from "./logic.mjs";
+import { bugAnswer, decisionsSection, reviewOfValue } from "./logic.mjs";
 import { objectiveSha } from "./objective-trust.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Include what the prompt abbreviates or hands over separately, even decisions too long to fit it. */
-export function reviewGuards({ inputs, issueData, decisions, pr, read, earlier, ruleFiles, parts }, request) {
+export function reviewGuards({ inputs, issueData, decisions, pr, read, earlier, ruleFiles, parts }, request, bug = false) {
   return {
     pr,
     head: read.head,
     text: objectiveSha(issueData.title, issueData.body),
     decisions: digest(decisionsSection(decisions, Infinity, { reviewer: true })),
     scope: digest([read.since, read.scoped, read.conflicts, read.scope.conflictOnly, read.merges, read.reviewDiff, earlier, ruleFiles, parts]),
-    policy: inputs.reviewPolicy,
+    policy: bug ? null : inputs.reviewPolicy,
     harness: inputs.reviewerHarness,
-    model: inputs.reviewerModel,
-    effort: inputs.reviewerEffort,
-    fallback: digest(inputs.reviewerFallback ?? null),
+    model: bug ? request.model : inputs.reviewerModel,
+    effort: bug ? request.effort : inputs.reviewerEffort,
+    fallback: bug ? null : digest(inputs.reviewerFallback ?? null),
     prompt: digest(request),
   };
 }
 
-/** Only the foundation pass (entries null) can finish with comments alone. */
+/** Only the bug pass (entries null) can finish with comments alone. */
 export function canKeepReview(structured, entries) {
-  return !reviewMissed({ review: reviewOfValue(structured), entries, judges: entries !== null });
+  return !reviewMissed({ review: entries === null ? bugAnswer(structured) : reviewOfValue(structured), entries, judges: entries !== null });
 }
 
 export function reviewDecision(kept, now, entries) {
@@ -64,13 +64,13 @@ function previousAnswer(ws, stages, file, guards, entries) {
   return null;
 }
 
-/** Each pass keeps its own answer immediately. A successful retry replaces the first answer atomically. */
-export function openReviewAnswers({ usageDir, reentry, progress, review, foundation, entries, ...values }) {
+/** Keep the first answer immediately and the bug answer once the first pass has a review. */
+export function openReviewAnswers({ usageDir, reentry, progress, review, bug, entries, ...values }) {
   const ws = dirname(usageDir);
   const stages = earlierStages(ws, usageDir, "review");
   const pass = (kind, request, judged) => {
     if (!request) return null;
-    const guards = reviewGuards(values, request);
+    const guards = reviewGuards(values, request, judged === null);
     const file = `${kind}-answer.json`;
     const answer = previousAnswer(ws, stages, file, guards, judged);
     if (answer) {
@@ -95,5 +95,5 @@ export function openReviewAnswers({ usageDir, reentry, progress, review, foundat
       },
     };
   };
-  return { review: pass("review", review, entries), foundation: pass("foundation", foundation, null) };
+  return { review: pass("review", review, entries), bug: pass("bug", bug, null) };
 }

@@ -54,7 +54,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { LastReads } from "./lib/quiet.mjs";
 import { TickReads, pacedRound, quotasOf } from "./lib/tick-reads.mjs";
-import { JSON_ACCEPT, ReadCache, issueTimeline, labelScope, callPurpose, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { JSON_ACCEPT, ReadCache, issueTimeline, labelScope, callPurpose, readKey, waitsNow, labeledAtIn, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, ownerIssueTypes, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, listReviews, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { askReview } from "./lib/labels.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, problemLine, problemOf, relationsOf, releasePlanSteps, planLines } from "./lib/file-plan.mjs";
@@ -71,12 +71,12 @@ import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredent
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
 import { refusalHeld, SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, setupPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, bugAnswer, bugMissLine, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo, setupPaths } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
-import { mergeReadyOne, applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { mergeReadyOne, applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, ownReviewIdsOf, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, dropTrialStores, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, addedWorkflows, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
@@ -7259,10 +7259,10 @@ async function issueForSession(issue, flags) {
   // The acceptance entries by the ids the plan ledger names them by (ledger.mjs entriesIn), beside the issue.
   if (!flags.out) writeFileSync(join(dirname(file), ENTRIES_FILE), given[ENTRIES_FILE]);
   log(`#${issue}: written by ${t.people.map(([role, login]) => `${role} ${login}`).join(", ")}; ${file}`);
-  // A foundation Objective (`pendulum:foundation`, vouched for as the review job vouches for it): its review has two passes.
+  // Only a trusted label adds contract and fixture checks to the bug pass.
   const found = await foundationTrusted(clone.repo, issue, t.labels, clone.opts);
   if (!found.ok) log(`#${issue}: ${found.reason}. ${found.fix} Until then post-review posts no review for it.`);
-  else if (found.foundation) log(`#${issue}: a foundation Objective (pendulum:foundation): its review runs the foundation pass too`);
+  else if (found.foundation) log(`#${issue}: pendulum:foundation adds shared contract and fixture checks to the bug pass`);
   if (!planFile) return 0;
   // The ledger whatever the text: its booked items stand after any edit, and the session revises it (ledger.mjs revise).
   if (posted?.ledger) writeFileSync(ledgerFile, planIn(posted.ledger));
@@ -8303,13 +8303,10 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
 
 /**
  * The review `pendulum post-review` posts from a findings file's text, or a throw when the file is no reviewer pass: it
- * holds no reviewer JSON, or it judges no acceptance entry (handoff.mjs reviewMissed). On a foundation
- * Objective (`foundation`, foundationTrusted) the file also holds the foundation pass, `"foundation": {"comments": [...]}`,
- * posted as the review job posts it; a file without it, or with it on any other Objective, is refused. Nothing is
- * posted then, so the user fixes the file and runs the command again; a review carrying the marker would stop the
- * Action's own reviewer pass.
+ * holds no reviewer JSON, or it judges no acceptance entry. A first review includes the bug pass or
+ * reports its absence. A review of later commits cannot include a new bug pass.
  */
-export function reviewPostFor({ issue, text, file, diff, entries, foundation = false }) {
+export function reviewPostFor({ issue, text, file, diff, entries, reviews = [], foundation = false }) {
   // The file as one JSON object, read once, each pass taken from it by its key in any order; text that is not one JSON
   // value (a fenced block, prose around it) is no answer, as a reviewer run's schema refuses it.
   let whole;
@@ -8321,10 +8318,11 @@ export function reviewPostFor({ issue, text, file, diff, entries, foundation = f
   const review = reviewOfValue(whole, entries.map((e) => e.id));
   if (!review.parsed) throw new Error(`${file} holds no reviewer JSON (one JSON object, nothing around it); nothing posted`);
   if (reviewMissed({ review, entries })) throw new Error(entries.length ? `${file} judges none of the issue's acceptance entries (${entries.map((e) => e.id).join(", ")}); nothing posted` : `${file} judges no acceptance entry (its "acceptance" list is empty); nothing posted`);
-  const pass = whole && typeof whole === "object" && !Array.isArray(whole) ? whole.foundation : undefined;
-  if (foundation && !Array.isArray(pass?.comments)) throw new Error(`${file} holds no foundation pass ("foundation": {"comments": [...]}), which #${issue}'s pendulum:foundation label asks for; nothing posted`);
-  if (!foundation && pass !== undefined) throw new Error(`${file} holds a foundation pass, but #${issue} is not a foundation Objective (no trusted pendulum:foundation label); nothing posted`);
-  return reviewPost({ issue, review, diff, entries, foundation: foundation ? { comments: pass.comments, acceptance: null, parsed: true } : null });
+  const first = !ownReviewIdsOf(reviews, issue).size;
+  if (!first && whole.bug !== undefined) throw new Error(`${file} includes a bug pass on an already reviewed PR; nothing posted`);
+  const pass = bugAnswer(whole.bug);
+  const bug = !first ? null : pass.parsed ? pass : { miss: bugMissLine(whole.bug?.miss) ? whole.bug.miss : "missing" };
+  return reviewPost({ issue, review, diff, entries, bug, foundation });
 }
 
 /**
@@ -8347,7 +8345,7 @@ async function postFindings(prNumber, file, flags) {
   const textState = (await planStateNow(repo, issue, trusted, opts, {}, () => openEditCheck({ inputs }))).state;
   await flushDecisionSpend(repo, opts, { role: "cli" });
   if (textState === "changed") throw new Error(`nothing posted: ${EDITED_REASON}`);
-  // The review job's third: a foundation label it would Block on is refused here; a trusted one asks for both passes.
+  // The review job's third: a foundation label it would Block on is refused here; a trusted one adds checks.
   const found = await foundationTrusted(repo, issue, trusted.labels, opts);
   if (!found.ok) throw new Error(`nothing posted: ${found.reason}. ${found.fix}`);
   // The diff from this clone's history in a scratch repository (no file limit), GitHub's files API when that fails.
@@ -8367,7 +8365,7 @@ async function postFindings(prNumber, file, flags) {
   } finally {
     dropOwned(tmp.pendulum);
   }
-  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), foundation: found.foundation });
+  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), reviews: await listReviews(repo, prNumber, opts), foundation: found.foundation });
   const { comments } = post;
   const posted = await postReview(repo, prNumber, { body: post.body, comments, commitId: pr.head.sha }, opts);
   log(`PR #${prNumber}: review posted with ${comments.length} comment(s)${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}` : ""}`);

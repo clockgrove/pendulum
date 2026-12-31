@@ -1526,15 +1526,14 @@ export function blockCauseOf(body) {
 }
 
 /**
- * The model each Pendulum agent file is pinned to (checkout.mjs agentModel): the stage's `subagent` or `reviewer` model,
- * with the label and the variable that choose it (choice.mjs CHOICE_PREFIXES, docs/USAGE.md); and the implementer's
- * reasoning effort (`effort`, checkout.mjs agentEffort): the stage's `subagentEffort`. The reviewer's effort is passed on
- * each reviewer call instead (inputs.mjs MODEL_DEFAULTS).
+ * Each agent file's model (checkout.mjs agentModel) and the settings that choose it. Claude's bug pass
+ * always uses its pin (inputs.mjs MODEL_DEFAULTS). Each reviewer call passes its own effort. The
+ * implementer's file carries the stage's subagentEffort (checkout.mjs agentEffort).
  */
 export const AGENT_MODELS = Object.freeze({
   implementer: Object.freeze({ model: "subagent", effort: "subagentEffort", what: "sub-agent", label: "pendulum:subagent-model:", variable: "PENDULUM_SUBAGENT_MODEL" }),
   reviewer: Object.freeze({ model: "reviewer", what: "reviewer", label: "pendulum:reviewer-model:", variable: "PENDULUM_REVIEWER_MODEL" }),
-  "foundation-reviewer": Object.freeze({ model: "reviewer", what: "reviewer", label: "pendulum:reviewer-model:", variable: "PENDULUM_REVIEWER_MODEL" }),
+  "bug-reviewer": Object.freeze({ model: "bug", what: "reviewer", label: "pendulum:reviewer-model:", variable: "PENDULUM_REVIEWER_MODEL" }),
 });
 
 /** refusalReason for a sub-agent's model refused (usage.mjs subAgentRefusal): the agent, and what chose its model. */
@@ -2917,23 +2916,40 @@ export function ruleFileCandidates(paths = []) {
  * --output-schema, a strict schema, so every field is required and an optional one is null). `entries`: the issue's
  * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
  * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
- * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
- * `foundation`. `lines`: the lines of a project's list the Objective is the home of ([{id}]); with some, the answer
+ * one of their keys exactly, or null. `bug`: comments only, with no entry or decision. `lines`: the lines of a project's list the Objective is the home of ([{id}]); with some, the answer
  * judges each in `lines`, and with none the schema has no such field. `removal` (REMOVAL_SCHEMA) is always asked.
  */
-export function reviewSchema({ entries = [], decisions = [], foundation = false, lines = [] } = {}) {
+export function reviewSchema({ entries = [], decisions = [], bug = false, lines = [] } = {}) {
   const ids = (entries || []).map((e) => String(e.id));
   const keys = [...new Set((decisions || []).map((d) => d?.key).filter((k) => typeof k === "string"))];
   const one = (values, nullable) => (values.length ? { type: nullable ? ["string", "null"] : "string", enum: nullable ? [...values, null] : values } : { type: nullable ? ["string", "null"] : "string" });
   const decision = keys.length ? one(keys, true) : { type: "null" };
   const object = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
-  const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: foundation ? one(ids.length ? [...ids, "foundation"] : [], false) : one(ids, true), body: { type: "string" }, ...(foundation ? {} : { decision }) });
-  if (foundation) return object({ comments: { type: "array", items: comment } });
+  const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: bug ? { type: "null" } : one(ids, true), body: { type: "string" }, decision: bug ? { type: "null" } : decision });
+  if (bug) return object({ comments: { type: "array", items: comment } });
   const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
   // The lines of its project's list this Objective is the home of (project.mjs linesFor): judged only where it has some.
   const line = lines.length ? { lines: { type: "array", items: object({ line: one(lines.map((l) => String(l.id)), false), met: { type: "boolean" }, evidence: { type: "string" } }) } } : {};
   return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment }, removal: REMOVAL_SCHEMA, ...line });
 }
+
+/** A bug pass can only answer with comments. In particular an acceptance list alone is no answer on Copilot. */
+export function bugAnswer(value) {
+  return reviewOfValue({ comments: value?.comments });
+}
+
+/** Only these reasons from a review record reach the finish card. */
+const BUG_MISSES = {
+  cap: "its remaining budget was insufficient",
+  time: "there was too little time left",
+  refused: "the provider refused it",
+  limit: "the provider reported a usage limit",
+  outage: "the provider or network was unavailable",
+  error: "the call failed",
+  missed: "neither attempt returned a usable answer",
+  missing: "the session supplied no bug review",
+};
+export const bugMissLine = (reason) => Object.hasOwn(BUG_MISSES, reason) ? `The bug pass did not run because ${BUG_MISSES[reason]}.` : null;
 
 /** Where a removal of behaviour is asked for (reviewSchema `removal.asked`): the issue, its project's list, a maintainer's decision; null for nowhere. */
 export const REMOVAL_ASKED = Object.freeze(["issue", "project", "decision"]);

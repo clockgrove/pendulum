@@ -33,6 +33,7 @@ function claude(a) {
     `description: ${yamlString(a.description)}`,
     `tools: ${[...new Set([...a.tools, "StructuredOutput"])].join(", ")}`,
     `model: ${a.models.claude}`,
+    ...(a.models.claude_effort ? [`effort: ${a.models.claude_effort}`] : []),
     "---",
     "",
     withRules(a, "claude"),

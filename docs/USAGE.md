@@ -99,14 +99,12 @@ A label overrides the workflow's setting, which doctor lists, for its Objective 
 - **What ran:** the progress comment's harness line, the usage record's `ran` and the scorecard's Harness column.
 - **`pendulum:account:<name>`** moves an Objective to another account of its harness, one the machine ([LOCAL.md](LOCAL.md), Accounts) or the workflow ([INSTALL.md](INSTALL.md#several-accounts)) declares. It is trusted like the labels above but is not an edit.
 
-## Ask for a foundation review
+## The bug pass
 
-Label an Objective `pendulum:foundation` when later work builds on what it adds: a shared type, schema, error table, command registry, file format or test fixture. Its review runs a second reviewer call, the foundation pass.
+Each PR's first review has two passes, usually in parallel. The first judges acceptance and rules. The bug pass looks for failures real use could reach in shipped code. Both share one review and answer pass. Later commits get the first pass alone.
 
-- **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
-- **One review:** it runs beside the usual pass, and one answer pass answers both.
-- **Its call is within `max_usd`.** Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
-- **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review-trigger` to start one now). A PR already waiting to merge merges on its earlier review.
+- **`pendulum:foundation`** adds checks of shared contracts against callers and of test fixture isolation to the bug pass. It follows harness label trust rules and isn't an edit.
+- **The bug pass** gets a third of the remaining `max_usd`, including any retry. Below the harness minimum it skips. Even a limit or outage leaves the first review intact. The review and finish card explain any miss.
 
 ## Open a network host for one Objective
 
@@ -129,7 +127,7 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet`. `pendulum
 
 The progress card folds earlier stages below the current one. Blocked and Question notices link to it.
 
-<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum’s plan, ledger and stage progress.">
+<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan, ledger and stage progress.">
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says how dollars are billed (subscription at API prices, API key, or Copilot AI credits) and counts runs of unknown cost, never $0. A finish card also names your worker key's relayed spend.
 - **Next steps** when blocked, paused or waiting for you.
@@ -201,10 +199,10 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 ## Pendulum merges on its own
 
-Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
+Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only review (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
 - **Test proof (local route, not `--here`):** beside the reviewer, changed acceptance tests run on the starting commit. A new behaviour's passing is a finding. A runner's test code could read the reviewer's credential.
-- **On Actions, review waits for work’s final spend write** and can overlap CI. The answer pass starts when the review posts. It handles failures known then. Later failures get a fix pass.
+- **On Actions, review waits for work's final spend write** and can overlap CI. The answer pass starts when the review posts. It handles failures known then. Later failures get a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
@@ -218,7 +216,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 
-- **The reviewer raises only** security, data safety and state safety findings (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) and unmet acceptance entries.
+- **Only the first pass is narrowed** to security, data safety and state safety findings (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) and unmet acceptance entries.
 - **Every finding raised,** a third-party reviewer's included, is settled on its PR as under `all`.
 - **The answer pass's commits get no second review** unless they touch a file a finding was raised on.
 

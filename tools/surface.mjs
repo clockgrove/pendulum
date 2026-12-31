@@ -25,7 +25,7 @@ export const SURFACE_DOC = "docs/SURFACE.md";
 /** What each label setup does not make is for: Pendulum or a person makes it when first used. */
 const LABEL_NOTES = {
   "pendulum:local": "Routes the Objective to a local `serve`, not the Action",
-  "pendulum:foundation": "The Objective's review gets a second, foundation pass",
+  "pendulum:foundation": "Bug pass checks contracts and fixtures",
   "pendulum:account-holds": "On Pendulum's own record issue of account usage-limit holds",
   "pendulum:image": "On Pendulum's own record issue of the sandbox image",
 };

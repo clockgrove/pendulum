@@ -75,7 +75,7 @@ test("#1556: an exit 0 on the starting commit is a finding only where the test r
   assert.deepEqual([taken.before, taken.results.map((r) => [r.entry, r.outcome])], [before, [["1", "fails"], ["2", "passes"], ["3", "passes"], ["4", "unrun"], ["5", "unsettled"]]]);
   assert.deepEqual(reviewProofs(taken).findings.map((f) => f.path), ["checks/[same]"]);
   // The finding as the review posts it, read back by a later review: the same test is not raised again.
-  const posted = reviewPost({ issue: 7, review: null, foundation: { comments: [] }, diff: git("diff", before, head), proofs: reviewProofs(taken) });
+  const posted = reviewPost({ issue: 7, review: { comments: [] }, diff: git("diff", before, head), proofs: reviewProofs(taken) });
   const earlier = raisedTests([{ id: 1, body: posted.body }], posted.comments.map((c) => ({ ...c, pull_request_review_id: 1 })));
   let ran;
   const running = new Promise((r) => (ran = r));

@@ -145,10 +145,9 @@ The next `serve` here or `pendulum run <issue>` resumes paused Objectives.
 Interrupted work starts fresh. Codex can recover [committed source](#each-objectives-clone) and validates again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
 
-Pendulum saves reviews that judge at least one acceptance entry, plus foundation answers, in the stage's usage directory.
-After an interruption the next review here posts any missing answer if the PR head, Objective text, decisions, scope, policy, harness, model and effort match.
-Otherwise the log explains the rerun.
-The progress comment and `result.json` then name the original stage, which bears the cost.
+Pendulum keeps a review that judges an entry. It saves bug findings once the first pass answers. If a limit or outage interrupts that pass, resuming the first review runs both.
+It reuses answers when the head, Objective, decisions, scope, prompt, policy, harness, model and effort match.
+The progress comment and `result.json` name the original stage, which bears the cost.
 
 ### Stopping one Objective
 

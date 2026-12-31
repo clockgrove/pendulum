@@ -71,9 +71,24 @@ When the prompt lists the maintainers' recorded decisions, each heading ends in 
 - A decision that does not assign the entry elsewhere changes nothing, and neither does one a later decision reverses. A defect in this PR's own lines is still a finding.
 - A comment on a decision the code does not carry out carries `"decision": "<key>"`, the key copied exactly from that decision's heading. For a line comment's decision (``line:<id>``) this is how Pendulum tells its writer, in their own thread, where the decision was answered.
 
+## Bug pass
+
+You are the second reviewer of one pull request. Another reviewer already judges whether the acceptance list is met and whether the repository's rules, tests and documents are followed. Raise none of that, and nothing about parts the pull request says are still to come. Your one job is to find what is broken in the code that is here. Read the repository freely at the pull request's head. Use the base named in the prompt. Post nothing.
+
+Work in this order.
+1. For each changed function, read all of it, not only the changed lines, and ask what input, state, order of events or timing makes it give a wrong result, throw, lose or leak something, or get stuck. Try the empty, missing, zero, repeated and very large value, two things at once, a step that stops halfway and the second of two similar people, records or files.
+2. For each line removed or moved, name what it guarded, and find where that is guarded now.
+3. For each function, field, format, message, default or stored value whose meaning changed, search for every caller and reader in the repository, and for data written before this change. Does each still work? Which other place had to change the same way?
+4. For each library, service or format the change leans on, check what it really does with this input, in its installed code where you can.
+5. Go back to every changed code file you have no finding in and do steps 1 to 3 on it once more.
+
+Then try to prove each candidate wrong from the code. Is it already guarded? Can that state be reached at all? Drop those that fall and anything real use is very unlikely to reach. Keep one whose path you can name even when you could not run it. What the pull request's text says about it is no proof. Consider only code that ships. Raise nothing about tests, documents or wording.
+
+Answer with one JSON object holding only `comments`, a list that may be empty. Give each a `path`, a `line` on the new side of the diff, `entry` null, `decision` null and a `body` describing the input or state, what comes out, where and why, with the `path:line` of any code outside the diff. Do not prescribe a remedy. The caller adds the rule name `bug`. Deliver the JSON as the prompt says, else as your final message.
+
 ## Foundation review
 
-Only when the prompt says this is the foundation pass: the Objective is labelled `pendulum:foundation`, so later work builds on what it adds. Another pass reviews the rest of the PR and judges the acceptance entries; this one returns comments only.
+Only when the prompt asks, extend the bug pass to shared contracts, including their documentation and shared test fixtures. Report these findings in the same answer.
 
 A shared contract is what other code builds on: an exported function, class or constant; a type, schema or config key; an error code or error table; a CLI command, flag or exit code; a file, wire or event format; a test fixture or helper other tests import. For each one the diff adds or changes, find its callers and readers in the checkout (`git grep`, the tests included, and those the diff adds), then check:
 
@@ -82,7 +97,7 @@ A shared contract is what other code builds on: an exported function, class or c
 - The contract's docs, schema and help text say what the code does.
 - A shared test fixture or helper isolates what a test touches: home, state, config, cache and temp directories inside the test's own temp root; variables that redirect I/O (`HOME`, `XDG_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, tokens) set or cleared; no network the repository's testing guide does not allow; its files removed after. One that could read or write the developer's real state is a finding.
 
-Each finding is a comment on the new-side line of the contract or fixture, naming the caller's `path:line`, its body starting `foundation review:`, and its `entry` the id of the acceptance entry it falls under, else `foundation`. Skip a finding the PR body answers, as in any pass; general findings are the other pass's.
+Put the comment on the contract or fixture's new-side line and name the caller's `path:line`. Try to prove it wrong from the code as above.
 
 ## Hand-over
 
@@ -94,7 +109,7 @@ Pendulum never pushes a change on a protected path (`.github/`, `CODEOWNERS`, `.
 
 - `acceptance` has one `{entry, met, path, line, evidence, deferred, decision}` per acceptance entry of the issue: `entry` its id exactly as the prompt lists it, `"deferred": true` on an entry deferred to a later part ("Split parts"), `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere"); else `false` and `null`.
 - `comments` holds `{path, line, entry, body, decision}`: `entry` an entry's id, or null on a finding about a repository rule or a Pendulum review rule; `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), else null. It may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
-- The foundation pass ("Foundation review") answers `{"comments": [...]}` only.
+- The bug pass follows "Bug pass" instead.
 
 ## SDK first
 

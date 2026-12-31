@@ -15,7 +15,7 @@ import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureS
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
 import { wholeJson } from "./adapters/decider-harness.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, billingRead, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, transcriptTotal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
+import { BILLING, BUG_CALLS, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, billingRead, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, transcriptTotal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend, markStart } from "./backend.mjs";
@@ -802,8 +802,8 @@ export function seedSessionTotal(sessionId, total) {
 }
 
 /**
- * The pre-start clear (runnerClear, the backend's beforeHarness) of runs that start together (review.mjs: a foundation
- * Objective's two passes, #906), one after the other: each works on the one checkout, git's index lock among it.
+ * The pre-start clear (runnerClear, the backend's beforeHarness) of runs that start together (review.mjs: a PR's
+ * first review, #906), one after the other: each works on the one checkout, git's index lock among it.
  */
 let clearing = Promise.resolve();
 export function clearTurn(clear) {
@@ -1128,6 +1128,8 @@ export const passesRunning = () => RUNNING;
  * as cut off (usage.mjs cutOffStands).
  */
 export async function runHarness(opts) {
+  // The bug pass owns its one retry. Its provider failures never enter the stage's waits or account holds.
+  if (BUG_CALLS.includes(opts.label)) return runOnce(opts);
   const startedAt = Date.now();
   // A fresh first pass's own prompt is the full prompt a fresh try of its resumed reruns needs.
   if (!opts.resume && typeof opts.freshPrompt !== "string") opts = { ...opts, freshPrompt: opts.prompt };

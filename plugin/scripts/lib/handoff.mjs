@@ -14,7 +14,7 @@ import { outageMet } from "./network.mjs";
 import { drive } from "./steps.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, issueTimeline, listComments, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine, handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
-import { acceptanceEntries, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isPlaceholder, ownRecord, marker, personAnswer, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, bugMissLine, recordLine, bodyFindingId, bodyFindings, decisionsSection, diffLines, entryKey, findingLine, findingMark, isPlaceholder, ownRecord, marker, personAnswer, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, ledgerOf, mergedPartsOf } from "./reconcile.mjs";
@@ -82,7 +82,7 @@ export const judgedNone = (review, entries = []) => (entries.length ? unjudgedEn
 /**
  * Whether a reviewer pass missed: the call failed, its answer held no JSON, or it judged no acceptance entry (judgedNone).
  * Such a pass is not a clean pass: the review job reruns it once (reviewRetry). `judges` false: a pass asked for
- * comments only (the foundation pass), which misses only on the first two.
+ * comments only (the bug pass), which misses only on the first two.
  */
 export function reviewMissed({ ok = true, review, entries = [], judges = true }) {
   if (!ok || !review?.parsed) return true;
@@ -126,7 +126,7 @@ export const REVIEW_CALL_MIN_MS = 60_000;
 
 /**
  * The wall-clock cap of one reviewer call from the stage's time left: at most REVIEW_CALL_MS, or null when less than
- * REVIEW_CALL_MIN_MS is left. Null starts no call (the stage Blocks at its time cap): a timeout of 0 is no timer at all
+ * REVIEW_CALL_MIN_MS is left. Null starts no call: a timeout of 0 is no timer at all
  * (proc.mjs exec), so a call started past the deadline would run uncapped until the job itself is cut.
  */
 export function reviewCallTimeout(remaining) {
@@ -177,10 +177,8 @@ export function noReviewReason(recs, reviewOf) {
  * left unjudged is named in the body and returned in `unjudged`. With no comment at all, no line comment goes up (#708):
  * the body's first line says there are no findings, and `placeholder` is true: nothing to answer. The placeholder only ever stands for a
  * pass that ran and answered: a failed call (`ok` false) or an answer with no reviewer JSON throws, so no caller can
- * post a review that did not happen (reviewAnswer; the review job Blocks instead). `foundation`: a foundation Objective's
- * second pass (review.mjs foundationReview), parsed: its comments go up with the first pass's, the body counts them and
- * carries the foundation marker (reviewsCover). `review` null with `foundation`: the foundation pass alone, on a PR whose
- * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
+ * post a review that did not happen. On a PR's first review, `bug` carries the bug pass's comments or its reason
+ * for missing. The foundation marker identifies the extra checks on a labelled Objective. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
  * Each line comment Pendulum decides on later starts with its record (logic.mjs findingLine).
  * A comment whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
@@ -191,20 +189,23 @@ export function noReviewReason(recs, reviewOf) {
  * `line`, its one line in the body on how every one ended. `held` (project-review.mjs deletionsHeld, #1738): Pendulum's
  * own findings on the files the PR deletes that an open line of a project still needs, `[{path, body}]`.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], proofs = null, held = [] }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], bug = null, foundation = false, since = null, decisions = [], open = [], proofs = null, held = [] }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   // With no pass's answer, only Pendulum's own findings (`held`) make a review.
-  if (!review && !foundation && !(held || []).length) throw new Error("no review to post: no pass answered");
+  if (!review && (bug || !(held || []).length)) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
-  if (foundation?.parsed === false) throw new Error("no review to post: the foundation pass's answer held no findings JSON");
+  const miss = bugMissLine(bug?.miss);
   const judged = review?.acceptance || [];
   const own = (list) => (list || []).filter((c) => c && typeof c === "object");
-  const extra = own(foundation?.comments);
+  const first = own(review?.comments);
+  const extra = own(bug?.comments)
+    .filter((c) => typeof c.body === "string" && c.body.trim())
+    .map(({ path, line, body }) => ({ path, line, body: `Pendulum review rule: bug. ${body}` }));
   const files = diffLines(diff);
   const tests = (proofs?.findings ?? []).map((f) => ({ ...f, line: files[f.path]?.first ?? undefined }));
-  const raw = [...own(review?.comments), ...extra, ...tests, ...own(held)];
-  // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
-  const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
+  const raw = [...first, ...extra, ...tests, ...own(held)];
+  // Only the first pass's comments cover its not-met judgments: the bug pass judges none.
+  const commented = new Set(first.map((c) => entryKey(c.entry)).filter(Boolean));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const assignedBy = (a) => (!a.met && typeof a.decision === "string" ? (byKey.get(a.decision) ?? null) : null);
@@ -222,8 +223,8 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
   const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? { decision: c.decision.trim() } : {});
   // A first-pass comment that names an entry, and each one Pendulum adds, carries that entry in its record, which the
-  // next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
-  const firstPass = new Set([...own(review?.comments), ...unmet]);
+  // next review's `open` reads. A bug has neither an entry nor a decision.
+  const firstPass = new Set([...first, ...unmet]);
   // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: on a first-pass
   // finding naming an entry, that entry; on one carrying out a trusted writer decision, its key. A finding with nothing
   // to record has no record line.
@@ -254,29 +255,20 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
       : judged.some((a) => !a.met && !isDeferred(a))
         ? "No new line findings; the acceptance entries not met are listed below."
         : "No findings.";
-  const checked = "The foundation pass checked the shared contracts the diff changes against their callers";
   const on = since ? ` This review covers the commits since ${since.slice(0, 7)}.` : "";
-  const lines = !foundation
-    ? [marker(issue, "review"), `${result}${on}`]
-    : review
-      ? [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked} and raised ${extra.length ? `${extra.length} of these findings` : "none"}.`]
-      : [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked}, after this PR's first review (the Objective was labelled a foundation one since).`];
+  const lines = [marker(issue, "review")];
+  if (miss) lines.push(recordLine("bug-miss", { reason: bug.miss }), `${result}${on} ${miss}`);
+  else if (bug) {
+    lines.push(marker(issue, "bug"));
+    if (foundation) lines.push(marker(issue, "foundation"));
+    lines.push(`${result}${on} The bug pass${foundation ? " also checked shared contracts and fixtures and" : ""} raised ${extra.length ? `${extra.length} of these findings` : "none"}.`);
+  } else lines.push(`${result}${on}`);
   if (review) {
     lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
   if (proofs?.line) lines.push("", sanitize(proofs.line));
   return { body: lines.join("\n"), comments, placeholder, unjudged };
-}
-
-/**
- * What Pendulum's reviews on a PR (`reviews`, GitHub's list) already cover: `reviewed`, one carries its review marker (the
- * first pass ran); `foundation`, one also carries the foundation marker (the foundation pass ran, with the first pass or
- * after it). Only reviews from Pendulum or someone who can push count.
- */
-export function reviewsCover(reviews, issue) {
-  const own = (reviews || []).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")));
-  return { reviewed: own.length > 0, foundation: own.some((r) => (r.body || "").includes(marker(issue, "foundation"))) };
 }
 
 /**

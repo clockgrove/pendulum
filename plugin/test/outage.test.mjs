@@ -13,7 +13,6 @@ import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFai
 import { answerFreshAfter, crashed, diedRetry, exitRecord, harnessAsker, outageExit, runnerToolsEnd } from "../scripts/lib/session.mjs";
 import { CUT_OFF_BASIS, decideExit } from "../scripts/lib/logic.mjs";
 import { reviewRerun } from "../scripts/lib/handoff.mjs";
-import { foundationReview } from "../scripts/review.mjs";
 import { cutOffStands, parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
 
@@ -322,11 +321,8 @@ test("#1114: a pass still cut off after its reruns is run again by no other path
         assert.equal(cutOffStands(rec), true);
         // The work loop's death retry and the answer pass's fresh run after a failed resume.
         assert.deepEqual([crashed(rec), diedRetry(rec), answerFreshAfter("a-session", rec)], [true, false, false]);
-        // The reviewer's rerun, and the foundation pass's.
+        // The reviewer's rerun.
         assert.equal(reviewRerun({ missed: true, rec, retryTimeout: 10 * 60_000 }), false);
-        let runs = 0;
-        const found = await foundationReview({ model: "m", run: async () => (runs++, rec), over: () => false, timeout: () => 60_000 });
-        assert.deepEqual([runs, found.stop], [1, "missed"]);
         // The exit record's ask, resumed in the cut-off pass's session: not run, and its Block is the provider's.
         const session = { id: "00000000-0000-0000-0000-0000000000a1", canResume: true };
         const asked = await exitRecord({ text: undefined, harness: "codex", model: "gpt-6.1-sol", session, cwd: bin, env, eventsFile: null, deadlineAt: Date.now() + 60 * 60_000, maxUsd: 0, after: rec });

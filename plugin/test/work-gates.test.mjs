@@ -7,7 +7,7 @@ import { workCapacity, workGates, workPlanGate } from "../scripts/worker.mjs";
 const job = () => ({ repo: { full: "o/r" }, issue: 7, inputs: { harness: "claude", objectiveLabel: "pendulum:objective", decisionRoute: "off", maxUsd: 5 }, keeper: {}, records: [], tmp: {} });
 const prNow = { number: 8 };
 const trusted = { ok: true, issueData: { title: "Goal", body: "" }, sha: "current", labels: ["pendulum:harness:codex"] };
-const chosen = { ok: true, inputs: { harness: "codex" }, labels: trusted.labels, hosts: [], choice: { harness: "codex" }, foundation: true };
+const chosen = { ok: true, inputs: { harness: "codex" }, labels: trusted.labels, hosts: [], choice: { harness: "codex" } };
 const afterBlock = "2026-01-01T00:00:00Z";
 
 function stage() {
@@ -72,7 +72,6 @@ test("work hands on the trusted issue and reader, recording the chosen harness i
   assert.equal(result.issueData, trusted.issueData);
   assert.equal(result.trusted, trusted);
   assert.equal(result.labeledAt, null);
-  assert.equal(result.foundation, true);
   assert.ok(result.readerChoice.harness);
   assert.equal(st.chosenLabels, chosen.labels);
   assert.equal(st.limits, null);

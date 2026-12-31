@@ -65,8 +65,8 @@ export const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 const UNIT_PREFIX = "pendulum-agent-";
 
 /**
- * The agent lanes (#906): a foundation Objective's two review passes run at once as the one agent uid, the first in the
- * main lane and the foundation pass in a lane of its own (inLane). Every agent run is named for its lane: its unit
+ * The agent lanes (#906): a PR's first two review passes run at once as the one agent uid, the first in the
+ * main lane and the bug pass in a lane of its own (inLane). Every agent run is named for its lane: its unit
  * `pendulum-agent-<lane>-…`, and on the namespace launcher its cgroup AGENT_CGROUP/<lane>. So the reap after a run kills
  * its lane's processes alone while another lane runs (laneReap), and the other pass's run lives on.
  */
@@ -77,7 +77,7 @@ const BESIDE = new Map();
 /** The lane the caller runs in. */
 export const agentLane = () => LANE_OF.getStore() ?? MAIN_LANE;
 /** The lanes beside the main one: their names go into unit names, cgroup paths and state directories. */
-const LANES = new Set(["foundation"]);
+const LANES = new Set(["bug"]);
 /** `fn` run in lane `lane` (one of LANES), every agent run it starts named for that lane. */
 export async function inLane(lane, fn) {
   if (!LANES.has(lane)) throw new Error(`no agent lane ${lane}`);

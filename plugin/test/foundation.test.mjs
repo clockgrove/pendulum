@@ -1,5 +1,4 @@
-// A foundation Objective's review (#275): `pendulum:foundation` adds a second reviewer call that checks the shared contracts
-// the diff changes against their callers; its comments go up in the same comment-only review, within max_usd.
+// A PR's first review and the extra checks a trusted foundation label adds to its bug pass.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,14 +6,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { FOUNDATION_LABEL, foundationLabel } from "../scripts/lib/choice.mjs";
 import { CHOICE_FIX, choiceGate, choiceTrusted, foundationTrusted } from "../scripts/lib/objective-trust.mjs";
-import { reviewPost, reviewsCover } from "../scripts/lib/handoff.mjs";
-import { reviewOfValue, reviewSchema } from "../scripts/lib/logic.mjs";
-import { besideCap, besidePass, besideShare, claimShare, foundationCall, foundationReview } from "../scripts/review.mjs";
-import { clearTurn } from "../scripts/lib/harness.mjs";
+import { reviewPost } from "../scripts/lib/handoff.mjs";
+import { lastRecord, marker } from "../scripts/lib/logic.mjs";
+import { besidePass, bugRequest, bugReview, reviewBudget } from "../scripts/review.mjs";
+import { agentModel } from "../scripts/lib/checkout.mjs";
+import { reviewPostFor } from "../scripts/local.mjs";
+import { finishData } from "../scripts/lib/finish-card.mjs";
+import { canKeepReview, reviewGuards } from "../scripts/lib/kept-review.mjs";
+import { clearTurn, UsageLimitReached } from "../scripts/lib/harness.mjs";
+import { NetworkDown } from "../scripts/lib/network.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
-const ROOT = join(import.meta.dirname, "..", "..");
 const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5" };
 const person = (login, id = 1) => ({ login, id, type: "User" });
 const perms = { kirk: "admin", reader: "read" };
@@ -51,57 +54,183 @@ test("choiceGate hands the stage the foundation mark, or Blocks before any harne
   assert.deepEqual([applied[0].exit, applied[0].cause, applied[0].stage, applied[0].fix], ["blocked", "setup", "review", CHOICE_FIX]);
 });
 
-/** A reviewer call as runHarness returns it, booked as the review job books it. */
-const call = (finalText, extra = {}) => ({ ok: true, finalText, usd: 1, ...extra });
+const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
+const brief = { issue: 7, issueTitle: "T", issueBody: "", prBody: "", diff, ruleBase: "a".repeat(40) };
+const inputs = { reviewerHarness: "claude", reviewerModel: "claude-fable-5-2", reviewerEffort: "low" };
+const prior = { id: 1, body: marker(7, "review"), author_association: "OWNER", user: person("kirk") };
+const finding = { path: "src/new.ts", line: 2, entry: null, decision: null, body: "x" };
+const review = { comments: [finding], acceptance: [{ entry: "A", met: true }] };
+const money = (usd, records = [], floor = 0) => reviewBudget({ passCap: () => usd, records, floor });
+const ask = (run, options) => bugReview({ run, budget: money(0), timeout: () => 60_000, ...options });
 
-test("foundationReview: the answer is the call's structured value, held to the foundation schema, whatever its text says", async () => {
-  const comments = [{ path: "src/new.ts", line: 2, entry: "A", body: "foundation review: z" }];
-  // Prose with a brace after the JSON: the text holds no clean answer, the structured value does.
-  const run = async () => call(`Checked.\n${JSON.stringify({ comments })}\nSee {callers}.`, { structured: { comments } });
-  const got = await foundationReview({ model: "m", run, over: () => false, timeout: () => 60_000 });
-  assert.deepEqual([got.stop, got.review?.comments], [null, comments]);
-  const schema = reviewSchema({ entries: [{ id: "A" }], foundation: true });
-  assert.deepEqual(foundationCall({ harness: "claude", prompt: "p", schema }).schema, schema);
+test("an unlabelled PR gets the bug pass despite a stranger's marker", () => {
+  const request = bugRequest(brief, inputs, [{ ...prior, author_association: "NONE" }]);
+  assert.equal(request?.agent, "bug-reviewer");
 });
 
-test("foundationReview: no call starts with max_usd spent or less than a call's minimum time left", async () => {
-  const runs = [];
-  const run = async (a) => (runs.push(a), call("", { ok: false, budgetExceeded: true }));
-  assert.deepEqual(await foundationReview({ model: "m", run, over: () => true, timeout: () => 60_000 }), { review: null, recs: [], stop: "cap" });
-  assert.deepEqual(await foundationReview({ model: "m", run, over: () => false, timeout: () => null }), { review: null, recs: [], stop: "time" });
-  assert.equal(runs.length, 0);
-  // No time left for the rerun: the pass ends on how its first call ended, not on the time cap.
+test("a foundation label cannot add a pass after an earlier Pendulum review", () => {
+  assert.equal(bugRequest({ ...brief, foundation: true }, inputs, [prior]), null);
+});
+
+test("the bug prompt identifies the base commit the first pass reads", () => {
+  assert.ok(bugRequest(brief, inputs).prompt.includes(brief.ruleBase));
+});
+
+test("safety-only leaves the bug request unchanged", () => {
+  assert.equal(bugRequest({ ...brief, policy: "safety-only" }, inputs).prompt, bugRequest(brief, inputs).prompt);
+});
+
+test("a trusted label changes the instructions of the same call", () => {
+  assert.notEqual(bugRequest({ ...brief, foundation: true }, inputs).prompt, bugRequest(brief, inputs).prompt);
+});
+
+test("Claude uses the bug model and effort even with another reviewer selected", () => {
+  const { model, effort } = bugRequest(brief, inputs);
+  assert.deepEqual([model, effort], ["claude-opus-5-6", "high"]);
+});
+
+test("a checkout cannot overwrite Claude's bug model with the first pass's", () => {
+  assert.equal(agentModel("bug-reviewer", { reviewer: inputs.reviewerModel }, "claude"), "claude-opus-5-6");
+});
+
+test("Codex takes the resolved reviewer settings without an agent flag", () => {
+  const { model, effort, agent } = bugRequest(brief, { reviewerHarness: "codex", reviewerModel: "gpt-6.1-sol", reviewerEffort: "medium" });
+  assert.deepEqual([model, effort, agent], ["gpt-6.1-sol", "medium", undefined]);
+});
+
+test("Copilot uses the bug agent with its reviewer's model and effort", () => {
+  const { model, effort, agent } = bugRequest(brief, { reviewerHarness: "copilot", reviewerModel: "m", reviewerEffort: "high" });
+  assert.deepEqual([model, effort, agent], ["m", "high", "bug-reviewer"]);
+});
+
+test("a kept bug pass checks its own settings independently of the first pass", () => {
+  const request = bugRequest(brief, inputs);
+  const guards = reviewGuards({ inputs: { ...inputs, reviewPolicy: "safety-only" }, issueData: { title: "T", body: "" }, decisions: [], read: { scope: {} } }, request, true);
+  assert.deepEqual([guards.model, guards.effort, guards.policy, guards.fallback], [request.model, request.effort, null, null]);
+});
+
+test("a kept bug answer requires a comments list", () => {
+  assert.equal(canKeepReview({ acceptance: [] }, null), false);
+});
+
+test("a bug pass without a usable answer reruns once", async () => {
+  const result = await ask(async ({ label }) => ({ ok: true, label, structured: { acceptance: [] } }));
+  assert.deepEqual(result.recs.map((r) => r.label), ["review-bug", "review-bug-retry"]);
+  assert.equal(result.stop, "missed");
+});
+
+test("a bug pass can recover from a call error", async () => {
+  let calls = 0;
+  const result = await ask(async () => {
+    if (!calls++) throw new Error("failed");
+    return { ok: true, structured: { comments: [finding] } };
+  });
+  assert.deepEqual(result.review.comments, [finding]);
+});
+
+test("the bug pass does not retry a provider refusal", async () => {
+  const result = await ask(async () => ({ ok: false, refusal: { status: 403 } }));
+  assert.deepEqual([result.stop, result.recs.length], ["refused", 1]);
+});
+
+test("a quota refusal without a reset is a bug pass limit", async () => {
+  const result = await ask(async () => ({ ok: false, refusal: { type: "insufficient_quota" } }));
+  assert.equal(result.stop, "limit");
+});
+
+test("a usage limit ends only the bug pass", async () => {
+  const limit = new UsageLimitReached({ harness: "claude", type: "usage_limit_reached", modelScoped: true }, { since: 0, label: "review-bug" });
+  const result = await ask(async () => { throw limit; });
+  assert.equal(result.stop, "limit");
+});
+
+test("a busy provider ends the bug pass without a retry", async () => {
+  const result = await ask(async () => ({ ok: false, busy: { status: 503 } }));
+  assert.deepEqual([result.stop, result.recs.length], ["outage", 1]);
+});
+
+test("a bug call cut by its cap never retries", async () => {
+  const result = await ask(async () => ({ ok: false, budgetExceeded: true }));
+  assert.deepEqual([result.stop, result.recs.length], ["cap", 1]);
+});
+
+test("a repeated crash is recorded as a bug pass error", async () => {
+  const result = await ask(async () => ({ ok: false, signal: "SIGKILL" }));
+  assert.equal(result.stop, "error");
+});
+
+test("a provider outage is a bug miss on the first call", async () => {
+  const result = await ask(async () => ({ ok: false, providerOutage: { type: "server_error" } }));
+  assert.deepEqual([result.stop, result.recs.length], ["outage", 1]);
+});
+
+test("too little time for a bug rerun is a time miss", async () => {
   let left = 60_000;
-  const late = await foundationReview({ model: "m", run: async (a) => (runs.push(a), (left = 0), call("", { ok: false, exitCode: 1 })), over: () => false, timeout: () => (left ? left : null) });
-  assert.deepEqual([late.stop, late.recs.length, runs.length], ["missed", 1, 1]);
-  runs.length = 0;
-  // The first call spent the cap: its rerun does not start (`over` reads what `run` booked).
-  let spent = 0;
-  const capped = await foundationReview({ model: "m", run: async (a) => (runs.push(a), (spent += 5), call("", { ok: false, budgetExceeded: true })), over: () => spent >= 5, timeout: () => 60_000 });
-  assert.deepEqual([capped.stop, capped.recs.length, runs.length], ["cap", 1, 1]);
+  const result = await ask(async () => { left = null; return { ok: false }; }, { timeout: () => left });
+  assert.deepEqual([result.stop, result.recs.length], ["time", 1]);
 });
 
-test("#906 a call beside the other pass's never takes what that pass's call in flight may still spend", () => {
-  // $10 left: the reviewer starts with the foundation pass still to start a call, then the foundation call starts.
-  const review = besideCap({ left: 10, otherWaiting: true });
-  const first = besideCap({ left: 10, otherCap: review });
-  // The foundation call fails after spending $2 while the reviewer's still runs: its rerun leaves the reviewer's cap.
-  const rerun = besideCap({ left: 10 - 2, otherCap: review });
-  assert.ok(2 + rerun + review <= 10 && first + review <= 10);
+test("the first call keeps two thirds while the bug pass runs beside it", () => {
+  const budget = money(22.5);
+  budget.reserve();
+  assert.equal(budget.review(), 15);
 });
 
-test("#906 the pass beside the stage's calls: a failure is held and told at once, and the stage's end stops it and waits", async () => {
-  const unhandled = [];
-  const seen = (e) => unhandled.push(e);
-  process.on("unhandledRejection", seen);
-  let told = null;
-  const failing = besidePass(async () => Promise.reject(new Error("usage limit")), { onFail: (e) => (told = e) });
-  await new Promise((r) => setImmediate(r));
+test("a serial bug pass reserves a third of what the first pass left", () => {
+  const records = [];
+  const budget = money(12, records);
+  records.push({ usd: 3 });
+  budget.reserve();
+  assert.equal(budget.bug(), 3);
+});
+
+test("a bug retry gets only what its first call left of the third", async () => {
+  const budget = money(4.5);
+  budget.reserve();
+  const result = await ask(async ({ maxUsd }) => ({ ok: false, usd: Math.min(1, maxUsd), maxUsd }), { budget });
+  assert.deepEqual(result.recs.map((r) => r.maxUsd), [1.5, 0.5]);
+});
+
+test("a retry below the harness floor records a cap miss", async () => {
+  const budget = money(1.5, [], 0.3);
+  budget.reserve();
+  const result = await ask(async () => ({ ok: false, usd: 0.25 }), { budget });
+  assert.deepEqual([result.stop, result.recs.length], ["cap", 1]);
+});
+
+test("booking bug spend does not subtract it again from a first-pass rerun", () => {
+  const records = [];
+  const budget = money(12, records);
+  budget.reserve();
+  records.push({ usd: 3 });
+  budget.book({ usd: 1 });
+  assert.equal(budget.review(), 5);
+});
+
+test("a first-pass rerun recovers the unused reservation when the bug pass ends", async () => {
+  const records = [];
+  const budget = money(12, records);
+  const bug = besidePass(budget, async () => budget.book({ usd: 1 }));
+  records.push({ usd: 3 });
+  await bug.run;
+  assert.equal(budget.review(), 8);
+});
+
+test("a third below the start floor skips the bug pass and leaves the full first call", () => {
+  const budget = money(0.75, [], 0.3);
+  assert.deepEqual([besidePass(budget, assert.fail), budget.review()], [null, 0.75]);
+});
+
+test("an outage opening the bug lane resolves as a miss", async () => {
+  const pass = besidePass(money(12), () => { throw new NetworkDown({ origin: "https://provider.test", code: "EAI_AGAIN", since: 0 }); });
+  assert.equal((await pass.run).stop, "outage");
+});
+
+test("ending the stage stops and joins the bug pass", async () => {
   let stopped = false;
-  const stoppable = besidePass((signal) => new Promise((r) => signal.addEventListener("abort", () => r((stopped = true)))));
-  await stoppable.end();
-  process.off("unhandledRejection", seen);
-  assert.deepEqual([unhandled.length, told?.message, failing.failed()?.error.message, stopped], [0, "usage limit", "usage limit", true]);
+  const pass = besidePass(money(12), (signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve((stopped = true)))));
+  await pass.end();
+  assert.equal(stopped, true);
 });
 
 test("#906 harness starts take turns at the pre-start clear, and runs overlap only where the backend keeps each apart", async () => {
@@ -115,69 +244,47 @@ test("#906 harness starts take turns at the pre-start clear, and runs overlap on
   assert.deepEqual([order, BACKENDS.actions.sandbox.apart, BACKENDS.local.sandbox.apart], [["first done", "second starts"], false, true]);
 });
 
-test("a session's review: post-review takes the foundation pass under `foundation` on a trusted foundation Objective only", async () => {
+test("a session trusts a foundation label only from a writer", async () => {
   assert.deepEqual(await foundationTrusted(repo, 7, ["pendulum:objective"], {}, { labelers: async () => assert.fail("no label: no timeline read") }), { ok: true, foundation: false });
   assert.deepEqual(await foundationTrusted(repo, 7, [FOUNDATION_LABEL, "pendulum:model:x"], {}, timeline({ [FOUNDATION_LABEL]: person("kirk") })), { ok: true, foundation: true }, "only the foundation label is vouched for");
   const refused = await foundationTrusted(repo, 7, [FOUNDATION_LABEL], {}, timeline({ [FOUNDATION_LABEL]: person("reader") }));
   assert.deepEqual([refused.ok, refused.fix], [false, CHOICE_FIX]);
-  const { reviewPostFor } = await import("../scripts/local.mjs");
-  const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
-  const entries = [{ id: "A", text: "a" }];
-  const first = '"acceptance": [{"entry": "A", "met": true}], "comments": []';
-  const both = reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": [{"path": "src/new.ts", "line": 2, "entry": "foundation", "body": "foundation review: z"}]}}`, file: "f.json", diff, entries, foundation: true });
-  assert.deepEqual([both.placeholder, both.comments.map((c) => c.body)], [false, ["foundation review: z"]]);
-  assert.match(both.body, /^1 finding, a comment on its line or, where GitHub takes no line comment, listed below\. The foundation pass [^\n]* raised 1 of these findings\.$/m);
-  assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries, foundation: true }), /f\.json holds no foundation pass \("foundation": \{"comments": \[\.\.\.\]\}\), which #7's pendulum:foundation label asks for; nothing posted/);
-  assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": []}}`, file: "f.json", diff, entries }), /#7 is not a foundation Objective/);
-  assert.match(reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries }).body, /^<!-- pendulum:7:review -->\nNo findings\.\n/, "any other Objective: as before");
-  // The file is one JSON object: a fenced block or prose around it is no answer.
-  for (const text of [`\`\`\`json\n{${first}}\n\`\`\``, `Here it is: {${first}}`]) assert.throws(() => reviewPostFor({ issue: 7, text, file: "f.json", diff, entries }), /f\.json holds no reviewer JSON/);
-  const src = readFileSync(join(ROOT, "plugin", "scripts", "local.mjs"), "utf8");
-  const post = src.indexOf("async function postFindings(");
-  const at = (x) => src.indexOf(x, post);
-  assert.ok(at("const found = await foundationTrusted(repo, issue, trusted.labels, opts);") > at('const { trusted } = await sessionGates("post-review", '), "read with the text it vouches for");
-  assert.ok(at("if (!found.ok) throw new Error(`nothing posted: ${found.reason}. ${found.fix}`);") < at("await postReview("), "refused before anything is posted");
-  assert.ok(at("foundation: found.foundation })") < at("await postReview("));
 });
 
-test("reviewsCover: a review and its foundation pass count only from Pendulum or someone who can push, and only for their own issue", () => {
-  const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
-  const bot = (body) => ({ body, author_association: "OWNER", user: { login: "kirk" } });
-  // The first review stage ran before the label: one pass, no foundation marker, so the foundation pass is due.
-  const plain = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });
-  assert.deepEqual(reviewsCover([bot(plain.body)], 7), { reviewed: true, foundation: false });
-  const alone = reviewPost({ issue: 7, review: null, diff, foundation: reviewOfValue({ comments: [{ path: "src/new.ts", line: 2, entry: "foundation", body: "foundation review: z" }] }) });
-  assert.deepEqual(reviewsCover([bot(plain.body), bot(alone.body)], 7), { reviewed: true, foundation: true });
-  assert.deepEqual(reviewsCover([{ ...bot(alone.body), author_association: "NONE", user: { login: "stranger" } }], 7), { reviewed: false, foundation: false });
-  assert.deepEqual(reviewsCover([bot(alone.body)], 8), { reviewed: false, foundation: false });
+test("a session on an unlabelled PR posts both passes with one review marker", () => {
+  const text = JSON.stringify({ ...review, bug: { comments: [{ ...finding, body: "y" }] } });
+  const post = reviewPostFor({ issue: 7, text, file: "f.json", diff, entries: [{ id: "A" }] });
+  assert.deepEqual(post.body.split("\n").slice(0, 2), [marker(7, "review"), marker(7, "bug")]);
+  assert.equal(post.comments.length, 2);
 });
 
-test("#906: a pass's call with no share while the other pass's call holds its cap is decided again once that call is booked", async () => {
-  let left = 0;
-  let booked;
-  const other = { booked: new Promise((resolve) => (booked = resolve)) };
-  const decided = besideShare(() => !(left > 0), other);
-  left = 4;
-  other.booked = null;
-  booked();
-  assert.equal(await decided, true);
+test("a session can post its first review without a bug answer", () => {
+  const post = reviewPostFor({ issue: 7, text: JSON.stringify(review), file: "f.json", diff, entries: [] });
+  assert.equal(lastRecord(post.body, "bug-miss")?.reason, "missing");
 });
 
-test("#906: a half under the harness's start floor is not taken: the call gets the whole and the other pass waits", () => {
-  assert.equal(besideCap({ left: 10, otherWaiting: true, floor: 6 }), 10);
+test("post-review refuses a bug pass on later commits", () => {
+  const text = JSON.stringify({ ...review, bug: { comments: [] } });
+  assert.throws(() => reviewPostFor({ issue: 7, text, file: "f.json", diff, entries: [], reviews: [prior] }));
 });
 
-test("#906: a share the other pass reserves between the check and the reserve is waited for, never reserved as 0", async () => {
-  let left = 4;
-  let free;
-  const other = { booked: null };
-  const claimed = claimShare(() => !(left > 0), other, () => left);
-  left = 0;
-  other.booked = new Promise((done) => (free = done));
-  setTimeout(() => {
-    left = 3;
-    other.booked = null;
-    free();
-  }, 0);
-  assert.equal(await claimed, 3);
+test("the bug pass cannot post alone", () => {
+  assert.throws(() => reviewPost({ issue: 7, review: null, bug: { comments: [] }, diff }));
+});
+
+test("the foundation marker identifies extra checks in the bug pass", () => {
+  const post = reviewPost({ issue: 7, review, bug: { comments: [] }, foundation: true, diff });
+  assert.equal(post.body.split("\n")[2], marker(7, "foundation"));
+});
+
+test("a bug miss preserves the first review and records the reason", () => {
+  const post = reviewPost({ issue: 7, review, bug: { miss: "cap" }, diff });
+  assert.deepEqual([post.comments.length, lastRecord(post.body, "bug-miss")], [1, { reason: "cap" }]);
+});
+
+test("the finish card takes the bug miss from the PR's own review", () => {
+  const pr = { number: 8, merged_at: "2026-12-18T12:00:00Z" };
+  const { body } = reviewPost({ issue: 7, review, bug: { miss: "time" }, diff });
+  const card = finishData({ repo: repo.full, issue: { number: 7 }, mine: () => true, pulls: [{ pr, reviews: [{ body }] }] });
+  assert.deepEqual(card.bugMisses, [{ pr: 8, reason: "time" }]);
 });

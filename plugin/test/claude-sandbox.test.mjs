@@ -308,10 +308,10 @@ test("services: their 127.0.0.1 ports join Claude's allowed hosts on a runner", 
   assert.ok(!hosts.includes("localhost") && !hosts.includes("127.0.0.1"), "only the service's own port, never the whole loopback");
 });
 
-test("#906: a run in the foundation lane makes its own harness state afresh, never the main lane's, for each harness on a runner", async () => {
+test("#906: a run in the bug lane makes its own harness state afresh, never the main lane's, for each harness on a runner", async () => {
   const agent = { user: "x", uid: 7, home: "/h", tmp: "/h/tmp" };
   const layouts = () => [runnerLayout(agent), codexRunnerLayout(agent), copilotRunnerLayout(agent)].map((l) => [l.state, l.sessions]);
   const main = layouts();
-  const beside = await inLane("foundation", async () => layouts());
+  const beside = await inLane("bug", async () => layouts());
   assert.deepEqual(beside.flat().filter((p) => main.flat().some((m) => p === m || p.startsWith(`${m}/`) || m.startsWith(`${p}/`))), []);
 });

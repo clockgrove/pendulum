@@ -36,12 +36,12 @@ test("#1384 the request watcher says ready, then a line for a request renamed in
 test("#1384 the watcher lives while a run is under way, in a lane with a run; a reap of its lane, or its lane's last run, ends it", () => {
   const main = { lane: "main", dead: false };
   assert.deepEqual(watcherPlan({ phase: "start", lane: "main" }, null, ["main"]), { drop: false, start: "main" });
-  assert.deepEqual(watcherPlan({ phase: "start", lane: "foundation" }, main, ["main", "foundation"]), { drop: false, start: null });
-  // The main lane's reap killed it while the foundation pass runs: one starts in the foundation lane.
-  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "main" }, main, ["foundation"]), { drop: true, start: "foundation" });
-  // The foundation lane's reap leaves it, but the main lane has no run left: its stdin is closed (#1384 B1).
-  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "foundation" }, main, []), { drop: true, start: null });
-  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "foundation" }, main, ["main"]), { drop: false, start: null });
+  assert.deepEqual(watcherPlan({ phase: "start", lane: "bug" }, main, ["main", "bug"]), { drop: false, start: null });
+  // The main lane's reap killed it while the bug pass runs: one starts in the bug lane.
+  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "main" }, main, ["bug"]), { drop: true, start: "bug" });
+  // The bug lane's reap leaves it, but the main lane has no run left: its stdin is closed (#1384 B1).
+  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "bug" }, main, []), { drop: true, start: null });
+  assert.deepEqual(watcherPlan({ phase: "reaped", covered: "bug" }, main, ["main"]), { drop: false, start: null });
   // Ended on its own: before it was ready its directories cannot be heard; after, it starts again at once.
   assert.equal(watcherPlan({ phase: "ended", ready: false }, main, ["main"]).close, true);
   assert.deepEqual(watcherPlan({ phase: "ended", ready: true, failed: false, reaped: false }, main, ["main"]), { drop: false, start: "main" });
