@@ -3391,7 +3391,8 @@ export async function findProject(repo, opts) {
 /**
  * findProject as steps (steps.mjs) for the recorded board id `id` ("" with none): `{read: "board", id, after}`, the board
  * and its linked repositories from `after` (with this repository's id); else `{read: "projects"}`, the repository's
- * linked boards, and `{read: "owner projects"}`, the board found from its owner's side (null when not found).
+ * linked boards, and `{read: "owner projects"}`, the board found from its owner's side (null when not found; thrown when
+ * GitHub refuses the token, which the repository's own list shows only as empty).
  */
 export function* findProjectSteps(repo, id) {
   if (id) {
@@ -3419,7 +3420,9 @@ export function* findProjectSteps(repo, id) {
   if (!project && data?.repository?.id) {
     try {
       project = yield { read: "owner projects" };
-    } catch {
+    } catch (e) {
+      // The empty list above was no answer either: this token may not see the owner's boards (#1980).
+      if (graphqlRefused(e)) throw e;
       project = null;
     }
   }

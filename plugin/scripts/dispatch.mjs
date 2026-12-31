@@ -1031,7 +1031,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Conditional reads (rest's `cache`, #715): every read of this tick goes with its page's last ETag, and a local loop
   // keeps the Map across its ticks (serve's merge pass read ~17 unchanged pages a tick for each PR it waited on), so an
   // unchanged page answers 304, which GitHub's rate limit does not count. Writes ignore it.
-  const opts = { token, notice, cache: readCache ?? new Map() };
+  const opts = { token, notice, cache: readCache ?? new Map(), project: inputs.project };
   const cached = opts;
   // An Actions tick (#1023) reads the Objectives' listing and their issues' comments and timelines with the job's
   // GITHUB_TOKEN (`jobToken`: issues and Actions read, its own 1,000 calls an hour apart from the App's), their authors'
