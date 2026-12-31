@@ -163,7 +163,8 @@ test("#1980: in local mode the board is read with the loop's own token, not the 
   };
   const tree = { repository: { object: { entries: [] } } };
   const rows = (given) => githubChecks({ inputs: resolveInputs({ env: {} }), repo, token: "login", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(async () => tree), probeRerun: async () => null, ...given }, read);
-  await rows({ local: true, job: false, ownToken: "own" });
+  const [board] = (await rows({ local: true, job: false, ownToken: "own" })).filter((r) => r.name === "project board");
+  assert.equal(board.status, "WARN", "a board the token can't see is no missing board");
   await rows({ local: true, job: false, ownToken: "" });
   await rows({ local: false, job: true, ownToken: "own" });
   assert.deepEqual(asked, ["own", "login", "login"]);

@@ -1176,7 +1176,7 @@ export async function githubChecks(
     read.mergeChecks({ inputs, repo, token, actions, repository, workflow, workflows, local }),
     read.labelChecks(repo, token, inputs.objectiveLabel),
     read.dependenciesCheck({ repo, token }),
-    Promise.all([project, repository]).then(([p, data]) => projectCheck(p, data)),
+    Promise.all([project, repository]).then(([p, data]) => projectCheck(p, data, local)),
     peopleChecks({ inputs, repo, token, notice }),
   ]);
   return groups.flat();
@@ -1314,9 +1314,9 @@ async function labelChecks(repo, token, objectiveLabel) {
   return [label ? PASS("label", objectiveLabel) : FAIL("label", `${objectiveLabel} missing`, "setup --apply labels"), waitingLabelRow(waiting)];
 }
 
-function projectCheck(project, repoData) {
+function projectCheck(project, repoData, local) {
   if (!project && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
-  if (!project && backend().name === "local") return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
+  if (!project && local) return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
   if (!project) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
   return boardRow(project);
 }
