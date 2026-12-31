@@ -339,17 +339,19 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
  * `label`: the Objective label. As steps (steps.mjs, answered by reviewBackIO), each read only while every fact before it
  * is good: `{read: "drafted"}` (attention.mjs draftedOf of the PR), `{read: "pr"}` (settled), `{read: "edited"}` (when
  * the issue's body was last edited, null for never), `{read: "threads"}` and `{read: "checks"}` (logic.mjs
- * evaluateChecks). A read that fails is never taken as good. A PR Pendulum did not draft for this stop is a person's. A
+ * evaluateChecks). A read that fails is never taken as good. `pendulum stop` drafts the PR as
+ * the person who stopped it, unless Pendulum came first. A draft by anyone else is a person's hold. A
  * blocker added since the delivery is one the PR was not built on, so a hold for it (act "hold") always ends at a worker.
  */
 export function* reviewBackSteps({ was, events, label }) {
-  const stop = (events || []).findLast((e) => (e?.event === "labeled" && e.label?.name === DRAFT_LABEL) || (e?.event === "unlabeled" && e.label?.name === label))?.created_at;
+  const stopped = (events || []).findLast((e) => (e?.event === "labeled" && e.label?.name === DRAFT_LABEL) || (e?.event === "unlabeled" && e.label?.name === label));
+  const stop = stopped?.created_at;
   if (!later(stop, was.at)) return "no person stopped it since its delivery";
   if (events.some((e) => e?.event === "blocked_by_added" && later(e.created_at, was.at))) return "a Blocked-by dependency was added since its delivery";
   if (later(textChangedIn(events, isChoiceLabel), stop)) return "its issue was edited since the stop";
   try {
     const drafted = yield { read: "drafted" };
-    if (!drafted?.own || !later(drafted.at, stop)) return "its PR was not made a draft by the stop";
+    if (!(drafted?.own || (drafted?.actor && drafted.actor === stopped.actor?.login)) || !later(drafted.at, stop)) return "its PR was not made a draft by the stop";
     const pr = yield { read: "pr" };
     if (pr?.state !== "open" || pr.mergeable !== true) return "its PR conflicts with its base, or GitHub does not say it merges";
     if (later(yield { read: "edited" }, stop)) return "its issue was edited since the stop";

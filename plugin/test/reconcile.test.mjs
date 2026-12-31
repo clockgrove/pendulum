@@ -184,6 +184,9 @@ test("#1706: an Objective stopped in review goes back to its review when resumed
   assert.equal(await back([...delivered, exit("delivered", -20, { stage: "review", pr: 40 })], { go: at(-2) }), true);
   assert.equal(await back([...delivered, exit("waiting", -20, { stage: "review", pr: 40, event: "checks" })], { go: at(-2) }), true);
   assert.equal(await back(stopped, { edited: null }), true, "never edited");
+  // `pendulum stop` drafted the PR as the person who ran it, before Pendulum did.
+  const stoppedBy = (login) => events.map((e) => ({ ...e, actor: { login } }));
+  assert.equal(await back(stopped, { drafted: { at: at(-5), own: false, actor: "bo" }, timeline: stoppedBy("bo") }), true);
   // The record it leaves starts the review, with its PR ready.
   is({ exits: [...stopped, exit("waiting", -1, { stage: "review", pr: 40, event: "resume", until: at(-1) })], pr: open({ review: true }) }, "In review", "start review");
   // Never delivered, or its Question still open.
@@ -202,7 +205,9 @@ test("#1706: an Objective stopped in review goes back to its review when resumed
     "a failing check": { checks: { failed: [{ name: "ci" }] } },
     "its body edited since": { edited: at(-3) },
     "its title edited since": { timeline: [...events, { event: "renamed", created_at: at(-3) }] },
-    "a person's draft": { drafted: { at: at(-5), own: false } },
+    "another person's draft": { drafted: { at: at(-5), own: false, actor: "ann" }, timeline: stoppedBy("bo") },
+    "a draft and a stop with no names": { drafted: { at: at(-5), own: false, actor: null } },
+    "the stopper's draft from before the stop": { drafted: { at: at(-10), own: false, actor: "bo" }, timeline: stoppedBy("bo") },
     "a draft from before the stop": { drafted: { at: at(-10), own: true } },
   };
   for (const [what, read] of Object.entries(worker)) assert.equal(await back(stopped, read), false, what);
