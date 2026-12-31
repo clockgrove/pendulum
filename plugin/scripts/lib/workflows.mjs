@@ -1,5 +1,5 @@
 // Workflow files at one ref. The Actions list still decides which paths, names and states each check sees.
-import { graphql, readsFor, transientError } from "./github.mjs";
+import { graphqlRefused, graphql, readsFor, transientError } from "./github.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 const directory = ".github/workflows";
@@ -19,7 +19,7 @@ async function workflowTree(read) {
     ({ repository } = await read());
   } catch (e) {
     // Only an absent path in a successful read is a 404 to the token audit.
-    if (e?.status === 0 && e.body?.errors?.some((x) => x.type === "FORBIDDEN")) throw Object.assign(new Error(e.message, { cause: e }), { status: 403 });
+    if (graphqlRefused(e)) throw Object.assign(new Error(e.message, { cause: e }), { status: 403 });
     if (e?.status === 404) throw new Error(e.message, { cause: e });
     throw e;
   }

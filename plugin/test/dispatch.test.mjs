@@ -377,14 +377,40 @@ test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, 
   assert.deepEqual([...calls.left], [["core@e3b98a", 4321]]);
   assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted (2 core, 0 GraphQL), 1 answered 304 (not counted): repo 2 (+1 304); quota left: core@e3b98a 4321");
   // Every read of a tick goes with its page's last ETag, and serve keeps the pages across its ticks.
-  assert.match(source("dispatch.mjs"), /const opts = \{ token, notice, cache: readCache \?\? new Map\(\) \};/);
+  assert.match(source("dispatch.mjs"), /const opts = \{ token, notice, cache: readCache \?\? new Map\(\), project: inputs\.project \};/);
   assert.match(source("local.mjs"), /readCache: \(this\.timelines \?\?= new ReadCache\(\)\), kept: \(this\.kept \?\?= new Map\(\)\) \}\);/);
+});
+
+test("#1980: a loop whose token may not see the board says so once and asks again within the hour, at once with a new token", async () => {
+  const { boardOf } = await import("../scripts/dispatch.mjs");
+  const { graphqlError } = await import("../scripts/lib/github.mjs");
+  const { boardRefusedLine } = await import("../scripts/lib/local.mjs");
+  const refusal = graphqlError(200, new Headers(), { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository", "projectsV2"], message: "m" }] }, "");
+  const board = { id: "PVT_1" };
+  const held = {};
+  const said = [];
+  let asked = 0;
+  const tick = async (token, minutes, answer, local = true) => {
+    const before = asked;
+    const r = await boardOf(held, { token, now: minutes * 60_000, local, find: async () => { asked += 1; if (answer instanceof Error) throw answer; return answer; }, say: (line) => said.push(line) });
+    return [r, asked - before];
+  };
+  assert.deepEqual(await tick("t", 0, refusal), [null, 1]);
+  assert.deepEqual(await tick("t", 59, board), [null, 0]);
+  assert.deepEqual(await tick("t", 60, refusal), [null, 1]);
+  assert.deepEqual(said, [boardRefusedLine]);
+  assert.deepEqual(await tick("u", 61, board), [board, 1]);
+  assert.equal(said.length, 2);
+  // An outage is no refusal, and Actions has no local token: each is said and asked again at the next tick.
+  const away = graphqlError(502, new Headers(), null, "away");
+  for (const [answer, local] of [[away, true], [refusal, false]]) for (let i = 0; i < 2; i += 1) assert.deepEqual(await tick("u", 62, answer, local), [null, 1]);
+  assert.equal(said.length, 6);
 });
 
 test("#1020: calls Pendulum already knows the answer to are not made; the calls line splits core from GraphQL", async () => {
   const { callsLine, closedSince, noteCall } = await import("../scripts/lib/github.mjs");
   const { workflowFileReader } = await import("../scripts/lib/triage.mjs");
-  const { variablesHeld } = await import("../scripts/local.mjs");
+  const { refusalHeld } = await import("../scripts/lib/local.mjs");
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -394,7 +420,7 @@ test("#1020: calls Pendulum already knows the answer to are not made; the calls 
   assert.deepEqual([closedSince(at), closedSince(at + 50 * 60_000), closedSince(at + 56 * 60_000)], ["2026-12-10T09:00:00.000Z", "2026-12-10T09:00:00.000Z", "2026-12-10T10:00:00.000Z"]);
   // A refused variables read stands an hour for the token refused, and a new token asks at once.
   const refusal = { refused: 403, refusedWith: "t", refusedAt: at };
-  assert.deepEqual([variablesHeld({ ...refusal, token: "t", now: at + 59 * 60_000 }), variablesHeld({ ...refusal, token: "t", now: at + HOUR }), variablesHeld({ ...refusal, token: "u", now: at + 60_000 })], [true, false, false]);
+  assert.deepEqual([refusalHeld({ ...refusal, token: "t", now: at + 59 * 60_000 }), refusalHeld({ ...refusal, token: "t", now: at + HOUR }), refusalHeld({ ...refusal, token: "u", now: at + 60_000 })], [true, false, false]);
   // A workflow file at the head is read from the stage's clone: no repository or token to reach GitHub with is needed.
   const dir = mkdtempSync(join(tmpdir(), "wf-"));
   const git = (...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();

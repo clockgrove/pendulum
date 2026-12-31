@@ -16,7 +16,7 @@ import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, labelScope, labelsNow, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment, contentHeld } from "./lib/github.mjs";
+import { graphqlRefused, CHECKS_APPEAR_MS, ownComment, ownHeadPrs, activePendulumJobs, addLabels, blockedByRelations, blockedByRelationsAll, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, openPrStates, strictUpToDate, labelRemovedAt, labeledBy, labelScope, labelsNow, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment, contentHeld } from "./lib/github.mjs";
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { contentHold } from "./lib/content-hold.mjs";
@@ -31,7 +31,7 @@ import { writeSandboxRecord } from "./launch.mjs";
 import { NO_ROOM, acceptanceEntries, issueRepo, personAnswer, openChildrenOf, waitsBeside, WAKE_EVENT, protectedPaths, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneTidies, launchedSince, marker, noBlockersCounted, openBlockersOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, selectReady, setSelf, stageHolds, startRanks, startOrder, startRetryAt, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine, blockerHere, sameRepo } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
-import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
+import { boardRefusedLine, refusalHeld, LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { recordDone, FINISH_RETRY_MS, lateThreadCard, changesByBranch, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { askReview, displayIO } from "./lib/labels.mjs";
@@ -141,6 +141,27 @@ export function reviewOwedSince({ entered, waited, owed }) {
   if (waited && owed && Date.parse(owed) >= waited.updatedAt) return null;
   const from = waited ? new Date(waited.updatedAt).toISOString() : owed;
   return from && Date.parse(from) > Date.parse(entered) ? from : entered;
+}
+
+/**
+ * The repository's board (`find`), or null when it could not be read: labels carry the state then. A local loop's token
+ * without the organization's Projects is refused, which it says once, with the fix; `held`, the loop's own across its
+ * ticks, keeps the refusal an hour for that token (lib/local.mjs refusalHeld), so not every tick asks (#1980).
+ */
+export async function boardOf(held, { token, now, local, find, say }) {
+  if (refusalHeld({ ...held, token, now })) return null;
+  try {
+    const board = await find();
+    if (held.refused && board) say("the local token reads the project board now");
+    held.refused = false;
+    return board;
+  } catch (e) {
+    const refused = local && graphqlRefused(e);
+    if (!refused) say(`project lookup failed (${e.message.slice(0, 120)}); using labels`);
+    else if (!held.refused) say(boardRefusedLine);
+    if (refused) Object.assign(held, { refused, refusedWith: token, refusedAt: now });
+    return null;
+  }
 }
 
 /**
@@ -995,7 +1016,7 @@ export function relaunchAfter({ record, flight }, since, now, { stage, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : stage === "work" ? "launch-grace" : "review-grace", at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, checkDir = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localTake = null, checkDir = null, localHeld = {}, localHold = null, localStopped = {}, localStopping = null, localMarked = null, localSince = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, board: refusedBoard = {}, event = null, jobToken = null, commands = null }) {
   const repo = labelScope(repoOf(inputs.repo));
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1010,7 +1031,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Conditional reads (rest's `cache`, #715): every read of this tick goes with its page's last ETag, and a local loop
   // keeps the Map across its ticks (serve's merge pass read ~17 unchanged pages a tick for each PR it waited on), so an
   // unchanged page answers 304, which GitHub's rate limit does not count. Writes ignore it.
-  const opts = { token, notice, cache: readCache ?? new Map() };
+  const opts = { token, notice, cache: readCache ?? new Map(), project: inputs.project };
   const cached = opts;
   // An Actions tick (#1023) reads the Objectives' listing and their issues' comments and timelines with the job's
   // GITHUB_TOKEN (`jobToken`: issues and Actions read, its own 1,000 calls an hour apart from the App's), their authors'
@@ -1180,10 +1201,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("relations");
 
   // The board, for the cards the states are drawn on (statuses, declared above with the candidates).
-  const project = await findProject(repo, opts).catch((e) => {
-    log(`project lookup failed (${e.message.slice(0, 120)}); using labels`);
-    return null;
-  });
+  const project = await boardOf(refusedBoard, { token, now: now.getTime(), local: backend().name === "local", find: () => findProject(repo, opts), say: log });
   // A sweep (a local loop's tick, the Action's scheduled one) also lists, in the same query, the board's cards of closed
   // issues not in Done: the closed-card pass below moves them.
   const sweep = !event || event.name === "schedule";

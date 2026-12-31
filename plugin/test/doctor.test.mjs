@@ -11,6 +11,7 @@ import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { log, logTo, resolveInputs } from "../scripts/lib/inputs.mjs";
+import { COLUMNS, GitHubError } from "../scripts/lib/github.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const repo = { full: "o/r", owner: "o", name: "r" };
@@ -145,6 +146,32 @@ test("#1914: the independent checks start before any answer and keep row order w
   const expected = [...tokens, ...merge, ...labels, dependencies];
   assert.deepEqual(rows.filter((r) => expected.includes(r)), expected);
   assert.equal(rows[rows.indexOf(dependencies) + 1].status, "FAIL");
+});
+
+test("#1980: a board the loop's own token can't see is told from none at all, whatever doctor's login sees", async () => {
+  const none = async () => [];
+  const status = async (sees, given) => {
+    const read = {
+      getRepo: async () => ({ default_branch: "main", owner: { type: "Organization" } }),
+      workflowTokenChecks: none,
+      mergeChecks: none,
+      labelChecks: none,
+      dependenciesCheck: async () => dependenciesVerdict({}),
+      findProject: async (r, { token }) => {
+        if (sees.includes(token)) return { title: "board", field: { options: COLUMNS.map((name) => ({ name })) } };
+        if (token === "refused") throw new GitHubError("m", 0, { errors: [{ type: "FORBIDDEN" }] });
+        return null;
+      },
+    };
+    const tree = { repository: { object: { entries: [] } } };
+    const rows = await githubChecks({ inputs: resolveInputs({ env: {} }), repo, token: "login", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(async () => tree), probeRerun: async () => null, ...given }, read);
+    return rows.find((r) => r.name === "project board").status;
+  };
+  const loop = { local: true, job: false, ownToken: "own" };
+  assert.deepEqual(await Promise.all([status(["own", "login"], loop), status(["login"], loop), status([], loop), status(["login"], { ...loop, ownToken: "" })]), ["PASS", "WARN", "FAIL", "PASS"]);
+  assert.equal(await status([], { ...loop, ownToken: "refused" }), "WARN");
+  // A stage's own check, where a FAIL Blocks: the loop's token is the only one there. On Actions no board is a FAIL.
+  assert.deepEqual(await Promise.all([status([], { local: true, job: true }), status([], { local: false, job: true })]), ["WARN", "FAIL"]);
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {

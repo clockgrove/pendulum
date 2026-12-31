@@ -22,7 +22,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, activeBranchRulesets, blockedByRelations, commitChecks, permissionRefused, requiredChecks, rulesOn, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { graphqlRefused, COLUMNS, actionsRefused, activeBranchRulesets, blockedByRelations, commitChecks, permissionRefused, requiredChecks, rulesOn, tokenLacks, unseenWhy, collaboratorPermission, findProject, getRepo, ghLoginToken, githubNow, jobLogRead, listComments, primeWriters, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { settingList, APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, splitValidation, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles, jsonObject, workspaceDeclarations, workspaceMember } from "./lib/logic.mjs";
@@ -1163,7 +1163,12 @@ export async function githubChecks(
   const repository = read.getRepo(repo, { token });
   const workflow = workflowText({ env, read: workflows.text, repository });
   const actions = { token: inputs.githubToken || token };
-  const project = read.findProject(repo, { token, project: inputs.project }).catch(() => null);
+  // A loop reads its board with its own token (`ownToken`), which may see less than the one doctor runs with (#1980).
+  // `hidden`: refused, or found by doctor's token alone. A local stage has only the loop's token to ask with, and a board
+  // it can't find never stops it: labels carry the state.
+  const board = (as) => read.findProject(repo, { token: as, project: inputs.project }).then((found) => ({ found }), (e) => ({ refused: graphqlRefused(e) }));
+  const own = local && !job && ownToken ? ownToken : token;
+  const project = board(own).then(async ({ found, refused }) => ({ found, hidden: !found && local && (refused || (own === token ? job : !!(await board(token)).found)) }));
   const groups = await Promise.all([
     appRows,
     local && !job && ownToken !== null ? localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun }) : [],
@@ -1313,11 +1318,11 @@ async function labelChecks(repo, token, objectiveLabel) {
   return [label ? PASS("label", objectiveLabel) : FAIL("label", `${objectiveLabel} missing`, "setup --apply labels"), waitingLabelRow(waiting)];
 }
 
-function projectCheck(project, repoData) {
-  if (!project && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
-  if (!project && backend().name === "local") return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
-  if (!project) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
-  return boardRow(project);
+function projectCheck({ found, hidden }, repoData) {
+  if (!found && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
+  if (hidden) return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
+  if (!found) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
+  return boardRow(found);
 }
 
 async function peopleChecks({ inputs, repo, token, notice }) {

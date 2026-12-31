@@ -58,6 +58,8 @@ export class GitHubError extends Error {
  * where the App makes this read and only gave no answer now (rest's `appAway`): the App's next answer decides it.
  */
 export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited && !e.appAway;
+/** The same of a GraphQL query (graphqlError, status 0): one of its errors is of GitHub's type FORBIDDEN. */
+export const graphqlRefused = (e) => e?.status === 0 && Array.isArray(e.body?.errors) && e.body.errors.some((x) => x?.type === "FORBIDDEN");
 /**
  * Whether GitHub refused a read because the token lacks `permission` (`checks`, `statuses`, `actions`): such a refusal
  * whose x-accepted-github-permissions header (answerError's `accepts`) names reading it.
@@ -3389,7 +3391,8 @@ export async function findProject(repo, opts) {
 /**
  * findProject as steps (steps.mjs) for the recorded board id `id` ("" with none): `{read: "board", id, after}`, the board
  * and its linked repositories from `after` (with this repository's id); else `{read: "projects"}`, the repository's
- * linked boards, and `{read: "owner projects"}`, the board found from its owner's side (null when not found).
+ * linked boards, and `{read: "owner projects"}`, the board found from its owner's side (null when not found; thrown when
+ * GitHub refuses the token, which the repository's own list may show as empty).
  */
 export function* findProjectSteps(repo, id) {
   if (id) {
@@ -3417,7 +3420,9 @@ export function* findProjectSteps(repo, id) {
   if (!project && data?.repository?.id) {
     try {
       project = yield { read: "owner projects" };
-    } catch {
+    } catch (e) {
+      // The empty list above was no answer either: this token may not see the owner's boards (#1980).
+      if (graphqlRefused(e)) throw e;
       project = null;
     }
   }

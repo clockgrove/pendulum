@@ -290,7 +290,7 @@ test("#1356: setup adds the Waiting column to a board made before it with every 
 });
 
 test("findProject pages a recorded board's linked repositories until this one shows; a board not linked here is none", async () => {
-  const { findProjectSteps } = await import("../scripts/lib/github.mjs");
+  const { GitHubError, findProjectSteps } = await import("../scripts/lib/github.mjs");
   const repo = { owner: "o", name: "app" };
   const page = (ids, next) => ({ node: { id: "PVT_1", title: "Pendulum: app", repositories: { nodes: ids.map((id) => ({ id })), pageInfo: { hasNextPage: !!next, endCursor: next } } }, repository: { id: "R_1" } });
   const found = await stepsOf(findProjectSteps(repo, "PVT_1"), inOrder({ board: [page(["R_2"], "c1"), page(["R_1"], null)] }, (s) => s.read));
@@ -302,6 +302,9 @@ test("findProject pages a recorded board's linked repositories until this one sh
   const owner = await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([{ id: "X", title: "other" }]), "owner projects": { id: "Q" } }, (s) => s.read));
   assert.deepEqual(owner.value, { id: "Q", repositoryId: "R_1" });
   assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refusal(502) }, (s) => s.read))).value, null, "an owner-side read that fails is no board");
+  // #1980: GitHub may show a token that can't see the boards an empty list, and refuse only the owner's side.
+  const refused = new GitHubError("graphql: m", 0, { errors: [{ type: "FORBIDDEN", message: "m" }] });
+  assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refused }, (s) => s.read))).error, refused);
 });
 
 test("the board read lists the closed cards not in Done in its first statuses query, and a refusal of that list leaves the statuses to a read of their own", async () => {
