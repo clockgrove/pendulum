@@ -1,68 +1,35 @@
-// An issue with more events than GitHub shows a fine-grained token or an App (github.mjs issueTimeline): the newest are read too.
+// An issue with more events than GitHub shows a fine-grained token or an App (github.mjs issueTimeline).
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { graphqlRefused, issueTimeline, labeledBy } from "../scripts/lib/github.mjs";
+import { eventsCutAt, withLaterEvents } from "../scripts/lib/github.mjs";
+import { Budget, timelineReads } from "../scripts/lib/report.mjs";
 
-const repo = { owner: "o", name: "r", full: "o/r" };
-const SHOWN = 310;
-const time = (i) => new Date(Date.parse("2031-01-01T00:00:00Z") + Math.floor(i / 2) * 1000).toISOString().replace(".000Z", "Z");
-/** A node id as GitHub makes one: its last eight bytes count up. */
-const nodeId = (i) => {
-  const bytes = Buffer.alloc(12);
-  bytes.writeBigUInt64BE(BigInt(9000 + i), 4);
-  return `E_${bytes.toString("base64url")}`;
-};
+const start = Date.parse("2031-01-01T00:00:00Z");
+/** Event `i` of an issue that gets two a second; only REST's answer names a commit. */
+const event = (i) => ({ id: 9000 + i, event: "labeled", created_at: new Date(start + Math.floor(i / 2) * 1000).toISOString(), label: { name: `l${i}` } });
+const shown = (n) => Array.from({ length: n }, (_, i) => ({ ...event(i), commit_url: null }));
+const comment = (i) => ({ ...event(i), id: 1, event: "commented", label: undefined });
+const ids = (events) => events.map((e) => e.id);
 
-/**
- * GitHub's answers for an issue of `total` events, two a second, labels going on and off by turns, with a comment after
- * them all: REST and GraphQL each give only the oldest SHOWN, REST of all kinds, GraphQL of the kinds one list asks for.
- */
-function github(t, total, { refuse = false } = {}) {
-  const asked = { rest: 0, graphql: 0 };
-  const all = Array.from({ length: total }, (_, i) => ({ i, event: i % 2 ? "unlabeled" : "labeled", name: `l${i}` }));
-  const actor = { login: "dev", id: 5, type: "User" };
-  const events = all.slice(0, SHOWN).map((e) => ({ id: e.i + 1, node_id: nodeId(e.i), commit_url: null, event: e.event, created_at: time(e.i), label: { name: e.name }, actor }));
-  const timeline = [...events, { id: 1, event: "commented", created_at: time(total + 2), user: actor, body: "x" }];
-  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
-    const answer = (data, headers = {}) => new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json", ...headers } });
-    if (!String(url).endsWith("/graphql")) {
-      asked.rest += 1;
-      const page = Number(new URL(url).searchParams.get("page") ?? 1);
-      const next = page * 100 < timeline.length ? { link: `<https://api.github.com/repos/o/r/issues/7/timeline?per_page=100&page=${page + 1}>; rel="next"` } : {};
-      return answer(timeline.slice((page - 1) * 100, page * 100), next);
-    }
-    asked.graphql += 1;
-    if (refuse) return answer({ data: null, errors: [{ type: "FORBIDDEN", message: "no" }] });
-    const { query } = JSON.parse(init.body);
-    const list = (event, type) => {
-      const of = all.filter((e) => e.event === event).slice(0, SHOWN);
-      const before = new RegExp(`${event}: timelineItems\\(last: 100, before: (null|"(\\d+)")`).exec(query);
-      if (!before) return {};
-      const end = before[2] ? Number(before[2]) : of.length;
-      const start = Math.max(0, end - 100);
-      return { [event]: { pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes: of.slice(start, end).map((e) => ({ __typename: type, id: nodeId(e.i), createdAt: time(e.i), label: { name: e.name }, actor: { __typename: "User", login: "dev", databaseId: 5 } })) } };
-    };
-    return answer({ data: { repository: { issueOrPullRequest: { ...list("labeled", "LabeledEvent"), ...list("unlabeled", "UnlabeledEvent") } } } });
-  });
-  return asked;
-}
-const names = (events) => events.map((e) => e.label?.name ?? e.event);
-
-test("#1982: events GitHub leaves off a long issue's timeline are read too, each once and in order", async (t) => {
-  const asked = github(t, 600);
-  assert.deepEqual(names(await issueTimeline(repo, 7, { token: "t" })), [...Array.from({ length: 600 }, (_, i) => `l${i}`), "commented"]);
-  assert.deepEqual(asked, { rest: 4, graphql: 2 });
-  assert.deepEqual(await labeledBy(repo, 7, "l598", { token: "t" }), { at: time(598), actor: { login: "dev", id: 5, type: "User" } });
+test("#1982: a timeline near GitHub's cut may lack every event from its last one on; comments do not count", () => {
+  assert.equal(eventsCutAt(shown(310)), start + 154_000);
+  assert.equal(eventsCutAt([...shown(120), ...Array.from({ length: 300 }, (_, i) => comment(i))]), null);
 });
 
-test("#1982: a shorter issue's timeline costs no further call", async (t) => {
-  const asked = github(t, 120);
-  assert.equal((await issueTimeline(repo, 7, { token: "t" })).length, 121);
-  assert.deepEqual(asked, { rest: 2, graphql: 0 });
+test("#1982: later events stand in their places, each once, two of one second in the order they were made", () => {
+  const got = withLaterEvents([...shown(310), comment(316), comment(330)], [320, 313, 312, 311, 310, 309, 308].map(event));
+  assert.deepEqual(ids(got), [...ids(shown(314)), 1, 9320, 1]);
 });
 
-test("#1982: a long timeline whose rest is refused is unread, not short", async (t) => {
-  github(t, 400, { refuse: true });
-  await assert.rejects(issueTimeline(repo, 7, { token: "t" }), graphqlRefused);
+test("#1982: the report and the status view read a long timeline's later events too, in their budget; a short one costs nothing more", () => {
+  const read = (events, later) => {
+    const budget = new Budget(10);
+    const steps = timelineReads({ full: "o/r" }, 7, budget, "timelines");
+    let got = steps.next();
+    while (!got.done) got = steps.next(got.value.read === "later-events" ? later : { data: events.slice((got.value.page - 1) * 100, got.value.page * 100), link: got.value.page * 100 < events.length ? '<x?page=9>; rel="next"' : null });
+    return [ids(got.value), budget.made];
+  };
+  assert.deepEqual(read(shown(310), [event(310)]), [ids(shown(311)), 5]);
+  assert.deepEqual(read(shown(120), [event(120)]), [ids(shown(120)), 2]);
 });

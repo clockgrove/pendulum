@@ -26,7 +26,7 @@ import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { costOf, coversLine, decisionSpendRecords, loadPrices, stageHarnessOf, stageOf, stageSpendRecords, withLines, ACCOUNT } from "./cost-join.mjs";
-import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, graphql, ownRunArtifact, rest } from "./github.mjs";
+import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, eventsAfter, eventsCutAt, graphql, ownRunArtifact, rest, withLaterEvents } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { codeSpan, durationText, many } from "./card-kit.mjs";
@@ -272,6 +272,16 @@ export function* pagedReads(path, budget, what, { stop = null, into = [], planne
   }
 }
 
+/** Issue or PR `n`'s whole timeline (github.mjs issueTimeline) as pagedReads' steps, and one more call for the later events of a long one. */
+export function* timelineReads(repo, n, budget, what) {
+  const shown = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, what, { read: { read: "timeline", issue: n } });
+  const since = eventsCutAt(shown);
+  if (since === null) return shown;
+  budget.plan(1, `the later events of #${n}'s timeline`);
+  budget.take(what);
+  return withLaterEvents(shown, yield { read: "later-events", issue: n, since });
+}
+
 /**
  * The reads a report's or the status view's steps yield, made on GitHub for `repo` with `opts` ({token}): a page
  * (pagedReads) answers {data, link}; a permission, github.mjs collaboratorPermission's; a download, `download(repo,
@@ -280,6 +290,7 @@ export function* pagedReads(path, budget, what, { stop = null, into = [], planne
 export const githubReads = (repo, opts, { download = downloadArtifactResult } = {}) => async (step) => {
   if (step.read === "download") return download(repo, step.artifact, opts.token);
   if (step.read === "permission") return collaboratorPermission(repo, step.login, opts);
+  if (step.read === "later-events") return eventsAfter(repo, step.issue, step.since, opts);
   if (step.read === "linked" || step.read === "graphql") return graphql(step.query, step.variables, opts);
   const o = step.token !== undefined ? { ...opts, token: step.token } : opts;
   if (!step.page) return rest(step.path, o);
@@ -1027,7 +1038,7 @@ function* vetArms(repo, arms, { budget, opts, issues, started, objectiveLabel, p
     return permissions.get(key);
   };
   for (const n of all) {
-    const events = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", { read: { read: "timeline", issue: n } });
+    const events = yield* timelineReads(repo, n, budget, "timelines");
     const start = labelTime(issues.get(n), events, objectiveLabel, null, { mine });
     if (start) started.set(n, start);
     for (const arm of arms.filter((a) => a.listed.includes(n))) {

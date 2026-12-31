@@ -2337,11 +2337,17 @@ const LATER_EVENTS = [
   ["ready_for_review", "ReadyForReviewEvent", "PullRequest", ""],
   ["added_to_merge_queue", "AddedToMergeQueueEvent", "PullRequest", ""],
   ["removed_from_merge_queue", "RemovedFromMergeQueueEvent", "PullRequest", ""],
+  ["review_dismissed", "ReviewDismissedEvent", "PullRequest", "previousReviewState review { fullDatabaseId } pullRequestCommit { commit { oid } }"],
 ].map(([event, type, on, fields]) => ({ event, type, on: on === "both" ? ["Issue", "PullRequest"] : [on], fields, before: null }));
 
-/** A GraphQL timeline event in the shape REST gives it. Its `id` is the node id: GraphQL has no number for one. */
+/** An issue event's number, REST's `id`, from its node id: the last eight bytes. GraphQL gives it nowhere else. */
+const eventNumber = (nodeId) => {
+  const bytes = Buffer.from(nodeId.slice(nodeId.indexOf("_") + 1), "base64url");
+  return Number(bytes.readBigUInt64BE(bytes.length - 8));
+};
+/** A GraphQL timeline event in the shape REST gives it. */
 const asRestEvent = (event, x) => ({
-  id: x.id,
+  id: eventNumber(x.id),
   node_id: x.id,
   event,
   created_at: x.createdAt,
@@ -2349,25 +2355,23 @@ const asRestEvent = (event, x) => ({
   ...(x.label ? { label: { name: x.label.name } } : {}),
   ...(event === "renamed" ? { rename: { from: x.previousTitle, to: x.currentTitle } } : {}),
   ...(x.blockingIssue ? { blocked_by: { number: x.blockingIssue.number, repository: { full_name: x.blockingIssue.repository.nameWithOwner } } } : {}),
+  ...(event === "review_dismissed" ? { dismissed_review: { state: x.previousReviewState, review_id: Number(x.review?.fullDatabaseId), dismissal_commit_id: x.pullRequestCommit?.commit.oid ?? null } } : {}),
 });
-/** The order GitHub made events in, from their node ids, whose last eight bytes count up: for two of one second only. */
-const madeAt = (nodeId) => {
-  const bytes = Buffer.from(String(nodeId).slice(String(nodeId).indexOf("_") + 1), "base64url");
-  return bytes.length < 8 ? 0n : bytes.readBigUInt64BE(bytes.length - 8);
-};
 
 /**
  * The issue's or PR's events of LATER_EVENTS from `since` (ms) on, through GraphQL, in REST's shape. Read from the newest
  * back: GraphQL's own `since` filters a page after it is cut, so a kind with over a hundred events loses its newest.
+ * An event naming a blocker this reader may not see comes back empty with an error, and the rest stand; a kind GitHub did
+ * not answer at all throws.
  */
-async function eventsAfter(repo, number, since, opts) {
+export async function eventsAfter(repo, number, since, opts) {
   const found = [];
   for (let owed = LATER_EVENTS; owed.length; ) {
     const lists = (on) => owed.filter((k) => k.on.includes(on)).map((k) => `${k.event}: timelineItems(last: 100, before: ${JSON.stringify(k.before)}, itemTypes: [${k.type.replace(/(?<!^)[A-Z]/g, "_$&").toUpperCase()}]) { pageInfo { hasPreviousPage startCursor } nodes { ... on ${k.type} { id createdAt actor { __typename login ... on User { databaseId } ... on Bot { databaseId } } ${k.fields} } } }`);
     const on = ["Issue", "PullRequest"].map((t) => [t, lists(t)]).filter(([, l]) => l.length).map(([t, l]) => `... on ${t} { ${l.join(" ")} }`);
-    const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ${on.join(" ")} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, { ...opts, anyViewer: true });
+    const d = await graphql(`query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ${on.join(" ")} } } }`, { owner: repo.owner, name: repo.name, n: Number(number) }, { ...opts, anyViewer: true }).catch((e) => (e?.body?.data?.repository?.issueOrPullRequest ? e.body.data : Promise.reject(e)));
     const got = d?.repository?.issueOrPullRequest;
-    if (!got) throw new Error(`#${number}'s later events could not be read`);
+    if (!got || owed.some((k) => got[k.event] === null)) throw new Error(`#${number}'s later events could not be read`);
     owed = owed.flatMap((k) => {
       const list = got[k.event];
       const nodes = (list?.nodes ?? []).filter(Boolean);
@@ -2379,22 +2383,33 @@ async function eventsAfter(repo, number, since, opts) {
   return found;
 }
 
-/**
- * An issue's or PR's timeline as REST gives it, oldest first, with the events GitHub keeps from this reader on a long one
- * (EVENTS_SHOWN) put in their places. Every read of a timeline goes through here. Throws when either read fails.
- */
-export async function issueTimeline(repo, number, opts) {
-  const shown = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
-  // An issue event names a commit or null; a comment, a review, a cross-reference and a commit have no such field.
-  const events = shown.filter((e) => e.commit_url !== undefined);
-  if (events.length < EVENTS_SHOWN) return shown;
-  const have = new Set(events.map((e) => e.node_id));
-  const later = (await eventsAfter(repo, number, Date.parse(events.at(-1).created_at), opts)).filter((e) => !have.has(e.node_id));
-  later.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || (madeAt(a.node_id) < madeAt(b.node_id) ? -1 : 1));
+/** An issue event names a commit or null; a comment, a review, a cross-reference and a commit have no such field. */
+const issueEvents = (timeline) => timeline.filter((e) => e.commit_url !== undefined);
+/** From when (ms) GitHub may have left events out of timeline `shown` (EVENTS_SHOWN), or null when it is short enough to be whole. */
+export function eventsCutAt(shown) {
+  const events = issueEvents(shown);
+  return events.length < EVENTS_SHOWN ? null : Date.parse(events.at(-1).created_at);
+}
+
+/** Timeline `shown` with the events of `found` (eventsAfter) it does not hold put in their places. */
+export function withLaterEvents(shown, found) {
+  const have = new Set(issueEvents(shown).map((e) => e.id));
+  const later = found.filter((e) => !have.has(e.id)).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
   // What was shown keeps its order: a commit's own date may be older than what stands before it.
   let at = 0;
   const placed = shown.map((e) => ({ e, at: (at = Math.max(at, Date.parse(e.created_at ?? e.submitted_at) || 0)) }));
   return [...placed, ...later.map((e) => ({ e, at: Date.parse(e.created_at) }))].sort((a, b) => a.at - b.at).map((x) => x.e);
+}
+
+/**
+ * An issue's or PR's timeline as REST gives it, oldest first, with the events GitHub keeps from this reader on a long one
+ * (EVENTS_SHOWN). A read of a timeline goes through here, or page by page through report.mjs timelineReads. Throws when
+ * either read fails.
+ */
+export async function issueTimeline(repo, number, opts) {
+  const shown = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const cut = eventsCutAt(shown);
+  return cut === null ? shown : withLaterEvents(shown, await eventsAfter(repo, number, cut, opts));
 }
 
 /** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors, with `opts.authors` as listComments). */
