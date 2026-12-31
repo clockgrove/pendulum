@@ -602,12 +602,12 @@ function* placesOf(others, me, { prNumber, kind, enqueue, objectiveLabel }) {
  * now (canMerge, on this route's Objectives `tends`) holds it: `{on, pr, why, files}`, `why` "conflict" or "turn", with
  * `priority` (`[its, this one's]`, priorityOf) when that put it ahead. Null: nothing holds it. For `kind` "rebase" the
  * place counts for nothing: any sibling that conflicts (`trial`) and is in the merge queue (`{read: "sibling-queued",
- * pr}`) or can merge now holds it, the ones first in the order asked first: it lands first, and the rebase takes it in. `note`
+ * pr}`, asked last, and never where the default branch has none: `queue`) or can merge now holds it, the ones first in the order asked first: it lands first, and the rebase takes it in. `note`
  * is this PR's own order note (overlapOf), which bounds that wait. A read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
  * holds nothing on that evidence. Only this PR's own reads ("open-prs", its
  * "ready", its issue) throw, for the caller to wait on. Only a queued P0 can hold an `enqueue` without a ready time.
  */
-export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, enqueue = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone, note = null, labels = undefined }) {
+export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = undefined, turns = false, queue = true, enqueue = false, objectiveLabel = "pendulum:objective", now = githubNow(), tends = tendsNone, note = null, labels = undefined }) {
   const others = (yield { read: "open-prs", enqueue }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, priority: priorityOf(labels ? { labels } : yield { read: "sibling", n: issue }), ready };
@@ -650,8 +650,7 @@ export function* orderSteps({ issue, prNumber, head, kind = "merge", ready = und
           const since = at ? finishedSince(at, at.head) : null;
           if (since === null || since > waiting.since) continue;
         }
-        const queued = yield { read: "sibling-queued", pr: s.pr.number };
-        if (yield* canMerge({ ...s, queued })) return { on: s.issue, pr: s.pr.number, why: "conflict", files: t.files || [] };
+        if ((yield* canMerge(s)) || (queue && (yield { read: "sibling-queued", pr: s.pr.number }))) return { on: s.issue, pr: s.pr.number, why: "conflict", files: t.files || [] };
       } catch {
         continue;
       }

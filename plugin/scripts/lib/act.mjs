@@ -276,10 +276,11 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (held) return { ...out, ...held };
       // With the notice deferred this is only a candidate. The dispatcher leases it once it has a slot and budget.
       if (!ctx.deferNotice && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", retry: "lease" };
-      // Overtaken: another PR merged while this one was not finished (overlap.mjs), so this rebase counts toward no limit.
+      // Overtaken: another PR merged while this one was not finished, or while the merge order held it for one (overlap.mjs,
+      // #1977), so this rebase counts toward no limit.
       const read = facts.read?.comments ?? null;
       // So does the move of an Objective built ahead onto the default branch (`restack`, #1729).
-      const overtaken = decision.restack === true || (!!read && !finishedAt(read, issue, facts.pr.head));
+      const overtaken = decision.restack === true || (!!read && (!finishedAt(read, issue, facts.pr.head) || !!waitedFor(facts, issue)));
       // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
       const notice = !ctx.rebase?.already && prData ? { pr: facts.pr.number, line: rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue), overtaken, decision.restack === true) } : null;
       if (notice && !ctx.deferNotice) await recordOnPr(repo, notice.pr, issue, notice.line, opts);
@@ -455,7 +456,7 @@ export async function ordered(repo, issue, facts, ctx, kind, opts) {
   try {
     const queue = ctx.merge?.queue ?? facts.queue;
     const strict = kind === "merge" && !queue ? (ctx.merge?.strict === undefined ? await strictUpToDate(repo, opts) : ctx.merge.strict) : false;
-    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials, memo: ctx.merge?.memo, tends: ctx.merge?.tends, labels: facts.labels }, opts, { log });
+    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, queue: queue !== false, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials, memo: ctx.merge?.memo, tends: ctx.merge?.tends, labels: facts.labels }, opts, { log });
     if (!held) return null;
     log(`  #${issue}: PR #${facts.pr.number}: ${orderWaitReason(held, kind)}`);
     return { action: "wait", held, why: orderWaitReason(held, kind) };

@@ -427,6 +427,9 @@ test("#1631, #1657: a rebase waits for a later conflicting PR that is queued or 
     const hold = await rebase([], [61]);
     assert.deepEqual([holder(hold), holder(await rebase([noteOf(60)])), await rebase([noteOf(60), leaseOf_(60, "2026-12-12T14:58:00Z")])], [[60, "conflict"], [60, "conflict"], null]);
     assert.equal(orderNote({ issue: 50, prNumber: 51, head: sha("5"), hold, kind: "rebase", now: NOW }).kind.split("-")[0], "rebasewait");
+    // A default branch with no merge queue: nobody asks whether 60 is in one.
+    const none = await stepsOf(orderSteps({ issue: 50, prNumber: 51, head: sha("5"), kind: "rebase", queue: false, now: NOW, tends: tendedHere }), world(w([], [61])));
+    assert.deepEqual([none.value, none.asked.some((s) => s.read === "sibling-queued")], [null, false]);
     // 60 waits on no rebase, so the two never wait on each other.
     assert.equal(await order(60, { open: [50, 60], trial: [[sha("5"), sha("6"), ["b.json"]]], comments: { 50: [waitNote(50, "rebasewait", 60)] } }), null);
   });
@@ -438,13 +441,15 @@ test("#1657: a rebase of a PR overtaken before it was finished counts toward no 
     const [overtaken, done] = [await send([noteOf(40, { kind: "rebasing" })]), await send([noteOf(40)])];
     assert.deepEqual([overtaken.sendBack, done.sendBack.n], [undefined, 2]);
     // Both pushed since: only the finished one's is among the day's rebases.
+    // #1977: finished, and held in the order for a PR ahead that merged first.
+    for (const kind of ["mergewait", "turnwait"]) assert.equal((await send([waitNote(40, kind, 50)])).sendBack, undefined, kind);
     const said = [overtaken, done].map((d) => ({ user: ME, created_at: "2026-12-12T14:00:00Z", body: d.notice.line }));
     const seen = await stepsOf(rebaseSeen({ issue: 40, pr: { number: 41, head: { sha: sha("9") }, mergeable_state: "clean" } }, NOW), (q) => ({ since: null, self: SELF, comments: said })[q.read]);
     assert.deepEqual([seen.value.recent, seen.value.effective], [1, 2]);
   });
 });
 
-test("#1657: a finished PR sent back for its rebase stays one while that rebase waits to start at the same head, so its send-back counts", async () => {
+test("#1657: a finished PR sent back for its rebase stays one while that rebase waits to start at the same head", async () => {
   await asSelf(async () => {
     const head = SIBLINGS[40].head;
     const kept = (old, kind, hold = null) => {
