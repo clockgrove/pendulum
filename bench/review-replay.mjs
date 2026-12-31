@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `node bench/review-replay.mjs`: replay the private review set with the 0.6 reviewer
+ * `node bench/review-replay.mjs`: replay a review set with the selected reviewer
  * (the pendulum-review-pr skill as the pinned reviewer agent) and score its comments against the
  * set's labels: the measure of a change to the reviewer's skill (bench/README.md, Drill).
  *
@@ -10,6 +10,7 @@
  *   --plugin DIR            the plugin whose prompt, skills and agents are reviewed (default: ../plugin);
  *                           the scoring is always this checkout's, so an older plugin is a fair baseline,
  *                           as far back as the reviewer's answer schema (its harness exports answerSchemaFile)
+ *   --bug                   replay only the bug pass with the plugin's own prompt, model and effort
  *   --model NAME            the reviewer model (default: the plugin's pinned reviewer)
  *   --effort LEVEL          --effort for Claude (default: the reviewer_effort Pendulum passes)
  *   --seeded                add the seeded records (one planted defect each)
@@ -46,6 +47,7 @@ const { values } = parseArgs({
     set: { type: "string" },
     repo: { type: "string" },
     plugin: { type: "string" },
+    bug: { type: "boolean" },
     model: { type: "string" },
     effort: { type: "string" },
     seeded: { type: "boolean" },
@@ -72,15 +74,17 @@ if (!answerSchemaFile) usage(`${plugin} predates the reviewer's answer schema (i
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
 // scored by the same code, and a plugin without these exports (but with the answer schema) still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
-const { acceptanceEntries, diffPaths, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
+const { acceptanceEntries, bugAnswer, diffPaths, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost, reviewerIn } = await import(pathToFileURL(join(own, "handoff.mjs")).href);
 const { ruleFilesAt } = await import(pathToFileURL(join(here, "..", "plugin", "scripts", "review.mjs")).href);
-const { reviewerPrompt } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
-const { MODEL_DEFAULTS } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
+const { reviewerPrompt, bugRequest } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
+const { MODEL_DEFAULTS, bugReviewer } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
 
-const model = values.model ?? MODEL_DEFAULTS.claude.reviewer_model;
-const effort = values.effort ?? MODEL_DEFAULTS.claude.reviewer_effort;
-const label = values.label ?? `06-${model}${effort ? `-${effort}` : ""}`;
+if (values.bug && (!bugRequest || !bugReviewer)) usage(`${plugin} has no bug pass`);
+if (values.bug && (values.model || values.effort)) usage("--bug gets its model and effort from --plugin");
+const inputs = { reviewerHarness: "claude", reviewerModel: values.model ?? MODEL_DEFAULTS.claude.reviewer_model, reviewerEffort: values.effort ?? MODEL_DEFAULTS.claude.reviewer_effort };
+const { model, effort } = values.bug ? bugReviewer(inputs) : { model: inputs.reviewerModel, effort: inputs.reviewerEffort };
+const label = values.label ?? `${values.bug ? "bug" : "06"}-${model}${effort ? `-${effort}` : ""}`;
 const concurrency = Math.max(1, Number(values.concurrency ?? 2));
 const timeoutMs = Math.max(1, Number(values["timeout-minutes"] ?? 20)) * 60_000;
 const out = join(set, "results", label);
@@ -132,7 +136,7 @@ async function reviewOne(r) {
   const resultFile = join(out, `${r.id}.json`);
   if (!values.fresh && existsSync(resultFile)) {
     const prev = JSON.parse(readFileSync(resultFile, "utf8"));
-    if (!prev.error) return prev;
+    if (!prev.error && prev.bug === !!values.bug && prev.model === model && prev.effort === effort) return prev;
   }
   // The reviewer runs as a local review stage runs it (lib/stage-env.mjs): sandboxed, on a clone of its own at the
   // candidate, with the plugin under test loaded from the copy installPlugin makes for that env, so nothing of the
@@ -161,15 +165,17 @@ async function reviewOne(r) {
     mkdirSync(inDir);
     for (const [name, text] of Object.entries(reviewerIn({ issue: r.objective, issueTitle: r.item, issueBody: issueBody(r), ruleFiles }))) writeFileSync(join(inDir, name), text);
     env.PENDULUM_IN = inDir;
-    const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude", ruleFiles, ruleBase: r.candidate.base });
+    const brief = { issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude", ruleFiles, ruleBase: r.candidate.base };
     const started = Date.now();
     const entries = acceptanceEntries(issueBody(r));
-    const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", reviewer: true, cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id, schema: reviewSchema({ entries }) });
-    // What Pendulum would post: the reviewer's comments plus one per entry it judged not met without one; never the placeholder.
-    const review = rec.ok ? reviewOfValue(rec.structured, entries.map((e) => e.id)) : { comments: [], acceptance: null, parsed: false };
-    const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries }) : null;
+    const request = values.bug ? bugRequest(brief, inputs) : { harness: "claude", model, effort, prompt: reviewerPrompt(brief), agent: "reviewer", reviewer: true, schema: reviewSchema({ entries }) };
+    const rec = await runHarness({ ...request, maxUsd: 5, cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id });
+    // Score what the job would post, with no judgments or findings from the other pass.
+    const review = values.bug ? bugAnswer(rec.structured) : reviewOfValue(rec.structured, entries.map((e) => e.id));
+    const ok = rec.ok && review.parsed;
+    const post = ok ? reviewPost({ issue: r.objective, diff, entries, ...(values.bug ? { review: { comments: [] }, bug: review } : { review }) }) : null;
     const comments = post && !post.placeholder ? post.comments : [];
-    const result = { id: r.id, model, effort, ok: rec.ok, error: rec.error ?? null, usd: rec.usd, tokens: rec.tokens, turns: rec.turns, durationMs: Date.now() - started, comments, acceptance: review.acceptance, diffBytes: diff.length };
+    const result = { id: r.id, model, effort, bug: !!values.bug, ok, error: rec.error ?? (ok ? null : "no review"), usd: rec.usd, tokens: rec.tokens, turns: rec.turns, durationMs: Date.now() - started, comments, acceptance: review.acceptance, diffBytes: diff.length };
     writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);
     return result;
   } finally {
@@ -203,6 +209,7 @@ const recorded = rows.filter((x) => !x.seeded);
 const seeded = rows.filter((x) => x.seeded);
 const summary = {
   label,
+  bug: !!values.bug,
   model,
   effort,
   records: rows.length,

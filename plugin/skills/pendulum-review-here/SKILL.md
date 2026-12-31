@@ -5,22 +5,22 @@ description: "Review one Pendulum Objective's pull request by number, in this se
 
 # Review an Objective's pull request
 
-One reviewer pass on a Pendulum PR, as the Action's review job makes it. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
+One review, with two passes on a PR's first review. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
 ## Gather
 
-1. `gh pr view <pr> --json number,title,body,headRefName,baseRefName,isDraft,headRefOid`; the head is a `pendulum/<issue>` branch, or the user said to review it anyway.
+1. `gh pr view <pr> --json number,title,body,headRefName,baseRefName,baseRefOid,isDraft,headRefOid`; the head is a `pendulum/<issue>` branch, or the user said to review it anyway.
 2. The Objective issue: the number from the branch, then `pendulum issue <issue> --out <file outside the clone>`; read that file, never the issue on GitHub. It refuses an issue whose author, last editor or latest title renamer cannot push and is no pinned maintainer: stop and relay its message; the review job Blocks such an Objective, and `post-review` posts nothing for it.
 3. The diff: `gh pr diff <pr>`.
 4. `gh pr checks <pr>`: if validation has not passed, say so; reviewing a red PR is the user's choice.
-5. Whether a review body already carries `<!-- pendulum:<issue>:review -->`: if so, the one pass has run; say so and stop unless the user wants another. A foundation Objective's own marker: [reference.md](reference.md).
+5. Check the PR's reviews for `<!-- pendulum:<issue>:review -->` from Pendulum or someone who can push. If present, stop unless the user wants another review. Later commits get the first pass alone.
 
 ## Ask
 
 Offer two ways, the default first, saying what each writes and spends:
 
-- **In this session (default).** You make the pass here, on this session's model and spend; it is posted only on a second yes, once the user has read it (Review, below).
-- **Sandboxed: `pendulum review <pr> --wait`.** Local mode's review stage on this machine, in sandboxes on its harness login: the reviewer posts its one pass, the worker's answer pass answers it with commits on the PR's branch, and with `auto_merge` on it follows the PR through its checks and the merge queue to merged (without `--wait`, a PR not yet green waits for a running `pendulum serve` or the Action to merge it). The stage stops at `max_usd` (doctor's `settings` row); its spend is booked on the issue toward `daily_usd`. It needs local mode set up (the pendulum-setup skill); if it refuses, relay its message, which names the fix.
+- **In this session (default).** Review here on this session's account; it is posted only on a second yes, once the user has read it (Review, below).
+- **Sandboxed: `pendulum review <pr> --wait`.** Local mode's review stage on this machine, in sandboxes on its harness login: the reviewer posts one review, the worker's answer pass answers it with commits on the PR's branch, and with `auto_merge` on it follows the PR through its checks and the merge queue to merged (without `--wait`, a PR not yet green waits for a running `pendulum serve` or the Action to merge it). The stage stops at `max_usd` (doctor's `settings` row); its spend is booked on the issue toward `daily_usd`. It needs local mode set up (the pendulum-setup skill); if it refuses, relay its message, which names the fix.
 
 Either posts a public review as the user (local mode's token, else their `gh` login). Ask which; act only on a yes.
 
@@ -30,7 +30,9 @@ Run it in the background and tell the user its exit and the review's link, not e
 
 ## Review
 
-Read `<plugin root>/skills/pendulum-review-pr/SKILL.md` (the reviewer's skill) and follow it. The reviewer is one model call on the top model: if this session's model is not the reviewer model pinned in this plugin's `agents/` for this harness, spawn the `reviewer` agent definition and give it the issue text, the diff, the PR body and the skill's absolute path (`<plugin root>/skills/pendulum-review-pr/SKILL.md`, its `reference.md` beside it); otherwise do the pass yourself. Either way the result is the skill's JSON: `acceptance` (one judgment per entry) and `comments` (`path`, `line`, `entry`, `body`; under a safety-only review policy `class` and `reason` too). A foundation Objective (`pendulum:foundation`, as `pendulum issue` says) needs the foundation pass too; both: [reference.md](reference.md).
+Give the `reviewer` agent the issue, diff, base (`baseRefOid`), PR body and absolute path to `<plugin root>/skills/pendulum-review-pr/SKILL.md`. On that agent's pinned model you may follow the skill yourself. Keep its JSON judgments and comments.
+
+On a first review, run the bug pass independently beside it. Follow [reference.md](reference.md) for that pass, review policy and posting.
 
 Write that JSON to a file outside the clone. Show the user the judgments and the comments, one per line as `path:line: first sentence`, and ask whether to post them. On a yes, run `pendulum post-review <pr> <file>` ([reference.md](reference.md), Posting). Post nothing yourself; never approve, never request changes.
 

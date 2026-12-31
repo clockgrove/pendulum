@@ -122,7 +122,7 @@ test("#1061 at install the checkout's roles are copied out whole, and a file tha
 });
 
 test("#1061 through the Vercel AI Gateway a typed child's model goes out as the gateway names it, as its parent's does", () => {
-  const tree = { ...rendered(), ".codex/agents/reviewer.toml": `${ROLE}model = "anthropic/claude-x"\n`, ".codex/agents/foundation-reviewer.toml": ROLE };
+  const tree = { ...rendered(), ".codex/agents/reviewer.toml": `${ROLE}model = "anthropic/claude-x"\n`, ".codex/agents/bug-reviewer.toml": ROLE };
   const { files } = codexRoleFiles(tree);
   const model = (set, name) => codexRoleFields(files[join(set, `${name}.toml`)]).model;
   const implementer = SOURCE.find((a) => a.name === "implementer").models.codex.model;
@@ -131,7 +131,7 @@ test("#1061 through the Vercel AI Gateway a typed child's model goes out as the 
   assert.equal(model(CODEX_GATEWAY_ROLE_FILES, "implementer"), gatewayModel(implementer));
   assert.notEqual(gatewayModel(implementer), implementer);
   assert.equal(model(CODEX_GATEWAY_ROLE_FILES, "reviewer"), "anthropic/claude-x");
-  assert.equal(model(CODEX_GATEWAY_ROLE_FILES, "foundation-reviewer"), undefined);
+  assert.equal(model(CODEX_GATEWAY_ROLE_FILES, "bug-reviewer"), undefined);
   // Nothing but the model differs between the two sets.
   for (const name of CODEX_ROLES) assert.deepEqual({ ...codexRoleFields(files[join(CODEX_GATEWAY_ROLE_FILES, `${name}.toml`)]), model: null }, { ...codexRoleFields(files[join(CODEX_ROLE_FILES, `${name}.toml`)]), model: null });
   // The launch picks the set by its route, the route its credential gives (codexGatewayOf), where the parent's -m is prefixed.

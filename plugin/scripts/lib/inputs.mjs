@@ -16,20 +16,23 @@ import { HOLD_MAX_MS } from "./holds.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { COPILOT_CREDIT_USD } from "./usage.mjs";
 
+const opus = { model: "claude-opus-5-6", effort: "xhigh" };
+
 /**
- * Per-harness model defaults (Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
- * quota is out; Codex's worker and sub-agents on gpt-6.3-astra at medium until its quota use is measured). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
- * effort to a run that only names that file: Codex's is its agent file's (agents/source.json, `high`). An Opus reviewer
- * runs at `reviewer_fallback_effort` however it was chosen (reviewerEffortOf); Fable's and Copilot's keep their CLI's
- * default (nothing passed); an owner sets one with reviewer_effort. `subagent_effort` is pinned in the implementer's agent file
- * (checkout.mjs pinEffort): Codex's is its agent file's (`medium`); Claude's and Copilot's declare none, so their
- * sub-agents keep the CLI's default (Claude's: the session's effort); an owner sets one with subagent_effort.
+ * The first pass uses the resolved reviewer settings. Claude's bug pass and fallback share one pin.
+ * Each reviewer call passes its effort directly. Codex defaults to its reviewer agent's high effort.
+ * An Opus reviewer defaults to xhigh (reviewerEffortOf). Fable and Copilot keep the CLI default.
+ * The implementer's effort is pinned in the agent file (checkout.mjs pinEffort).
  */
 export const MODEL_DEFAULTS = {
-  claude: { model: "claude-opus-5-6", subagent_model: "claude-sonnet-5-6", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-6", reviewer_fallback_effort: "xhigh", effort: "medium" },
+  claude: { model: "claude-opus-5-6", subagent_model: "claude-sonnet-5-6", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: opus.model, reviewer_fallback_effort: opus.effort, bug: opus, effort: "medium" },
   codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
+
+/** Claude's bug pass has its own pin. Elsewhere the reviewer's resolved choices apply to both passes. */
+export const bugReviewer = ({ reviewerHarness, reviewerModel, reviewerEffort }) =>
+  MODEL_DEFAULTS[reviewerHarness]?.bug ?? { model: reviewerModel, effort: reviewerEffort };
 
 /** A Claude model's family, from its id (`claude-<family>-<version>`) or its alias (`opus`, `opus[1m]`); "" for none. */
 const claudeFamily = (model) => String(model || "").trim().toLowerCase().split(/[-[]/).filter((part) => part !== "claude")[0] ?? "";
@@ -78,7 +81,7 @@ export const DEFAULTS = {
   subagent_model: "",
   subagent_effort: "", // empty: MODEL_DEFAULTS for the harness (the implementer sub-agents' effort, pinned in their agent file)
   reviewer_model: "", // empty: MODEL_DEFAULTS for the reviewer's harness; set, the reviewer's wherever it runs (reviewerSet)
-  reviewer_effort: "", // empty: MODEL_DEFAULTS for the reviewer's harness (the reviewer's effort, on every reviewer call)
+  reviewer_effort: "", // empty: MODEL_DEFAULTS for the reviewer's harness (Claude's bug pass uses its own pin)
   rebase_effort: "", // empty: the worker's effort (`effort`) on every pass that brings a PR up to date with its base (choice.mjs rebaseEffortOf)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
   max_concurrent: "3",

@@ -173,7 +173,6 @@ test("review carries the initial reviews and the edit check uses the later harne
   assert.equal(result.planned, planned);
   assert.deepEqual(judged, { title: trusted.issueData.title, body: trusted.issueData.body, labels: trusted.labels }, "only the text the trust check read");
   assert.equal(result.carry.reviews, found.reviewsNow);
-  assert.deepEqual(result.covered, { reviewed: false, foundation: false });
   assert.equal(st.decisionCred, env);
   assert.equal(st.credentialBilling, "api");
   assert.equal(st.sandboxCheck.off, null);

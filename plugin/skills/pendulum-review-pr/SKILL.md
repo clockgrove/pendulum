@@ -6,7 +6,9 @@ user-invocable: false
 
 # Review the PR
 
-You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one comment-only review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
+For the bug pass, follow only "Bug pass" in [reference.md](reference.md), adding "Foundation review" when asked. Stop there.
+
+For the first pass, judge every acceptance entry and return comments. Pendulum posts both passes together on the first review. Later commits get this pass alone.
 
 ## Read in this order
 

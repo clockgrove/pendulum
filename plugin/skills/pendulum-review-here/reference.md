@@ -1,16 +1,18 @@
-# The foundation pass
+# The bug pass
 
-When `pendulum issue` says the Objective is a foundation one (`pendulum:foundation`), run the foundation pass as well: spawn the `foundation-reviewer` agent definition the same way as the `reviewer`, with the same absolute path to the reviewer skill and its `reference.md` (or, on its model, follow the reviewer skill's reference.md, "Foundation review", yourself), and put its answer in the same JSON under `foundation`:
+On the first review of every PR, give the `bug-reviewer` agent the same inputs and absolute reviewer skill path as the first pass. Have it follow only "Bug pass" in `<plugin root>/skills/pendulum-review-pr/reference.md`. When `pendulum issue` confirms `pendulum:foundation`, ask it to include "Foundation review" in that pass. Never give it the first pass's answer. Claude uses `claude-opus-5-6` at `xhigh`. Codex and Copilot use the reviewer's model and effort.
+
+Put the answer under `bug` in the first pass's JSON.
 
 ```json
-{"acceptance": [...], "comments": [...], "foundation": {"comments": [...]}}
+{"acceptance": [...], "comments": [...], "bug": {"comments": [...]}}
 ```
 
-On a foundation Objective whose reviews lack `<!-- pendulum:<issue>:foundation -->`, the foundation pass has not run: re-applying `pendulum:review-trigger` has the review job run it alone. The review job runs it on such an Objective and this review replaces the job's, so `post-review` refuses a foundation Objective's file without it, and any other Objective's file with it.
+Allow a third of the remaining budget, including one retry for a crash or missing answer. Never wait on a limit or outage. Keep the first review. For no answer put `{"miss":"missed"}` under `bug`, using `cap`, `time`, `error`, `outage`, `limit` or `refused` when known. Omit `bug` on later reviews.
 
 # Review policy
 
-When `.github/workflows/pendulum.yml` on the default branch sets `PENDULUM_REVIEW_POLICY: safety-only`, comment (the foundation pass too) only on a finding about security, data safety or state safety (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state), or on an acceptance entry the PR leaves unmet. Raise nothing else. Every comment raised holds the merge until it is settled on the PR.
+When the default branch's workflow sets `PENDULUM_REVIEW_POLICY: safety-only`, limit the first pass to security, data safety, state safety and unmet acceptance entries. The bug pass keeps its full scope. Every finding holds the merge until settled.
 
 # Posting
 

@@ -632,10 +632,10 @@ console.error("${REPAIR_MARK}", cleared ? "whole" : "partial");
 
 /**
  * The pass kinds (pass-figures.mjs passLabel) of a review stage's two passes' calls: the first pass's (review.mjs) and
- * the foundation pass's (foundationReview), each with its retry and its fallback (handoff.mjs). Not the finding check's
+ * the bug pass's (bugReview), including reruns. Not the finding check's
  * recheck (finding-check.mjs), which a stage may run whatever its passes did.
  */
-const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-foundation", "review-foundation-retry", "review-foundation-fallback"]);
+const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-bug", "review-bug-retry"]);
 
 /** The pass kinds of a project's calls (#1738): the parent's compare, a linked set's judgement, the second comparison. */
 const PROJECT_CALLS = new Set(["compare-list", "compare-list-more", "compare", "group", "group-answer", "relist", "relist-more", "relist-compare"]);
@@ -1359,36 +1359,38 @@ export const SCENARIOS = [
   },
   {
     name: "foundation-review",
-    issues: "#906",
+    issues: "#906, #1987",
     minutes: 45,
-    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass, on a runner in an agent lane of its own, so neither call's end kills the other and neither is run again; both answers go up in one review that carries the foundation marker, and the Objective merges",
-    cost: "one small Objective with two reviewer calls",
-    changes: "makes the pendulum:foundation label when its repository has none",
+    proves: "the first review runs both passes on an Objective without the foundation label, neither call kills the other, and the review of the answer commit runs the first pass alone",
+    cost: "one small Objective, two reviews and an answer pass",
+    changes: "asks for a review ticket on the PR as a maintainer",
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/backend.mjs"],
     bases: ["digitSquareSumOf"],
-    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker", "read the finish card: the review stage made two reviewer calls, the first pass's and the foundation pass's, none run again"],
-    objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
+    steps: ["file an Objective without the foundation label", "ask for a fresh ticket on its PR so the answer pass commits a fix", "assert it merged with the bug marker only on the first review", "check the finish card for one bug call and one first pass per review, without reruns"],
+    objectives: ([fn]) => [mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
-      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:foundation", color: "0e8a16" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
+      const pr = await c.prOrEnd(f.number);
+      const ask = reviewAsk(o.fn);
+      await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: ask.body } });
       const end = await c.ended(f.number);
-      const pr = await c.prOf(f.number);
-      const p = pr && (await c.pull(pr.number));
-      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
-      const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
-      const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
-      if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
-      // The finish card's summary (finish-card.mjs readSummary): each review stage's calls of the two passes, the pass
-      // kinds REVIEW_CALLS names. A call that the other pass's end killed is run again, so a third is that kill (#906,
-      // proc.mjs laneReap).
+      if (end !== "closed" || !(await c.pull(pr.number))?.merged) return c.fail(`the Objective ended ${end}, PR #${pr.number} not merged`);
+      const all = await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`);
+      const marked = (r, kind) => (r.body || "").includes(marker(f.number, kind));
+      const reviews = all.filter((r) => r.user?.type === "Bot" && marked(r, "review"));
+      if (new Set(reviews.map((r) => r.commit_id)).size < 2) return c.fail(`PR #${pr.number} lacks a review of the fix`);
+      const fixed = await c.exact(`src/${o.fn}.mjs`, reviews.at(-1).commit_id);
+      if (fixed?.split("\n", 1)[0] !== ask.line) return c.fail(`the last review did not cover ticket ${ask.ticket}`);
+      if (!marked(reviews[0], "bug") || reviews.slice(1).some((r) => marked(r, "bug")) || reviews.some((r) => marked(r, "foundation") || lastRecord(r.body, "bug-miss"))) return c.fail(`expected only the first review of PR #${pr.number} to carry the bug marker, without foundation checks`);
       const card = await c.waitFor(`#${f.number}'s finish card`, async () => (await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(f.number))), { every: 20_000 });
       const sum = card && readSummary(card.body, f.number);
       if (!sum) return c.fail(`#${f.number}'s finish card carries no summary to read its review calls from`);
-      const calls = sum.stages.filter((s) => s.kind === "review").map((s) => (s.passes ?? []).filter((k) => REVIEW_CALLS.has(k.kind)).reduce((n, k) => n + k.passes, 0));
-      c.evidence.reviewCalls = calls;
-      if (!calls.includes(2) || calls.some((n) => n > 2)) return c.fail(`the review stages made ${calls.join(", ")} reviewer call(s); two in one stage were expected, the first pass's and the foundation pass's`);
-      return c.pass(`merged; one review on PR #${pr.number} carries both passes, from two reviewer calls`);
+      const calls = sum.stages.filter((s) => s.kind === "review").flatMap((s) => (s.passes ?? []).filter((k) => REVIEW_CALLS.has(k.kind)));
+      const count = (kind) => calls.filter((k) => k.kind === kind).reduce((n, k) => n + k.passes, 0);
+      c.evidence.reviewCalls = Object.fromEntries([...REVIEW_CALLS].map((k) => [k, count(k)]));
+      if (count("review") !== reviews.length || count("review-bug") !== 1 || calls.some((k) => k.kind !== "review" && k.kind !== "review-bug")) return c.fail(`unexpected calls for ${reviews.length} reviews: ${JSON.stringify(c.evidence.reviewCalls)}`);
+      return c.pass(`PR #${pr.number} merged with both passes in its first review and the first pass alone after fixes`);
     },
   },
   {

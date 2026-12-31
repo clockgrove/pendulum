@@ -445,7 +445,7 @@ export async function labelsVouched(repo, issue, labels, opts, gh = {}, what = "
 }
 
 /**
- * Whether the Objective is a foundation one as Pendulum may act on it, from its label names (read with its text): no
+ * Whether the bug pass also checks shared contracts and fixtures, from its label names (read with its text): no
  * `pendulum:foundation` is {ok, foundation: false} with no timeline read; one is vouched for as choiceTrusted vouches for a
  * choice label. {ok, foundation} or {ok: false, reason, fix}. A session's route (local.mjs `issue`, `post-review`) uses it.
  */

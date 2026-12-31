@@ -129,7 +129,7 @@ import { artifactRunProblem, artifactStage, markMasked, openSealed } from "./sea
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, codexSessionRoot, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
-import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
+import { BUG_CALLS, cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failedWorkflows, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, unplacedCancelText, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
@@ -4135,8 +4135,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   records = passMillionths(records);
   // A Block on the account's usage limit or quota with no reset reported (Copilot's always; Codex's with no snapshot in its
   // rollout): the provider's structured refusal on a pass (usage.mjs noResetLimit), never its prose. Automatic account
-  // choice passes that account over for a while.
-  const spent = exit === "blocked" && !usageLimit ? (records || []).map((r) => r?.refusal).find(noResetLimit) : null;
+  // choice passes that account over for a while. A bug pass cannot cause the Block.
+  const spent = exit === "blocked" && !usageLimit ? records.find((r) => !BUG_CALLS.includes(r?.label) && noResetLimit(r?.refusal))?.refusal : null;
   const runs = (records || []).filter((r) => r && !r.decision);
   // Each harness's reading for its own account (#1077): the stage's, and a review's reviewer's on its own harness apart.
   const quota = stageQuota(records, reviewer?.harness ? harness : null);
@@ -4147,7 +4147,7 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   // Relayed calls of unknown cost outside every pass (one that ended after its pass did): one more run of unknown cost.
   const keyUnknownOutside = (Number(workerKey?.unknown) || 0) > (records || []).reduce((s, r) => s + (Number(r?.workerKeyUnknown) || 0), 0);
   const unknown = unknownOf([merged, ...(keyUnknownOutside ? [markUnknown({ usd: 0 }, "relay")] : [])]);
-  const reviewed = ran && !standIn ? reviewerRuns(records) : null;
+  const reviewed = ran && !standIn ? reviewerRuns(records, reentry?.keptReview?.review ? ran : null) : null;
   // The models the stage's decision calls ran on that it was configured with (a review's run on its reviewer model, #1293):
   // a gateway decider's own model is never published.
   const decided = ran ? decisionRuns(records).filter((m) => [ran.worker, ran.subagent, ran.reviewer].includes(m)) : [];
@@ -4156,14 +4156,14 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   const result = {
     harness,
     harnessVersion,
-    model: merged.model ?? model ?? null,
+    model: ranSeen?.reviewer ?? merged.model ?? model ?? null,
     // The Objective's three models as this stage ran them (choice.mjs ranWith), the harness, model and host labels that
     // chose them (none: the repository's defaults), the hosts its host labels opened, the worker's, the sub-agents' and the
     // reviewer's reasoning effort (null: the model's own), the reviewer's harness where it is not the work's (#1050) and the Pendulum
     // release that ran the stage. On Copilot a model its own
     // stream names (usage.mjs copilotRan) is the one recorded; null for one Pendulum left to the harness that it names none of.
-    // The reviewer's model and effort are its calls' own (usage.mjs reviewerRuns): the first call's, with `reviewers`
-    // listing each when a rerun ran another (a fallback model); none when no reviewer call ran. A stand-in keeps the stage's.
+    // The reviewer's model and effort are its calls' own (usage.mjs reviewerRuns): the first pass's, with `reviewers`
+    // listing any others (bug pass or fallback). A stand-in keeps the stage's.
     // `decision`: the models its decision calls ran on (usage.mjs decisionRuns), so the ledger names them.
     ...(ran ? { ran: { ...ranModels(ran, ranSeen), labels: ran.labels ?? [], hosts: ran.hosts ?? [], effort: ran.effort ?? null, subagentEffort: ran.subagentEffort ?? null, ...(ran.rebaseEffort ? { rebaseEffort: ran.rebaseEffort } : {}), reviewerEffort: reviewed ? (reviewed[0]?.effort ?? null) : (ran.reviewerEffort ?? null), ...(reviewed?.length > 1 ? { reviewers: reviewed } : {}), ...(decided.length ? { decision: decided } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), pendulum: pendulumBuild() } } : {}),
     // The account the stage ran on, by name only: a local account (accounts.mjs), or on GitHub Actions and the cloud

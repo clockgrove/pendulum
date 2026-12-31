@@ -18,8 +18,8 @@ export const CHOICE_PREFIXES = Object.freeze({ harness: "pendulum:harness:", mod
  */
 export const LABEL_MAX = 50;
 /**
- * The label that marks an Objective as a foundation (#275): later work builds on what it adds, so its review gets a
- * second pass that checks the shared contracts the diff changes against their callers (review.mjs foundationPrompt).
+ * The label that marks an Objective as a foundation (#275): later work builds on what it adds, so the bug pass also
+ * checks shared contracts against their callers and shared fixtures for isolation.
  * Trusted as the choice labels are (objective-trust.mjs choiceTrusted); not in the plan's record, since it changes only
  * the review, which reads it when it starts.
  */
@@ -134,7 +134,7 @@ export function modelProblem(harness, model, { gateway = false } = {}) {
 export const REVIEWER_HARNESS_DEFAULT = "codex";
 
 /**
- * The harness the reviewer calls run on (#1050): the review pass, the foundation pass, the reviewer's rerun and the
+ * The harness the reviewer calls run on (#1050): the review pass, the bug pass, the reviewer's rerun and the
  * finding check. The fix, answer and validation passes and the decision calls stay on the work harness. The label's
  * (`label`, choiceOf's reviewer_harness), else the repository's reviewer_harness (`setting`), else the work harness
  * (`workHarness`) where the reviewer's model or effort is named with no harness (`named`, what names it, for the log: a

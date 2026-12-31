@@ -27,8 +27,8 @@
   "icon": "./assets/icon.png",
   "skills": "./skills/",
   "agents": [
+    "./agents/claude/bug-reviewer.md",
     "./agents/claude/implementer.md",
-    "./agents/claude/reviewer.md",
-    "./agents/claude/foundation-reviewer.md"
+    "./agents/claude/reviewer.md"
   ]
 }

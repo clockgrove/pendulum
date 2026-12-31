@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readUsageDir, emptySource } from "../scripts/lib/context-report.mjs";
 import { recordsOf, reviewerSilent, saveTranscript, servedSilent, stageThreads, writeUsage } from "../scripts/lib/session.mjs";
+import { copilotRan } from "../scripts/lib/usage.mjs";
 import { LIMIT, limitMoves } from "../scripts/lib/harness.mjs";
 import { harnessLimits } from "../scripts/lib/route-holds.mjs";
 import { REVIEWER_ACCOUNT_ENV, reviewerStageEnv } from "../scripts/lib/choice.mjs";
@@ -33,6 +34,32 @@ const codexQuota = { harness: "codex", windows: { "codex/primary": { used: 0.4, 
 const claudeQuota = { harness: "claude", windows: { seven_day: { used: 0.75, resetsAt: reset } } };
 const fix = { harness: "codex", model: "gpt-6.1-sol", usd: 0.05, tokens: { input: 30_000, output: 100, cached: 10_000, written: null }, sessionId: THREAD, label: "validation-fix-1", quota: codexQuota };
 const review = { harness: "claude", model: "claude-opus-5-5", usd: 0.2, tokens: { input: 20_010, output: 200, cached: 20_000, written: 0 }, sessionId: CLAUDE, label: "review", quota: claudeQuota };
+
+const bug = { ...review, label: "review-bug", model: "claude-opus-5-6", effort: "xhigh" };
+const ran = { reviewer: "claude-fable-5-2", reviewerEffort: "low" };
+
+test("the first pass gets review credit even when the bug call is booked first", () => {
+  const first = { ...review, model: ran.reviewer, effort: ran.reviewerEffort };
+  const usage = writeUsage(mkdtempSync(join(tmpdir(), "credit-")), { harness: "claude", ran, records: [bug, first] });
+  assert.deepEqual([usage.model, usage.ran.reviewer, usage.ran.reviewerEffort], [first.model, first.model, first.effort]);
+});
+
+test("Copilot takes its reviewer from the first pass's model events", () => {
+  const records = [{ label: "review-bug", agentModels: { main: ["other"] } }, { label: "review", agentModels: { main: ["primary"] } }];
+  assert.equal(copilotRan(records).reviewer, "primary");
+});
+
+test("a kept first review keeps its credit when only the bug pass runs", () => {
+  const usage = writeUsage(mkdtempSync(join(tmpdir(), "kept-")), { harness: "claude", ran, records: [bug], reentry: { keptReview: { review: "earlier" } } });
+  assert.equal(usage.ran.reviewer, ran.reviewer);
+});
+
+test("a Block elsewhere cannot turn a bug model's refusal into an account hold", () => {
+  const refusal = { harness: "claude", type: "usage_limit_reached", modelScoped: true };
+  const records = [{ ...bug, label: "review-bug-retry", refusal, ok: false }];
+  const usage = writeUsage(mkdtempSync(join(tmpdir(), "hold-")), { harness: "claude", records, exit: "blocked" });
+  assert.equal(usage.limitRefused, undefined);
+});
 
 test("#1077 a reviewer on its own harness: its session is saved from its own login beside the work's, and the context report reads each with its own harness", () => {
   const root = mkdtempSync(join(tmpdir(), "reviewer-sess-"));

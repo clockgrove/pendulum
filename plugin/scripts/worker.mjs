@@ -28,7 +28,7 @@ import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { sameRepo, REVIEW_LABEL, issueRepo, openChildrenOf, outsideAcceptance, unpushedRef, resumeReason, conflictFiles, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote, pooled } from "./lib/logic.mjs";
-import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { recordOnPr, TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageFirst, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, ownReviewIdsOf, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, handsToReview, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { drive } from "./lib/steps.mjs";
 import { stageFailed, stageSetup, stagePush } from "./lib/stage.mjs";
 import { eventPayload, usageSeal } from "./lib/seal.mjs";
@@ -59,7 +59,7 @@ import { compareChildren, ISSUE_READS } from "./lib/project-review.mjs";
 import { COMPARE_STEP, compare, compareAsked, compareAsks, compareIn, compareMark, compareNote, compareQuestion, linesLeft, otherProjects, ownNote } from "./lib/project.mjs";
 import { BLOCKER_EVENT, builtOnName, endsBuiltAhead, stackOf, writeAhead } from "./lib/ahead.mjs";
 import { EXIT_KINDS, aheadOf, aheadRefs, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, finishHandover, refusedExit, handoverStep, handoverExit, handoverRebase, handoverUpFront, openHandoff, planOf, postNote, publishPr, writeLedger, builtOnPr, pathChecksOnPr, prFooter } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, keptLine, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -265,8 +265,6 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
   Object.assign(inputs, chosen.inputs);
   st.chosenLabels = chosen.labels;
   const readerChoice = compareReader({ args, choice: chosen.choice });
-  // A foundation Objective (`pendulum:foundation`): its rebased PR keeps its review only when that covers the foundation pass.
-  const foundation = !!chosen.foundation;
   // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
   openStageHosts(chosen.hosts);
   if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
@@ -293,7 +291,7 @@ export async function workGates({ repo, issue, token, inputs, args, local }, st,
   // With the stage's first write, not one of its own: the stage does not know yet whether it is a send-back's rebase.
   if (acct.note) st.progress.note(acct.note, { step: "setup", account: acct.note });
   if (chosen.labels.length) log(`this Objective's labels choose ${chosen.labels.join(", ")}: ${inputs.harness}${inputs.model ? ` ${inputs.model}` : ""}`);
-  return { issueData, labeledAt, trusted, readerChoice, foundation };
+  return { issueData, labeledAt, trusted, readerChoice };
 }
 
 export async function workCapacity({ inputs, repo, issue, token, keeper, app, pendulumTree }, st, { prNow }, on) {
@@ -1203,7 +1201,7 @@ async function main() {
   const gates = await workGates(job, st, { issueData, events, mayGo, textTrust, prNow }, { ...ends, authorGate, choiceGate, accountGate });
   if (!gates) return;
   issueData = gates.issueData;
-  const { labeledAt, trusted, readerChoice, foundation } = gates;
+  const { labeledAt, trusted, readerChoice } = gates;
   if (!(await workCapacity(job, st, { prNow }, { ...ends, jobChecks, stageStart }))) return;
   const plan = await workPlanGate(job, st, { prNow, labeledAt, trusted }, { ...ends, credentialEnv, planGate, findPr, objectiveDecisions, answerGuard });
   if (!plan) return;
@@ -1961,17 +1959,15 @@ async function main() {
   /**
    * Whether this stage's rebase keeps the PR's review, asked once. Only Pendulum's own clean one of the head that review
    * covers does (#350): one whose conflict the harness resolved, or of commits written after the review (a Question's
-   * answer the work stage wrote before this send-back), goes to the review job, whose reviewer reads them. So does one
-   * of a foundation Objective whose review came before the label (handoff.mjs reviewsCover: that job runs the foundation
-   * pass alone), and one of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
+   * answer the work stage wrote before this send-back), goes to the review job, whose reviewer reads them. So does a
+   * Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
    */
   let keeps = null;
   const keepsReview = (on) =>
     (keeps ??= (async () => {
       if (!rebase.mode || !rebasedTo || begun.decision.answers) return false;
       const reviews = await listReviews(repo, on.number, token).catch(() => []);
-      const cover = reviewsCover(reviews, issue);
-      if (!cover.reviewed || (foundation && !cover.foundation)) return false;
+      if (!ownReviewIdsOf(reviews, issue).size) return false;
       const scope = await reviewScope(outbox.git, { reviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
       if (!scope.covered) log(`PR #${on.number}: commits since the head Pendulum's review covers (${String(scope.since || "").slice(0, 7) || "none"}) are more than this rebase; the review job reviews them`);
       return !!scope.covered;

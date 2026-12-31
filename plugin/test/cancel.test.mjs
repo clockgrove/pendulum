@@ -296,14 +296,14 @@ test("a stage cancelled on Actions writes its record, stops the agent's units an
   assert.equal(r.record.session?.id, "5b0c3a1e-7d6f-4a40-9a51-0c1e2f3a4b5c", r.out);
 });
 
-test("#906: while the foundation lane runs, a reap from either lane stops that lane's units alone and kills nothing by uid; the main lane's alone reaps every agent process", () => {
+test("#906: while the bug lane runs, a reap from either lane stops that lane's units alone and kills nothing by uid; the main lane's alone reaps every agent process", () => {
   const tool = (name) => `/usr/bin/${name}`;
-  assert.deepEqual([laneReap("main", ["foundation"]), laneReap("foundation", []), laneReap("main", [])], ["main", "foundation", null]);
+  assert.deepEqual([laneReap("main", ["bug"]), laneReap("bug", []), laneReap("main", [])], ["main", "bug", null]);
   assert.deepEqual(
-    reapSteps("systemd", "pendulum-agent", tool, "foundation").map((s) => [s.step, s.args.at(-1)]),
+    reapSteps("systemd", "pendulum-agent", tool, "bug").map((s) => [s.step, s.args.at(-1)]),
     [
-      ["units kill", "pendulum-agent-foundation-*"],
-      ["units stop", "pendulum-agent-foundation-*"],
+      ["units kill", "pendulum-agent-bug-*"],
+      ["units stop", "pendulum-agent-bug-*"],
     ],
   );
 });

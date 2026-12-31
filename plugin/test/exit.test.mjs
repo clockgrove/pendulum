@@ -253,9 +253,13 @@ test("review: the answer schema holds each entry to the issue's ids and each dec
   for (const o of [s, judged, comment]) assert.deepEqual([o.additionalProperties, o.required], [false, Object.keys(o.properties)]);
   assert.deepEqual(reviewSchema({ entries: [] }).properties.acceptance.items.properties.entry, { type: "string" }, "no Acceptance section: the reviewer names the entries");
   assert.deepEqual(reviewSchema({ entries: [] }).properties.acceptance.items.properties.decision, { type: "null" });
-  const f = reviewSchema({ entries: [{ id: "A" }], foundation: true });
+});
+
+test("the bug answer allows comments only and no acceptance or decision links", () => {
+  const f = reviewSchema({ bug: true });
   assert.deepEqual(Object.keys(f.properties), ["comments"]);
-  assert.deepEqual(f.properties.comments.items.properties.entry.enum, ["A", "foundation"]);
+  const fields = f.properties.comments.items.properties;
+  assert.deepEqual([fields.entry.type, fields.decision.type], ["null", "null"]);
 });
 
 test("review: an entry judged not met is posted as a comment unless one carries it; unjudged entries are named; text is sanitised", () => {

@@ -25,7 +25,7 @@ import { checkRuns, getPr, issueTimeline, listComments, listReviewComments, ownH
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { withStageSections, sameRepo, doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ownRecord, throughApp, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { bugMissLine, withStageSections, sameRepo, doneLine, doneLines, doneRecord, VERSION_SHAPE as VERSION, reviewPassesRead, BLOCK_NEXT, RUNNING_LABEL, WHOLE_ANSWER, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ownRecord, throughApp, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -558,6 +558,29 @@ function apart(holds, run) {
   return { holds: out.sort(byStart), holdEvents };
 }
 
+function reviewFigures(shown, n, mine) {
+  // Pendulum's reviews and the findings in them: line comments that open a thread (not its placeholder) and those set
+  // out in a review body (logic.mjs bodyFindings; a cut tail counts what it stands for).
+  const reviews = [];
+  const bugMisses = [];
+  let findings = 0;
+  for (const { pr, reviews: rs = [], reviewComments = [] } of shown) {
+    const ours = (rs || []).filter((r) => mine(r) && (r.body || "").includes(marker(n, "review")));
+    const ids = new Set(ours.map((r) => r.id));
+    for (const r of ours) {
+      reviews.push(r.submitted_at);
+      const reason = lastRecord(r.body, "bug-miss")?.reason;
+      if (bugMissLine(reason)) bugMisses.push({ pr: pr.number, reason });
+      findings += bodyFindings(r.body).reduce((s, f) => s + (Number.isInteger(f.cut) ? f.cut : 1), 0);
+    }
+    findings += (reviewComments || []).filter((c) => ids.has(c.pull_request_review_id) && !c.in_reply_to_id && !isPlaceholder(c.body)).length;
+  }
+  return {
+    bugMisses,
+    reviews: reviews.length ? { count: reviews.length, findings, last: reviews.sort((a, b) => ms(a) - ms(b)).at(-1) } : null,
+  };
+}
+
 /**
  * The card's figures, from GitHub's answers (pure). Null when no PR of the Objective merged and no other end (`end`) is
  * given.
@@ -637,19 +660,6 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     if (open) queue.push({ start: open, end: pr.merged_at, merged: true });
   }
 
-  // Pendulum's reviews and the findings in them: line comments that open a thread (not its placeholder) and those set
-  // out in a review body (logic.mjs bodyFindings; a cut tail counts what it stands for).
-  const reviews = [];
-  let findings = 0;
-  for (const { reviews: rs = [], reviewComments = [] } of shown) {
-    const ours = (rs || []).filter((r) => mine(r) && (r.body || "").includes(marker(n, "review")));
-    const ids = new Set(ours.map((r) => r.id));
-    for (const r of ours) {
-      reviews.push(r.submitted_at);
-      findings += bodyFindings(r.body).reduce((s, f) => s + (Number.isInteger(f.cut) ? f.cut : 1), 0);
-    }
-    findings += (reviewComments || []).filter((c) => ids.has(c.pull_request_review_id) && !c.in_reply_to_id && !isPlaceholder(c.body)).length;
-  }
   const unanswered = other ? [] : unansweredOf(repo, merged);
 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
@@ -691,7 +701,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     deletions: sum("deletions"),
     files: sum("changed_files"),
     checks: mergedAt ? gateChecks(checks, mergedAt, required) : null,
-    reviews: reviews.length ? { count: reviews.length, findings, last: reviews.sort((a, b) => ms(a) - ms(b)).at(-1) } : null,
+    ...reviewFigures(shown, n, mine),
     stages,
     queue,
     sandbox,
@@ -1350,6 +1360,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const act = [...actionLines(d), ...handoverLines(d)];
   if (act.length) parts.push(act.join("\n"));
   parts.push(summary(d));
+  for (const { pr, reason } of d.bugMisses ?? []) parts.push(`**PR #${pr}** · ${bugMissLine(reason)}`);
   if (d.end === "merged") parts.push(unansweredBlock(d));
   const rows = timelineRows(d);
   const timeline = gantt(d, rows);
