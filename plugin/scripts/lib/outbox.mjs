@@ -17,7 +17,7 @@ import { INSTALLS, checkoutRefs, checkoutSettings, chooseInstalls, commandEnd, m
 import { borrow, freshGitStore, gitStoreDir } from "./git-store.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, agentGitCommand, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
-import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks,  scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
+import { unpushedRefs, WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fenceFile, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, launchMarked, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
@@ -30,6 +30,15 @@ import { hunksOf } from "./hunks.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { draftPlan, pushUpdate } from "./update.mjs";
 import { jsonMerge } from "./json-merge.mjs";
+
+// The fence check caches each change and each question about it by their inputs.
+const hashOf = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+/** Only names kept first can be ruled out by a short plan, for both an unknown command and an outside red. */
+export function fenceChanges(changed, { planShort, own }, rules) {
+  const files = planShort ? changed.filter((path) => fenceFile(path, rules)) : changed;
+  return { files, notOwn: own ? files.filter((path) => !own.has(path)) : [] };
+}
 
 // The name a draft merge is handed to the checkout under (putOnFromMirror), as refs/pendulum/draft.
 const DRAFT_REF = "draft";
@@ -2175,25 +2184,25 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
 
   /**
    * Fence what fix passes change from here on: the agent's head now is where the fence starts, and what the branch had
-   * changed by then is in scope. `plan` (the plan as it stands) and `planFiles` (the files its items list in plan.json,
-   * as the plan comment records them: ledger.mjs planFilesOf) count from the first call only, so a fix pass cannot widen a later one's scope by editing
-   * the plan; `files` (the files of the review comments the pass answers, GitHub's `path`) widen it at each call. No
+   * changed by then is in scope. Take the trusted plan, its stored files and whether the list is short only on the
+   * first call, so a fix pass cannot widen a later one's scope by editing the plan. The review comments the pass
+   * answers widen it at each call (`files`, GitHub's `path`). No
    * prose widens it: not the issue's, a decision's, the red's output or a comment's body. `toolchain` (what the `setup` and `install` commands refer to, logic.mjs
    * setupPaths) counts as toolchain: the files they name, the package.json scripts they run, and, when they may run a
-   * file Pendulum cannot name, every file. Every later push is checked against it (box.outside). A fence that could not be set fails closed: every
+   * file Pendulum cannot name, every file the plan rules out (fenceChanges). A fence that could not be set fails closed: every
    * later push is refused, never let through unchecked. `lead` (the failing checks' lead lines), `comments` (the review
    * comments the pass answers, [{path, line, body}]) and `decisions` (the maintainers' decisions, [{author, at, body}])
    * are this pass's, data for the fence check's question (fenceJudged): each call replaces them. They never widen the
    * scope themselves; only the fence check's yes lets a file they ask for go. `ownOnly` (this pass's, #1223: its red is
    * outside the change, session.mjs validationLoop) fences the pass to the Objective's own files: what the branch changes
-   * now, as the agent's head has it, and the scope's; any other file it changes is refused (box.outside), and no fence
-   * check lets it go.
+   * now, as the agent's head has it, and the scope's. Only a complete plan can rule out ordinary files. No fence
+   * check lets an outside file go.
    */
-  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [], decisions = [], ownOnly = false } = {}) => {
+  box.fence = async ({ plan = "", planFiles = [], planShort = false, files = [], lead = "", comments = [], decisions = [], ownOnly = false } = {}) => {
     if (!fence) {
       const since = await take().catch(() => box.passHead() || base);
       try {
-        fence = { since, prior: await names([`${base}...${since}`]), scoped: [...planFiles], plan, extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths };
+        fence = { since, prior: await names([`${base}...${since}`]), scoped: [...planFiles], plan, planShort, extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths };
       } catch (e) {
         fence = { since, prior: [], scoped: [], plan: "", extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths, broken: String(e?.message || e).slice(0, 160) };
         throw e;
@@ -2210,6 +2219,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
       fence.own = new Set([...(await names([`${base}...${head}`])), ...fence.scoped]);
     }
   };
+  // The plan writer ranks paths against the same commands (including guardAlso's) and settings as the fence.
+  box.planFence = () => ({ toolchain, toolchainPaths });
   box.fenced = () => !!fence;
   box.fenceStart = () => fence?.since ?? null;
 
@@ -2312,13 +2323,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
     if (!since.length) return [];
     // Only the branch's own changes: a file the default branch changed and the branch took in a rebase is not the pass's.
     const own = new Set(await names([`${base}...${h}`]));
-    const mine = since.filter((f) => own.has(f));
+    const { files: mine, notOwn } = fenceChanges(since.filter((f) => own.has(f)), fence, box.planFence());
     const moved = await scriptsMoved(mine, fence.since, h, toolchain.scripts ?? []);
     const judged = await fenceJudged([...(await outsideFiles(mine, h)), ...moved], h);
-    // A pass fenced to the Objective's own files (`ownOnly`): every other file it changed stays refused.
-    if (!fence.own) return judged;
-    verdict.notOwn = mine.filter((f) => !fence.own.has(f));
-    return [...new Set([...judged, ...verdict.notOwn])];
+    verdict.notOwn = notOwn;
+    return notOwn.length ? [...new Set([...judged, ...notOwn])] : judged;
   };
 
   // The fence check's verdicts in this stage: a yes by file, diff and what the question was given (the failure lines, the
@@ -2333,7 +2342,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, stack = null,
   let verdict = { judged: [], told: [], undecided: [], cause: null, limited: null, notOwn: [] };
   const fenceChecks = () => !!box.fenceCheck?.judge && !box.fenceCheck.off;
   box.fenceVerdict = () => ({ ...verdict, checks: fenceChecks() });
-  const hashOf = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   // A path's entry at `rev` as git's literal pathspec reads it: its mode, null when `rev` has no such path.
   const modeAt = async (rev, path) => {
     const r = await git(["--literal-pathspecs", "ls-tree", "-z", rev, "--", path]);

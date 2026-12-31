@@ -71,7 +71,7 @@ import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredent
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
 import { refusalHeld, SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, setupPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, keptLine, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -7531,9 +7531,9 @@ async function deliverOn(issue, flags, card) {
   // With no decider (decision_route off, or no gateway key here) no reply can answer it: the Question says so (planNeeds `off`).
   const planCheck = openPlanAnswerCheck({ inputs });
   const decided = await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []);
-  const proofEntries = acceptanceEntries(issueData.body);
+  const entries = acceptanceEntries(issueData.body);
   const recorded = planDecidedOf(ownComments, { issue, self: selfLogin() });
-  const answered = await judgedAnswers(askedAt, decided, { source: repo, label: inputs.objectiveLabel, check: planCheck, issue, entries: proofEntries, decided: recorded });
+  const answered = await judgedAnswers(askedAt, decided, { source: repo, label: inputs.objectiveLabel, check: planCheck, issue, entries, decided: recorded });
   // One progress comment for both records, posted only when there is one to write: an answer judged in this run (a
   // recorded one is already on a comment) or an ask.
   const judgedNow = new Map([...answered].filter(([k, d]) => recorded[k] !== d));
@@ -7545,11 +7545,12 @@ async function deliverOn(issue, flags, card) {
   // A proof the session's plan.json states that no stage here can run is the other plan-time Question (lib/proofs.mjs), as in the worker.
   // An entry a maintainer decision answered (the plan-answer check, as for a repository) is no Question, whatever its plan says.
   // The session ran its commands in no sandbox of Pendulum's, so no host is out of a stage proof's reach (`hosts` unset).
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, proofEntries), off: planCheck.off, issue });
-  const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, entries), off: planCheck.off, issue });
+  const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), entries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");
+  const fence = { toolchain: setupPaths(inputs, { env: process.env, roots: [dir] }), toolchainPaths: inputs.toolchainPaths };
   if (planNeeds) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
+    await planSync(repo, issue, opts, planRecord, fence)(files["plan.md"], files[PLAN_FILE] ?? null);
     await postNote(repo, issue, files["note.md"], opts);
     const asked = { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true };
     card.applied = appliedExit(asked, await applyExit(repo, asked, opts));
@@ -7570,7 +7571,7 @@ async function deliverOn(issue, flags, card) {
   })();
   const partsHold = unbuilt && partsBlock({ ledger: planOf(ownComments, issue)?.ledger ?? null, planText: files[PLAN_FILE], parts: mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length, maxParts: inputs.maxParts });
   if (partsHold) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
+    await planSync(repo, issue, opts, planRecord, fence)(files["plan.md"], files[PLAN_FILE] ?? null);
     await postNote(repo, issue, files["note.md"], opts);
     const held = { maxParts: inputs.maxParts, issue, pr: asking, exit: "blocked", reason: partsHold.reason, cause: "work", notify: inputs.notify, stage: "work" };
     card.applied = appliedExit(held, await applyExit(repo, held, opts));
@@ -7586,12 +7587,11 @@ async function deliverOn(issue, flags, card) {
   // the ids; only one with a `fix` (Pendulum's own) Blocks. One listing of the issue's comments decides it; a read that
   // fails ends the command, never "no ledger" or "no merged part".
   let end = deliverExit(record, inputs.ciChecks, facts.decided.map((d) => d.entry));
-  const entries = acceptanceEntries(issueData.body);
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
   const planJson = files[PLAN_FILE] ?? null;
   const ledger = planOf(comments, issue)?.ledger ?? null;
-  const plan = planExit({ ledger, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, ledger, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries });
+  const plan = planExit({ ledger, ...fence, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, ledger, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries });
   if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   if (plan.kept?.length) log(keptLine(plan.kept));
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
@@ -7660,7 +7660,7 @@ async function deliverOn(issue, flags, card) {
     const written = checker.written();
     // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
     if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch, written }, opts);
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
+    await planSync(repo, issue, opts, planRecord, fence)(files["plan.md"], files[PLAN_FILE] ?? null);
     if (only?.handoverOnly) {
       await handoverOnIssue(repo, { issue, handover, defaultBranch, written }, opts);
       return null;
