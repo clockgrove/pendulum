@@ -1164,7 +1164,10 @@ export async function githubChecks(
   const workflow = workflowText({ env, read: workflows.text, repository });
   const actions = { token: inputs.githubToken || token };
   // A loop reads its board with its own token (`ownToken`), which may see less than the one doctor runs with (#1980).
-  const project = read.findProject(repo, { token: (local && !job && ownToken) || token, project: inputs.project }).catch(() => null);
+  // One only doctor's token finds is `hidden`: there, and not the loop's to move.
+  const board = (as) => read.findProject(repo, { token: as, project: inputs.project }).catch(() => null);
+  const own = local && !job && ownToken ? ownToken : token;
+  const project = board(own).then(async (found) => ({ found, hidden: !found && own !== token && !!(await board(token)) }));
   const groups = await Promise.all([
     appRows,
     local && !job && ownToken !== null ? localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun }) : [],
@@ -1176,7 +1179,7 @@ export async function githubChecks(
     read.mergeChecks({ inputs, repo, token, actions, repository, workflow, workflows, local }),
     read.labelChecks(repo, token, inputs.objectiveLabel),
     read.dependenciesCheck({ repo, token }),
-    Promise.all([project, repository]).then(([p, data]) => projectCheck(p, data, local)),
+    Promise.all([project, repository]).then(([p, data]) => projectCheck(p, data)),
     peopleChecks({ inputs, repo, token, notice }),
   ]);
   return groups.flat();
@@ -1314,11 +1317,11 @@ async function labelChecks(repo, token, objectiveLabel) {
   return [label ? PASS("label", objectiveLabel) : FAIL("label", `${objectiveLabel} missing`, "setup --apply labels"), waitingLabelRow(waiting)];
 }
 
-function projectCheck(project, repoData, local) {
-  if (!project && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
-  if (!project && local) return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
-  if (!project) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
-  return boardRow(project);
+function projectCheck({ found, hidden }, repoData) {
+  if (!found && repoData.owner?.type === "User") return WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board");
+  if (hidden) return WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards");
+  if (!found) return FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project");
+  return boardRow(found);
 }
 
 async function peopleChecks({ inputs, repo, token, notice }) {

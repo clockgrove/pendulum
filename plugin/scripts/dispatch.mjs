@@ -152,7 +152,7 @@ export async function boardOf(held, { token, now, local, find, say }) {
   if (refusalHeld({ ...held, token, now })) return null;
   try {
     const board = await find();
-    if (held.refused) say("the local token reads the project board now");
+    if (held.refused && board) say("the local token reads the project board now");
     held.refused = false;
     return board;
   } catch (e) {

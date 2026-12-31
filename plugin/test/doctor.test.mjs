@@ -11,6 +11,7 @@ import { workflowReader } from "../scripts/lib/workflows.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { log, logTo, resolveInputs } from "../scripts/lib/inputs.mjs";
+import { COLUMNS } from "../scripts/lib/github.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const repo = { full: "o/r", owner: "o", name: "r" };
@@ -147,27 +148,26 @@ test("#1914: the independent checks start before any answer and keep row order w
   assert.equal(rows[rows.indexOf(dependencies) + 1].status, "FAIL");
 });
 
-test("#1980: in local mode the board is read with the loop's own token, not the login doctor runs with", async () => {
-  const asked = [];
+test("#1980: a board the loop's own token can't see is told from none at all, whatever doctor's login sees", async () => {
   const none = async () => [];
-  const read = {
-    getRepo: async () => ({ default_branch: "main", owner: { type: "Organization" } }),
-    workflowTokenChecks: none,
-    mergeChecks: none,
-    labelChecks: none,
-    dependenciesCheck: async () => dependenciesVerdict({}),
-    findProject: async (r, { token }) => {
-      asked.push(token);
-      return null;
-    },
+  const status = async (sees, given) => {
+    const read = {
+      getRepo: async () => ({ default_branch: "main", owner: { type: "Organization" } }),
+      workflowTokenChecks: none,
+      mergeChecks: none,
+      labelChecks: none,
+      dependenciesCheck: async () => dependenciesVerdict({}),
+      findProject: async (r, { token }) => {
+        if (sees.includes(token)) return { title: "board", field: { options: COLUMNS.map((name) => ({ name })) } };
+        throw new Error("refused");
+      },
+    };
+    const tree = { repository: { object: { entries: [] } } };
+    const rows = await githubChecks({ inputs: resolveInputs({ env: {} }), repo, token: "login", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(async () => tree), probeRerun: async () => null, ...given }, read);
+    return rows.find((r) => r.name === "project board").status;
   };
-  const tree = { repository: { object: { entries: [] } } };
-  const rows = (given) => githubChecks({ inputs: resolveInputs({ env: {} }), repo, token: "login", env: { GITHUB_WORKSPACE: clone(null) }, workflows: workflowReader(async () => tree), probeRerun: async () => null, ...given }, read);
-  const [board] = (await rows({ local: true, job: false, ownToken: "own" })).filter((r) => r.name === "project board");
-  assert.equal(board.status, "WARN", "a board the token can't see is no missing board");
-  await rows({ local: true, job: false, ownToken: "" });
-  await rows({ local: false, job: true, ownToken: "own" });
-  assert.deepEqual(asked, ["own", "login", "login"]);
+  const loop = { local: true, job: false, ownToken: "own" };
+  assert.deepEqual(await Promise.all([status(["own", "login"], loop), status(["login"], loop), status([], loop), status(["login"], { ...loop, ownToken: "" })]), ["PASS", "WARN", "FAIL", "PASS"]);
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {
