@@ -97,6 +97,8 @@ export async function inLane(lane, fn) {
 export const laneReap = (lane, beside = [...BESIDE.keys()]) => (lane !== MAIN_LANE || beside.length ? lane : null);
 /** A per-start state directory of the agent's (the runner layouts' `state`), one for each lane: `dir`, or `dir-<lane>`. */
 export const laneState = (dir, lane = agentLane()) => (lane === MAIN_LANE ? dir : `${dir}-${lane}`);
+/** `dir` in every lane: what one lane must keep from the other's commands too. */
+export const everyLane = (dir) => [MAIN_LANE, ...LANES].map((lane) => laneState(dir, lane));
 /** The cgroup a namespace-launched run in lane `lane` joins. */
 const laneCgroup = (lane) => `${AGENT_CGROUP}/${lane}`;
 

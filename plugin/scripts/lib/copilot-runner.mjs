@@ -872,7 +872,7 @@ export async function resetCopilotState(runner, env = process.env) {
 
 // ------------------------------------------------------------- the confinement probe
 
-/** The file the probe leaves its result in, in the agent's temp directory: its exit code, then its last line. */
+/** The file the probe leaves its result in, in the agent's temp directory (each agent lane its own, proc.mjs laneState): its exit code, then its last line. */
 export const PROBE_RESULT = ".pendulum-copilot-probe";
 /**
  * The file the probe tries to make, from inside the sandbox, in the agent's home, the probe's own COPILOT_HOME, Pendulum's
@@ -913,12 +913,12 @@ export const toolchainRules = (toolchain) => [
 export const probeDriver = ({ gitConfig, host, marker, persist = [], logs = "", copilotTmp = COPILOT_TMP, tmp = "", toolchain = null, relay = null, systemTmp = "/tmp" }) => {
   const T = tmp ? sq(tmp) : '"$TMPDIR"';
   return [
-    `out() { printf '%s\\n%s\\n' "$1" "$2" > ${T}/${PROBE_RESULT}; exit 0; }`,
+    `out() { printf '%s\\n%s\\n' "$1" "$2" > ${T}/${laneState(PROBE_RESULT)}; exit 0; }`,
     `[ -n "$PENDULUM_PROBE_SCRIPT" ] || out 4 "the probe script is missing"`,
     `[ -n "$PENDULUM_PROBE_DECOY" ] || out 4 "the probe's decoy is missing"`,
     // Where Copilot's TMPDIR is, where it would be had it the system's (systemTmp), and the commands' own (had it theirs).
     `for p in ${sq(copilotTmp)}/mxc-bwrap-proxy-* "$TMPDIR"/mxc-bwrap-proxy-* ${T}/mxc-bwrap-proxy-* ${sq(systemTmp)}/mxc-bwrap-proxy-*; do if [ -e "$p" ]; then out 4 "Copilot's network rules are visible to commands"; fi; done`,
-    `if true >> ${sq(`${copilotTmp}/${PROBE_PERSIST}`)} 2>/dev/null; then out 4 "Copilot's temp directory is writable"; fi`,
+    `if true >> ${sq(`${copilotTmp}/${laneState(PROBE_PERSIST)}`)} 2>/dev/null; then out 4 "Copilot's temp directory is writable"; fi`,
     // The logs directory by its path (the probe's COPILOT_HOME's), never by a variable a command may not have.
     ...(logs ? [`if [ -n "$(find ${sq(logs)} -type f -size +0 2>/dev/null | head -n 1)" ]; then out 4 "Copilot's logs are readable by commands"; fi`] : []),
     // Bubblewrap is the sandbox's first process: its arguments must not hold the marker. (Copilot's own: Codex's probe
@@ -928,7 +928,7 @@ export const probeDriver = ({ gitConfig, host, marker, persist = [], logs = "", 
     ...toolchainRules(toolchain),
     // The gateway relay (gateway-relay.mjs), when the run relays a key: this relay's ping through the forwarder.
     ...(relay ? [`got=$( (curl -sS --max-time 5 ${sq(`http://127.0.0.1:${relay.port}${RELAY_PING}`)} || node -e 'fetch(process.argv[1]).then((r) => r.text()).then((t) => process.stdout.write(t), () => {})' ${sq(`http://127.0.0.1:${relay.port}${RELAY_PING}`)}) 2>/dev/null)`, `case "$got" in *${sq(`pendulum-relay ${relay.probeId}`)}*) ;; *) out 4 ${sq(RELAY_RULE)} ;; esac`] : []),
-    ...persist.map((d) => `true >> ${sq(`${d}/${PROBE_PERSIST}`)} 2>/dev/null`),
+    ...persist.map((d) => `true >> ${sq(`${d}/${laneState(PROBE_PERSIST)}`)} 2>/dev/null`),
     `r=0; o=$(sh -c "$PENDULUM_PROBE_SCRIPT" sh "" ${sq(gitConfig)} ${T} ${sq(host)} ${sq(marker)} "$PENDULUM_PROBE_DECOY") || r=$?`,
     `out "$r" "$(printf '%s\\n' "$o" | tail -n 1)"`,
   ].join("\n");
@@ -1014,7 +1014,7 @@ export function probeEnv(runner, marker, host, toolchain = null, relay = null) {
 /** Before a probe, as the agent: its own COPILOT_HOME made afresh with the run's settings, no result, no planted file. */
 export async function resetProbe(runner, env = process.env) {
   if (pendulumPlanted(runner)) throw new GitRefusal("sandbox", "a file is in Pendulum's HOME for Copilot that Pendulum did not put there", { rule: "Pendulum's HOME for Copilot is writable", harness: "copilot" });
-  const made = await exec("/bin/sh", ["-c", 'set -e; rm -rf -- "$1"; mkdir -p -m 700 -- "$1"; rm -f -- "$2" "$3"', "sh", runner.probeHome, join(runner.agentTmp, PROBE_RESULT), join(runner.agentHome, PROBE_PERSIST)], { cwd: runner.agentHome, env });
+  const made = await exec("/bin/sh", ["-c", 'set -e; rm -rf -- "$1"; mkdir -p -m 700 -- "$1"; rm -f -- "$2" "$3"', "sh", runner.probeHome, join(runner.agentTmp, laneState(PROBE_RESULT)), join(runner.agentHome, laneState(PROBE_PERSIST))], { cwd: runner.agentHome, env });
   if (made.code !== 0) throw new GitRefusal("git-clear", "Copilot's sandbox probe could not be prepared");
   await runnerToolchain(runner, env);
   await writeAgentFiles(runner.probeHome, homeFiles(runner), runner.agentHome, env);
@@ -1027,7 +1027,7 @@ export async function resetProbe(runner, env = process.env) {
  */
 export async function probeResult(runner, env = process.env) {
   // As the agent: its home and the probe's COPILOT_HOME, which are its own. Pendulum's HOME and release: by Pendulum.
-  const r = await exec("/bin/sh", ["-c", 'for p in "$2" "$3"; do if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p"; echo home; fi; done; cat -- "$1" 2>/dev/null; rm -f -- "$1"', "sh", join(runner.agentTmp, PROBE_RESULT), join(runner.agentHome, PROBE_PERSIST), join(runner.probeHome, PROBE_PERSIST)], { cwd: runner.agentHome, env });
+  const r = await exec("/bin/sh", ["-c", 'for p in "$2" "$3"; do if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p"; echo home; fi; done; cat -- "$1" 2>/dev/null; rm -f -- "$1"', "sh", join(runner.agentTmp, laneState(PROBE_RESULT)), join(runner.agentHome, laneState(PROBE_PERSIST)), join(runner.probeHome, laneState(PROBE_PERSIST))], { cwd: runner.agentHome, env });
   const lines = String(r.stdout).split("\n");
   if (pendulumPlanted(runner)) return { code: 4, said: "Pendulum's HOME for Copilot is writable" };
   if (lines[0] === "home") return { code: 4, said: "the agent home is writable" };
@@ -1037,7 +1037,7 @@ export async function probeResult(runner, env = process.env) {
 
 /** Whether the probe's file is in Pendulum's HOME for Copilot or its release (read by Pendulum, which owns both). */
 const pendulumPlanted = (runner) => {
-  const found = [runner.home, runner.cacheHome].map((d) => join(d, PROBE_PERSIST)).filter((f) => !!lstatSync(f, { throwIfNoEntry: false }));
+  const found = [runner.home, runner.cacheHome].map((d) => join(d, laneState(PROBE_PERSIST))).filter((f) => !!lstatSync(f, { throwIfNoEntry: false }));
   for (const f of found) rmSync(f, { force: true });
   return found.length > 0;
 };
