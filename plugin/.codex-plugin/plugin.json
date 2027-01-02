@@ -28,7 +28,9 @@
     "longDescription": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want: it writes and files a GitHub issue. Say start and walk away: an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
     "developerName": "Clockgrove",
     "category": "Developer Tools",
+    "capabilities": ["Interactive", "Write"],
     "websiteURL": "https://github.com/clockgrove/pendulum#readme",
+    "privacyPolicyURL": "https://github.com/clockgrove/pendulum/blob/main/docs/PRIVACY.md",
     "defaultPrompt": "Set up Pendulum for this repository.",
     "logo": "./assets/icon.png",
     "composerIcon": "./assets/icon.png"
