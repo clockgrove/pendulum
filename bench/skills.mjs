@@ -245,6 +245,7 @@ export function skillRules(pluginDir) {
         codex = existsSync(policy) ? parseYaml(readFileSync(policy, "utf8"), { typed: true }) : null;
       } catch {}
       if (codex?.policy?.allow_implicit_invocation !== false) flag("an internal skill has agents/openai.yaml with `policy: allow_implicit_invocation: false` (out of Codex's implicit loading)");
+      if (!codex?.interface?.display_name || !codex.interface.short_description) flag("an internal skill's agents/openai.yaml has `interface` with `display_name` and `short_description` (OpenAI's plugin directory refuses the file without them)");
       if (!/^Internal\b/.test(description)) flag("an internal skill's description starts with `Internal`");
     } else {
       if (description.startsWith("/")) flag("a user skill's description starts with what it does and when to use it, not a /command line");
