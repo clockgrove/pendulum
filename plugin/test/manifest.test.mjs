@@ -40,7 +40,7 @@ test("the npm package's files hold every file the CLI and its scripts import, an
   const covered = (rel) => files.some((f) => rel === f || rel.startsWith(`${f}/`));
   // The plugin as the cloud sandbox ships it (launch.mjs packs the plugin without test/ and evals/): local mode hands this tree to
   // the harness, so a new top-level part is in the package or named here as left out.
-  const parts = readdirSync(plugin).filter((p) => !["test", "evals", "node_modules", "package.json", "package-lock.json", ".codexignore", "README.md", "LICENSE"].includes(p));
+  const parts = readdirSync(plugin).filter((p) => !["test", "evals", "node_modules", "package.json", "package-lock.json", "README.md", "LICENSE"].includes(p));
   assert.deepEqual(parts.filter((p) => !covered(p)), []);
   assert.deepEqual(files.filter((f) => !existsSync(join(plugin, f))), [], "every files entry names a path the plugin has");
   // Every relative import, dynamic import, createRequire load and `new URL(…, import.meta.url)` reachable from
