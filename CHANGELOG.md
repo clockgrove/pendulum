@@ -4,6 +4,11 @@ Pendulum's releases since 1.0.0, one section per minor version (1.2 holds 1.2.0 
 
 ## 1.7
 
+### [1.7.1](https://github.com/clockgrove/pendulum/releases/tag/v1.7.1) · 2027-01-02
+
+- **The two reviewers of a first review no longer trip over each other as they start** ([#1999](https://github.com/clockgrove/pendulum/issues/1999)). In local mode each proves its sandbox first, and the two used the same files. So one often had to prove it again, and now and then a review failed or its Objective Blocked with "Claude Code's sandbox could not start in local mode", though the sandbox works. Each now has its own files. An Objective that Blocked this way can be resumed.
+- **Ready for more plugin directories** ([#1994](https://github.com/clockgrove/pendulum/issues/1994), [#1996](https://github.com/clockgrove/pendulum/issues/1996)). The Codex plugin's description and its skills' names fit the directories' rules. Nothing changes in how Pendulum works.
+
 ### [1.7.0](https://github.com/clockgrove/pendulum/releases/tag/v1.7.0) · 2026-12-31
 
 - **A second reviewer that only hunts bugs** ([#1987](https://github.com/clockgrove/pendulum/issues/1987)). It runs beside the first on every pull request's first review and looks only for failures in the code that ships. In tests on 16 merged pull requests with 24 known bugs, the usual review caught 6. This pass caught 13 on average, at about $1.30 a pull request. On Claude it runs on Opus 5.6 at high effort. Codex and Copilot use your reviewer's model. It gets at most a third of the review's dollar cap, and if it can't run, the first review posts without it and says so.
