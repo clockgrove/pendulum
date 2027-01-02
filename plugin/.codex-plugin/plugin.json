@@ -24,14 +24,18 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Clockgrove Pendulum",
-    "shortDescription": "Say what you want, start it, come back to a merged pull request",
+    "shortDescription": "From request to merged PR",
     "longDescription": "Tell your coding agent (Claude Code, Codex or Copilot CLI) what you want: it writes and files a GitHub issue. Say start and walk away: an agent builds it and opens the pull request, a second agent reviews it, and your CI and merge queue land it.",
     "developerName": "Clockgrove",
     "category": "Developer Tools",
     "capabilities": ["Interactive", "Write"],
     "websiteURL": "https://github.com/clockgrove/pendulum#readme",
     "privacyPolicyURL": "https://github.com/clockgrove/pendulum/blob/main/docs/PRIVACY.md",
-    "defaultPrompt": "Set up Pendulum for this repository.",
+    "defaultPrompt": [
+      "Set up Pendulum for this repository.",
+      "Is Pendulum set up correctly here?",
+      "File a Pendulum Objective for a change I describe."
+    ],
     "logo": "./assets/icon.png",
     "composerIcon": "./assets/icon.png"
   }
