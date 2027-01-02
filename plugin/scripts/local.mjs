@@ -69,7 +69,7 @@ import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, l
 import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd, childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
-import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
+import { GROUP_RECORD, PAUSE_SIGNAL, STOP_SIGNALS, bootId, everyLane, exec, processRecord, reapRecorded, sameProcess, whichSync, withChildPids, git as gitIn } from "./lib/proc.mjs";
 import { refusalHeld, SRT_FIX, WORKFLOW_FILE, claudeConfigPrivate, LOCAL_DOMAINS, LOCAL_CREDENTIAL, LOCAL_LABEL, pendulumDir, pendulumKeyDir, keyDirExposedBy, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, saveLocalToken, repoCheckout } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, longestSteps, stopwatch, openChildrenOf, priorityOf, stageOrder, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, bugAnswer, bugMissLine, reviewOfValue, selfLogin, marker, isPendulumApp, pendulumAppRead, setPendulumApp, STATE_LABELS, sameRepo, setupPaths } from "./lib/logic.mjs";
 import { postAnswers } from "./lib/answers.mjs";
@@ -2883,9 +2883,9 @@ export class Local {
     const home = join(this.ws(issue), ".sandbox", "copilot-home");
     mkdirSync(home, { recursive: true });
     // Its policy, config and MCP servers, as Pendulum's own: whatever an earlier run left there (a link included) is replaced.
-    // Linux: Copilot's own TMPDIR (its commands' network rules), denied to its commands.
+    // Linux: Copilot's own TMPDIR in each agent lane (its commands' network rules), denied to its commands.
     // The stage's node, package manager and repository tools (stageEnv) read-only, its global npmrc denied.
-    const alsoDenied = platform() === "linux" ? [copilotPrivateTmp(usageDir), ...(tools?.denied || [])] : [];
+    const alsoDenied = platform() === "linux" ? [...everyLane(copilotPrivateTmp(usageDir)), ...(tools?.denied || [])] : [];
     const files = { "settings.json": JSON.stringify(copilotLocalSettings({ domains, clone, addDirs, readOnly: [usageDir], readable: shown, alsoDenied }), null, 2), ...copilotHomeFiles() };
     for (const [f, text] of Object.entries(files)) {
       // A directory an earlier run left under the name too.

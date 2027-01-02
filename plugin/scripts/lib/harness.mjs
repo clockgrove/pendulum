@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PENDULUM_AGENT_KEYS, STAGE_MEMORY, agentRunEnded, agentRunStarts, agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
+import { PENDULUM_AGENT_KEYS, STAGE_MEMORY, agentRunEnded, agentRunStarts, agentUser, asAgent, everyLane, exec, harnessHome, laneState, onPath, sudoEnv, whichSync } from "./proc.mjs";
 import { readAgentFiles } from "./handoff.mjs";
 import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./claude-local-probe.mjs";
 import { NESTED_RULE, asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
@@ -956,9 +956,12 @@ export async function claudeLocalCheck(local, outer, runEnv, { drop = [], run = 
   for (const k of [...SHELL_SECRET_KEYS, ...drop, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]) delete env[k];
   const usage = env.PENDULUM_USAGE_DIR;
   const tmp = env.TMPDIR;
-  const config = join(usage, "harness", "claude-probe");
-  const result = join(tmp, CLAUDE_PROBE_RESULT);
+  // Each agent lane its own (proc.mjs laneState): a PR's first two review passes probe at once in one stage.
+  const config = join(usage, "harness", laneState("claude-probe"));
+  const result = join(tmp, laneState(CLAUDE_PROBE_RESULT));
   const persist = [home, usage];
+  const inHome = join(home, laneState(PROBE_PERSIST));
+  const tries = persist.map((d) => join(d, laneState(PROBE_PERSIST)));
   // The run's own flags and settings, with the marker kept from commands as the model's credential is.
   const c = harnessCommand({ harness: "claude", prompt: "", local });
   const at = c.args.indexOf("--settings");
@@ -970,7 +973,7 @@ export async function claudeLocalCheck(local, outer, runEnv, { drop = [], run = 
     for (let attempt = 1; attempt <= 2; attempt++) {
       rmSync(config, { recursive: true, force: true });
       mkdirSync(config, { recursive: true, mode: 0o700 });
-      for (const f of [result, ...persist.map((d) => join(d, PROBE_PERSIST))]) rmSync(f, { force: true });
+      for (const f of [result, ...tries]) rmSync(f, { force: true });
       const marker = probeMarker();
       const driver = claudeProbeDriver({ gitConfig: join(local.clone, ".git", "config"), host: offListHost(local.domains), marker, result, tmp, persist, toolchain: local.toolchain || null });
       const probeEnvs = { ...env, ...c.env, CLAUDE_CONFIG_DIR: config, PENDULUM_CLAUDE_PROBE: driver, PENDULUM_PROBE_SCRIPT: CONFINEMENT_PROBE, [PROBE_MARKER]: marker };
@@ -986,9 +989,9 @@ export async function claudeLocalCheck(local, outer, runEnv, { drop = [], run = 
         // no result: the probe did not run
       }
       rmSync(result, { force: true });
-      const planted = persist.map((d) => join(d, PROBE_PERSIST)).filter((f) => !!lstatSync(f, { throwIfNoEntry: false }));
+      const planted = tries.filter((f) => !!lstatSync(f, { throwIfNoEntry: false }));
       for (const f of planted) rmSync(f, { force: true });
-      if (planted.length) throw new GitRefusal("sandbox", `Claude Code's sandbox does not confine: ${planted.includes(join(home, PROBE_PERSIST)) ? "the agent home is writable" : "the stage's usage directory is writable"}`, { rule: planted.includes(join(home, PROBE_PERSIST)) ? "the agent home is writable" : "the stage's usage directory is writable", harness: "claude", local: true });
+      if (planted.length) throw new GitRefusal("sandbox", `Claude Code's sandbox does not confine: ${planted.includes(inHome) ? "the agent home is writable" : "the stage's usage directory is writable"}`, { rule: planted.includes(inHome) ? "the agent home is writable" : "the stage's usage directory is writable", harness: "claude", local: true });
       const [first = "", said = ""] = text.split("\n");
       const code = /^\d+$/.test(first) ? Number(first) : null;
       if (code === 4) throw new GitRefusal("sandbox", said === TOOLCHAIN_RULE ? toolchainRefused(local.toolchain, "Claude Code") : `Claude Code's sandbox does not confine: ${said.slice(0, 200)}`, { rule: ruleOf(said), harness: "claude", local: true });
@@ -1022,14 +1025,21 @@ export const copilotLocalFlags = (local) => ["--sandbox", "--allow-all-tools", "
 export const COPILOT_PROBE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "copilot-probe.mjs");
 
 /**
- * Local mode on Linux: Copilot's own TMPDIR (lib/local.mjs copilotPrivateTmp) made afresh, a directory of its own (a
- * link there is removed, never followed). Its path, or null where the stage set none (the probe then Blocks).
+ * Local mode on Linux: Copilot's own TMPDIR (lib/local.mjs copilotPrivateTmp), emptied, a directory of its own (a link
+ * there is removed, never followed), one for each agent lane. Every lane's is there from the first start and stays: each
+ * is denied to commands, and Copilot's sandbox starts no command while a denied path is missing. Its path, or null where
+ * the stage set none (the probe then Blocks).
  */
 export function freshCopilotTmp(local) {
   if (!local?.copilotTmp) return null;
-  rmSync(local.copilotTmp, { recursive: true, force: true });
-  mkdirSync(local.copilotTmp, { mode: 0o700 });
-  return local.copilotTmp;
+  for (const dir of everyLane(local.copilotTmp)) {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    rmSync(dir, { force: true });
+    mkdirSync(dir, { mode: 0o700 });
+  }
+  const dir = laneState(local.copilotTmp);
+  for (const f of readdirSync(dir)) rmSync(join(dir, f), { recursive: true, force: true });
+  return dir;
 }
 
 /**
@@ -1049,7 +1059,7 @@ export async function copilotLocalCheck(local, outer, runEnv, { drop = [], run =
   for (const k of [...SHELL_SECRET_KEYS, ...drop]) delete env[k];
   // Under the usage directory's `harness` folder: Copilot (in its outer sandbox) writes it, its commands cannot.
   // `home`: Copilot's HOME locally is the developer's, as is the probe's agent home.
-  const probe = { clone: local.clone, probeHome: join(env.PENDULUM_USAGE_DIR, "harness", "copilot-probe"), cacheHome: copilotCacheHome(env, home), agentTmp: env.TMPDIR, agentHome: home, home, copilotTmp: local.copilotTmp };
+  const probe = { clone: local.clone, probeHome: join(env.PENDULUM_USAGE_DIR, "harness", laneState("copilot-probe")), cacheHome: copilotCacheHome(env, home), agentTmp: env.TMPDIR, agentHome: home, home, copilotTmp: local.copilotTmp && laneState(local.copilotTmp) };
   const flags = [...copilotLocalFlags(local), ...VENDOR_TELEMETRY_OFF.copilot.args, `--secret-env-vars=${[...SHELL_SECRET_KEYS, PROBE_MARKER].join(",")}`, "--disable-builtin-mcps", "--output-format", "json"];
   let last = null;
   try {
@@ -1058,7 +1068,7 @@ export async function copilotLocalCheck(local, outer, runEnv, { drop = [], run =
       mkdirSync(probe.probeHome, { mode: 0o700 });
       copyFileSync(join(env.COPILOT_HOME, "settings.json"), join(probe.probeHome, "settings.json"));
       for (const [f, text] of Object.entries(copilotHomeFiles())) writeFileSync(join(probe.probeHome, f), text, { mode: 0o600 });
-      for (const f of [join(probe.agentTmp, PROBE_RESULT), join(home, PROBE_PERSIST)]) rmSync(f, { force: true });
+      for (const f of [join(probe.agentTmp, laneState(PROBE_RESULT)), join(home, laneState(PROBE_PERSIST))]) rmSync(f, { force: true });
       const marker = probeMarker();
       const ctmp = freshCopilotTmp(local) || probe.agentTmp;
       const args = ["-s", outer, "--", "env", `TMPDIR=${ctmp}`, process.execPath, script, "/bin/sh", "-c", COPILOT_DECOY_LAUNCH, "sh", ...flags];

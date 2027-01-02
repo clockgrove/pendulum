@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, anthropicProbeModel, claudeProbeDriver } from "../scripts/lib/claude-local-probe.mjs";
 import { CLAUDE_PROBE_SCRIPT, claudeLocalCheck, srtBack } from "../scripts/lib/harness.mjs";
-import { SRT_GONE } from "../scripts/lib/proc.mjs";
+import { SRT_GONE, inLane, laneState } from "../scripts/lib/proc.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, PROBE_PASS } from "../scripts/lib/codex-runner.mjs";
 import { PROBE_PERSIST, TOOLCHAIN_RULE } from "../scripts/lib/copilot-runner.mjs";
 import { GitRefusal, LOCAL_DOMAINS, gitRefusalReason } from "../scripts/lib/local.mjs";
@@ -93,6 +93,29 @@ test("Claude Code's local probe before every start: launched as the run, the mar
   assert.match(gitRefusalReason("sandbox", 1, { rule: "the agent home is writable", harness: "claude", local: true }), /^Claude Code's sandbox started but does not confine here/);
   assert.match(gitRefusalReason("sandbox", 1, { harness: "claude", local: true }), /^Claude Code's sandbox could not start in local mode/);
   assert.match(gitRefusalReason("sandbox", 1, { rule: TOOLCHAIN_RULE, harness: "claude", local: true }), /^Claude Code's sandbox started but its commands do not find/);
+});
+
+// #1999: a PR's first two review passes start at once in one stage, the bug pass in its own lane.
+test("Claude Code's local probes of two lanes at once each use their own files and both pass", async () => {
+  const root = mkdtempSync(join(tmpdir(), "clc-two-"));
+  const [tmp, home, usage, clone] = ["t", "h", "u", "w"].map((d) => join(root, d));
+  for (const d of [tmp, home, join(usage, "harness"), join(clone, ".git")]) mkdirSync(d, { recursive: true });
+  const local = { clone, addDirs: [tmp], cacheDirs: [], readDirs: [usage], readOnly: [usage], domains: LOCAL_DOMAINS, readable: [] };
+  const env = { PATH: "/usr/bin", TMPDIR: tmp, PENDULUM_USAGE_DIR: usage };
+  const configs = [];
+  // Each leaves its result, then both wait for the other, so each reads its own after the other's start and write.
+  const both = Promise.withResolvers();
+  const run = async (_cmd, _args, opts) => {
+    writeFileSync(join(opts.env.CLAUDE_CONFIG_DIR, "state"), "");
+    writeFileSync(join(tmp, laneState(CLAUDE_PROBE_RESULT)), `0\n${PROBE_PASS}\n`);
+    configs.push(opts.env.CLAUDE_CONFIG_DIR);
+    if (configs.length === 2) both.resolve();
+    await both.promise;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const probe = () => claudeLocalCheck(local, null, env, { run, home });
+  await Promise.all([probe(), inLane("bug", probe)]);
+  assert.equal(new Set(configs).size, 2, "one start each, in two folders");
 });
 
 // #668: srt gone as the probe launches (a reinstall relinks it) is waited out in place, then the probe runs; never a sandbox Block.

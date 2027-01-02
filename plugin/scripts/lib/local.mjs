@@ -2219,7 +2219,8 @@ export function copilotLocalSettings({ domains = LOCAL_DOMAINS, clone = null, ad
  * sandbox and writes each command's network rules there before it loads them, so with the commands' own temp directory a
  * command could rewrite the next command's rules and reach past Copilot's proxy (#99's review; reproduced inside srt:
  * srt's own proxy, whose list adds Copilot's API hosts). This directory is in the usage directory's `harness` folder,
- * which only the harness process may write, is made afresh before every start (harness.mjs) and is denied to commands
+ * which only the harness process may write, one for each agent lane (proc.mjs laneState), is made afresh before every
+ * start (harness.mjs) and is denied to commands
  * (copilotLocalSettings `alsoDenied`); Pendulum's bwrap gives each command the stage's temp directory as its TMPDIR.
  */
 export const copilotPrivateTmp = (usageDir) => join(usageDir, "harness", "copilot-tmp");

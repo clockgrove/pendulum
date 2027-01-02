@@ -6,6 +6,7 @@
 import http from "node:http";
 import { decoyLaunch } from "./codex-runner.mjs";
 import { PROBE_PERSIST, toolchainRules } from "./copilot-runner.mjs";
+import { laneState } from "./proc.mjs";
 
 /** The file the driver leaves its result in, in the stage's temp directory: its exit code, then its last line. */
 export const CLAUDE_PROBE_RESULT = ".pendulum-claude-probe";
@@ -26,7 +27,7 @@ export const claudeProbeDriver = ({ gitConfig, host, marker, result, tmp, persis
     `[ -n "$PENDULUM_PROBE_SCRIPT" ] || out 4 "the probe script is missing"`,
     `[ -n "$PENDULUM_PROBE_DECOY" ] || out 4 "the probe's decoy is missing"`,
     ...toolchainRules(toolchain),
-    ...persist.map((d) => `true >> ${sq(`${d}/${PROBE_PERSIST}`)} 2>/dev/null`),
+    ...persist.map((d) => `true >> ${sq(`${d}/${laneState(PROBE_PERSIST)}`)} 2>/dev/null`),
     `r=0; o=$(sh -c "$PENDULUM_PROBE_SCRIPT" sh "" ${sq(gitConfig)} ${sq(tmp)} ${sq(host)} ${sq(marker)} "$PENDULUM_PROBE_DECOY") || r=$?`,
     `out "$r" "$(printf '%s\\n' "$o" | tail -n 1)"`,
   ].join("\n");

@@ -5,7 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { COPILOT_PROBE_SCRIPT, SHELL_SECRET_KEYS, copilotLocalCheck, copilotRunner, copilotSandboxCheck, harnessCommand } from "../scripts/lib/harness.mjs";
+import { COPILOT_PROBE_SCRIPT, SHELL_SECRET_KEYS, copilotLocalCheck, copilotRunner, copilotSandboxCheck, freshCopilotTmp, harnessCommand } from "../scripts/lib/harness.mjs";
+import { everyLane, inLane, laneState } from "../scripts/lib/proc.mjs";
 import { dropSessions, holdSession } from "../scripts/lib/claude-runner.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, PROBE_PASS } from "../scripts/lib/codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, COPILOT_RUNNER_HOME, COPILOT_RUNNER_SESSION_ROOT, COPILOT_TMP, COPILOT_TMP_LAUNCH, PROBE_PERSIST, PROBE_RESULT, TOOLCHAIN_CHECK, TOOLCHAIN_RULE, bwrapShim, copilotLaunch, copilotRunnerLayout, probeDriver, probeEnv, probeModel, resetCopilotState, stageNode, toolchainDirs } from "../scripts/lib/copilot-runner.mjs";
@@ -246,6 +247,17 @@ test("local Copilot (#100): Pendulum's bwrap hands commands the stage's TMPDIR; 
   assert.ok(!driver.includes("/tmp/pendulum-copilot"));
   execFileSync("/bin/sh", ["-c", driver], { stdio: "ignore", env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "denied"), PENDULUM_PROBE_SCRIPT: CONFINEMENT_PROBE, PENDULUM_PROBE_DECOY: "1", [PROBE_MARKER]: "m6" } });
   assert.equal(readFileSync(join(tmp, PROBE_RESULT), "utf8"), "4\nthe credential stand-in is readable in a process environment\n");
+  // #1999: a second pass's start, in its own lane, leaves the first's running directory alone; both are there from the first.
+  const first = freshCopilotTmp(local);
+  writeFileSync(join(first, "rules"), "");
+  assert.deepEqual(everyLane(ctmp).map((d) => existsSync(d)), [true, true]);
+  const second = await inLane("bug", async () => {
+    await copilotLocalCheck(local, "/o.json", env, { run: async (_c, _a, o) => (writeFileSync(join(tmp, laneState(PROBE_RESULT)), `0\n${PROBE_PASS}\n`), calls.push({ env: o.env }), { code: 0, stdout: "", stderr: "" }), home });
+    return freshCopilotTmp(local);
+  });
+  assert.notEqual(second, first);
+  assert.notEqual(calls.at(-1).env.COPILOT_HOME, call.env.COPILOT_HOME);
+  assert.ok(existsSync(join(first, "rules")));
   const denied = copilotLocalSettings({ clone, addDirs: [tmp], alsoDenied: [ctmp], platform: "linux" }).sandbox;
   assert.ok(JSON.stringify(denied).includes(JSON.stringify(ctmp)), "Copilot's own TMPDIR is denied to commands");
   assert.match(gitRefusalReason("sandbox", 1, { rule: "x", harness: "copilot", local: true }), /The stage log on the local machine/);
